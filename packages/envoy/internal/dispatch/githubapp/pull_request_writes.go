@@ -10,19 +10,18 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/sjawhar/envoy/commitid"
 )
 
-// IssueComment is a comment on a GitHub issue or pull request.
 type IssueComment struct {
 	ID        int64     `json:"id"`
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 	HTMLURL   string    `json:"html_url"`
 	UserLogin string    `json:"-"`
-	AppID     int64     `json:"-"` // Zero when GitHub does not name an App.
+	AppID     int64     `json:"-"`
 }
 
-// UnmarshalJSON reads the author from GitHub's nested user and App objects.
 func (c *IssueComment) UnmarshalJSON(data []byte) error {
 	type fields IssueComment
 	var wire struct {
@@ -42,8 +41,6 @@ func (c *IssueComment) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// CreateIssueComment posts a comment on the pull request before Dispatch closes it.
-// The caller supplies the repository's close token.
 func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo string, number int, body string) (IssueComment, error) {
 	if c == nil {
 		return IssueComment{}, ErrNoAppKey
@@ -62,8 +59,6 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 	return comment, nil
 }
 
-// ListIssueCommentsSince reads every page of comments GitHub lists since the given time.
-// The caller supplies an ordinary installation read token.
 func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]IssueComment, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -96,7 +91,6 @@ func issueCommentsPath(owner, repo string, number int) string {
 	return RepoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/comments"
 }
 
-// ClosePullRequest sets the pull request's state to closed using the repository's close token.
 func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string, number int) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -108,11 +102,6 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 	return err
 }
 
-// SquashMergePullRequest squash-merges pull request number at its head sha
-// (`PUT /repos/{owner}/{repo}/pulls/{number}/merge`, merge_method squash) and answers the commit
-// GitHub made on the base branch. GitHub merges nothing and answers 405, 409 or 422 where the pull
-// request cannot merge at sha: a rule that does not pass, another head, a conflict. Each is a
-// *StatusError, and a rate limit a *RateLimitError.
 func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
@@ -129,24 +118,16 @@ func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo 
 		SHA    string `json:"sha"`
 		Merged bool   `json:"merged"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || !answer.Merged || !commitSHA.MatchString(answer.SHA) {
+	if err := json.Unmarshal(body, &answer); err != nil || !answer.Merged || !commitid.Valid(answer.SHA) {
 		return "", fmt.Errorf("merge of %s/%s#%d: GitHub answered 200 with no merge commit (%v)", owner, repo, number, err)
 	}
 	return answer.SHA, nil
 }
 
-// MergeRequest is an asynchronous merge request's state as GitHub answers it: pending, enqueued,
-// merged with SHA the base branch's commit, or failed with GitHub's Message.
 type MergeRequest struct {
 	Status, Message, SHA string
 }
 
-// MergePullRequestAsync asks GitHub to squash-merge pull request number at its head sha in the
-// background, and with it each open pull request below it in its GitHub stack, one squash commit
-// each in stack order (`PUT /repos/{owner}/{repo}/pulls/{number}/merge-async`, merge_method
-// squash), and answers the request's id. It sends no merge_action: the merge_queue action refuses
-// a GitHub App ("Enqueuer is not authorized to merge"). Its 202 merges nothing yet
-// (MergeRequestStatus reads the result). Errors are SquashMergePullRequest's.
 func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
 	if c == nil {
 		return "", ErrNoAppKey
@@ -168,8 +149,6 @@ func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo s
 	return answer.UUID, nil
 }
 
-// MergeRequestStatus reads the asynchronous merge request id of pull request number
-// (`GET /repos/{owner}/{repo}/pulls/{number}/merge-async/{id}`).
 func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo string, number int, id string) (MergeRequest, error) {
 	if c == nil {
 		return MergeRequest{}, ErrNoAppKey

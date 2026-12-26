@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The evaluator lease can pass between replicas. The repository's retry time must still hold
-// its failed Checks write mint until that time, not only on the replica that met the failure.
 func TestEvaluatorPostOrderKeepsMintBackoffAcrossReplicas(t *testing.T) {
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))

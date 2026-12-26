@@ -1,24 +1,3 @@
-/**
- * The driver of the delivery-rank proof's `c-clients` step
- * (packages/daemon/internal/daemon/delivery_rank_clients_live_test.go), which runs it once:
- *
- *   DISPATCH_URL=<base> DISPATCH_TOKEN=<token> bun tests/delivery-rank-clients.ts <project> <key>...
- *
- * It sends three reads to that Dispatch through each of two clients: `dispatch next-issue
- * --project <project>`, the project form of `dispatch delivery-rank` with the keys as new starts,
- * and its keys-only form with the keys. The clients:
- *
- * - the Codex plugin's `dispatch` tool: the real server (`bin/envoy-channel.ts --host codex`) over
- *   stdio, with this process as its `codex` process, in a plugin root of this run's own whose
- *   `dist/` `buildBundles` builds from this checkout, so the tool runs the real bundled
- *   `dist/dispatch.js`. Each call names its thread in `_meta.threadId`, as Codex names it.
- * - a session's own `dispatch` command: it runs `bun packages/envoy-client/bin/dispatch.ts` as
- *   an Oh My Pi session, with a state directory of its own.
- *
- * It prints one JSON report on stdout: for each send, its client, form, words, exit code and what
- * it printed. It judges nothing: the step does. Every home, state and configuration directory of
- * each process it starts is its own.
- */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -32,15 +11,10 @@ const channelEntry = join(packageRoot, "bin", "envoy-channel.ts")
 const dispatchEntry = resolve(packageRoot, "..", "envoy-client", "bin", "dispatch.ts")
 const THREAD = "delivery-rank-clients-thread"
 const SESSION = "delivery-rank-clients-session"
-/** The bound of the server's answer to `initialize`. */
 const CONNECT_MS = 120_000
-/** The bound of one tool call: past the tool's own 120 s bound on the command it runs. */
 const CALL_MS = 150_000
-/** The bound of one command the session runs. */
 const COMMAND_MS = 120_000
 
-/** One send: what it printed is the tool's text before its `[exit N]` line for the Codex tool,
- *  and the command's standard output for the session's command. */
 interface Send {
   readonly client: "codex" | "cli"
   readonly form: string
@@ -62,7 +36,6 @@ if (project === undefined || keys[0] === undefined || url === "" || token === ""
   process.exit(2)
 }
 
-/** The three reads, each the words after `dispatch`. */
 const FORMS: readonly { readonly form: string; readonly args: readonly string[] }[] = [
   { form: "next-issue", args: ["next-issue", "--project", project] },
   {
@@ -83,7 +56,6 @@ const FORMS: readonly { readonly form: string; readonly args: readonly string[] 
 
 const PATH = process.env["PATH"] ?? ""
 
-/** The text of a tool result and whether it is an error, read as Codex reads one. */
 function toolText(raw: unknown): { readonly isError: boolean; readonly text: string } {
   const isError =
     typeof raw === "object" && raw !== null && "isError" in raw && raw.isError === true
@@ -100,7 +72,6 @@ function toolText(raw: unknown): { readonly isError: boolean; readonly text: str
   return { isError, text }
 }
 
-/** A Codex tool call's send: the tool ends its text with the command's `[exit N]` line. */
 function codexSend(form: string, args: readonly string[], raw: unknown): Send {
   const { isError, text } = toolText(raw)
   const ended = /(?:^|\n)\[exit (-?\d+)\]$/.exec(text)
@@ -118,7 +89,6 @@ function failedCodexSend(form: string, args: readonly string[], why: string): Se
   return { args, client: "codex", exit: null, failure: why, form, is_error: false, output: "" }
 }
 
-/** The three reads through the Codex plugin's `dispatch` tool. */
 async function codexSends(root: string): Promise<Send[]> {
   const pluginRoot = join(root, "codex-plugin")
   const home = join(root, "codex-person")
@@ -180,8 +150,6 @@ async function codexSends(root: string): Promise<Send[]> {
   }
 }
 
-/** `bun packages/envoy-client/bin/dispatch.ts args...` as the session, whose state directory is
- *  `home`. */
 async function sessionSend(
   root: string,
   home: string,
@@ -221,7 +189,6 @@ async function sessionSend(
     : send
 }
 
-/** The three reads through the session's own `dispatch` command. */
 async function cliSends(root: string): Promise<Send[]> {
   const home = join(root, "cli-session")
   await mkdir(home, { recursive: true })
@@ -230,8 +197,6 @@ async function cliSends(root: string): Promise<Send[]> {
   return sends
 }
 
-// Absolute, so buildBundles' process.chdir, while the Codex sends build, moves none of the
-// session's paths: the two groups share nothing but Dispatch.
 const root = resolve(await mkdtemp(join(tmpdir(), "delivery-rank-clients-")))
 try {
   const [codex, session] = await Promise.all([codexSends(root), cliSends(root)])

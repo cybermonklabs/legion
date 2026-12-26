@@ -11,13 +11,6 @@ import { expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// A link whose words hold a mark - `[the **spec** rule](dispatch://<key>/spec)` - is one link
-// around all its words wherever Dispatch draws it: one anchor holding `the `,
-// `<strong>spec</strong>` and ` rule`, one stop of Tab or of the new page's `f`, and one link read
-// aloud. Proof's schema ranks `link` first, in the live editor and in the engine that draws a
-// stored body, so the mark nests inside the link. The text is seeded through the API before any
-// page loads, as the issue's spec, its one comment and a priority's description.
-
 const LINK_WORDS = "the spec rule";
 
 const MARKED_WORD = "spec";
@@ -26,22 +19,14 @@ const SPEC_LEAD = "The rule this issue keeps is";
 
 const TITLE = "One link around marked words";
 
-/** More presses of `f` than a comment's row has stops, so the presses pass each stop of the row
- *  at least once. */
 const F_PRESSES = 20;
 
-/** What a read after a press of `f` gives where the focus stands on the comment's own link. */
 const OWN_STOP = "the comment's link";
 
 function markedLinkText(key: string): string {
   return `${SPEC_LEAD} [the **${MARKED_WORD}** rule](dispatch://${key}/spec).`;
 }
 
-/** Every anchor that links to the issue's spec, by each attribute a surface writes the target in:
- *  Proof's editor keeps the reference in `data-dispatch-href` under an empty `href`, a stored
- *  body's reference pass writes it to `data-dispatch-ref` and the spec's address to `href`
- *  (`RefLink.tsx`'s `collectReferenceAnchors`), and a row of the new page marks a reference it
- *  links itself with `data-row-reference`. */
 function specLinkSelector(key: string): string {
   const reference = `dispatch://${key}/spec`;
   return [
@@ -55,7 +40,6 @@ function specLinkSelector(key: string): string {
 async function expectOneLink(scope: Locator, key: string, drew: string): Promise<Locator> {
   const anchors = scope.locator(specLinkSelector(key));
   await expect(anchors.first(), `${drew} as no link at all`).toBeVisible();
-  // A surface draws every anchor of a text in one paint, so once one stands they all do.
   const n = await anchors.count();
   expect(n, `${drew} as ${n} links`).toBe(1);
   const link = scope.getByRole("link", { exact: true, name: LINK_WORDS });
@@ -94,15 +78,11 @@ function otherSpecLinkFocused(link: Locator, key: string): Promise<string | null
 }
 
 // SLOW(>=2s): an issue whose spec and comment hold the link and a priority whose description holds
-// it, then four surfaces read in two contexts - today's Conversation, the spec's live editor, the
-// priority's page and the new page - each waited on until its link is drawn, with two hover cards
-// and the keys that step through the link.
 test("a link whose words hold a mark is one link on today's page, in the document and on the new page", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: TITLE });
-  // The text names the issue's own key, so the spec is written once the issue exists.
   const text = markedLinkText(issue.key);
   await editArtifact(issue.primary_artifact_id, {
     ops: [{ after: "end", markdown: text, op: "insert" }],
@@ -119,7 +99,6 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     const page = await today.newPage();
     await page.setViewportSize(DESKTOP);
 
-    // Today's Conversation draws the comment from the display tree the server sends.
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = await expandedComment(page, comment.id);
     const link = await expectOneLink(
@@ -175,10 +154,6 @@ test("a link whose words hold a mark is one link on today's page, in the documen
       "the new page drew the marked link in the comment's row"
     );
 
-    // `f` steps through the focused row's links and controls in turn and comes back round to the
-    // first (`useTreeKeymap.ts`'s `rowStops`), so `F_PRESSES` presses pass every stop of the row.
-    // The keymap moves the focus inside its keydown listener (`tree-link`), which has run once the
-    // press resolves, so one read after each press is where `f` left it.
     await focusRow(page, comment.id);
     const own = await link.elementHandle();
     const stops: string[] = [];

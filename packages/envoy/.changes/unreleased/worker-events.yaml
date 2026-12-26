@@ -1,0 +1,5 @@
+kind: Added
+body: |-
+  Generate the Legion worker-event subject from the shared contracts.
+custom:
+  Issue: worker-events

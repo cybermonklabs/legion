@@ -2,12 +2,16 @@
 -- owner's, in the database, so no writer of any release can leave a null behind the fill.
 --
 -- 20261109120000 has both write functions set project_key in the statement that writes the row,
--- and 20261109120100's fill labels the rows stored before them. A project-scoped meaning search
--- reads the column alone from the moment that fill records itself done (api/search.go,
--- meaningProjectScope). So a null written after that moment is different from a null written
--- before it: the fill is over and runs no more, no later write labels a row whose text does not
--- change, and the row is one no project-scoped meaning search can return for as long as it
--- lives.
+-- and 20261109120100's fill labels the rows stored before them. From the moment that fill records
+-- itself done, a project-scoped meaning search of the present that narrows by no status, author
+-- or date window decides by the column alone whether a vector one of its meaning arms reads is of
+-- a project it names (api/search.go, meaningStatementFor, meaningStatementForSeveral and
+-- candidateProject): an issue's vector, an ask's window or a message's window. The kinds of
+-- searchMeaningUnindexedKinds, documents and comments, have no meaning arm there: their windows
+-- are read through their owner, whatever the column holds (searchOwnWindowLeg).
+-- So a null written after that moment is different from a null written before it: the fill is
+-- over and runs no more, no later write labels a row whose text does not change, and for as long
+-- as the row lives such a search returns it from no meaning arm.
 --
 -- Every writer of embeddings, which is what this migration had to be decided from (INFRA-988,
 -- `insert into embeddings` and `update embeddings` across the tree and the migrations):
@@ -58,6 +62,7 @@
 -- on embeddings for the catalog write alone - a write of the table waits behind it, a read does
 -- not - and rewrites no row.
 -- replaces: 20261110064913_embeddings_project_key_label.up.sql sha256:7657bf5ca360adadc76a4a4cb34b3f8308d57e16a5e3e9708092d79e8e7ee8a3
+-- replaces: 20261110064913_embeddings_project_key_label.up.sql sha256:71b95b7f1f171792d08d10e82b979b7662d0a1766e394acd2c71b6f8ed0dee09
 create function embeddings_label_project_key() returns trigger language plpgsql as $$
 begin
   if new.project_key is null then

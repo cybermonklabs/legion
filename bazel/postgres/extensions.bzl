@@ -1,7 +1,7 @@
 """The PostgreSQL servers and the pool that //bazel/postgres's targets run, one repository of each
 for each CPU type of CI's runners, every archive checked by its sha256:
 
-- `postgresql_x86_64` and `postgresql_aarch64`: PostgreSQL 18.7 with pgvector 0.8.6 and
+- `postgresql_x86_64` and `postgresql_aarch64`: PostgreSQL 18.7 with pgvector 0.8.7 and
   pg_textsearch 1.5.1, the tree
   //bazel/postgres's servers run and a test that starts its own PostgreSQL 18 takes.
 - `postgresql16_x86_64` and `postgresql16_aarch64`: PostgreSQL 16.16 for a test that starts its
@@ -10,7 +10,7 @@ for each CPU type of CI's runners, every archive checked by its sha256:
   front of a server.
 
 Each PostgreSQL is theseus-rs's build, one tree of `bin/`, `lib/` and `share/`; PostgreSQL 18 has
-conda-forge's pgvector and PGDG's pg_textsearch merged into it:
+PGDG's pgvector and pg_textsearch merged into it:
 
 - theseus-rs/postgresql-binaries bundles every library its binaries load but glibc's (2.36 or
   later; Ubuntu 24.04 has 2.39), with the RUNPATH `$ORIGIN:$ORIGIN/../lib`, and PostgreSQL's own
@@ -21,10 +21,17 @@ conda-forge's pgvector and PGDG's pg_textsearch merged into it:
   which Ubuntu 24.04 does not carry.
 - The PostgreSQL 18 service also carries compiled `en_US.utf8` and `C.utf8` locale data from
   Ubuntu's pinned glibc packages. Its server uses these inputs rather than the host locale archive.
-- No pgvector is in that archive. conda-forge's `vector.so` loads nothing but libc, and an
-  extension built for one minor version of a major loads on another (it was built for 18.6).
-  A `.conda` file is a zip holding the package's files as `pkg-<name>-<version>-<build>.tar.zst`:
-  `lib/vector.so`, `share/extension/vector*` and the headers under `include/`.
+- No pgvector is in that archive. PGDG's own archive holds 0.8.7 for PostgreSQL 18 as a `.deb` of
+  Ubuntu 24.04, `0.8.7-2.pgdg24.04+1`, the version a new install gets on CI's Postgres
+  (.github/ci-images.yaml's pgvector-textsearch row) and the one .github/docker/browser.Dockerfile
+  pins. conda-forge, the tree's earlier source, stops at 0.8.6, and an older pgvector here would
+  make a Dispatch migration that moves vector to 0.8.7 untestable on this server. Its `data.tar.*`
+  holds `usr/lib/postgresql/18/lib/vector.so` (which loads nothing but libc), the control file, the
+  full script of 0.8.7 and every update script up to it under
+  `usr/share/postgresql/18/extension/`, and the package's copyright file, which the tree keeps as it
+  keeps pg_textsearch's. Each sha256 is the one noble-pgdg's `Packages` index gives the file. The
+  library is built for PostgreSQL 18, and an extension built for one minor version of a major loads
+  on another.
 - No pg_textsearch is in that archive either, and CI's Postgres preloads it (.github/ci-images.yaml's
   pgvector-textsearch row). PGDG's own archive holds 1.5.1 for PostgreSQL 18 as a `.deb` of
   Ubuntu 24.04, the host and the route of PgBouncer below. Its `data.tar.*` holds
@@ -52,16 +59,14 @@ the host's by `@platforms//cpu`.
 """
 
 _POSTGRESQL = "https://github.com/theseus-rs/postgresql-binaries/releases/download/{version}/postgresql-{version}-{cpu}-unknown-linux-gnu.tar.gz"
-_PGVECTOR = "https://conda.anaconda.org/conda-forge/{subdir}/{package}.conda"
+_PGVECTOR = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_0.8.7-2.pgdg24.04%2B1_{arch}.deb"
 _PGDG = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgbouncer/pgbouncer_1.25.2-1.pgdg24.04%2B1_{arch}.deb"
 _PGTEXTSEARCH = "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04%2B2_{arch}.deb"
 
 _ARCHIVES = {
     "aarch64": struct(
         postgresql_sha256 = "6fcf45163aa044fe58597885b0e27c4b1614c53ad088d4d0ebbbfdf5df510eaf",
-        pgvector_subdir = "linux-aarch64",
-        pgvector_package = "pgvector-0.8.6-h5a35c78_0",
-        pgvector_sha256 = "507d3ebfe2e04e20adb64d4d17281803d6fa6e5c3198893c6faed5cd434900dc",
+        pgvector_sha256 = "4b5e5e332135fa2296e93fbbb4f11eb5f4c1d0acda6fd71c9c2b3918d02744ed",
         pg_textsearch_sha256 = "fa496ced2eba67df681580621035fd42ccc4a97dec7706cf385e98d080e6f014",
         libc_bin_sha256 = "2ecb09dc18787ccef3abb87964e4b80d7bd96f2ef376a1e4b7f39765b94534d8",
         locales_sha256 = "48bd01832575ba3511ba8c48702eeb35f1f06a08149d6422c3d7cbc5398616c3",
@@ -75,9 +80,7 @@ _ARCHIVES = {
     ),
     "x86_64": struct(
         postgresql_sha256 = "53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4",
-        pgvector_subdir = "linux-64",
-        pgvector_package = "pgvector-0.8.6-h1b92c21_0",
-        pgvector_sha256 = "c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395",
+        pgvector_sha256 = "6ea44b99e9fec7453638ea598f4cc9adc228f3de250700a523a9c716326f5a03",
         pg_textsearch_sha256 = "5889340d153f7454e773725d187f196cd8d2914c51e0cee9fba518e9ab83ba33",
         libc_bin_sha256 = "4ff873a8ae9622f0bc4e4be8cb1e5b3e94ff53a93a18af10e54f6e55cd7f92d0",
         locales_sha256 = "4ed366bba96eff18bc98ebf3af7e7ac8317d6963afe3b2f33abdb1bd1dd2ae2b",
@@ -171,17 +174,20 @@ def _postgresql_impl(rctx):
     )
     required = ["bin/initdb", "bin/postgres", "lib/btree_gin.so"]
     if rctx.attr.pgvector_url:
-        rctx.download_and_extract(
-            url = rctx.attr.pgvector_url,
-            sha256 = rctx.attr.pgvector_sha256,
-            type = "zip",
-            output = "pgvector",
-        )
+        data = _deb_data(rctx, "pgvector.deb", rctx.attr.pgvector_url, rctx.attr.pgvector_sha256)
 
-        # Into the root, so its lib/ and share/extension/ merge into the archive's.
-        rctx.extract("pgvector/pkg-%s.tar.zst" % rctx.attr.pgvector_package)
-        rctx.delete("pgvector")
-        required += ["lib/vector.so", "share/extension/vector.control"]
+        # As pg_textsearch's below: the library, control file and versioned SQL files go to the
+        # tree's own lib/ and share/extension/, and the package's license beside them.
+        rctx.extract(data, output = "lib", stripPrefix = "usr/lib/postgresql/18/lib")
+        rctx.extract(data, output = "share/extension", stripPrefix = "usr/share/postgresql/18/extension")
+        rctx.extract(data, output = "share/licenses/pgvector", stripPrefix = "usr/share/doc/postgresql-18-pgvector")
+        rctx.delete("pgvector.deb")
+        required += [
+            "lib/vector.so",
+            "share/extension/vector.control",
+            "share/extension/vector--0.8.7.sql",
+            "share/licenses/pgvector/copyright",
+        ]
     if rctx.attr.pg_textsearch_url:
         data = _deb_data(rctx, "pg_textsearch.deb", rctx.attr.pg_textsearch_url, rctx.attr.pg_textsearch_sha256)
 
@@ -243,9 +249,8 @@ _postgresql = repository_rule(
         "locales_url": attr.string(),
         "pg_textsearch_sha256": attr.string(),
         "pg_textsearch_url": attr.string(doc = "PGDG's pg_textsearch .deb merged into the tree; none when empty."),
-        "pgvector_package": attr.string(),
         "pgvector_sha256": attr.string(),
-        "pgvector_url": attr.string(doc = "The pgvector package merged into the tree; none when empty."),
+        "pgvector_url": attr.string(doc = "PGDG's pgvector .deb merged into the tree; none when empty."),
         "postgresql_sha256": attr.string(mandatory = True),
         "postgresql_strip_prefix": attr.string(mandatory = True),
         "postgresql_url": attr.string(mandatory = True),
@@ -300,9 +305,8 @@ def _postgres_impl(module_ctx):
             postgresql_url = _POSTGRESQL.format(version = "18.7.0", cpu = cpu),
             postgresql_sha256 = archive.postgresql_sha256,
             postgresql_strip_prefix = "postgresql-18.7.0-%s-unknown-linux-gnu" % cpu,
-            pgvector_url = _PGVECTOR.format(subdir = archive.pgvector_subdir, package = archive.pgvector_package),
+            pgvector_url = _PGVECTOR.format(arch = archive.deb_arch),
             pgvector_sha256 = archive.pgvector_sha256,
-            pgvector_package = archive.pgvector_package,
             pg_textsearch_url = _PGTEXTSEARCH.format(arch = archive.deb_arch),
             pg_textsearch_sha256 = archive.pg_textsearch_sha256,
             libc_bin_url = _LIBC_BIN.format(ubuntu = archive.ubuntu.replace("http://", "https://"), arch = archive.deb_arch),

@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A listener built before the KV key check stored role claims and interests under keys this one
-// refuses to write (testnats.LegacyKeys). Such a key must neither stop the registry from opening
-// nor fail a sweep: the registry opens and resolves every role it can read, removing a session skips
-// a claim it cannot read, and the reapers delete both the entries they can read and the ones they
-// cannot, whose holders no build can reach any more. An entry past even a delete's bound, which only
-// another writer could store (testnats.RawOnlyKey), is skipped, and the sweeps go on.
 func TestARegistryOverKeysAnEarlierListenerStoredOpensAndReapsThem(t *testing.T) {
 	t.Parallel()
 	readableRole, unreadableRole := testnats.LegacyKeys(bus.RoleClaimBucket, "r")
@@ -49,7 +43,7 @@ func TestARegistryOverKeysAnEarlierListenerStoredOpensAndReapsThem(t *testing.T)
 			t.Fatalf("get the %d-byte session's interest: %v", len(sessionID), err)
 		}
 	}
-	if _, err := registry.Remove(context.Background(), "ses_elsewhere", nil, releasedByItsProcess); err != nil {
+	if _, err := registry.Remove(context.Background(), "ses_elsewhere", nil, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("remove a session while an unreadable claim is stored: %v", err)
 	}
 
@@ -74,11 +68,6 @@ func TestARegistryOverKeysAnEarlierListenerStoredOpensAndReapsThem(t *testing.T)
 	assertRoleHolder(t, registry, "reviewer", "ses_live")
 }
 
-// A claim takes a role from its holder and then removes the role's topic from the old holder's
-// interest. When the old holder is a session an earlier listener registered under an id this
-// build cannot write (testnats.LegacyKeys), the claim still succeeds, as it did before the key
-// check: the caller named nothing too long, and its claim is written. The old holder's interest
-// keeps the topic until the interest reaper removes it.
 func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {
 	t.Parallel()
 	readable, unreadable := testnats.LegacyKeys(bus.InterestBucket, "s")
@@ -92,13 +81,11 @@ func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {
 			if _, err := rawRoles.Put(role, claim); err != nil {
 				t.Fatalf("store the claim of %s: %v", role, err)
 			}
-			// Subscribe gives every interest its session's own agent topic, so the role's topic is
-			// not the last one and removing it rewrites the interest rather than deleting it.
 			putInterest(t, rawInterests, Interest{SessionID: holder, MachineID: "earlier", Topics: []string{"notifications.agent." + holder, "notifications.role." + role}, UpdatedAt: registryClockStart.UnixMilli()}, nil)
 		}
 	})
 	for role, holder := range roles {
-		item, err := registry.SetRole("ses_new", "example-host", role, false)
+		item, _, err := registry.SetRole("ses_new", "example-host", role, false)
 		if err != nil {
 			t.Fatalf("claim %s from a %d-byte session: %v", role, len(holder), err)
 		}
@@ -109,21 +96,12 @@ func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {
 	}
 }
 
-// nats.go refuses a key outside its key alphabet (`ses:bad`, `bad:role`) on every read, write and
-// delete, however often it is sent, and the bus handle names that refusal bus.ErrInvalidKey, a
-// bus.ErrRefused like a key past a subject's bound. No build writes such a key, but a direct bucket
-// write stores one, since its subject is one NATS accepts. Such a key must not fail a sweep or a
-// caller's request over every other key: the reapers skip it, and removing a session skips a claim
-// stored under one.
 func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	t.Parallel()
 	type stored struct {
 		bucket, key string
 		value       any
 	}
-	// open stores each entry, in order, by publishing it to the subject a put of its key goes to, as
-	// a direct bucket write does (no KV call names a key outside the alphabet), and opens the
-	// registry over them.
 	open := func(t *testing.T, entries ...stored) (*Registry, natsgo.KeyValue, natsgo.KeyValue) {
 		t.Helper()
 		return openRegistryOver(t, func(js natsgo.JetStreamContext, _, _ natsgo.KeyValue) {
@@ -167,12 +145,10 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 		}
 	})
 
-	// Removing every topic of a session releases each claim it holds, read from every key of the
-	// role bucket; bad:role is stored first, so a sweep that stops there never reaches reviewer.
 	t.Run("removing a session skips a claim it cannot read", func(t *testing.T) {
 		t.Parallel()
 		registry, _, _ := open(t, claim("bad:role", "ses_leaving"), claim("reviewer", "ses_leaving"), interest("ses_leaving"))
-		if _, err := registry.Remove(context.Background(), "ses_leaving", nil, releasedByItsProcess); err != nil {
+		if _, err := registry.Remove(context.Background(), "ses_leaving", nil, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("remove a session while a claim is stored under bad:role: %v", err)
 		}
 		assertRoleHolder(t, registry, "reviewer", "")
@@ -193,12 +169,6 @@ func TestARegistryOverKeysOutsideTheNATSKeyAlphabetGoesOn(t *testing.T) {
 	})
 }
 
-// openRegistryOver creates the interest and role buckets, has seed store entries in them directly,
-// as an earlier listener or a direct bucket write left them (js for a raw publish, the two bucket
-// handles for a put), and opens the registry over them. It returns the registry once its cache is
-// warm, with the two bucket handles. The registry's clock is a fake standing at
-// registryClockStart (WithClock), which nothing moves, so an entry seed stamps an hour before that
-// moment is past every allowance the reapers give it.
 func openRegistryOver(t *testing.T, seed func(js natsgo.JetStreamContext, rawInterests, rawRoles natsgo.KeyValue)) (*Registry, natsgo.KeyValue, natsgo.KeyValue) {
 	t.Helper()
 	conn, cleanup := connectNATS(t)

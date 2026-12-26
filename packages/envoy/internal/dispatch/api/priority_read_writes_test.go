@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -49,22 +50,23 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite(t *testing.
 		fillPriorityMembers(t, database)
 		checkPriorityWrites(t, handler, database, true)
 	})
-	t.Run("corpus", func(t *testing.T) {
-		requireHeavyPrioritiesFixture(t, "a clone of the corpus of production's counts")
-		corpus := seedPrioritiesReadCorpus(t)
-		t.Log(corpus.census)
-		corpus.census.hold(t)
-		handler, _, _ := newTestServer(t, testServerOptions{store: corpus.database, identity: headerIdentity(corpus.database)})
-		checkPriorityWrites(t, handler, corpus.database, false)
-	})
-	t.Run("copy", func(t *testing.T) {
-		database := openPrioritiesFixtureCopy(t)
-		if database == nil {
-			t.Skip("DISPATCH_PRIORITIES_FIXTURE_URL does not name a disposable copy")
-		}
-		handler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
-		checkPriorityWrites(t, handler, database, false)
-	})
+	if os.Getenv("DISPATCH_PRIORITIES_HEAVY") == "1" {
+		t.Run("corpus", func(t *testing.T) {
+			requireHeavyPrioritiesFixture(t, "a clone of the corpus of production's counts")
+			corpus := seedPrioritiesReadCorpus(t)
+			t.Log(corpus.census)
+			corpus.census.hold(t)
+			handler, _, _ := newTestServer(t, testServerOptions{store: corpus.database, identity: headerIdentity(corpus.database)})
+			checkPriorityWrites(t, handler, corpus.database, false)
+		})
+	}
+	if os.Getenv("DISPATCH_PRIORITIES_FIXTURE_URL") != "" {
+		t.Run("copy", func(t *testing.T) {
+			database := openPrioritiesFixtureCopy(t)
+			handler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+			checkPriorityWrites(t, handler, database, false)
+		})
+	}
 }
 
 // seedSmallPriorityWriteFixture uses the API to make five live priorities, a gone priority with

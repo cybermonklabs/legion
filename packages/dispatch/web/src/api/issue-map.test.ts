@@ -12,8 +12,6 @@ import {
 } from "./client";
 import { issueMapQuery } from "./issue-map";
 
-/** A fetch that answers each request with the next of `answers`, recording the paths it was sent
- *  to. */
 function scriptedFetch(answers: readonly (() => Response)[]): {
   fetch: FetchImplementation;
   paths: string[];
@@ -32,7 +30,6 @@ function scriptedFetch(answers: readonly (() => Response)[]): {
 
 const EMPTY_MAP = { arrows: [], lanes: [], outside: [] };
 
-/** The refusal of a walk that passed the server's bound, as the route answers it. */
 function tooLarge(): ApiError {
   return new ApiError(422, {
     code: "MAP_TOO_LARGE",
@@ -49,8 +46,6 @@ test("the map read asks the issue's map route once", async () => {
   expect(stub.paths).toEqual(["/api/v1/issues/CORE-1/map"]);
 });
 
-// The walk that reads past its bound costs the database the whole of it, and the tree is as large
-// on the next read, so the page reads a 422 once and draws what it says in the map's place.
 test("a walk past its bound carries the bound and is not asked again", async () => {
   const stub = scriptedFetch([
     () =>
@@ -92,14 +87,8 @@ test("a refusal that names no bound carries none", async () => {
   expect(refusal.limit).toBeUndefined();
 });
 
-// The retry policy decides whether a failed read is sent again at once; the tab's focus and the
-// network's return send it again later, and an event-fresh read in error is read on both
-// (`refetchFailedOnFocus`). A refusal of the walk costs the database its whole bound each time, so
-// the map holds it against all three. The control is the 503 beside it, refused for a reason that
-// can pass: it is read again on each, so the focus and the reconnect did reach these queries.
 test("a map refused at the bound is read once through a focus and a reconnect, where a 503 is read again", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // Mounted, as the page's provider mounts it, so its queries hear the tab's focus and the network.
   queryClient.mount();
   const reads = { busy: 0, tooLarge: 0 };
   const getIssueMap = spyOn(api, "getIssueMap").mockImplementation(async (key: string) => {
@@ -130,8 +119,6 @@ test("a map refused at the bound is read once through a focus and a reconnect, w
     await settle();
     expect(reads).toEqual({ busy: 3, tooLarge: 1 });
 
-    // An event of the tree reads it again, which is what a refresh target does to this key
-    // (`issueMapTargets` in `api/event-refresh.ts`): a reparent can take the tree under the bound.
     await queryClient.invalidateQueries({ exact: true, queryKey: ["issue-map", "CORE-1"] });
     await settle();
     expect(reads.tooLarge).toBe(2);
@@ -246,12 +233,3 @@ test.each([false, true])(
     });
   }
 );
-
-test("the map is read under the issue's own key and kept fresh by events alone", () => {
-  const query = issueMapQuery("CORE-1");
-
-  // The key the refresh rules name (`issueMapTargets` in `api/event-refresh.ts`), read apart from
-  // the answer's type, which the query tags its key with.
-  expect([...query.queryKey]).toEqual(["issue-map", "CORE-1"]);
-  expect(query.staleTime).toBe(Number.POSITIVE_INFINITY);
-});

@@ -15,16 +15,12 @@ type nativeFailureIdentity struct {
 	Configuration string `json:"configuration"`
 }
 
-// nativeFailureRecord is invocation-local evidence, not a cache entry or selection input.
-// JSON quoting keeps native identities and reasons in exactly one physical line.
 type nativeFailureRecord struct {
 	nativeFailureIdentity
 	Event   int      `json:"event"`
 	Reasons []string `json:"reasons"`
 }
 
-// unrecordedFailureError means a native failure was confirmed but its marker write failed.
-// This is the only error that establishes the follow-mode control outcome with exit 3.
 type unrecordedFailureError struct {
 	Identity nativeFailureIdentity
 	Cause    error
@@ -58,8 +54,6 @@ func newNativeFailureObserver(ctx context.Context, requested []string, sink io.W
 }
 
 func (o *nativeFailureObserver) observe(s *bep.Stream) error {
-	// bufio may already hold several complete events. A reader-side check alone cannot
-	// prevent a queued event from being classified after the observer was cancelled.
 	if err := o.ctx.Err(); err != nil {
 		return err
 	}
@@ -78,10 +72,6 @@ func (o *nativeFailureObserver) observe(s *bep.Stream) error {
 	}, judgeNativeSummary)
 }
 
-// observeAppended records (o.record) each terminal event of one kind that the stream appended
-// past *seen, the cursor of that kind, in order: identity names the event's label, configuration
-// and ordinal, and judge judges it. The cursor moves past each event before it is recorded, so
-// each event is visited once.
 func observeAppended[E any](o *nativeFailureObserver, events []E, seen *int, identity func(*E) (label, config string, event int), judge func(*E) nativeJudgment) error {
 	for *seen < len(events) {
 		e := &events[*seen]
@@ -94,8 +84,6 @@ func observeAppended[E any](o *nativeFailureObserver, events []E, seen *int, ide
 	return nil
 }
 
-// record judges a terminal event of a requested label whose identity holds no record yet, and
-// appends the record of a confirmed failure; any other event it passes over unjudged.
 func (o *nativeFailureObserver) record(label, config string, event int, judge func() nativeJudgment) error {
 	id := nativeFailureIdentity{label, config}
 	if !o.selected[label] || o.recorded[id] {
@@ -105,8 +93,6 @@ func (o *nativeFailureObserver) record(label, config string, event int, judge fu
 	if judgment.Outcome != nativeFail {
 		return nil
 	}
-	// This is the append's acceptance point. Once accepted it finishes synchronously,
-	// even if cancellation arrives during the write. Its error outranks cancellation.
 	if err := o.ctx.Err(); err != nil {
 		return err
 	}
@@ -129,9 +115,6 @@ func (o *nativeFailureObserver) record(label, config string, event int, judge fu
 	return nil
 }
 
-// readNativeFollow uses the one BEP framing/validation loop. Only the final completeness
-// judgment scans the stream; live observation visits each appended terminal event once.
-// closeSink, when present, finishes marker I/O before any JSON can be printed.
 func readNativeFollow(ctx context.Context, r io.Reader, requested []string, command string, sink, stdout io.Writer, closeSink func() error) error {
 	o := newNativeFailureObserver(ctx, requested, sink)
 	s, err := bep.ReadPrefixObserved(r, o.observe)
@@ -152,15 +135,13 @@ func readNativeFollow(ctx context.Context, r io.Reader, requested []string, comm
 	if cancelled := ctx.Err(); cancelled != nil {
 		return cancelled
 	}
-	report := nativeVerdicts(s, err, requested, command)
+	report := nativeVerdictsLogged(s, err, requested, command, failureLogReader(""))
 	if cancelled := ctx.Err(); cancelled != nil {
 		return cancelled
 	}
 	return json.NewEncoder(nativeFollowOutput{ctx, stdout}).Encode(report)
 }
 
-// Encoding a large final report may itself overlap cancellation. Check again at
-// the output write's acceptance point, after encoding and before touching stdout.
 type nativeFollowOutput struct {
 	ctx  context.Context
 	sink io.Writer

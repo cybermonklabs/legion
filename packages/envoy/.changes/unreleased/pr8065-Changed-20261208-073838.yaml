@@ -26,8 +26,7 @@ body: |-
   hold (more than about 30 dashes before a word) is refused `400 INVALID_QUERY`. The keyword lists
   and the meaning list are fused by reciprocal rank (k = 60); an issue the query names by key
   leads, in project order. Search no longer runs a second, broadened statement over a query's
-  rarest words, so `query.broadened` is false in every
-  answer. `total` counts, up to 1,000, the items that hold a word the query ranks by and meet its
+  rarest words. `total` counts, up to 1,000, the items that hold a word the query ranks by and meet its
   conditions, read through `search_items_search`, or, for a query that ranks by no word (`the
   -ferry`), the items that meet its conditions, read by a scan that stops at the cap; it adds the
   reachable hits that count leaves out (an issue named by key, a meaning hit), so it may exceed

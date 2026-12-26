@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 func repairCount(t *testing.T, db *Store, sql string, args ...any) int {
@@ -27,8 +27,6 @@ func repairRun(t *testing.T, db *Store, limit, want int) {
 	}
 }
 
-// The source starts after enqueue but before commit; using the enqueue's horizon
-// instead of the first visible observation would repair too early.
 func TestMeaningVectorOwnerRepairObservesAfterEnqueueCommit(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -277,8 +275,7 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 		t.Fatalf("control: writer starts after observation=%t error=%v", eligible, err)
 	}
 	_, err = db.Pool.Exec(ctx, `select 1 from embeddings where kind='issue' and id='LABL-1' for share nowait`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("control: source row is not locked: %v", err)
 	}
 	if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 0 {

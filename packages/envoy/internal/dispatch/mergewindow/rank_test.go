@@ -156,13 +156,14 @@ func TestTheEvaluatorRanksByTheLoadersEffectiveRank(t *testing.T) {
 	w.require(t, "K's rank past the loader's bound", retitle(l, unread), create(k, "failure", unread))
 }
 
-// The check run GitHub shows every reader of the repository names nothing of an issue of a private
-// project: neither the key nor the board rank of a pull request's own issue of a private project,
-// nor an issue of a private project whose rank it inherits, nor that issue's board rank. In each
-// row, own, the issue of #1, is an unfinished start prerequisite of waiter, one of the two is of
-// the private project PRIV, and the unrelated K (ACME-50, #2) conflicts with #1: #1 takes waiter's
-// rank, so it holds K. While PRIV is private, no title or summary holds any of forbidden, and each
-// summary holds whilePrivate; once PRIV is public, each run's summary is patched to hold oncePublic.
+// On a private repository the check run GitHub shows every reader of the repository names nothing
+// of an issue of a private project: neither the key nor the board rank of a pull request's own
+// issue of a private project, nor an issue of a private project whose rank it inherits, nor that
+// issue's board rank. In each row, own, the issue of #1, is an unfinished start prerequisite of
+// waiter, one of the two is of the private project PRIV, and the unrelated K (ACME-50, #2)
+// conflicts with #1: #1 takes waiter's rank, so it holds K. While PRIV is private, no title or
+// summary holds any of forbidden, and each summary holds whilePrivate; once PRIV is public, each
+// run's summary is patched to hold oncePublic.
 func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -211,6 +212,7 @@ func TestTheCheckRunNamesNothingOfAPrivateProjectsPlace(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.SetPrivate(true)
 			w := &writes{h: h}
 			h.Exec(`insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'PRIV', 'alice', 'private')`)
 			for _, i := range []issue{row.waiter, row.own, {"ACME-50", "ACME", "R0050"}} {

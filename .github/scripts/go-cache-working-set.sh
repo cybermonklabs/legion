@@ -21,8 +21,7 @@
 # reads that module's tree through `go list -m` instead. The .ziphash, .mod
 # and .info files beside each zip stay: a build checks the .ziphash
 # (cmd/go/internal/modfetch/fetch.go, DownloadDir). A zip does not
-# compress again, so it is stored at its full size (.github/ci-notes/ci-caches.md, "Why the fills
-# delete the module zips", has the measurements).
+# compress again, so it is stored at its full size.
 #
 # Why: a fill restores the newest entry of its family, builds on it and saves the result. Each
 # build adds the objects of every package whose inputs changed since that entry, and nothing

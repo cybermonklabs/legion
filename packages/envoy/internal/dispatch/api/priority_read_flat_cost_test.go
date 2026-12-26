@@ -234,9 +234,9 @@ func readFlatCostState(t *testing.T, database *store.Store) []flatCostForm {
 	out := make([]flatCostForm, len(prioritytest.RouteForms))
 	bases := make(map[bool]flatCostReading, 2)
 	for i, form := range prioritytest.RouteForms {
-		warm, statements, _ := served.warm(t, form.Target)
+		warm, request := served.warm(t, form.Target)
 		stored := fieldsFillText(form.Summary, true)
-		if !slices.ContainsFunc(statements, func(s prioritiesReadStatement) bool { return s.sql == stored }) {
+		if !slices.ContainsFunc(request.own, func(s prioritiesReadStatement) bool { return s.sql == stored }) {
 			t.Fatalf("%s sends no statement over the stored membership and its fields, so it does not read what every fill wrote", form.Name)
 		}
 		answer := warm.Body.Bytes()

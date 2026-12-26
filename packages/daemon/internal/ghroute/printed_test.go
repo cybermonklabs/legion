@@ -13,34 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// madeUpGhToken is the made-up token these rows write where a person or a CI checkout could, the
-// one ghroutetest.PrintedSelectorCalls write.
 const madeUpGhToken = ghroutetest.MadeUpToken
 
-// ghPrinted is err as `legion gh` writes it to stderr (PrintRefusal).
 func ghPrinted(err error) string {
 	var stderr bytes.Buffer
 	PrintRefusal(&stderr, err)
 	return stderr.String()
 }
 
-// A token in a URL a person puts where TargetOf reads a repository - GH_REPO, -R, a remote's
-// gh-resolved marker - reaches the refusal that names that value, and `legion gh` writes the
-// refusal through the URL rule, as every other command's (PrintRefusal): the line holds no part of
-// the token, and still says what was refused. A selector is named by its kind alone
-// (repositoryTarget): a URL with a user name or a password, on github.com or another host, and on
-// another host with a token in its path; a value with no scheme, which the URL rule cannot read
-// (a user name and password before its host, a token as its user, a token in its query, on another
-// host or on a github.com one), which is refused, not admitted. A marker's value other than `base`
-// or the OWNER/REPO gh writes prints as no URL (markerShown), and so does a refused remote's URL
-// (Remote.what), whose path no rule has read as a repository's. A remote whose repository
-// segment holds a token (written into the URL's path, as a user name and password, as a token and
-// an "@", as a token and a %40, or in an scp-like URL), beside an upstream of another served owner,
-// is refused as naming no OWNER/REPO, so the refusal of two owners, which prints the owner and name
-// a remote names, never reaches it; a remote with a token in its path and no "@", where the URL
-// rule finds no user info, is named by its git name alone; and a marker naming acme/widgets with a
-// token after it, beside an upstream of another owner, prints none of it in the two-owner refusal.
-// The rows that read no git remote are ghroutetest.PrintedSelectorCalls.
 func TestLegionGhPrintsNoTokenOfASelectorOrAMarker(t *testing.T) {
 	t.Parallel()
 	at := "@"
@@ -64,8 +44,6 @@ func TestLegionGhPrintsNoTokenOfASelectorOrAMarker(t *testing.T) {
 				markerLine("remote.origin.gh-resolved " + value)}, nil
 		}
 	}
-	// A marker value markerShown does not print is named by the rule's own words for a URL not
-	// printed (redact.URLNotPrinted), read from the rule, never written out here.
 	markerNotPrinted := "remote.origin.gh-resolved " + redact.URLNotPrinted
 	type row struct {
 		argv    []string
@@ -124,8 +102,6 @@ func TestLegionGhPrintsNoTokenOfASelectorOrAMarker(t *testing.T) {
 	}
 }
 
-// An ssh URL glued to a URL holding a token goes through the URL rule with it, so no part of the
-// token prints.
 func TestPrintGhRefusalLeavesNoLoginGluedToAToken(t *testing.T) {
 	t.Parallel()
 	at := "@"
@@ -139,12 +115,7 @@ func TestPrintGhRefusalLeavesNoLoginGluedToAToken(t *testing.T) {
 	}
 }
 
-// A `git remote -v` line `legion gh` cannot read as gh does - a remote URL holding whitespace,
-// where the URL rule ends a URL - is refused by the remote's name alone, the line not printed: a
-// token before a space and an "@", a token holding a space, an scp-like remote with a token user
-// and a space, and a URL followed by a second one. Real git writes each remote.
 func TestReadGitRemotesNamesAnUnreadableLineByItsRemoteAlone(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on PATH")
 	}
@@ -184,16 +155,6 @@ func TestReadGitRemotesNamesAnUnreadableLineByItsRemoteAlone(t *testing.T) {
 	}
 }
 
-// An ssh remote's user name alone (`git@host:owner/repo`, `ssh://git@host/…`) prints as the URL
-// rule writes it (redact.URL), its host with it, as every other user info does: the rule cannot
-// tell an SSH login from a token written as the user (`<token>@gh-work:owner/repo`), and
-// cmd/legion's newRoot passes every command's stderr through the URL rule whatever remoteShown
-// writes. remoteShown reads the URL as gh reads it (ghParseGitURL), which drops a port and reads
-// git+ssh and the scp-like form as ssh, and keeps the path, the repository it names: each row
-// names that reading, which the parse must give, and the rule's text of it is read from the rule,
-// never written out here. No row prints a user name, a login alone included. An ssh remote on
-// another host, which the alias-host rule refuses, is named by its git name alone: its path is no
-// checked OWNER/REPO.
 func TestLegionGhPrintsAnSSHRemotesLoginAsTheMark(t *testing.T) {
 	t.Parallel()
 	at := "@"
@@ -212,7 +173,6 @@ func TestLegionGhPrintsAnSSHRemotesLoginAsTheMark(t *testing.T) {
 		if want := redact.URL(gh); got != want {
 			t.Errorf("remoteShown(%q) = %q, want %q, the rule's text of %q", raw, got, want, gh)
 		}
-		// Every row's user info ends in an "@", the login alone included: none may print.
 		if strings.Contains(got, at) {
 			t.Errorf("remoteShown(%q) = %q, which holds the remote's user info", raw, got)
 		}
@@ -234,9 +194,6 @@ func TestLegionGhPrintsAnSSHRemotesLoginAsTheMark(t *testing.T) {
 	}
 }
 
-// PrintRefusal writes every URL through the URL rule: a URL with user info and a password, one
-// with a query, an ssh URL whose user holds a password, and an ssh URL whose user is a name alone,
-// each lose their user info and query.
 func TestPrintGhRefusalWritesEveryURLThroughTheRule(t *testing.T) {
 	t.Parallel()
 	at := "@"
@@ -247,7 +204,6 @@ func TestPrintGhRefusalWritesEveryURLThroughTheRule(t *testing.T) {
 	if strings.Contains(printed, madeUpGhToken) {
 		t.Errorf("PrintRefusal wrote %q, which holds the token", printed)
 	}
-	// The rule's text of the URL, read from the rule and never written out here.
 	if want := "d " + redact.URLCredentials(tokenUser) + " and"; !strings.Contains(printed, want) {
 		t.Errorf("PrintRefusal wrote %q, want %q", printed, want)
 	}

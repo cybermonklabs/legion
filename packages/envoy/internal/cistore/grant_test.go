@@ -18,22 +18,17 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A listener with the GitHub webhook route opens the CI store under its hub grant
-// (natsgrant.WebhookListener), and the held line of a stuck head names what holds it, read whole:
-// every read the line makes is one that grant holds. A read the grant refuses waits out its request
-// and leaves a WARN from the row with record_unread, which this row fails.
-func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
+func openUnderListenerGrant(t *testing.T, name string) *Store {
+	t.Helper()
 	storeSeed, storePublic := testnats.User(t)
 	adminSeed, adminPublic := testnats.User(t)
-	listener := natsgrant.WebhookListener("cistore-grant")
-	dispatch := natsgrant.Dispatch("cistore-grant-dispatch")
+	listener := natsgrant.WebhookListener(name)
+	dispatch := natsgrant.Dispatch(name + "-dispatch")
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: storePublic, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: adminPublic, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
 	), []string{"-js"}, false)
 
-	// Dispatch's user makes the bucket, as a hub's buckets are made before a listener starts. Each
-	// connect tries until the server answers, within the binary's deadline (testnats.AwaitConnectSeed).
 	admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
 	if err != nil {
 		t.Fatalf("connect as Dispatch's user: %v", err)
@@ -57,7 +52,12 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 		t.Fatalf("open the CI store under the webhook listener's grant: %v", err)
 	}
 	t.Cleanup(s.StopWatch)
-	// The expiry sweep's read of the bucket's MaxAge is a STREAM.INFO the grant holds.
+	return s
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
+	s := openUnderListenerGrant(t, "cistore-grant")
 	if err := s.learnMaxAge(); err != nil {
 		t.Fatalf("read the bucket's MaxAge under the webhook listener's grant: %v", err)
 	}
@@ -97,5 +97,29 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 	}
 	if line.SHA != h.sha || line.RecordUnread != "" || strings.Join(line.Running, ",") != "build:in_progress" {
 		t.Fatalf("the held line is %s, want one read whole for %s naming build:in_progress", lines[0], h.sha)
+	}
+}
+
+func TestAHeldWriteUnderTheWebhookListenersGrantReachesTheRecordOfItsCommit(t *testing.T) {
+	s := openUnderListenerGrant(t, "cistore-held-grant")
+	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("cache not ready: %v", err)
+	}
+	h := head{owner: "example-org", repo: "example-repo", number: "81", sha: heldCommit2}
+	if err := recordCheck(s, h.owner, h.repo, h.number, h.sha, "build", "905", "https://example.test/905", "completed", "success", "2026-11-22T00:05:00Z"); err != nil {
+		t.Fatalf("record the pull request's run: %v", err)
+	}
+	waitCacheChecks(t, s, h.owner, h.repo, h.number, h.sha, 1)
+	stale := &staleKV{KeyValue: s.watcher.KV().Legacy(), key: h.key()}
+	useKV(t, s, stale)
+	heads, err := s.RecordHeld(t.Context(), heldRun(h.owner, h.repo, h.sha))
+	if err != nil || len(heads) != 1 || heads[0].Number != h.number {
+		t.Fatalf("RecordHeld under the webhook listener's grant answered %+v, %v, want #%s written", heads, err, h.number)
+	}
+	if stale.reads.Load() == 0 {
+		t.Fatal("the held write read nothing through the stale copy, so this row took no leader read")
+	}
+	if run, held := getState(t, s, h.owner, h.repo, h.number, h.sha).Checks["lint"]; !held || run.CheckRunID != 500 {
+		t.Fatalf("the record of %s holds lint %+v under the grant, want the held run 500", h.key(), run)
 	}
 }

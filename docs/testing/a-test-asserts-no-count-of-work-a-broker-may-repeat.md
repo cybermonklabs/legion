@@ -33,10 +33,10 @@ Two kinds of row keep an exact count.
 - A count is sound behind a window far above the handler's own work and above the trip its acknowledgement makes.
   The window is a hang guard then, and not a bet on timing:
   a redelivery the count would see needs the whole window to pass before that acknowledgement reaches the server.
-  `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` (`packages/daemon/internal/intake/no_transaction_test.go`) sets `spec.AckWait` to `testwait.Remaining(t)`, what is left of the test binary's deadline less 30 s, over a handler whose own work is about `consumerSpec`'s 200 ms on a loaded runner.
+  `TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction` (`packages/daemon/internal/intake/no_transaction_test.go`) sets `spec.AckWait` to `testwait.Remaining(t)`, `testwait.DefaultSpan` or what is left of the test binary's deadline less 30 s where that is sooner, over a handler whose own work is about `consumerSpec`'s 200 ms on a loaded runner.
   The margin is what this carve-out rests on:
   that work, and the acknowledgement's trip to the server, which the campaign of dispatch://INFRA-1113 measured at 516.8 ms at its largest, come to about 717 ms together, far below the window.
-  The window is no fixed span, because the same window bounds the handler's store reads, and a fixed one, a minute say, cuts a read of 61 s and lets the machine decide the count.
+  The window is testwait's span rather than a short bound of the test's own, because the same window bounds the handler's store reads, and a short one, a minute say, cuts a read of 61 s and lets the machine decide the count.
   The progress keeper is no part of it.
   Its period is a third of the window (`spec.AckWait/3` in `consume.go`) and that handler acknowledges in about 200 ms, so the keeper never reports for that message at all.
   The carve-out ends where the margin closes, and a reader finds that out by measuring the handler's work and the acknowledgement's trip again, not by reading this sentence.

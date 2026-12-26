@@ -1,183 +1,10 @@
 #!/usr/bin/env bash
-# red-at-base.sh - Runs each test a change adds at an older commit, the base, and says whether the
-# test fails there. A new test proves its change only when it fails without the change.
-#
-# usage: bash scripts/red-at-base.sh --base <commit> --list <file>
-#
-# How it works. The tool reads the whole list first, and refuses it (exit 2, no test run) when a
-# line is malformed or names a path the checkout does not have. Then, for each line, it makes a git
-# worktree of the base in a directory of its own (mktemp -d under TMPDIR), removes from it, for a go
-# line or an e2e line's driver, each Go test file that the change's commits delete or rename away
-# in that package (below, "What the change removed"), copies the line's files into it from the
-# checkout it runs in, runs the line's test there, prints one line that says how the test ended at
-# the base, and removes the worktree before the next line, so that each line runs on the base and
-# its own files alone. The verdicts:
-#
-#   RED           the test ran and failed
-#   BUILD-FAILED  the line's files do not build at the base, such as a test that calls code the base
-#                 does not have, or an e2e driver that reads it
-#   GREEN         the test ran and passed at the base, so it does not tell the base from the change
-#   NO-TEST       no test the line names ran to a pass or a fail: no test matched, each match
-#                 skipped, the run failed before a test started, or the base does not build there
-#                 without the line's files, so that a failure would prove nothing about the test
-#
-# What RED says, and what it does not. Each line runs at the base alone, never at the head, so RED
-# says the line failed at the base and nothing more. It is the change's evidence only for a line
-# that passes at the head in the same environment: a test that fails wherever it runs - a flaky
-# one, a database test with no database, a timeout on a service that is absent - reads RED here as
-# well, and the caller is the one that knows its line passes at the head.
-#
-# What the change removed. A Go test file the change deletes, or renames away, is in the worktree
-# of the base still, and no list can name it, since a path the checkout does not hold is refused.
-# Beside the line's own test files it can keep the package's test binary from building - two
-# declarations of one test, where the change renames the file that holds it - which is no failure
-# of the line's files. So for a go line, in <dir>, and for an e2e line, in each directory of its
-# driver, the tool removes from the worktree each *_test.go file that the change's commits delete,
-# a file renamed away among them, before it builds the base's own package there; a base whose test
-# binary needs such a file then does not build, and the line reads NO-TEST. The change's commits
-# are the diff from the merge base of the base and HEAD to HEAD, so that a base that is no ancestor
-# of HEAD keeps each file it gained after that merge base. The tool removes nothing else: a source
-# file the change removes is the base's code that the line's test runs against, a bun line runs
-# only the test files it names, and a cmd line's command is the caller's own (cmd, below). The
-# removal reads the commits alone, and matches the directory of a file to the directory as the
-# line writes it: a rename the checkout has not committed, or a directory written another way
-# (./calc for calc), removes nothing. Behind it, a build whose errors say a name is redeclared, or
-# name another declaration of it, reads NO-TEST: no list of files can avoid that error.
-#
-# RED and BUILD-FAILED count as red. The tool exits 0 when every line is red, 1 when a line is not,
-# and 2 when it refuses its arguments or the list, or cannot make a worktree. A refusal of the
-# arguments or of the list comes before any line runs, and prints no verdict; exit 2 also comes
-# mid-run, after lines have printed, when a file of a line leads out of the worktree through a
-# symlink of the base, or when the launcher of a cmd line's command records no start.
-#
-# The list holds one test on each line, its fields separated by blanks (a regex writes a blank as
-# \s):
-#
-#   <kind> <dir> <test regex or case> <file>...
-#   cmd <dir> <name> [<file>...] -- <command> [<argument>...]
-#
-# Blank lines, and lines whose first field starts with #, are passed over; a list with no other line
-# is refused, since a run over nothing proves nothing. Each path is relative to the top of the
-# checkout. Each <file> is copied as the checkout's working tree holds it, committed or not, over the
-# base's copy at the same path; a go, bun or e2e line names at least one, and a cmd line names any
-# number.
-#
-#   go   <dir> is the package directory. The run is
-#          go -C <dir> test -json -count=1 -run <regex> .
-#        and the tool reads go's stream of events, in which each result is an event of its own,
-#        apart from what a test prints: a test that prints "--- FAIL: X" and passes reads as passed.
-#        Its reader of the stream is a Go program of its own (scripts/red-at-base/go-verdict), which
-#        it builds once, before the first line runs, when the list holds a go line.
-#        Before it copies the files, the tool asks go list which Go files the base builds in <dir>.
-#        When the base builds one there, the tool builds the base package's test binary (go test
-#        -c), and a base that does not build there reads NO-TEST, so that a build that fails after
-#        the copy is the failure of the line's files. When it builds none, because <dir> is new or a
-#        build constraint leaves out each of its files, the line's files are the whole package.
-#        A build of the run that fails is BUILD-FAILED. Otherwise only the results of the tests the
-#        regex selects count. The regex is read as the testing package reads it: split at each / and
-#        | outside [] and (), into alternatives of one pattern for each level of a test's name, and
-#        each pattern rewritten as the testing package rewrites names (each blank, U+00A0 among
-#        them, becomes _, and an unprintable character its Go escape). A test is selected when its
-#        name, split at each /, matches each pattern of one alternative down to that alternative's
-#        depth. So ^TestA$/^b$|^TestC$ selects TestA/b, what runs under it, and TestC, and a TestA
-#        that fails before b starts counts for nothing. A failed selected test is RED, and so is a
-#        failed run that ended inside a selected test (a timeout, an os.Exit); a passed one is
-#        GREEN; skips alone, no tests to run, or a run that failed before a selected test ran, are
-#        NO-TEST.
-#   bun  <dir> is the directory bun test runs in. Each of the line's files under <dir> whose name
-#        bun reads as a test file (a.test.ts, a_spec.js and the like) runs on its own:
-#          bun test --no-install ./<test file> -t <regex>
-#        and the line reads the most red of its files' verdicts (RED, then BUILD-FAILED, then
-#        GREEN, then NO-TEST); a bun line names at least one such file. A failed test is RED, and so
-#        is a failed hook (beforeAll, afterAll and the like), which bun counts as a failed test
-#        named (unnamed): a hook can hold the assertions of a test's postcondition, so its failure
-#        is never set aside. So is any other failure bun counts in a file that loaded. A file that
-#        does not load, such as one that imports a name the base does not export, so that no test
-#        or hook of it ran, is BUILD-FAILED; an import of a package that is not installed is
-#        NO-TEST. A pass with no failure is GREEN; skips or todos alone, and "matched 0 tests", are
-#        NO-TEST.
-#   e2e  <dir> is the e2e script, a .sh file of the checkout, and the third field is one case, or
-#        several with commas between them. The run, at the top of the worktree, is
-#          <NAME>_E2E_CASES=<cases> bash <script>
-#        where NAME is the script's file name without .sh, in capitals, with each - as _. A script
-#        that reads no such variable runs every case it holds, and the line's cases are read from
-#        what it prints all the same. A case reports its start and its result, as this
-#        repository's e2e scripts do: the line "== <case>" when it starts, then "ok <case>" (or
-#        "ok <case> (<n>s)") when it passes, or "FAIL <case>: <why>". A FAIL of a
-#        case of the line is RED, and so is a run that exits other than 0 after a case of the line
-#        started and before its ok. A run in which each case of the line started and passed is
-#        GREEN. A case that never started, or one that started and printed no ok in a run that
-#        exits 0 (it skipped, or reported nothing), makes the line NO-TEST.
-#        The driver. An e2e script of this repository runs its cases with a driver it builds
-#        first, the e2e test binary of a Go package (go test -c -tags e2e), and a driver that does
-#        not build ends the run before any case starts. So the tool builds that binary itself, in
-#        each directory that holds a Go file of the line: before the copy, where the base builds a
-#        Go file there with the tag e2e, it builds the base's own driver, and a base whose driver
-#        does not build there without the line's files makes the line NO-TEST, as a go line's
-#        does; after the copy, a driver that does not build is the failure of the line's files,
-#        BUILD-FAILED, and the script does not run. That line names what the base lacks, as go's
-#        errors name it (undefined: <name>, <type> has no field or method <name>, unknown field
-#        <name> of <type>), and go's first error. A driver that builds runs the script, and its
-#        cases decide. A line with no Go file has no driver to build, and only its cases decide.
-#   cmd  a command: its words are what follows the field --, run as they are, with no shell, in
-#        <dir> of the worktree, after the line's files are copied. <name> names the line and
-#        nothing else. The command runs with no input and with TMPDIR set to an empty directory of
-#        its own under the tool's, removed with the worktree, so that what it writes there (a work
-#        directory a script defaults under TMPDIR, say) starts fresh for each line and is gone
-#        after. A small Go launcher (scripts/red-at-base/command-launch) enters <dir> and starts the
-#        command without a shell or shell options of its own. It preserves the caller's exported
-#        BASHOPTS and SHELLOPTS, sets PWD and OLDPWD as entering <dir> requires, and resolves PATH
-#        there, including relative entries. A command that never started - a missing program, a
-#        missing <dir>, a missing shebang interpreter, or no permission - ran nothing of the base,
-#        so it reads NO-TEST, unless the program is one of the line's own files: a file of the
-#        change that cannot start at the base is the line's own failure, BUILD-FAILED.
-#        Every other run is the command's own: an exit of 0 is GREEN, and any other exit, 127
-#        included, is RED, the run's last lines quoted. So `bash missing.sh` started, since bash
-#        ran, and reads RED with bash's own words: a cmd line names among its files each script of
-#        the change its command runs, or the base's copy runs, or none does. A command that ran and
-#        cannot tell the base from the change, such as one that fails for want of its own setup,
-#        reads RED there: such a line proves something only when its command fails at the base for
-#        the change's reason.
-#
-# What a run reads. Each run gets the tool's own environment, so a database URL, GOCACHE, GOTMPDIR
-# and GOFLAGS reach the test as the caller set them; GOPROXY and GOWORK are the tool's own, set to
-# off for every run it starts, the go runs, the e2e script and a cmd line's command alike. So the
-# tool needs no network - a module the module cache does not hold fails the run (NO-TEST) instead
-# of a download, and bun runs with --no-install - and go reads each module's own go.mod, so that a
-# package of a module no go.work lists builds as well as one of a module a go.work lists.
-# The tool's two Go programs, each a directory of scripts/red-at-base beside it (a module of their
-# own, which no Go workspace of the repository lists), are built from a copy in the tool's own
-# directory with the caller's GOCACHE, and with no GOFLAGS, GOWORK off and no switch of toolchain
-# (GOTOOLCHAIN=local). A worktree of the base holds no installed packages (git ignores
-# node_modules), so the tool mirrors each node_modules directory of the checkout into the worktree.
-# A symlink is copied as the link it is: a relative link to a workspace package of the
-# repository resolves to the base's copy of that package, and a link into an installed package
-# resolves to the checkout's install. A scope directory (@name) and .bin are mirrored entry by
-# entry. Any other directory, such as bun's store node_modules/.bun or a package a hoisted install
-# put there, becomes a link to the checkout's; a dot directory other than .bin and .bun, a cache
-# that a tool writes, is left out.
-#
-# What it writes. Nothing in the checkout's working tree: the worktree and each file of a run are
-# in the tool's own directory under TMPDIR, which must not be inside the checkout. git worktree add
-# writes the worktree's entry in the repository's git directory. After each line, and at any exit,
-# the tool removes the worktree with git worktree remove --force, and then the entry by its own
-# path once it has read that the entry still names this worktree. It does not run git worktree
-# prune, which has no form for one entry and would also drop the entries of other checkouts whose
-# directories are away. A trap does the removal at each exit; on INT or TERM it waits for the
-# running test to end first.
-#
-# stdout holds one line for each line of the list, as that line ends:
-#   <VERDICT> line <n>: <kind> <dir> <test> -- <what decided it>
-# where <n> is the line's number in the list file. stderr holds each run's own output, and a count
-# at the end.
-# Save exported options before set changes SHELLOPTS; the tool's options are not the command's.
 command_environment=()
 [[ ${BASHOPTS@a} != *x* ]] || command_environment+=("BASHOPTS=$BASHOPTS")
 [[ ${SHELLOPTS@a} != *x* ]] || command_environment+=("SHELLOPTS=$SHELLOPTS")
 
 set -euo pipefail
 
-# The tool's Go programs, beside this script (the header's "What a run reads").
 programs_source="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/red-at-base"
 readonly programs_source
 
@@ -237,12 +64,10 @@ base_commit="$(git -C "$repo" rev-parse --verify --quiet "${base}^{commit}")" ||
   refuse "--base $base names no commit of this checkout"
 readonly base_commit
 
-# safe_path <line number> <path>: a path relative to the top of the checkout that stays in it.
 safe_path() {
   [[ -n $2 && $2 != /* && /$2/ != */../* ]] || refuse "line $1 of $list: $2 is no path inside the checkout"
 }
 
-# ---- the list, read and checked whole before any test runs --------------------------------------
 line_numbers=()
 kinds=()
 dirs=()
@@ -265,7 +90,6 @@ while IFS= read -r raw || [[ -n $raw ]]; do
   command_words=()
   if [[ $kind == cmd ]]; then
     [[ $test != -- ]] || refuse "line $number of $list: a cmd line names itself before its field --"
-    # The files run up to the field --, and the command is what follows it.
     files=()
     for ((at = 3; at < ${#field[@]}; at++)); do
       [[ ${field[at]} != -- ]] || break
@@ -324,19 +148,12 @@ while IFS= read -r raw || [[ -n $raw ]]; do
 done <"$list"
 ((${#kinds[@]} > 0)) || refuse "the list $list holds no line to run, and a run over nothing proves nothing"
 
-# ---- the test files the change removed, and the base still holds ----------------------------------
-# Each Go test file that the change's commits delete, a file renamed away among them (rename
-# detection off reads a rename as the deletion it is at its old path): the diff from the merge base
-# of the base and HEAD to HEAD. No line can name one, since a path the checkout does not hold is
-# refused, and the base's copy stands beside the line's files until the tool removes it (the
-# header's "What the change removed").
 removed_tests=()
 while IFS= read -r -d '' removed_path; do
   [[ $removed_path == *_test.go ]] || continue
   removed_tests+=("$removed_path")
 done < <(git -C "$repo" diff -z --no-renames --diff-filter=D --name-only "${base_commit}...HEAD" 2>/dev/null)
 
-# ---- the tool's own directory, and its removal at every exit -------------------------------------
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/red-at-base.XXXXXX")"
 readonly tmp
 case "$(realpath "$tmp")/" in
@@ -347,8 +164,6 @@ case "$(realpath "$tmp")/" in
 esac
 readonly wt="${tmp}/base"
 readonly log="${tmp}/run.log"
-# The worktree's entry in the repository's git directory, and what its gitdir file held when the
-# tool made it: the entry is removed by this path, and only while it still names this worktree.
 admin=''
 admin_gitdir=''
 wt_real=''
@@ -363,7 +178,6 @@ drop_worktree() {
   fi
   if [[ -n $admin && -f ${admin}/gitdir && "$(<"${admin}/gitdir")" == "$admin_gitdir" ]]; then
     rm -rf -- "$admin"
-    # git removes the directory of the entries when its last entry goes; rmdir removes it only empty.
     rmdir -- "$(dirname -- "$admin")" 2>/dev/null || true
   fi
   admin=''
@@ -387,14 +201,12 @@ make_worktree() {
   wt_real="$(realpath "$wt")"
 }
 
-# inside <path>: true when the path, each symlink of it that exists resolved, is in the worktree.
 inside() {
   local resolved
   resolved="$(realpath -m -- "$1")"
   [[ $resolved == "$wt_real" || $resolved == "$wt_real"/* ]]
 }
 
-# copy_files <line number> <path>...: each file of the line, from the checkout over the base's copy.
 copy_files() {
   local number=$1 path
   shift
@@ -407,16 +219,12 @@ copy_files() {
   done
 }
 
-# parent_directory <path>: the directory the path lies in, "." for a path at the top.
 parent_directory() {
   local parent=${1%/*}
   [[ $parent != "$1" ]] || parent=.
   printf '%s' "$parent"
 }
 
-# remove_changed_tests <directory>...: from the worktree, each Go test file the change's commits
-# removed in one of the package directories given, before the base's own package is built there
-# (the header's "What the change removed").
 remove_changed_tests() {
   local path directory
   ((${#removed_tests[@]} > 0)) || return 0
@@ -432,8 +240,6 @@ remove_changed_tests() {
   done
 }
 
-# mirror_dir <from> <to>: one node_modules directory of the checkout, as the header's "What a run
-# reads" says.
 mirror_dir() {
   local from=$1 to=$2 entry name
   mkdir -- "$to"
@@ -452,8 +258,6 @@ mirror_dir() {
   done
 }
 
-# mirror_installed_packages: the node_modules directory beside each package.json the checkout
-# tracks, wherever the base has that directory and no node_modules of its own there.
 mirror_installed_packages() {
   local manifest directory
   while IFS= read -r -d '' manifest; do
@@ -466,11 +270,6 @@ mirror_installed_packages() {
 }
 
 status=0
-# run_in <directory> <command>...: the command, in the directory and with no input, its output in
-# the run's log and its exit status in status. The output goes to a file and not through a pipe,
-# so that a process a test leaves behind cannot hold the tool. The log is removed and made again
-# for each run, so that such a process, which holds the file it was given and writes at its own
-# offset in it, writes into a file no later run reads.
 run_in() {
   local directory=$1
   shift
@@ -484,28 +283,21 @@ run_in() {
   (cd -- "$directory" && exec "$@") </dev/null >"$log" 2>&1 || status=$?
 }
 
-# run_logged <directory> <command>...: run_in, and then the run's log and exit status on stderr.
 run_logged() {
   run_in "$@"
   cat -- "$log" >&2
   echo "   exit $status" >&2
 }
 
-# first_error: the run's first compiler error line, or else its first line.
 first_error() {
   awk '/^[^ \t#].*:[0-9]+:[0-9]+: / { print; found = 1; exit }
     first == "" && NF { first = $0 }
     END { if (!found) print first }' "$log"
 }
 
-# The tool's Go programs, each built the first time a line needs it, into the tool's own directory
-# from a copy of their module there: go-verdict, the reader of go's stream, and command-launch, the
-# launcher of a cmd line's command, as the header says.
 readonly programs="${tmp}/programs"
 readonly go_reader="${programs}/bin/go-verdict"
 readonly command_launcher="${programs}/bin/command-launch"
-# build_program <name> <what it is>: the program scripts/red-at-base/<name>, built as the header's
-# "What a run reads" says.
 build_program() {
   [[ -d $programs ]] || cp -R -- "$programs_source" "$programs" ||
     refuse "the tool could not copy its Go programs from $programs_source"
@@ -513,10 +305,6 @@ build_program() {
   ((status == 0)) || refuse "the tool could not build its $2 (its build is above)"
 }
 
-# check_base_package <dir> [<go build flag>...]: result set to NO-TEST when the base's own package
-# in dir builds a Go file, with the flags given, and does not build its test binary with them. A
-# base that builds no Go file there, because dir is new or a build constraint leaves each file out,
-# has no package of its own to break. A go line gives no flag, and an e2e line's driver -tags e2e.
 check_base_package() {
   local dir=$1 files with=''
   shift
@@ -534,8 +322,6 @@ check_base_package() {
     result="NO-TEST"$'\t'"the base does not build in $dir$with without the line's files, so no failure there would be the test's: $(first_error)"
 }
 
-# e2e_packages <file>...: each directory that holds a Go file of the line, once each and in the
-# line's order: the packages whose e2e driver an e2e line builds (the header's "The driver").
 e2e_packages() {
   local path package seen=$'\n'
   for path in "$@"; do
@@ -547,10 +333,6 @@ e2e_packages() {
   done
 }
 
-# missing_symbols: what the build's errors say the base lacks, each once, in go's order:
-# "undefined: <name>"; "<type> has no field or method <name>", as <type>.<name>; and "unknown field
-# <name> in struct literal of type <type>", as <type>.<name>. A type is written as the last element
-# of its package's path and its name.
 missing_symbols() {
   awk '
     function short(type, n, part) {
@@ -581,11 +363,6 @@ missing_symbols() {
     END { print out }' "$log"
 }
 
-# check_line_driver <dir>: result set to BUILD-FAILED when the e2e driver in dir, the package's test
-# binary with the tag e2e, does not build with the line's files copied in; every error is printed
-# (-gcflags=-e), so that the line names all the base lacks. A build that says a name is redeclared
-# is NO-TEST instead, since no list of files can avoid that error (the header's "What the change
-# removed").
 check_line_driver() {
   local dir=$1 lacks
   run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c -tags e2e -gcflags=-e -o /dev/null .
@@ -599,10 +376,6 @@ check_line_driver() {
   result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
 }
 
-# bun_verdict <exit status>: "<VERDICT><tab><what decided it>" for a bun test run of one file, read
-# from bun's summary. A failed test counts once in "fail"; a file that does not load, once in "fail"
-# and once in "error"; a failed hook, once in "fail", as a test named (unnamed). Every failure but a
-# file that does not load is RED: a hook may hold the assertions of a test's postcondition.
 bun_verdict() {
   RUN_STATUS=$1 awk '
     BEGIN { status = ENVIRON["RUN_STATUS"] + 0 }
@@ -635,8 +408,6 @@ bun_verdict() {
     }' "$log"
 }
 
-# most_red <verdict> <verdict>: the more red of two "<VERDICT><tab><why>" lines, the first of two
-# alike; an empty first one is no verdict yet.
 most_red() {
   local rank_of_first rank_of_second
   rank_of_first="$(verdict_rank "$1")"
@@ -653,8 +424,6 @@ verdict_rank() {
   esac
 }
 
-# e2e_verdict <cases> <exit status>: "<VERDICT><tab><what decided it>" for a run of an e2e script,
-# read by each case's start line and result line.
 e2e_verdict() {
   RUN_CASES=$1 RUN_STATUS=$2 awk '
     function says(word, c) { return $0 == word " " c || index($0, word " " c " ") == 1 }
@@ -686,8 +455,6 @@ e2e_verdict() {
     }' "$log"
 }
 
-# remove_tree <directory>: the directory and all it holds, made writable first, since a command may
-# leave a directory it made read-only, as go does its module cache.
 remove_tree() {
   [[ -e $1 ]] || return 0
   chmod -R u+w -- "$1" 2>/dev/null || true
@@ -698,8 +465,6 @@ readonly command_tmp="${tmp}/cmd-tmp"
 readonly start_mark="${tmp}/cmd-start"
 
 start_failure=''
-# run_command <directory> <command>...: the command of a cmd line, its output in the run's log
-# and its exit status in status. A nonempty start record describes a failure to start it.
 run_command() {
   local directory=$1
   shift
@@ -721,14 +486,11 @@ run_command() {
   echo "   exit $status" >&2
 }
 
-# last_lines: the run's last three lines that hold anything, with " | " between them.
 last_lines() {
   awk 'NF { sub(/^[ \t]+/, ""); line[++n] = $0 }
     END { for (i = (n > 3 ? n - 2 : 1); i <= n; i++) printf "%s%s", (i > (n > 3 ? n - 2 : 1) ? " | " : ""), line[i] }' "$log"
 }
 
-# command_is_line_file <directory> <program> <file>...: true when the line's command names a file
-# the line copies into the worktree, so that a failure to start it is that file's own.
 command_is_line_file() {
   local directory=$1 program=$2 resolved path
   shift 2
@@ -740,8 +502,6 @@ command_is_line_file() {
   return 1
 }
 
-# command_verdict <command> <exit status> <verdict for a failed start>: "<VERDICT><tab><what
-# decided it>" for a cmd line.
 command_verdict() {
   local last
   last="$(last_lines)"
@@ -758,7 +518,6 @@ command_verdict() {
   fi
 }
 
-# ---- each line, at the base ---------------------------------------------------------------------------
 echo "red-at-base.sh: ${#kinds[@]} lines of $list, at the base $base ($base_commit), from the checkout $repo" >&2
 for kind in "${kinds[@]}"; do
   case $kind in
@@ -800,7 +559,6 @@ for i in "${!kinds[@]}"; do
     case $kind in
     go)
       run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
-      # The reader writes the run's text to stderr, and its verdict to stdout.
       result="$("$go_reader" "$test" "$status" <"$log")" || result=''
       echo "   exit $status" >&2
       ;;

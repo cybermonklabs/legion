@@ -1,14 +1,5 @@
-// packages/envoy/cmd/cipher/machine_login_slow_broker_linux_test.go
 //go:build linux
 
-// `machine login` (cmdMachineLogin, in process) through a real helper whose broker is slow to
-// answer the device authorization the helper sends for it. The command waits
-// helper.BrokerCallWait (30 s) for the login op, above the helper's own 20 s bound
-// (helper.DefaultBrokerCallBound), so the helper's answer reaches it; a command that waits 10 s
-// times out before the helper answers.
-//
-// Linux-only, for the real helper this runs against (internal/cipher/helper is //go:build
-// linux). login and login-status are no peer ops, so this needs no SO_PEERPIDFD.
 package main
 
 import (
@@ -28,28 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMachineLoginPrintsItsCodeAgainstASlowBroker runs `machine login` in process through a real
-// agent-secrets-helper whose broker holds the device authorization until the row opens its gate.
-// The command and the helper's op run on one fake clock of the row's own. While the broker holds
-// the request, the command has armed its wait for the login op at exactly 30 s and the helper its
-// bound at 20 s, its timer at 21 s and its connection's deadline at 25 s; the row moves that clock
-// 12 s, past a 10 s client wait, requires that the same four deadlines are still armed (nothing on
-// the clock ended in the move) and that the command has not returned and has printed nothing, and
-// opens the gate. The command then prints the broker's code, and the row requires that its first
-// status read reaches the proxy while the command still runs; the login issues on the helper's
-// poll, and the command exits 0.
-//
-// The named revert: give the login op a 10 s client wait (machine.go) in place of
-// helper.BrokerCallWait, and the armed check fails at once, naming start+10s; past that check, the
-// move of 12 s would end the command with an i/o timeout before the broker answered, the defect
-// this client wait closes.
 func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	// Not parallel: t.Setenv of AGENT_SECRETS_HELPER_SOCK and AGENT_SECRETS_APPROVE_URL, which cmdMachineLogin reads from the process.
 
-	// The row's own durations, never read from the code under test: the client's wait for the
-	// login op, the helper's bound on one broker-call op, how long after the bound the helper's
-	// timer answers, how long after the timer the connection stays open for the answer's write,
-	// how long the broker takes to answer, and the device interval it answers.
 	const (
 		clientWait     = 30 * time.Second
 		opBound        = 20 * time.Second
@@ -59,7 +31,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 		deviceInterval = time.Second
 		userCode       = "ABCD-EFGH"
 	)
-	// arrived is set once the broker holds the helper's device authorization; gate lets it answer.
 	var arrived atomic.Bool
 	gate := make(chan struct{})
 	openGate := sync.OnceFunc(func() { close(gate) })
@@ -85,14 +56,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	h := serveLoginHelper(t, broker.URL, "ada@example.com", deviceInterval, nil, func(srv *helper.Server) { srv.Clock = calls })
 	var stdout, stderr cmdtest.LockedBuffer
 	var exit int
-	// done closes once cmdMachineLogin returns, and stays nil until the command starts. Cleanups
-	// run last first, so on a failure before the row lets the login settle, the gate opens, then the
-	// proxy's cleanup closes each connection the command holds through it, so its op or its held
-	// read ends, then this cleanup joins the command, and only then the helper and the broker close:
-	// a gated handler never holds broker.Close, and the row ends with its own message rather than at
-	// the test binary's deadline. When this cleanup runs, the gate is open and the proxy's cleanup
-	// has ended every call the command holds and closed its listener, so the command returns at
-	// once, or after one pollBackoff of at most 10 s.
 	var done chan struct{}
 	t.Cleanup(func() {
 		if done != nil {
@@ -106,8 +69,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 	done = make(chan struct{})
 	go func() { defer close(done); exit = cmdMachineLogin(calls, nil, &stdout, &stderr) }()
 
-	// requireRunning fails the row once the command has returned: the broker holds its answer, so
-	// no return may come before the row opens the gate.
 	requireRunning := func(when string) {
 		select {
 		case <-done:
@@ -115,7 +76,6 @@ func TestMachineLoginPrintsItsCodeAgainstASlowBroker(t *testing.T) {
 		default:
 		}
 	}
-	// offsets names each deadline by how far past the row's start it is.
 	offsets := func(armed []time.Time) []string {
 		named := make([]string, len(armed))
 		for i, at := range armed {

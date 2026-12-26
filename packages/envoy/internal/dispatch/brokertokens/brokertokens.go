@@ -1,5 +1,4 @@
-// Package brokertokens is Dispatch's session at the secrets broker as the service
-// dispatch-writer, and the grants of GitHub profiles it holds on that session.
+// Package brokertokens obtains GitHub tokens for Dispatch from the secrets broker.
 //
 // The broker serves the profiles Dispatch writes to GitHub with to one requester, dispatch-writer,
 // which it maps from the identity token of Account. Dispatch's own Kubernetes ServiceAccount may
@@ -87,7 +86,7 @@ type Config struct {
 	IAMCredentialsURL string
 	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
 	HTTP *http.Client
-	// Log says each session registered and each failed renewal; nil is slog.Default().
+	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
 	Log *slog.Logger
 }
 
@@ -99,6 +98,7 @@ type Client struct {
 	caPEM   []byte
 	roots   *x509.CertPool
 	now     func() time.Time
+	log     *slog.Logger
 
 	// held is a lock of one slot, taken across a Grant's request and release at the broker, so a
 	// Grant waits for it only while its own context lives.
@@ -140,6 +140,7 @@ func New(cfg Config) (*Client, error) {
 		caPEM:   caPEM,
 		roots:   roots,
 		now:     time.Now,
+		log:     cfg.Log,
 		held:    make(chan struct{}, 1),
 		grants:  map[string]Grant{},
 	}, nil

@@ -26,8 +26,6 @@ func TestMeaningVectorOwnerMetadataDoesNotOverwriteConcurrentEmbedding(t *testin
 			exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('document_block', $1, 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'first', now())`, id+"#b1")
 			if control {
-				// This deliberately unsafe pair updates a vector in place and lets the owner
-				// write an embedding read from its old statement snapshot over that update.
 				exec(`create or replace function public.meaning_vectors_sync(p_kind text, p_id text, p_label text) returns void
 				language plpgsql as $$
 				begin

@@ -12,13 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
 
-// getenv reads e, as the broker's own environment reads a variable it was not given: "".
 func getenv(e map[string]string) func(string) string {
 	return func(name string) string { return e[name] }
 }
 
-// withK8sIssuer is the environment with the cluster's issuer and audience set, the pair every
-// setting about pods needs; withExchange adds the exchange audience.
 func withK8sIssuer() map[string]string {
 	return map[string]string{
 		"BROKER_K8S_OIDC_ISSUER":   "https://cluster.example",
@@ -32,15 +29,6 @@ func withExchange() map[string]string {
 	return e
 }
 
-// TestLoadReadsTheExchangeAccounts pins BROKER_EXCHANGE_ACCOUNTS: whitespace-separated
-// <account>=<project>=<person>[=<session>] entries in order, each taking the list's one issuer,
-// none when unset, a session that may itself carry "=" (directly beside a bare issuer URL, or
-// followed by the issuer field beside named issuers), an empty project (the shared public-session
-// account's entry, whose named tokens name no project), an empty project and person (an account
-// whose tokens act as the account itself), and refusals naming the entry for one that is not of
-// that form, has a blank account, names a project and no person, names a namespace's default
-// account or lists an account twice. It needs the cluster issuer and the exchange audience, whose
-// tokens its pods present.
 func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	c, err := kubernetes.LoadConfig(getenv(nil))
 	if err != nil {
@@ -58,7 +46,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
 	want := []kubernetes.AccountEntry{
 		{Account: "system:serviceaccount:example-ns:example-worker", Project: "EXAMPLE", Person: "ada@example.com", Issuers: []string{""}},
 		{Account: "system:serviceaccount:example-ns:example-daemon", Project: "EXAMPLE", Person: "ada@example.com", Session: "legion-daemon:EXAMPLE=1", Issuers: []string{""}},
@@ -69,8 +56,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	if !reflect.DeepEqual(c.Accounts, want) {
 		t.Fatalf("Accounts = %v, want %v", c.Accounts, want)
 	}
-	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
-	// list's one issuer by its name.
 	e = withExchange()
 	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
 	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE=1=first"
@@ -94,7 +79,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 			t.Errorf("BROKER_EXCHANGE_ACCOUNTS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
 		}
 	}
-	// An entry naming a project and no person is refused naming that rule, not only its form.
 	e = withExchange()
 	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-worker=EXAMPLE="
 	if _, err := kubernetes.LoadConfig(getenv(e)); err == nil || !strings.Contains(err.Error(), "names no person only when it names no project either") {
@@ -116,15 +100,6 @@ func TestLoadReadsTheExchangeAccounts(t *testing.T) {
 	}
 }
 
-// TestLoadReadsTheExchangeReadAccounts pins BROKER_EXCHANGE_READ_ACCOUNTS: whitespace-separated
-// <account>=<service>=<session> entries in order, each taking the list's one issuer, none when
-// unset, a session that may itself carry "=" (directly beside a bare issuer URL, or followed by
-// the issuer field beside named issuers), and refusals naming the setting and the entry for one
-// with fewer than three fields or a blank one, an account that is not a service account's subject,
-// a namespace's default account, a service that is not a service's name or is the shared owner,
-// and an account listed twice. An account BROKER_EXCHANGE_ACCOUNTS lists too is refused naming
-// both settings, and the setting needs the cluster issuer and the exchange audience, whose tokens
-// its pods present.
 func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	c, err := kubernetes.LoadConfig(getenv(nil))
 	if err != nil {
@@ -140,7 +115,6 @@ func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
 	want := []kubernetes.ReadEntry{
 		{Account: "system:serviceaccount:example-ns:example-reader", Service: "example-reader", Session: "example-reader-session", Issuers: []string{""}},
 		{Account: "system:serviceaccount:example-ns:example-viewer", Service: "example-viewer", Session: "example-viewer=1", Issuers: []string{""}},
@@ -148,8 +122,6 @@ func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	if !reflect.DeepEqual(c.Reads, want) {
 		t.Fatalf("Reads = %#v, want %#v", c.Reads, want)
 	}
-	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
-	// list's one issuer by its name.
 	e = withExchange()
 	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
 	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-viewer=example-viewer=example-viewer=1=first"
@@ -199,11 +171,8 @@ func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
 	}
 }
 
-// jobAccount is a pod's account that BROKER_EXCHANGE_JOB_ACCOUNTS lists; this repository is
-// public, so it is a placeholder.
 const jobAccount = "system:serviceaccount:example-ns:example-job"
 
-// jobList is the job list exchange.ParseJobProjects reads from text.
 func jobList(t *testing.T, text string) exchange.JobProjects {
 	t.Helper()
 	job, err := exchange.ParseJobProjects(text)
@@ -213,11 +182,6 @@ func jobList(t *testing.T, text string) exchange.JobProjects {
 	return job
 }
 
-// TestLoadAppendsTheJobAccountsAfterTheAccounts pins where BROKER_EXCHANGE_JOB_ACCOUNTS lands:
-// each entry, in order, joins Accounts after every BROKER_EXCHANGE_ACCOUNTS entry, holding its
-// account, its projects as Job, the session it fixes and the list's one issuer, and no person and
-// no project, so New numbers a job entry after the others. The setting needs the exchange
-// audience, whose tokens its pods present.
 func TestLoadAppendsTheJobAccountsAfterTheAccounts(t *testing.T) {
 	const sweeper = "system:serviceaccount:example-ns:example-sweeper"
 	e := withExchange()
@@ -242,11 +206,6 @@ func TestLoadAppendsTheJobAccountsAfterTheAccounts(t *testing.T) {
 	}
 }
 
-// TestLoadRefusesAnAccountTwoExchangeSettingsList: one account has one answer, so an account
-// BROKER_EXCHANGE_ACCOUNTS, BROKER_EXCHANGE_READ_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS list
-// more than once between them is refused, in config.Load's words: the later setting, the one
-// that lists the account first, the account, and why a token of the later setting cannot share
-// it. Each setting alone loads, so the refusal is the pair's.
 func TestLoadRefusesAnAccountTwoExchangeSettingsList(t *testing.T) {
 	for _, row := range []struct {
 		name, first, firstValue, later, laterValue, want string
@@ -293,10 +252,6 @@ func TestLoadRefusesAnAccountTwoExchangeSettingsList(t *testing.T) {
 	}
 }
 
-// TestMentionsSaysWhatEachEntryGivesTheAccount pins what config's BROKER_POD_OPERATORS check
-// reads of this provider: an account entry's person, or none for an entry naming neither a person
-// nor a project, a job entry's list under BROKER_EXCHANGE_JOB_ACCOUNTS, and a read entry's
-// service, and nothing for an account of another kind.
 func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 	const person, personless, reader = "system:serviceaccount:example-ns:example-worker", "system:serviceaccount:example-ns:example-probe", "system:serviceaccount:example-ns:example-reader"
 	e := withExchange()
@@ -326,23 +281,25 @@ func TestMentionsSaysWhatEachEntryGivesTheAccount(t *testing.T) {
 	}
 }
 
-func TestLoadMarksIssueCreateAccounts(t *testing.T) {
+func TestLoadMarksIssueCreatePods(t *testing.T) {
 	const (
-		controllerA = "system:serviceaccount:example-ns:example-controller-a"
-		controllerB = "system:serviceaccount:example-ns:example-controller-b"
-		worker      = "system:serviceaccount:example-ns:example-worker"
-		daemon      = "system:serviceaccount:example-ns:example-daemon"
-		publicSA    = "system:serviceaccount:example-ns:example-public"
-		personless  = "system:serviceaccount:example-ns:example-personless"
-		fixed       = "system:serviceaccount:example-ns:example-fixed"
-		reader      = "system:serviceaccount:example-ns:example-reader"
-		unlisted    = "system:serviceaccount:example-ns:example-unlisted"
+		accountA   = "system:serviceaccount:example-ns:example-worker-a"
+		accountB   = "system:serviceaccount:example-ns:example-worker-b"
+		podA       = "example-a-controller"
+		podB       = "example-b-controller"
+		worker     = "system:serviceaccount:example-ns:example-worker"
+		daemon     = "system:serviceaccount:example-ns:example-daemon"
+		publicSA   = "system:serviceaccount:example-ns:example-public"
+		personless = "system:serviceaccount:example-ns:example-personless"
+		fixed      = "system:serviceaccount:example-ns:example-fixed"
+		reader     = "system:serviceaccount:example-ns:example-reader"
+		unlisted   = "system:serviceaccount:example-ns:example-unlisted"
 	)
 	base := func() map[string]string {
 		e := withExchange()
 		e["BROKER_EXCHANGE_ACCOUNTS"] = strings.Join([]string{
-			controllerA + "=PROJA=ada@example.com",
-			controllerB + "=PROJB=ada@example.com",
+			accountA + "=PROJA=ada@example.com",
+			accountB + "=PROJB=ada@example.com",
 			worker + "=PROJA=ada@example.com",
 			daemon + "=PROJA=ada@example.com=legion-daemon:PROJA",
 			publicSA + "==ada@example.com",
@@ -356,74 +313,91 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 
 	for _, raw := range []string{"", " \n\t "} {
 		e := base()
-		e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = raw
+		e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = raw
 		c, err := kubernetes.LoadConfig(getenv(e))
 		if err != nil {
-			t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q): %v", raw, err)
+			t.Fatalf("LoadConfig(BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q): %v", raw, err)
 		}
 		for _, entry := range c.Accounts {
-			if entry.IssueCreate {
-				t.Errorf("account %s marked IssueCreate when BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS=%q", entry.Account, raw)
+			if entry.IssueCreatePod != "" {
+				t.Errorf("account %s names the issue-create pod %q when BROKER_EXCHANGE_ISSUE_CREATE_PODS=%q", entry.Account, entry.IssueCreatePod, raw)
 			}
 		}
 	}
 
 	e := base()
-	e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = " " + controllerA + "\n\t" + controllerB + " "
+	e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = " " + accountA + "=" + podA + "\n\t" + accountB + "=" + podB + " "
 	c, err := kubernetes.LoadConfig(getenv(e))
 	if err != nil {
-		t.Fatalf("LoadConfig with valid BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS: %v", err)
+		t.Fatalf("LoadConfig with valid BROKER_EXCHANGE_ISSUE_CREATE_PODS: %v", err)
 	}
-	gotMarked := map[string]bool{}
+	got := map[string]string{}
 	for _, entry := range c.Accounts {
-		if entry.IssueCreate {
-			gotMarked[entry.Account] = true
+		if entry.IssueCreatePod != "" {
+			got[entry.Account] = entry.IssueCreatePod
 		}
 	}
-	wantMarked := map[string]bool{controllerA: true, controllerB: true}
-	if !reflect.DeepEqual(gotMarked, wantMarked) {
-		t.Fatalf("marked IssueCreate accounts = %v, want %v", gotMarked, wantMarked)
+	if want := map[string]string{accountA: podA, accountB: podB}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("issue-create pods = %v, want %v", got, want)
+	}
+
+	e = base()
+	e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = accountA + "=example.a-controller"
+	if c, err := kubernetes.LoadConfig(getenv(e)); err != nil {
+		t.Fatalf("LoadConfig with the dotted pod name example.a-controller: %v", err)
+	} else if got := c.Accounts[0].IssueCreatePod; c.Accounts[0].Account != accountA || got != "example.a-controller" {
+		t.Fatalf("the first entry %s names the pod %q, want %s naming example.a-controller", c.Accounts[0].Account, got, accountA)
 	}
 
 	for _, tc := range []struct {
-		name string
-		// value is BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS, set over base(), or over env() where a
-		// row needs another environment beneath it.
+		name  string
 		value string
 		env   func() map[string]string
 		names []string
 	}{
-		{name: "missing exchange audience with cluster issuer", value: controllerA, env: withK8sIssuer,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_AUDIENCE"}},
-		{name: "missing cluster issuer and exchange audience", value: controllerA, env: func() map[string]string { return map[string]string{} },
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_AUDIENCE"}},
-		{name: "malformed subject", value: "example-controller",
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", `"example-controller"`}},
-		{name: "namespace default service account", value: "system:serviceaccount:example-ns:default",
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "default"}},
-		{name: "duplicate account", value: controllerA + " " + controllerA,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", controllerA, "twice"}},
-		{name: "unlisted account", value: unlisted,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", unlisted, "BROKER_EXCHANGE_ACCOUNTS"}},
-		{name: "read account", value: reader,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", reader, "BROKER_EXCHANGE_READ_ACCOUNTS", "BROKER_EXCHANGE_ACCOUNTS"}},
-		{name: "job account", value: jobAccount,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", jobAccount, "BROKER_EXCHANGE_JOB_ACCOUNTS", "BROKER_EXCHANGE_ACCOUNTS"}},
-		{name: "shared public-session account with no project", value: publicSA,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", publicSA, "BROKER_EXCHANGE_ACCOUNTS", "project"}},
-		{name: "personless account entry", value: personless,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", personless, "BROKER_EXCHANGE_ACCOUNTS"}},
-		{name: "account entry fixing a session", value: fixed,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", fixed, "BROKER_EXCHANGE_ACCOUNTS", "fixed-session"}},
-		{name: "daemon account entry fixing legion-daemon session", value: daemon,
-			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", daemon, "BROKER_EXCHANGE_ACCOUNTS", "legion-daemon:PROJA"}},
+		{name: "missing exchange audience with cluster issuer", value: accountA + "=" + podA, env: withK8sIssuer,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_AUDIENCE"}},
+		{name: "missing cluster issuer and exchange audience", value: accountA + "=" + podA, env: func() map[string]string { return map[string]string{} },
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_AUDIENCE"}},
+		{name: "pair with no pod", value: accountA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, "<account>=<pod name>"}},
+		{name: "pair with an empty pod", value: accountA + "=",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, "<account>=<pod name>"}},
+		{name: "pod name that is no DNS name", value: accountA + "=Example_Controller",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"Example_Controller"`}},
+		{name: "pod name with two dots together", value: accountA + "=a..b",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"a..b"`}},
+		{name: "pod name with a label that begins with -", value: accountA + "=a.-b",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"a.-b"`}},
+		{name: "pod name with a label that ends with -", value: accountA + "=a-.b",
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, `"a-.b"`}},
+		{name: "malformed subject", value: "example-controller=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", `"example-controller"`}},
+		{name: "namespace default service account", value: "system:serviceaccount:example-ns:default=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", "default"}},
+		{name: "account named twice", value: accountA + "=" + podA + " " + accountA + "=" + podB,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", accountA, "twice"}},
+		{name: "unlisted account", value: unlisted + "=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", unlisted, "BROKER_EXCHANGE_ACCOUNTS"}},
+		{name: "read account", value: reader + "=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", reader, "BROKER_EXCHANGE_READ_ACCOUNTS", "BROKER_EXCHANGE_ACCOUNTS"}},
+		{name: "job account", value: jobAccount + "=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", jobAccount, "BROKER_EXCHANGE_JOB_ACCOUNTS", "BROKER_EXCHANGE_ACCOUNTS"}},
+		{name: "shared public-session account with no project", value: publicSA + "=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", publicSA, "BROKER_EXCHANGE_ACCOUNTS", "project"}},
+		{name: "personless account entry", value: personless + "=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", personless, "BROKER_EXCHANGE_ACCOUNTS"}},
+		{name: "account entry fixing a session", value: fixed + "=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", fixed, "BROKER_EXCHANGE_ACCOUNTS", "fixed-session"}},
+		{name: "daemon account entry fixing legion-daemon session", value: daemon + "=" + podA,
+			names: []string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS", daemon, "BROKER_EXCHANGE_ACCOUNTS", "legion-daemon:PROJA"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := base()
 			if tc.env != nil {
 				e = tc.env()
 			}
-			e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = tc.value
+			e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = tc.value
 			if _, err := kubernetes.LoadConfig(getenv(e)); err == nil {
 				t.Fatalf("LoadConfig(%s) succeeded, want refusal", tc.name)
 			} else {
@@ -434,5 +408,19 @@ func TestLoadMarksIssueCreateAccounts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPodNameFormIsADNSSubdomain(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("a", 253)
+	for name, want := range map[string]bool{
+		"a": true, "a-b": true, "a.b": true, "a1.b-2.c": true, "legion-infra-controller": true, long: true,
+		"": false, "a..b": false, "a.-b": false, "a-.b": false, ".a": false, "a.": false, "-a": false, "a-": false,
+		"A": false, "a_b": false, long + "a": false,
+	} {
+		if got := kubernetes.PodNameForm(name); got != want {
+			t.Errorf("PodNameForm(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

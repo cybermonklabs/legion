@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Extracted is the texts of The Spec in one document, its term lines, and the count of each
-// Kind it read, so that "no finding" and "nothing read" are different answers.
 type Extracted struct {
 	Texts  []Text
 	Terms  []Term
@@ -19,15 +17,10 @@ type Extracted struct {
 }
 
 var (
-	// entryTail is what follows the bold statement of an entry line, the form of the how-to of The
-	// Spec ("- **<statement>** `<id>` · under: …"): the id in code font, then " · under:".
-	entryTail = wordRegexp("^ `([^`]+)` · under:")
-	// componentHeading is the text of a heading that names a component or an interface by its id.
+	entryTail        = wordRegexp("^ `([^`]+)` · under:")
 	componentHeading = wordRegexp("^(.+?) \\((?:component|interface) `([^`]+)`\\)$")
 	purposeLine      = wordRegexp(`^Purpose of ([^\s:]+): (.+)$`)
-	// definitionTail is what follows the bold term of a term line ("- **<term>**: <definition>"):
-	// a colon, one space and the definition, which can stand wholly in its footnote.
-	definitionTail = wordRegexp(`^: (.*)$`)
+	definitionTail   = wordRegexp(`^: (.*)$`)
 )
 
 type extraction struct {
@@ -36,11 +29,8 @@ type extraction struct {
 	texts      map[[2]string]int
 	kept       map[[3]string]bool
 	termsLevel int
-	// byLabel is the first footnote definition of each label of the document, and byKey each
-	// definition of each key of a label (pmdoc.FootnoteLabelKey), in the order of the document,
-	// each read once (readFootnotes), as the parser and the browser editor link a reference.
-	byLabel map[string]*Footnote
-	byKey   map[string][]*Footnote
+	byLabel    map[string]*Footnote
+	byKey      map[string][]*Footnote
 }
 
 func (e *extraction) add(node string, kind Kind, body string, held Held, notes []*Footnote) {
@@ -62,8 +52,6 @@ func (e *extraction) add(node string, kind Kind, body string, held Held, notes [
 	e.out.Counts[kind]++
 }
 
-// UnreadableError is ExtractDocument's answer for a version that the parser refuses, which no
-// reader of the application reads either.
 type UnreadableError struct {
 	Document string
 	Version  int
@@ -83,34 +71,6 @@ func (e *UnreadableError) Finding() Finding {
 	}
 }
 
-// ExtractDocument reads the texts of The Spec in version of the markdown of document. It reads the
-// tree that every reader of a document's typed blocks reads (pmdoc.ParseRendering), so a block is
-// a text of The Spec wherever the application reads one, also in a block quote, a list item or a
-// callout, and nothing in code is. Each text is the text that a person reads (inline): a link is
-// its words, an image its alternative text, a character reference its character and a hard break
-// a space. Its Body keeps code in code font, for the rules of a sentence and ste-lint, and its
-// Held.Shown is the same words exactly as the page shows them, for the reference rules. Each
-// address and title of its links and images is held beside the words (Held), and each footnote
-// that it refers to is part of it (Text.Notes): ExtractDocument reads each footnote once, and Check
-// judges it once. The run and the negative_control of a check are attributes, which a text holds
-// as they are written.
-//
-// The texts are each requirement block (a statement, of its paragraphs), each entry line of the
-// how-to (a statement, of its bold text), each check block (a claim of its paragraphs, a procedure
-// of its run and a failing example of its negative_control), each heading of a component or an
-// interface (its name, and a purpose of the paragraph under it), each "Purpose of <id>:"
-// paragraph, and each row of a table whose head starts Id, Kind, Name and Purpose (a name and a
-// purpose). A block is named by its id. The term lines under a heading Terms are Terms, counted as
-// Kind definition. Each other paragraph, list item or table row under that heading is a text of
-// Kind line, named by its text in quotes: a term line has one form, "- **<term>**: <definition>",
-// and a line in any other form is a break of the form, not a term. A heading whose text reads as
-// Terms in another form (readsAsTerms) is a text of Kind heading, named by its text in quotes, and
-// no Terms part: the heading Terms has one form too. A term line outside a Terms part is a text of
-// Kind term_line (termLineElsewhere): it is no definition and adds no term, and Check refuses it
-// when it names a defined term (R50). A heading opens and closes a part of Terms only among the
-// blocks of its own container (container). Each text's Where is "<document> version <n>". A
-// document that the parser refuses is an *UnreadableError: the application reads no block of it
-// either.
 func ExtractDocument(document string, version int, markdown string) (Extracted, error) {
 	if !utf8.ValidString(markdown) {
 		return Extracted{}, &UnreadableError{document, version, errors.New("it is not valid UTF-8")}
@@ -135,16 +95,13 @@ func ExtractDocument(document string, version int, markdown string) (Extracted, 
 	return e.out, nil
 }
 
-// readFootnotes reads each footnote definition of tree once: its words, the words of each
-// paragraph and heading in it, one to a line, what they hold, and each footnote that they refer to.
-// A footnote that a footnote refers to is read here too, so every text that refers to one shares
-// it, whatever their count. Each definition is a footnote of its own, also where another has its
-// label, or its label up to case (pmdoc.FootnoteLabelKey). A reference reads the one that the
-// parser links to it (notesOf), and the browser editor's parser links it to the first of them up
-// to case, so each such footnote holds the next one of its key, and the last the first: a
-// reference to any of them reads each, and no definition of a label that a reference writes goes
-// unread. That is one footnote more for each definition, so the work stays in proportion to the
-// footnotes.
+func ExtractStoredDocument(document string, version int, markdown string, declared int) (Extracted, error) {
+	if err := pmdoc.AdmitDeclared(declared); err != nil {
+		return Extracted{}, &UnreadableError{document, version, err}
+	}
+	return ExtractDocument(document, version, markdown)
+}
+
 func (e *extraction) readFootnotes(tree *pmdoc.Node) {
 	type defined struct {
 		note *Footnote
@@ -196,9 +153,6 @@ func (e *extraction) readFootnotes(tree *pmdoc.Node) {
 	holdsWords(notes)
 }
 
-// notesOf is the footnote that the reference of each label reads, once and in the order of the
-// labels, less a label that no footnote of the document defines: the one that the parser links to
-// it, the first whose label it writes, else the first whose label it writes up to case.
 func (e *extraction) notesOf(labels []string) []*Footnote {
 	var notes []*Footnote
 	seen := make(map[*Footnote]bool, len(labels))
@@ -243,8 +197,6 @@ func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 		case "table":
 			e.table(node)
 		case "footnote_definition":
-			// A footnote is part of each text that refers to it (note), so it is no line of the part
-			// of Terms where it is written.
 			e.container(node.Children, node.Type, 0)
 		case "code_block", "frontmatter", "hr", "html":
 		default:
@@ -315,14 +267,6 @@ func (e *extraction) listItem(node *pmdoc.Node, list string) {
 	e.container(children, node.Type, e.termsLevel)
 }
 
-// itemLine reads the first paragraph of a list item of list: bold text, its id in code font and
-// " · under:" are an entry line, a statement of the bold text. Bold text, ": " and a definition in
-// an item of a bullet list are a term line: under a heading Terms a term, and elsewhere a text of
-// Kind term_line (termLineElsewhere). Under a heading Terms any other item is a line. The name of a
-// term is its bold text as the page shows it, so code font makes no second name of a term (R50). A
-// footnote of a term line is part of its definition before the line is read, so a definition can
-// stand wholly in its footnote: a line whose definition has no words of its own is a term line
-// when a footnote that it refers to holds words (Footnote.words).
 func (e *extraction) itemLine(paragraph *pmdoc.Node, list string) {
 	lead, rest := strongLead(paragraph.Children)
 	strong, after := e.read(lead), e.inline(rest)
@@ -355,10 +299,6 @@ func (e *extraction) itemLine(paragraph *pmdoc.Node, list string) {
 	e.line(e.read(paragraph.Children).words)
 }
 
-// termLineElsewhere keeps a term line outside a Terms part, of its term name, its definition and
-// what the definition holds, as a text of Kind term_line named by the name, with the definition as
-// its body. It is no definition and adds no term. Check refuses it when it names a defined term,
-// since a reader would take it for a second definition. Two such lines of one name are two texts.
 func (e *extraction) termLineElsewhere(name, definition string, held Held) {
 	e.out.Texts = append(e.out.Texts, Text{Node: name, Kind: KindTermLine, Body: definition, Where: e.where, Held: held})
 }
@@ -431,10 +371,6 @@ type reading struct {
 	held         Held
 }
 
-// part is r cut to its words after the first before bytes and before the last after bytes. Its
-// shown words lose the same ends without their marks of code font. That is exact for the ends that
-// the forms of a text cut, whose code is an id in code font, and an end that it does not fit
-// leaves the shown words whole, so the reference rules read more and never less.
 func (r reading) part(before, after int) reading {
 	cutBefore := strings.ReplaceAll(r.words[:before], "`", "")
 	cutAfter := strings.ReplaceAll(r.words[len(r.words)-after:], "`", "")
@@ -470,14 +406,6 @@ func (e *extraction) read(nodes []*pmdoc.Node) reading {
 	return out
 }
 
-// inline is inline content as a person reads it. Its words are each run's characters, which
-// already hold the character a reference names and no backslash of an escape, a link's words
-// without its address, an image's alternative text, a hard break as a space (a soft one is a
-// space in the tree), and code in code font, as ste-lint reads code. Its shown words are the same
-// with code as its characters alone, as the page shows them. A footnote reference is no word: the
-// footnote is part of the text (Text.Notes). It holds the address and the title of each link and
-// image (linkHeld). These are the three readings of a text that the reference rules judge
-// (breaks): the shown words, each title as words, and each address as an address.
 func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 	var out reading
 	var words, shown strings.Builder
@@ -514,14 +442,6 @@ func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 	return out
 }
 
-// linkHeld is held with the address and the title of the link that starts at nodes[index]: the
-// link of that node, which the node before it does not carry. A link is the nodes in a row that
-// carry it. Its address is judged as an address, whatever stands beside the link, but for one
-// form: a link whose shown words are one whole email address (email) and whose address is
-// "mailto:" and those words is the form in which Dispatch stores an email address that the words
-// hold, such as the host of git@github.com:owner/repo.git, so it is judged one time, in the shown
-// words, where its neighbours are, and holds its title alone. A mail link whose words are anything
-// else, such as [dispatch://ACME-1](mailto:dispatch://ACME-1), is judged in its address too.
 func linkHeld(held Held, nodes []*pmdoc.Node, index int) Held {
 	href, title, ok := link(nodes[index])
 	if !ok {

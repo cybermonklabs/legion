@@ -1,36 +1,6 @@
 #!/usr/bin/env bash
-# The current role resources under tmux, read from each launch's first model request.
-# The five repository cases cover plain files, overlay, replace, absent files and this
-# repository's own role files. Controller reads include its repository's skill references.
-# The implementer runs Claude Code; other roles run Oh My Pi on a private tmux server.
-# The driver's stand-ins record model requests and serve the scratch repository's Git objects.
-# Each launch's immutable profile row and operator/state answers name rebuilt.
-# The driver is packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e).
-# lib/live-daemon-proof.sh requires its own --- PASS line.
-#
-# Run it from a checkout in a Legion issue pod, or a devbox, as
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/role-profile-tmux.sh [--control <control>]
-# on an amd64 (x86_64) Linux host with go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3
-# and tmux (built under TMPDIR by lib/build-tmux.sh where none is on PATH). No model route and no
-# secret: every model is the stand-in.
-# - LEGION_OMP_PATH (default the worker image's /opt/omp/bin/omp) is the Oh My Pi every pane runs.
-#   Where that path is a shell script with an executable <path>.real beside it, as a deployment's
-#   session wrapper is, the run uses <path>.real: the driver checks the native files Oh My Pi
-#   embeds in its binary, and a wrapper embeds none.
-# - LEGION_E2E_CLAUDE_CODE_PIN (default the worker image's /opt/legion/claude-code) holds the
-#   package.json and package-lock.json pinning @anthropic-ai/claude-code, which the run installs
-#   under TMPDIR with `npm ci`; LEGION_E2E_CLAUDE_MODEL (default claude-sonnet-4-5) is the model id
-#   its settings name, which the stand-in answers as any other.
-# - LEGION_E2E_REPOSITORY (default octocat/Hello-World) is the issues' repository, whose default
-#   branch and head `git ls-remote` reads.
-# - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh builds the
-#   pinned one.
-# - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
-#   transcripts, build logs, captured requests, each leg's daemon log, scratch repository copies
-#   and report.json. The README describes each behavior and its negative control.
-# Every scratch directory is under TMPDIR and removed on exit. The sweep kills processes
-# carrying LEGION_E2E_RUN, including a tmux server left by a timed-out driver.
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -73,29 +43,22 @@ case $control in
     ;;
 esac
 
-# lib/live-daemon-proof.sh holds the run the driver gets (live_daemon_proof), which this script
-# calls in a subshell of its own, and the helpers its checks share.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/repository-head.sh
 . "$root/scripts/e2e/lib/repository-head.sh"
-# lib/role-profile-controls.sh holds the change of each control whose driver is built from a
-# scratch copy of the checkout (control_mutation) and that driver's build (build_control_driver),
-# which scripts/e2e/README.md's bundle recipe runs too.
 # shellcheck source-path=SCRIPTDIR source=lib/role-profile-controls.sh
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 evidence=${ROLE_PROFILE_TMUX_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-role-profile-tmux-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
 prep=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-role-profile-tmux.$$.XXXXXXXX")
 run_started=$SECONDS
-# The transcript's tee starts before the run's mark is exported, so the sweep below leaves it be.
 transcript_to "$evidence/run.log"
 export LEGION_E2E_RUN=$prep
 
-# sweep_marked kills every process whose environment carries the run's mark: the driver passes it
-# to the daemon's environment, so a tmux server and its panes that a driver ended by its deadline
-# left behind carry it too.
 sweep_marked() {
   local proc
   for proc in /proc/[0-9]*; do
@@ -137,6 +100,9 @@ fi
 for tool in awk bun git go jq npm python3 tar tmux; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
 done
+host_bin=$(host_tools "$prep/host-bin" tmux bun) || fail "tmux or bun has no path of its own; host_tool said why above"
+PATH=$host_bin:$PATH
+export PATH
 check_jj
 require_test_pg_dsn
 LEGION_OMP_PATH=${LEGION_OMP_PATH:-/opt/omp/bin/omp}
@@ -189,13 +155,9 @@ else
 fi
 export LEGION_E2E_LISTENER_BIN=$prep/bin/envoy-listener
 export LEGION_E2E_PREBUILT_ENVOY=$prep/bin
-# The claude-envoy plugins a Claude Code pane loads, built from this checkout outside it: a pull
-# request's tree carries no fresh dist/ or legion/.
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$prep/claude-envoy" >"$evidence/logs/build-claude-envoy.log" 2>&1 ||
   fail "packages/claude-envoy did not build; see $evidence/logs/build-claude-envoy.log"
 export LEGION_E2E_CLAUDE_PLUGIN_DIR=$prep/claude-envoy
-# Claude Code itself: the pinned release, installed from the pin with `npm ci` into the run's own
-# directory, as a pod's launch installs it, held to the pinned version.
 cp "$claude_pin/package.json" "$claude_pin/package-lock.json" "$prep/claude-code/" || fail "could not copy the Claude Code pin out of $claude_pin"
 (cd "$prep/claude-code" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$prep/npm-cache") \
   >"$evidence/logs/npm-claude-code.log" 2>&1 ||
@@ -205,7 +167,7 @@ claude_bin=$prep/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/cl
 installed=$("$claude_bin" --version) || fail "the installed Claude Code does not run"
 [ "${installed%% *}" = "$claude_version" ] || fail "the installed Claude Code prints --version '$installed'; $claude_pin pins $claude_version"
 export LEGION_E2E_CLAUDE_PATH=$claude_bin
-export LEGION_E2E_BUN_PATH=${LEGION_E2E_BUN_PATH:-$(command -v bun)}
+export LEGION_E2E_BUN_PATH=${LEGION_E2E_BUN_PATH:-$host_bin/bun}
 export LEGION_E2E_CLAUDE_MODEL=${LEGION_E2E_CLAUDE_MODEL:-claude-sonnet-4-5}
 note "this checkout's listener and claude-envoy; Claude Code $installed, model $LEGION_E2E_CLAUDE_MODEL; bun $LEGION_E2E_BUN_PATH"
 pass
@@ -229,9 +191,6 @@ pass
 begin proof
 export LEGION_E2E_ROLE_RUNTIME=tmux
 [ -z "$control" ] || export LEGION_E2E_ROLE_PROFILE_CONTROL=$control
-# The driver's run is lib/live-daemon-proof.sh's, in a subshell of its own with its own exit trap,
-# whose status and proof.log this check reads afterwards: under a negative control the run must
-# fail, and at that control's own check.
 set +e
 (
   set -e

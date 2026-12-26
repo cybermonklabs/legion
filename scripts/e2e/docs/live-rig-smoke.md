@@ -28,7 +28,7 @@ In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the
 d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
 cd "$d/legion" && bun install --frozen-lockfile
 LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
-  LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key bash scripts/e2e/live-rig-smoke.sh
+  LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token bash scripts/e2e/live-rig-smoke.sh
 ```
 
 With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
@@ -59,7 +59,7 @@ Its inputs:
 
 - `LIVE_RIG_PREBUILT`, optional: a directory a build Job filled from the same checkout with `envoy-listener` and `grants.json`, made at the pins as the `pinned-listener` check makes them, and `driver`, for a box whose rules keep it from building them (an issue pod).
   The run then takes those three rather than building them, and holds the listener to the pinned commit and an unmodified tree by its own build information, and the grants to the pinned grants commit by their `revision`, as it holds the ones it builds.
-  A driver run so is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and the `legion` the Job built (`LEGION_E2E_LEGION_BINARY`), and `internal/testbuild` takes the `dispatch` the Job built from `LEGION_E2E_PREBUILT_ENVOY`.
+  A driver run so is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and the `legion` the Job built (`LEGION_E2E_LEGION_BINARY`), and `internal/testbuild` takes the `dispatch` the Job built from `LEGION_E2E_PREBUILT_ENVOY`; that `dispatch` must be the test server, built with `go build -tags testhooks ./cmd/dispatch`, and `internal/testbuild` refuses one built without the tag.
 
 The run fetches the two pinned commits from the checkout's git when it holds them, else from the public repository with no credential, into a git repository of its own, and writes nothing to the checkout's git.
 The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s.

@@ -51,11 +51,6 @@ export async function startMachineLogin(agentExec: string): Promise<Running & { 
   return { ...running, code: match[1] };
 }
 
-/** A session registered with the agent machine's helper, as an agent's session is, asking for
- *  DEMO_API_KEY to run ./check-demo-key.sh: resolves once it names the request's page on the
- *  broker, where a person decides it. The session stays open after the command runs, as an
- *  agent's does, so its grant stays live (the helper ends a session's enrollment, and with it the
- *  grant, when its process exits); `end()` closes it. */
 export async function startSecretRequest(
   agentExec: string
 ): Promise<Running & { approveUrl: string; recordId: string; requestId: string; end: () => void }> {

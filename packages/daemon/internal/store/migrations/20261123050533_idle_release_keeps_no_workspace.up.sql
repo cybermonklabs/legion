@@ -10,7 +10,7 @@
 -- workspace read finds no commit on a working copy or a local bookmark that no branch or tag on
 -- origin holds and no working-copy change (internal/daemon's outbox, checkIssueWorkspace). Every
 -- row the table still holds is work that no pod restored, or a confirmation that never arrived.
--- An operator copies out the rows worth keeping before this release runs (docs/kubernetes.md,
+-- An operator copies out the rows worth keeping before this release runs (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md,
 -- "Rolling back the release that keeps no saved workspace", says how); the drop deletes the rest
 -- with the table.
 --

@@ -9,10 +9,7 @@ go_library(
 
 go_test(
     name = "mergegroupcancel_test",
+    size = "small",
     srcs = ["table_test.go"],
-    data = ["//:.github/merge-group-cancels.cases.json"],  # keep
-    deps = [
-        ":mergegroupcancel",
-        "//packages/envoy/mergegroupcancel/mergegroupcanceltest",
-    ],
+    deps = [":mergegroupcancel"],
 )

@@ -2,8 +2,6 @@ package supervise
 
 import "testing"
 
-// freeCredits is how many credits gate grants now, at most wakeRate+1, each given back again at
-// once, so a test can read the gate's free share without changing it.
 func freeCredits(gate *RefreshGate) int {
 	var granted []*RefreshCredit
 	for len(granted) <= wakeRate {
@@ -19,20 +17,6 @@ func freeCredits(gate *RefreshGate) int {
 	return len(granted)
 }
 
-// A credit whose refresh is having its turn is still out while that turn runs, and every sweep's
-// correction made then counts it, though the claim's view no longer shows the wake it paid for:
-// the turn took the wake off the machine, and the credit goes back only at the end of the decision
-// that runs the turn (endRefreshLane). The turn is held inside the relaunch it runs (the fake
-// runtime's Resume), where the sweep reads the claim's view and corrects the gate from it, as the
-// daemon's sweep does (internal/daemon's parkedWakes, refreshStalePlugins), and asks for the rest
-// of the gate's share; then it does so again. The first correction keeps the credit because it was
-// granted since the correction before it; the second asks the machine, which is deciding, and so
-// keeps it too (reclaimCredit).
-//
-// The negative controls: a correction that counts the credit only while its wake is in a view
-// (the gate's count of credits out replaced by the wakes read) grants the whole share at the first
-// correction; and a correction that takes back a credit whose machine is deciding grants it at the
-// second, both while the turn still holds one of the share.
 func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *testing.T) {
 	t.Parallel()
 	gate := NewRefreshGate(wakeRate)
@@ -83,27 +67,10 @@ func TestACreditWhoseTurnIsRunningIsCountedByACorrectionMadeDuringTheTurn(t *tes
 	}
 }
 
-// A credit its machine holds for no launch of the lane is kept through the first correction
-// after its admission and taken back at the second: the first correction keeps it, as every
-// credit granted since the correction before is kept (RefreshGate.Correct), and the second asks
-// the machine, which is between decisions, finds the credit held for no owed launch, takes it
-// back and says so. A machine that is deciding at the second correction keeps the credit (the
-// running-turn row above holds that) until a later correction finds it between decisions. The loss
-// is planted as a path that no decision's end reaches would make it: a locked section outside
-// unlock ends the claim's refresh wake, so endRefreshLane never sees the credit, and either lets
-// the credit go without giving it back or keeps it with no wake left to hold it for. The case
-// beside them plants nothing: a machine between decisions that holds its credit for the refresh
-// wake it waits on keeps it through both corrections, and no line is written.
-//
-// The negative controls: a correction that asks no machine (reclaimCredit never called) leaves
-// the lost credit out at the second correction; a correction that asks every machine, the credits
-// granted since the previous correction included, takes it back at the first; and a probe that
-// does not read the refresh wake the machine waits on takes back the credit it still holds.
 func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// plant is the path planted after the credited post parked its wake, nil for none.
+		name  string
 		plant func(m *Machine)
 	}{
 		{"the machine let it go without giving it back", func(m *Machine) {
@@ -171,15 +138,6 @@ func TestACreditItsMachineNoLongerHoldsIsTakenBackAtTheSecondCorrection(t *testi
 	}
 }
 
-// A credited refresh post that reaches a claim whose row ignores it gives its credit back in the
-// decision that ignores it: a suspended claim and a retired claim each receive the rate's worth
-// of credited posts, and the gate grants its whole share again afterwards. The daemon's pass
-// reads its claims from a snapshot, so a claim the snapshot shows idle can be suspended, retired,
-// launching or failed by the time its post is decided; the machine then takes nothing, and the
-// credit has no other holder to give it back (RefreshGate, the rule of return).
-//
-// The negative control is the settle of an untaken credit removed from Machine.Handle: each
-// ignored post's credit then stays out, and the gate grants nothing after the rate's worth.
 func TestACreditedRefreshPostAClaimIgnoresGivesItsCreditBack(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateSuspended, StateRetired} {

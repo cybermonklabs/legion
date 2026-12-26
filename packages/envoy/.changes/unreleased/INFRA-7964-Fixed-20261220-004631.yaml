@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The merge window reads each page of a pull request's changed files within 16 MiB instead of 1 MiB,
+  reads a page of 100 files past that again as pages of 10, and records a page of 10 still past it as
+  unread at that head and base, so a large pull request's files are read once instead of failing on
+  every pass. An error response past the bound is never recorded as such a page.
+time: 2026-12-20T00:46:31Z
+custom:
+  Issue: INFRA-7964

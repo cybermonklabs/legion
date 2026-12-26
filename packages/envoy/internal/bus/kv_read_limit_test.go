@@ -18,18 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedReads is ctx with the first read limit at the caller's whole wait (firstReadLimitKey),
-// for a row that counts a start's requests: a read a loaded machine answers past firstReadLimit is
-// then waited for rather than abandoned and read again, so the count is the requests' own.
 func countedReads(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstReadLimitKey{}, RequestTimeout)
 }
 
-// clockedJetStream is a connection to url, a client's whose own timers run on fake (WithClock),
-// with no credential but what url carries, and a JetStream context on it whose requests wait until
-// the test's own waits give up (untilGiveUp): the row needs each of them answered, so no such wait
-// may end first on a loaded machine. A start on the connection arms its read limits and its hang
-// guard on fake, which the row moves.
 func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	client, err := Connect([]string{url}, answered(t, WithClock(fake), WithEnvironment(testnats.SeedOnly("")))...)
@@ -44,11 +36,6 @@ func clockedJetStream(t *testing.T, url string, fake *clocktest.Fake) (*nats.Con
 	return client.Conn, js
 }
 
-// setUpJetStream is a connection to url that no client owns, with no credential but what url
-// carries, so a start on it arms its read limits and its hang guard on the wall clock, and a
-// JetStream context on it whose requests wait until the test's own waits give up (untilGiveUp): the
-// row creates its bucket through it and needs that create answered, so no such wait may end first
-// on a loaded machine. The connection closes when the test ends.
 func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -60,13 +47,6 @@ func setUpJetStream(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext
 	return conn, js
 }
 
-// readAt receives the next read the row's fixture reports on began, requires it to have begun at
-// at on the fake, and, when limit is not zero, requires its limit, limit past at, armed then: a
-// start arms a read's limit before it sends the read (limitedRead), so the limit is pending once the
-// fixture reports the read, as long as the fixture has not answered it. what names the read. ended
-// reports whether the call under test has returned (running.ended): one that returns before the
-// read begins fails the row at once (untilOrEnded), and a read the fixture reported before the call
-// returned is still read, since the fixture reports each read before it answers it.
 func readAt(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, ended func() bool, at time.Time, limit time.Duration, what string) {
 	t.Helper()
 	var got time.Time
@@ -89,10 +69,6 @@ func readAt(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, ended fu
 	}
 }
 
-// heldReplyJetStream answers its first read of a stream as a read of a stream with no leader yet,
-// and holds its second read, as a read the server never answers, until the row ends (released),
-// saying so on held; every later read is the cluster's own. Its count is atomic, because a read the
-// start abandons at its read limit runs on beside the start's next read.
 type heldReplyJetStream struct {
 	nats.JetStreamContext
 	reads    atomic.Int32
@@ -120,13 +96,6 @@ func (js *heldReplyJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*na
 	return js.JetStreamContext.StreamInfo(stream, opts...)
 }
 
-// A start that finds a bucket whose stream reads as having no leader yet waits for the leader,
-// and a read of that wait the server never answers costs it its read limit and not the caller's
-// whole ten second wait: the leader is there all along, so the start answers once the lost read's
-// limit, firstReadLimit, has passed on the client's clock, and not before, with one more read after
-// it and no further move of that clock. The bucket is created, and its first leader elected, on a
-// connection of its own, whose start's limits read the wall clock (setUpJetStream): that start's
-// reads are the cluster's, which a member can leave unanswered while it elects.
 func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -141,7 +110,6 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	held := &heldReplyJetStream{JetStreamContext: js, held: make(chan struct{}, 1), released: t.Context().Done()}
 	opened := runCall(func() (KeyValue, error) { return EnsureKeyValue(t.Context(), conn, held, config) })
 	testwait.Receive(t, "the start's read of the leader that the server never answers", held.held)
-	// Nothing has moved the start's clock, so the lost read began at start.
 	endsOnlyAt(t, fake, start.Add(firstReadLimit), "the lost read's limit", opened.done)
 	if _, err := opened.await(t, "the start to answer once its lost read's limit passed"); err != nil {
 		t.Fatalf("a start whose read of the leader was lost: %v", err)
@@ -151,10 +119,6 @@ func TestAStartWhoseReadOfTheLeaderIsLostAnswersWithinTheReadLimit(t *testing.T)
 	}
 }
 
-// slowReadsJetStream answers every lookup of a bucket readDelay late on clock, a fake the row
-// moves, and reports on began when each lookup began there: a server that answers, only slower than
-// any read limit before the last few. A lookup still waiting when the row ends (done) answers
-// nothing.
 type slowReadsJetStream struct {
 	nats.JetStreamContext
 	clock   clock.Clock
@@ -178,14 +142,6 @@ func (js *slowReadsJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
 	return js.JetStreamContext.KeyValue(bucket)
 }
 
-// driveSlowReads moves fake through a run of reads, from start, of a server that answers each read
-// delay late, the fixture reporting each read on began: each read is given up at its limit,
-// firstReadLimit and twice that after each read given up, until a read whose limit outlasts delay,
-// which is answered delay after it began; the read after an answered one is waited for up to three
-// times that answer's delay. It requires each read to begin where the one before it ended, with that
-// limit armed (readAt), until answered reads have been answered, and returns the moment the last
-// answer came, where it leaves fake. ended is the call's (running.ended), so a call that returns
-// before a read it should still make fails the row at once.
 func driveSlowReads(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, ended func() bool, start time.Time, delay time.Duration, answered int) time.Time {
 	t.Helper()
 	at, limit := start, firstReadLimit
@@ -204,12 +160,6 @@ func driveSlowReads(t *testing.T, fake *clocktest.Fake, began <-chan time.Time, 
 	return at
 }
 
-// The read limit decides no result: a server that answers every read later than the first limit
-// is still waited for, since each read left unanswered doubles the next one's limit, and the start
-// opens its bucket rather than end at its hang guard over reads the server was answering. The
-// limits and the server's delay run on one clock, the client's, which the row moves: the first two
-// lookups are given up at firstReadLimit and twice that, and the third, whose limit is four times
-// it, is answered readDelay after it began.
 func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -234,10 +184,6 @@ func TestAServerThatAnswersEveryReadLateIsStillWaitedFor(t *testing.T) {
 	}
 }
 
-// lostUpdateJetStream applies its first stream update and answers it nats.ErrTimeout, as nats.go
-// answers an update the server applied while it elected a leader and never answered, and holds
-// the first read after that update, as a read the server never answers, until the row ends
-// (released), saying so on held; every other request is the cluster's own.
 type lostUpdateJetStream struct {
 	nats.JetStreamContext
 	updated   atomic.Bool
@@ -265,20 +211,12 @@ func (js *lostUpdateJetStream) StreamInfo(stream string, opts ...nats.JSOpt) (*n
 	return js.JetStreamContext.StreamInfo(stream, opts...)
 }
 
-// A raise the server applied and never answered, whose first read afterwards is lost too, still
-// succeeds: the read that tells a raise that landed from one that did not is a read of the
-// stream's state, sent again past its read limit (updateStream), where one lost read reported the
-// raise that landed as one that failed, "raise KV_<bucket>: ENVOY_NATS_REPLICAS=3: nats: timeout".
-// The lost read is given up at its read limit, firstReadLimit, on the client's clock, which the row
-// moves there once the read is held.
 func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	fake := clocktest.New(start)
 	cluster := testnats.StartCluster(t, 3)
 	const bucket = "envoy_lost_update_test"
-	// The bucket is created on a connection of its own, whose start's limits read the wall clock
-	// (setUpJetStream).
 	setUp, setUpJS := setUpJetStream(t, cluster.Servers[0].URL())
 	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
@@ -299,15 +237,6 @@ func TestARaiseWhoseAnswerAndNextReadAreLostStillLands(t *testing.T) {
 	}
 }
 
-// scriptedReads answers each read of a stream as script says, in order, and as a stream with a
-// leader that serves once the script is spent: "lost" holds the reply for RequestTimeout on clock,
-// or until done closes, and then answers nats.ErrTimeout, as a read the server lost does,
-// "leaderless" answers a three-copy stream with no leader yet, "unserved" one whose new leader is
-// named and takes no write yet (no LeaderSince, leaderNotServing), and "missing" answers
-// nats.ErrStreamNotFound, as a member that has not applied a create does. No server is behind it.
-// clock is the wall clock when nil, and done, when nil, never closes; began, when not nil, has the
-// moment on clock each read began. The count is atomic because a read the wait abandons at its
-// limit runs on beside the next one.
 type scriptedReads struct {
 	nats.JetStreamContext
 	script []string
@@ -346,21 +275,11 @@ func (s *scriptedReads) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.Stream
 	return info, nil
 }
 
-// servingStreamInfo is a read of a three-copy stream led by n1, which has taken writes since a
-// second ago: the read a leader that has applied its first entry as leader answers.
 func servingStreamInfo(stream string) *nats.StreamInfo {
 	since := time.Now().Add(-time.Second)
 	return &nats.StreamInfo{Config: nats.StreamConfig{Name: stream, Replicas: 3}, Cluster: &nats.ClusterInfo{Leader: "n1", LeaderSince: &since}}
 }
 
-// A wait whose first reads are lost and then answered sets its read limit back after the answer, so
-// a read lost later in the same wait costs the first limit again and not the doubled one: here two
-// lost reads, a read that finds no leader yet, a lost read, and the read that finds the leader. Had
-// the limit stayed doubled, the third lost read would have cost four times firstReadLimit, 2.52 s,
-// and after four such reads the caller's whole ten second wait. The limits run on the clock of the
-// wait's run of reads, which the row moves past each limit once the read it bounds has begun: the
-// last lost read's limit is armed at firstReadLimit, its read still waits just before it, and the
-// read after it comes, and finds the leader, once the clock reaches it.
 func TestAnAnsweredReadSetsTheReadLimitBack(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -390,10 +309,6 @@ func TestAnAnsweredReadSetsTheReadLimitBack(t *testing.T) {
 	}
 }
 
-// A read of the stream answered "stream not found" is a member that has not applied a create yet
-// only after a create, so the wait reads again then and the next read finds the leader. After a
-// raise, or after a read that found the stream, the stream is gone, and the wait ends on that
-// answer at once (streamStep.awaitsApply).
 func TestAStreamNotFoundIsReadAgainOnlyAfterACreate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -414,10 +329,6 @@ func TestAStreamNotFoundIsReadAgainOnlyAfterACreate(t *testing.T) {
 	}
 }
 
-// slowReads answers every read of a stream delay after it began on clock, a fake the row moves,
-// and reports on began when each read began there: as a three-copy stream with no leader for a
-// read that began before leaderFrom, and with a leader for one that began after it. A read still
-// waiting when the row ends (done) answers nothing. No server is behind it.
 type slowReads struct {
 	nats.JetStreamContext
 	delay      time.Duration
@@ -444,16 +355,6 @@ func (s *slowReads) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo
 	return info, nil
 }
 
-// A server that answers every read late is waited for at a limit above its delay once it has
-// answered one read, so no later read is cut and read again: the limit after an answered read is
-// three times that read's time. Here every read takes 3 s, and the stream has a leader for the reads
-// that begin 6 s in: the first three reads are cut at 630 ms, 1.26 s and 2.52 s, the fourth, begun
-// at 4.41 s, is answered at 7.41 s and finds no leader, and the next, begun then under a limit of
-// 9 s, is answered at 10.41 s and finds it. A limit set back to 630 ms after that first answer would
-// cut the fifth read 630 ms after it began, which driveSlowReads finds as that read's limit not
-// armed 9 s after it began (readAt). The limits and the server's delay run on one clock, which the
-// row moves from each read's limit or answer to the next, requiring each limit armed as the read
-// begins.
 func TestAServerThatAnswersEveryReadLateKeepsALimitAboveItsDelay(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -468,15 +369,6 @@ func TestAServerThatAnswersEveryReadLateKeepsALimitAboveItsDelay(t *testing.T) {
 	}
 }
 
-// The steps of one start share one run of reads (withReadLimit), so a delay the first step's reads
-// measured holds for the next step's first read: here a server answers every read 3 s late, a read
-// sent again until it is answered (readAgain) learns the delay over three cut reads, and the leader
-// wait after it (awaitStreamLeader) waits for its first read at three times that delay and finds the
-// leader in one read. A step that learnt the delay again would cut its first read firstReadLimit
-// after it began, which driveSlowReads finds as that read's limit not armed 9 s after it began
-// (readAt). The limits and the server's delay run on one clock, the run's, which the row moves from
-// each read's limit or answer to the next, requiring each limit armed as the read begins: the leader
-// wait's first read is armed at 9 s.
 func TestTheStepsOfOneStartShareOneRunOfReads(t *testing.T) {
 	t.Parallel()
 	start := time.Now()

@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/credential-grants", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/credential-grants"),
+		Sight: sightOwn,
+		Read:  declaredRead("GET /api/v1/credential-grants"),
 		Description: "The live credential grants of the caller's Live grants page, from the secrets broker, newest " +
 			"first: those whose recorded approver is the caller, including those the model judge approved in the " +
 			"caller's stead; those whose approver is a group that lists the caller; and those of the sessions that " +

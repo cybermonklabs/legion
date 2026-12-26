@@ -10,15 +10,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A stream position read back from the store, whose creation time PostgreSQL keeps to the
-// microsecond, orders against JetStream's own, in nanoseconds, by its sequence: the same stream's
-// sequence 2 is after its sequence 1 whichever side was read back. A stream made again, at a later
-// creation time, is after every position of the stream before it.
-//
-// Control: compare the creation times unrounded, and sequence 1 read from JetStream is "after"
-// sequence 2 read back from the store, which made a kept close newer than its recording do nothing.
 func TestAStreamPointReadBackFromTheStoreOrdersAsJetStreamsOwn(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 13, 15, 0, 0, 123456789, time.UTC)
@@ -40,14 +36,6 @@ func TestAStreamPointReadBackFromTheStoreOrdersAsJetStreamsOwn(t *testing.T) {
 	}
 }
 
-// The kept facts' bound is the stream's MaxAge as the consumers read it when they opened, whatever
-// it is: a stream of 1 hour deletes a kept fact an hour old and keeps one kept half an hour ago.
-// A stream that deletes nothing (a MaxAge of 0) gives the kept facts a bound of their own,
-// KeptFactsBoundWithoutMaxAge, so the table cannot grow without one.
-//
-// Control: hold the bound at 72 hours whatever the stream says, and the run of a stream of 1 hour
-// deletes nothing at an hour; take the bound away for a MaxAge of 0, and that run keeps its fact
-// for ever.
 func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -66,22 +54,22 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 				t.Fatal(err)
 			}
 			kept := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-			now := kept
-			spec.Now = func() time.Time { return now }
+			clock := clocktest.New(kept)
+			spec.Clock = clock
 			consumers := &Consumers{spec: spec, pool: pool, maxAge: tc.maxAge}
 			if got := keptFactsBound(consumers.maxAge); got != tc.bound {
 				t.Fatalf("the kept facts' bound = %s, want %s", got, tc.bound)
 			}
 			stream := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 			ctx := WithStreamPositionForTests(context.Background(), spec.Project, StreamPoint{Created: stream, Seq: 10}, kept)
-			if _, err := ApplyFact(ctx, countedFixturePool(pool), "github", "closed-7", PullRequestClosed{Repo: "sjawhar/legion", Number: 7, HeadSHA: "head", UpdatedAt: kept}); err != nil {
+			if _, err := ApplyFact(ctx, testpg.ForProject(pool), "github", "closed-7", PullRequestClosed{Repo: "sjawhar/legion", Number: 7, HeadSHA: "head", UpdatedAt: kept}); err != nil {
 				t.Fatalf("keep the close: %v", err)
 			}
-			now = kept.Add(tc.bound / 2)
+			clock.Set(kept.Add(tc.bound / 2))
 			if deleted, err := consumers.DeleteExpiredKeptFacts(context.Background()); err != nil || deleted != 0 {
 				t.Fatalf("the pass at half the bound deleted %d, %v; want none", deleted, err)
 			}
-			now = kept.Add(tc.bound)
+			clock.Set(kept.Add(tc.bound))
 			if deleted, err := consumers.DeleteExpiredKeptFacts(context.Background()); err != nil || deleted != 1 {
 				t.Fatalf("the pass at the bound deleted %d, %v; want the kept close", deleted, err)
 			}
@@ -89,23 +77,6 @@ func TestTheKeptFactsBoundFollowsTheStreamsMaxAge(t *testing.T) {
 	}
 }
 
-// Every fact that can record a pull request names it, so its identity key is taken in sorted order
-// before any handler runs and before any leaf lock: the opened, the read of a link, the read of a
-// task's branches and the boot's link reads. Each also carries the point it records the pull
-// request at when no stream message delivered it (recordingPoints): the stream position read just
-// before its read of GitHub (StreamAt), under the pull request's own repository and number, so two
-// of one number in two repositories keep their own points. A fact that records one it did not name
-// is refused (ErrPullRequestKeyNotHeld) with nothing written, and runs again with that pull
-// request's key taken with its own, before its handlers: the handler of the second attempt finds
-// the key held before it records, and the refused attempt's mark was never committed.
-//
-// Control: take the missing key late, inside the transaction, in place of the refusal, and the
-// first attempt records the pull request with its key taken after the handler began, so the test
-// counts one attempt where it wants two. Control: drop the point from one recorder's case of
-// recordedPullRequests (a recorder that records its pull request at no point), and its row here
-// fails, as the daemon's stream-order matrix fails for that recorder. The daemon's
-// TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead runs two of one number through the
-// recording, with the control that keys the points by the number alone.
 func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
@@ -165,12 +136,11 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 			if err := pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, eventID).Scan(&a.markCommitted); err != nil {
 				return Result{}, err
 			}
-			// The handler fails its transaction with the refusal, as putPullRequest does.
 			a.refused = NoteRecorded(ctx, tx, []string{"sjawhar/legion"}, 999)
 			attempts = append(attempts, a)
 			return Result{}, a.refused
 		})
-		if _, err := ApplyFact(context.Background(), countedFixturePool(pool), "github", eventID, PullRequestOpened{Repo: "sjawhar/legion", Number: 42}, handler); err != nil {
+		if _, err := ApplyFact(context.Background(), testpg.ForProject(pool), "github", eventID, PullRequestOpened{Repo: "sjawhar/legion", Number: 42}, handler); err != nil {
 			t.Fatalf("apply the fact: %v", err)
 		}
 		if len(attempts) != 2 {
@@ -185,19 +155,12 @@ func TestEveryRecorderNamesItsPullRequests(t *testing.T) {
 	})
 }
 
-// applyFuncHandler is a handler of one function.
 type applyFuncHandler func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error)
 
 func (h applyFuncHandler) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 	return h(ctx, tx, fact)
 }
 
-// Each kept kind's fact comes back whole from its kept row (plan v6 §8): a fact with every exported
-// field set is encoded as the keep encodes it (keepOrJudge) and decoded as the recording decodes it
-// (decodeKept), under the kind keptKindOf names, and the two are equal. A field the encoding drops
-// (an unexported one, `json:"-"`, a type that does not round-trip) comes back zero and fails here.
-//
-// Control: decode a kind as another type, or drop a kind from decodeKept, and that kind fails.
 func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 	t.Parallel()
 	for _, fact := range []Fact{PullRequestSynchronized{}, PullRequestClosed{}, PullRequestMerged{}, PullRequestDequeued{},
@@ -225,9 +188,6 @@ func TestEachKeptKindsFactRoundTripsThroughItsKeptRow(t *testing.T) {
 	}
 }
 
-// fillEveryField sets every exported field of v, recursively, to a value that is not its zero:
-// a string named by its path, a number, true, a time in UTC at the second, and a slice or a map of
-// one element. A field of a kind it cannot fill fails the test, so a new field's kind is added here.
 func fillEveryField(t *testing.T, v reflect.Value, path string) {
 	t.Helper()
 	if v.Type() == reflect.TypeFor[time.Time]() {

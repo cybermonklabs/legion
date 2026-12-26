@@ -9,12 +9,8 @@ import (
 	"testing"
 )
 
-// theLeakCheckHello is the launcher_hello an older launcher writes, which names no leak check.
 var theLeakCheckHello = LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
 
-// A launcher with no pin writes the hello it wrote before the leak check fields existed, to the
-// byte, so a daemon reads it as before; one with a pin carries the tag, and once it has installed
-// that tag says so, and both cross the wire whole.
 func TestALauncherHelloRoundTripsWithAndWithoutTheLeakCheck(t *testing.T) {
 	const older = `{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"}`
 	pinned := theLeakCheckHello
@@ -52,9 +48,6 @@ func TestALauncherHelloRoundTripsWithAndWithoutTheLeakCheck(t *testing.T) {
 	}
 }
 
-// The hello refuses a leak check said to be installed under no tag, and takes a tag of any other
-// shape: that launcher still connects, and the daemon refuses the tag as the cause of the start
-// it cannot serve the check for, which a refused hello would have left it no connection to name.
 func TestALauncherHelloRefusesAnInstallWithNoTagAndTakesAnOffShapeTag(t *testing.T) {
 	offShape := theLeakCheckHello
 	offShape.LeakCheckTag = "leak-check-latest"
@@ -68,9 +61,6 @@ func TestALauncherHelloRefusesAnInstallWithNoTagAndTakesAnOffShapeTag(t *testing
 	}
 }
 
-// A launcher's hello at the largest its fields reach — the daemon's 64-hex token, a 63-character
-// sandbox name, the longest role, a pod UID, the launcher's 32-hex id — with a 64-character tag
-// installed fits the listener's pre-newline bound.
 func TestALauncherHelloWithALongLeakCheckTagFitsTheHelloBound(t *testing.T) {
 	tag := "leak-check-v1" + strings.Repeat("9", 64-len("leak-check-v1"))
 	if len(tag) != 64 || !ValidLeakCheckTag(tag) {
@@ -89,7 +79,6 @@ func TestALauncherHelloWithALongLeakCheckTagFitsTheHelloBound(t *testing.T) {
 	}
 }
 
-// The published tag shape: a version from 1 up, no leading zero, nothing around it.
 func TestTheLeakCheckTagShape(t *testing.T) {
 	for _, tag := range []string{"leak-check-v1", "leak-check-v15", "leak-check-v1000"} {
 		if !ValidLeakCheckTag(tag) {
@@ -103,8 +92,6 @@ func TestTheLeakCheckTagShape(t *testing.T) {
 	}
 }
 
-// Every form of a slice the launcher could not place, or would hold too much for, is refused
-// before the launcher keeps anything of it.
 func TestALauncherLeakCheckRefusesItsMalformedForms(t *testing.T) {
 	good := LauncherLeakCheck{
 		ID: "leak-check-leak-check-v15-2c26b46b68ff", Index: 1, Count: 2, Tag: "leak-check-v15",
@@ -151,8 +138,6 @@ func TestALauncherLeakCheckRefusesItsMalformedForms(t *testing.T) {
 	}
 }
 
-// The daemon acts on an answer only when it names its slice and, for a refusal, the cause the
-// start is refused with.
 func TestALauncherLeakCheckResultRefusesWhatTheDaemonCouldNotActOn(t *testing.T) {
 	const id = "leak-check-leak-check-v15-2c26b46b68ff"
 	for _, good := range []LauncherLeakCheckResult{
@@ -183,9 +168,6 @@ func TestALauncherLeakCheckResultRefusesWhatTheDaemonCouldNotActOn(t *testing.T)
 	}
 }
 
-// The launcher reads one frame per line, so the packed check is sliced under the frame limit:
-// 300 KiB, over one slice, crosses as two, each a valid frame of the one sequence named by the tag
-// and the digest, which rebuild the body the digest is of.
 func TestALeakCheckBodySlicesIntoFramesUnderTheLineLimit(t *testing.T) {
 	body := bytes.Repeat([]byte("\x1f\x8b\x08\x00leak"), (300<<10)/8)
 	if len(body) != 300<<10 {
@@ -230,7 +212,6 @@ func TestALeakCheckBodySlicesIntoFramesUnderTheLineLimit(t *testing.T) {
 	if got := SequenceDigest(rebuilt); got != digest {
 		t.Fatalf("the slices rebuild to %s, not the %s they declared", got, digest)
 	}
-	// The same check pushed again is the same sequence; another body at that tag is another.
 	again, err := SplitLeakCheck("leak-check-v15", body)
 	if err != nil {
 		t.Fatal(err)
@@ -244,8 +225,6 @@ func TestALeakCheckBodySlicesIntoFramesUnderTheLineLimit(t *testing.T) {
 	}
 }
 
-// A sequence the launcher would refuse is not built: an off-shape tag, an empty body, a body over
-// the sequence's bound.
 func TestSplitLeakCheckRefusesWhatTheLauncherWouldRefuse(t *testing.T) {
 	for _, tc := range []struct {
 		name string

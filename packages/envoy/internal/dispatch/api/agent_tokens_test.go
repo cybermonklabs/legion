@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -26,6 +28,7 @@ type agentTokenResponse struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
 	Token      string     `json:"token"`
 }
 
@@ -37,6 +40,7 @@ type agentTokenRow struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
 }
 
 func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
@@ -54,8 +58,6 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	if issueResponse.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", issueResponse.Code, issueResponse.Body.String())
 	}
-	// The deployment's shared token holds no scope, so every token route refuses it by naming
-	// the one it needs; the person's own token is admitted below.
 	for _, test := range []struct {
 		name   string
 		method string
@@ -148,8 +150,6 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 		t.Fatalf("last_used_at updated more than once per minute: first=%s second=%v", firstUsedAt, used)
 	}
 
-	// A personal token holds both scopes by default, so Alice's own reads the list her browser
-	// reads rather than being turned away with the shared token.
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agent-tokens", nil, minted.Token)
 	if own.Code != http.StatusOK {
 		t.Fatalf("list alice's tokens with her own token: status=%d body=%s", own.Code, own.Body.String())
@@ -196,10 +196,6 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	}
 }
 
-// INFRA-258. A token's plaintext is shown once, in the mint's answer, and agent_tokens holds only
-// its hash, so an Idempotency-Key never keeps that answer: request_keys holds no copy of the token.
-// The mint is still made once: a repeat under the key, its answer lost or not, is 409
-// KEY_COMMITTED - the token was made and is not shown again - and no second token is minted.
 func TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -251,8 +247,6 @@ func TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce(t *testing.T) {
 	}
 }
 
-// tokenKeptIn answers which table keeps token, found by its hash as personalTokenActor finds it:
-// agent_tokens, agent_read_tokens, or "" for neither. Both keeping it fails the test.
 func tokenKeptIn(t *testing.T, database *store.Store, token string) string {
 	t.Helper()
 	hash := sha256.Sum256([]byte(token))
@@ -274,8 +268,6 @@ func tokenKeptIn(t *testing.T, database *store.Store, token string) string {
 	return ""
 }
 
-// tokenWhoami is what GET /api/v1/whoami answers a personal token: its kind, the person it
-// belongs to, the scopes it holds as whoami names them, and its cut, null for none.
 type tokenWhoami struct {
 	Kind   string          `json:"kind"`
 	Owner  *string         `json:"owner"`
@@ -283,7 +275,6 @@ type tokenWhoami struct {
 	Cut    json.RawMessage `json:"cut"`
 }
 
-// listedScopes is the caller's token list as name and scopes, in the order the list answers it.
 func listedScopes(t *testing.T, handler http.Handler, login string) [][]string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agent-tokens", nil, login)
@@ -297,15 +288,6 @@ func listedScopes(t *testing.T, handler http.Handler, login string) [][]string {
 	return listed
 }
 
-// TestAPersonalTokenMayHoldReadBesidePersonOrAlone: a person mints a read-only personal token
-// holding read alone, or read beside person. It keeps the dsp_ form and length of every personal
-// token, and it is kept in agent_read_tokens, which a build before read-only tokens never reads.
-// whoami names read among its scopes, and person where it holds it, with no cut. The list holds
-// it with its scopes, newest first beside the token that writes. A write refuses it 403
-// READ_ONLY_TOKEN and writes nothing, and a read answers it by the read's own scopes: the inbox,
-// which needs person, refuses read alone 403 OAUTH_SCOPE_REQUIRED and serves read beside person.
-// read beside approve is 400 TOKEN_SCOPES_INPUT and mints nothing, since settling what a person
-// settles is a write.
 func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -343,7 +325,6 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	for _, reader := range []struct {
 		name   string
 		scopes []string
-		// whoami is the scopes whoami names, and inbox what GET /api/v1/inbox answers.
 		whoami []string
 		inbox  int
 	}{
@@ -403,11 +384,6 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	}
 }
 
-// TestAnExistingTokenCannotBeChangedToRead: no token changes to or from read only. A PATCH giving
-// a token that writes read, alone or beside person, and any PATCH of a read-only token, whatever
-// set it names, is 400 TOKEN_SCOPES_INPUT naming that a person makes a new token, and each token
-// keeps the scopes it held. Another person's read-only token is 404 NOT_FOUND, as any token not
-// the caller's is. The control: the token that writes still changes between person and approve.
 func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -453,10 +429,6 @@ func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 	}
 }
 
-// TestRevokingAReadOnlyPersonalTokenEndsIt: a read-only token, holding read alone or beside
-// person, is revoked by the DELETE that revokes any personal token, and a second DELETE answers
-// 204 as the first did. From then on whoami and a read answer it 401 TOKEN_REVOKED, and the list
-// shows it revoked. Another person's DELETE of it is 404 and leaves it working.
 func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -509,13 +481,10 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 	}
 }
 
-// TestAReadOnlyPersonalTokenRecordsItsLastUse: a read-only token's use is written to its own row
-// at most once a minute, as a token that writes has its use written. One resolution writes
-// last_used_at; another within the minute writes nothing; once the minute has passed the next
-// one writes it again. Neither writes the row of the person's token that writes.
 func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	entries := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{identityCache: identity.NewCache(entries)})
 	writer := mintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
 	reader := mintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead, model.ScopePerson})
 	lastUsed := func() (reading, writing *time.Time) {
@@ -543,6 +512,7 @@ func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	if first == nil {
 		t.Fatal("one resolution of the read-only token wrote no last_used_at")
 	}
+	entries.Advance(identity.IdentityCacheTTL)
 	resolve()
 	second, _ := lastUsed()
 	if second == nil || !second.Equal(*first) {
@@ -555,6 +525,7 @@ func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	`, reader.ID).Scan(&aged); err != nil {
 		t.Fatalf("age the token's last use: %v", err)
 	}
+	entries.Advance(identity.IdentityCacheTTL)
 	resolve()
 	third, writingAfter := lastUsed()
 	if third == nil || !third.After(aged) {

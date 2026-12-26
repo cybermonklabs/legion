@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// answering is a scripted answer of the fake (github.answer): the request of method at path is
-// answered status with body, and every other request as the fake answers it.
 func answering(method, path string, status int, body string) func(*http.Request) (int, string, bool) {
 	return func(r *http.Request) (int, string, bool) {
 		if r.Method != method || r.URL.Path != path {
@@ -25,7 +23,6 @@ func answering(method, path string, status int, body string) func(*http.Request)
 	}
 }
 
-// The fake's routes the scripted answers name.
 const (
 	repositoryPath = "/repos/acme/widgets"
 	refsPath       = "/repos/acme/widgets/git/refs"
@@ -33,11 +30,8 @@ const (
 	graphQLPath    = "/graphql"
 )
 
-// write is one call of Create or Reset against g: Create of legion/WIDGETS-12 at main, or Reset of
-// legion/ACME-1 from base to the head of main's fallback, from the merged head, each under rules.
 type write func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error
 
-// creating and resetting are the two writes a case makes.
 var (
 	creating write = func(t *testing.T, g *github, rules *leakguard.RuleSet, branch string) error {
 		t.Helper()
@@ -58,13 +52,6 @@ var (
 	}
 )
 
-// Each failure of Create or Reset that the same call meets again is a Refusal of its kind
-// (PermanentRefusal), whichever call met it, and its text is the failure's own. The kinds are
-// GitHub's documented refusals of the calls the two make: a 403 that is no rate limit, a 404, a
-// 409 and a 422 of the REST API; a 403 or a 404 of the GraphQL endpoint, and an updateRefs error of
-// type FORBIDDEN or NOT_FOUND; an answer that lacks what the call needs (no commit, no node id, a
-// compare status nobody reads); a base and a fallback GitHub has neither of; and a name the
-// deployment's rules match.
 func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 	rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
 	if err != nil {
@@ -103,8 +90,6 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		{name: "a create at a base ref with no commit", write: creating, g: &github{refs: map[string]string{"main": baseCommit}, create: created,
 			answer: answering(http.MethodGet, mainRefPath, http.StatusOK, `{"ref":"refs/heads/main","object":{"type":"commit"}}`)}, want: RefusedNoCommit,
 			prefix: "read refs/heads/main of acme/widgets: "},
-		// The repository is one GitHub shows, naming its default branch as every such repository
-		// does: Reset reads it before it names the base missing, so a hidden repository is not-found.
 		{name: "a move with neither its base nor its fallback", write: resetting, g: &github{refs: map[string]string{resetBranch: mergedCommit}, defaultBranch: "main"}, want: RefusedNoBase,
 			prefix: "read refs/heads/main of acme/widgets: "},
 		{name: "a move whose base ref names no commit", write: resetting, g: &github{refs: atMerge(),
@@ -116,9 +101,6 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 		{name: "a move whose repository GitHub does not show", write: resetting, g: &github{refs: atMerge(),
 			answer: answering(http.MethodGet, repositoryPath, http.StatusNotFound, `{"message":"Not Found","status":"404"}`)}, want: RefusedNotFound,
 			prefix: "read the node id of acme/widgets: "},
-		// A token that cannot see the repository is answered 404 for every read under it, which
-		// is GitHub hiding the repository, not a branch it lacks: not-found, as a create names it,
-		// never no-base, which would send the architect after a base nobody deleted.
 		{name: "a move by a token that cannot see the repository", write: resetting, g: &github{refs: atMerge(),
 			answer: func(r *http.Request) (int, string, bool) {
 				if r.Method != http.MethodGet || !strings.HasPrefix(r.URL.Path, repositoryPath) {
@@ -167,10 +149,6 @@ func TestEachRefusalForGoodNamesItsKind(t *testing.T) {
 	}
 }
 
-// A failure a retry may pass is no Refusal, and is returned as it was met: GitHub's trouble (a
-// 5xx, the secondary limit's 403, a 429, GraphQL's own rate limit), a token GitHub did not take
-// (401), an updateRefs error of no type while the branch still stands at the merged head, and a
-// call that got no answer at all. Each names its cause.
 func TestAFailureARetryMayPassIsNoRefusal(t *testing.T) {
 	atMerge := func() map[string]string { return map[string]string{"main": baseHead, resetBranch: mergedCommit} }
 	for _, tc := range []struct {

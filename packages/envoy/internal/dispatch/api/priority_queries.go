@@ -37,6 +37,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -901,11 +903,9 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.QueryRow(ctx, read, ids, projects).Scan(answer.targets()...); err != nil {
+	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(read, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
-	// Each priority is placed by its index in the answer's own slice rather than by a pointer
-	// into it, which the appends below would leave behind the moment the slice grew.
 	at := make(map[string]int, len(nodes))
 	for _, node := range nodes {
 		at[node.ID] = len(body.Priorities)
@@ -916,6 +916,17 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 	answer.fill(&body, at)
 	return body, len(nodes), nil
+}
+
+const priorityReadStatementTimeout = 70 * time.Second
+
+func priorityReadBatch(read string, ids, projects []string, answer *priorityReadAnswer) *pgx.Batch {
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, priorityReadStatementTimeout)
+	batch.Queue(read, ids, projects).QueryRow(func(row pgx.Row) error {
+		return row.Scan(answer.targets()...)
+	})
+	return batch
 }
 
 // zeroPriorityStatusCounts is a priority's status counts before any row is read: every status of

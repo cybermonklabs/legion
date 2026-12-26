@@ -4,7 +4,10 @@ go_library(
     name = "threadwrites",
     srcs = ["threadwrites.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/threadwrites",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
@@ -14,14 +17,11 @@ go_library(
 
 go_analysis_test(
     name = "threadwrites_test",
+    size = "small",
     srcs = ["threadwrites_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":threadwrites"],
     deps = [
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

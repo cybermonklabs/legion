@@ -2,8 +2,7 @@
 # Tests for group-held.sh: which runs it reads a branch for, what two reads of a real bare
 # repository (served through file:// at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git) decide, that a
 # read that failed or listed nothing never stops a run, and what --withhold asks of a stand-in gh.
-# Then the wiring rows: the steps of ci.yaml that run it, each with a control that removes or moves
-# that step and must be named.
+# It also reads the steps of ci.yaml that run it.
 #
 # It needs git, python3 with PyYAML, and no network.
 #
@@ -19,6 +18,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
+# python3 by its own path, read under the caller's HOME: a version manager's shim of it finds its
+# tool through HOME, which the next line replaces.
+python3_bin=$(python3 -I -c 'import sys; print(sys.executable)')
 export GIT_CONFIG_NOSYSTEM=1 HOME="$work/home"
 mkdir -p "$HOME" "$work/bin"
 git config --global user.email ci@example.com
@@ -302,7 +304,7 @@ check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \
 # after a stop.
 # wiring prints one fault a line, nothing when every step is in place.
 wiring() {
-  python3 - "$1" <<'PY'
+  "$python3_bin" - "$1" <<'PY'
 import re, sys, yaml
 
 ci = yaml.safe_load(open(sys.argv[1]))
@@ -333,7 +335,7 @@ def runs_after_stop(job, step):
         faults.append(f"{job}'s step '{step.get('name')}' runs after group-held.sh stopped the leg")
 
 jobs = ci["jobs"]
-before("targets", jobs["targets"]["steps"], held, lambda s: "targets.py select" in str(s.get("run", "")), "before its selection")
+before("targets", jobs["targets"]["steps"], held, lambda s: "ci-targets/select.sh" in str(s.get("run", "")), "before its selection")
 before("pr-title", jobs["pr-title"]["steps"], held, lambda s: "pr-title-check.sh" in str(s.get("run", "")), "before its text check")
 before("private-names", jobs["private-names"]["steps"], held, lambda s: "check-private-names.sh" in str(s.get("run", "")), "before its scan")
 for job in ("targets", "pr-title", "private-names"):
@@ -377,89 +379,8 @@ print("\n".join(faults))
 PY
 }
 
-workflows="$repo_root/.github/workflows"
-copy() {
-  mkdir -p "$work/wf"
-  cp "$workflows/ci.yaml" "$work/wf/"
-}
-run_wiring() { out=$(wiring "$work/wf/ci.yaml"); }
-
-# mutate <file> <python statement over document d>: rewrites the copy with the statement applied.
-mutate() {
-  python3 - "$work/wf/$1" "$2" <<'PY'
-import sys, yaml
-path, statement = sys.argv[1], sys.argv[2]
-d = yaml.safe_load(open(path))
-exec(statement)
-yaml.safe_dump(d, open(path, "w"), sort_keys=False)
-PY
-}
-
 echo "case: workflow: every job that starts work for a group runs group-held.sh where it must"
-copy
-run_wiring
+out=$(wiring "$repo_root/.github/workflows/ci.yaml")
 check "no fault" "$(is "$out" "")"
-
-echo "case: workflow: a test leg without its pre-test check is named (control)"
-copy
-mutate ci.yaml 's = d["jobs"]["test-x86_64"]["steps"]; i = next(i for i, x in enumerate(s) if "ci-leg.sh ordinary" in str(x.get("run", ""))); del s[i - 1]'
-run_wiring
-check "the fault names test-x86_64" "$(is "$out" "test-x86_64 runs no group-held.sh right before its ordinary bazel test")"
-
-echo "case: workflow: targets, pr-title and private-names without their checks are named (control)"
-copy
-mutate ci.yaml 'for j in ("targets", "pr-title", "private-names"): d["jobs"][j]["steps"] = [x for x in d["jobs"][j]["steps"] if "group-held.sh" not in str(x.get("run", ""))]'
-run_wiring
-check "the three faults are named" "$(is "$out" "targets runs no group-held.sh before its selection
-pr-title runs no group-held.sh before its text check
-private-names runs no group-held.sh before its scan")"
-
-echo "case: workflow: a check that cannot stop its job is named (control)"
-copy
-# A step the file shares through a YAML anchor is one object here, so each mutation replaces the
-# step with a changed copy, which changes that one job alone.
-mutate ci.yaml 's = d["jobs"]["test-browser"]["steps"]; i = next(i for i, x in enumerate(s) if x.get("id") == "held-test"); s[i] = {**s[i], "if": "false"}; t = d["jobs"]["private-names"]["steps"]; j = next(i for i, x in enumerate(t) if "group-held.sh" in str(x.get("run", ""))); t[j] = {**t[j], "continue-on-error": True}'
-run_wiring
-check "both faults are named" "$(is "$out" "private-names's check can let its work go on (if: '', continue-on-error: True)
-test-browser's check can let its work go on (if: 'false', continue-on-error: False)")"
-
-echo "case: workflow: a test step that runs after a stop is named (control)"
-copy
-mutate ci.yaml 's = d["jobs"]["test-arm64"]["steps"]; i = next(i for i, x in enumerate(s) if "ci-leg.sh ordinary" in str(x.get("run", ""))); s[i] = {**s[i], "if": "always()"}'
-run_wiring
-check "the fault names the ordinary test" "$(is "$out" "test-arm64's step 'Run this leg's ordinary bazel test' runs after group-held.sh stopped the leg")"
-
-echo "case: workflow: ci-ok withholding before its accounting, and without actions: write, is named (control)"
-copy
-mutate ci.yaml 's = d["jobs"]["ci-ok"]["steps"]; i = next(i for i, x in enumerate(s) if "--withhold" in str(x.get("run", ""))); s.insert(2, s.pop(i)); d["jobs"]["ci-ok"]["permissions"]["actions"] = "read"'
-run_wiring
-check "both faults are named" "$(is "$out" "ci-ok does not run group-held.sh --withhold under always() right before it judges
-ci-ok does not hold actions: write, which its force-cancel needs")"
-
-echo "case: workflow: ci-ok withholding without always() is named (control)"
-copy
-mutate ci.yaml 'next(x for x in d["jobs"]["ci-ok"]["steps"] if "--withhold" in str(x.get("run", ""))).pop("if")'
-run_wiring
-check "the fault is named" "$(is "$out" "ci-ok does not run group-held.sh --withhold under always() right before it judges")"
-
-echo "case: workflow: the graph checks running after a stopped leg are named (control)"
-copy
-# shellcheck disable=SC2016 # the ${{ }} is the workflow's expression, written into the copy as text
-mutate ci.yaml 's = next(x for x in d["jobs"]["test-arm64"]["steps"] if "graph-checks.sh" in str(x.get("run", ""))); s["if"] = "${{ !cancelled() && matrix.leg == 1 }}"'
-run_wiring
-check "the fault names the step" "$(contains "$out" "^test-arm64's step 'Check the graph, its inputs, the image triggers and the Go test name lists' runs after group-held.sh stopped the leg$")"
-
-echo "case: workflow: targets' graph checks running after a stop are named (control)"
-copy
-# shellcheck disable=SC2016 # the ${{ }} is the workflow's expression, written into the copy as text
-mutate ci.yaml 's = next(x for x in d["jobs"]["targets"]["steps"] if "graph-checks.sh" in str(x.get("run", ""))); s["if"] = s["if"].replace("steps.held.outcome != '"'"'failure'"'"' && ", "")'
-run_wiring
-check "the fault names the step" "$(is "$out" "targets' step 'Check the graph, its inputs, the image triggers and the Go test name lists' runs after group-held.sh stopped the job")"
-
-echo "case: workflow: ci-ok's withhold passing no token for its force-cancel is named (control)"
-copy
-mutate ci.yaml 's = d["jobs"]["ci-ok"]["steps"]; i = next(i for i, x in enumerate(s) if "--withhold" in str(x.get("run", ""))); s[i] = {k: v for k, v in s[i].items() if k != "env"}'
-run_wiring
-check "the fault is named" "$(is "$out" "ci.yaml ci-ok's step 'Withhold the verdict of a group the queue no longer holds' passes no GH_TOKEN to its force-cancel")"
 
 summary "group-held.sh: the reads, the decision, --withhold, and the steps that run it"

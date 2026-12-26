@@ -15,20 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The baseline daemon's review events (D3 of the approval reader inventory in
-// packages/contracts/src/approval-readers.test.ts): the decoder reads an artifact.approved or
-// artifact.changes_requested payload's artifact_id, version, reason, kind and carries_version,
-// with the event's actor and place. It replays each event Dispatch's own event log answered
-// (packages/contracts/fixtures/approval-readers/events.json, which
-// TestTheApprovalReaderFixturesAreThisBuildsAnswers in packages/envoy/internal/dispatch/api
-// captures): a person's own approval, an approval Dispatch carried to a later version, a plan
-// review's approval, a request for changes, the carried version's artifact.version and a
-// document's artifact.created, which is no fact. Each decodes whole, from the event log and from
-// an Envoy envelope, and decodes to the same fact with carried_from_version on its payload (the
-// approved version on the carried approval, null on every other event) and a member no release
-// names. The carried approval is told from a person's own act by its decoded CarriesVersion,
-// never its reason's words or carried_from_version: it stays the person's review in name,
-// queues no handover (PersonApproval false), and the person's own approval does.
 func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers", "events.json"))

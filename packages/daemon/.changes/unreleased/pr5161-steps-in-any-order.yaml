@@ -19,7 +19,7 @@ body: |-
   An earlier release reads every task by the default order and refuses those seven hook pairs. A
   rollback past this release waits until no task in another order runs. Then put each project's
   `default_steps` in the default order, remove those hook pairs from `legion.yaml`, and delete the
-  `hook_prompt` rows the earlier release refuses. `docs/kubernetes.md`, "Rolling back the release
+  `hook_prompt` rows the earlier release refuses. `docs/rollbacks/sections/rolling-back-the-release-that-runs-a-tasks-steps-in-any-order.md`, "Rolling back the release
   that runs a task's steps in any order", gives the query and the delete.
 time: 2026-11-23T09:29:42Z
 custom:

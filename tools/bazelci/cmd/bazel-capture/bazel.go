@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// The targets most shapes run: two tests of capture-ws that pass (one writes test.xml and an
-// undeclared report), the test of the module capture-ext, and a genrule.
 var passTargets = []string{"//:pass_test", "//:reports_test", "@ext//:ext_test", "//:gen"}
 
 func newBazel(opts *options, _, stderr io.Writer) *cobra.Command {
@@ -37,14 +35,10 @@ func newBazel(opts *options, _, stderr io.Writer) *cobra.Command {
 	}
 }
 
-// bazelCommand is a bazel command in capture-ws (bazelCommandIn).
 func (o *options) bazelCommand(args ...string) command {
 	return o.bazelCommandIn(filepath.Join(o.testdata, "capture-ws"), args...)
 }
 
-// bazelCommandIn is a bazel command of --bazel-version in the workspace dir with the startup
-// flags of the pod (tools/bazelci/testdata/README.md), in an environment of PATH, HOME, USER and
-// TMPDIR alone, so the build events' --client_env holds no other variable of the machine.
 func (o *options) bazelCommandIn(dir string, args ...string) command {
 	argv := append([]string{o.bazel, "--output_user_root=" + o.outputUserRoot, "--host_jvm_args=-Xmx1536m"}, args...)
 	return command{
@@ -55,13 +49,8 @@ func (o *options) bazelCommandIn(dir string, args ...string) command {
 	}
 }
 
-// fetchCiTool is the repository's .github/scripts/fetch-ci-tool.sh, from the tools module's root,
-// where the capture runs and which --testdata's default is from too.
 const fetchCiTool = "../.github/scripts/fetch-ci-tool.sh"
 
-// fetchTools puts into dir, with fetchCiTool, the bazelisk release .github/ci-tools.yaml pins for
-// this machine unless --bazel names a binary, and the bazel-remote release it pins unless
-// --bazel-remote names one, each held to its row's sha256, and records each fetch.
 func (o *options) fetchTools(ctx context.Context, rec *recorder, dir string) error {
 	script, err := filepath.Abs(fetchCiTool)
 	if err != nil {
@@ -86,12 +75,8 @@ func (o *options) fetchTools(ctx context.Context, rec *recorder, dir string) err
 	return nil
 }
 
-// otherVersionShapes are the shapes another Bazel version than the tree's (--bazel-version) runs.
 var otherVersionShapes = map[string]bool{"cold": true, "disk-hit": true, "audit": true, "expanded": true}
 
-// invocationFlags are the flags of every captured invocation: the pod's resources, the report
-// carriage of today's CI (--nozip_undeclared_test_outputs), file:// references in the build
-// events, and the two native files written into dir.
 func invocationFlags(dir string) []string {
 	return []string{
 		"--lockfile_mode=off",
@@ -107,8 +92,6 @@ func invocationFlags(dir string) []string {
 	}
 }
 
-// cacheFlags are a CI job's cache settings: a job-local disk cache, the job's bazel-remote, no
-// upload of local results, and only the test reports downloaded.
 func cacheFlags(diskCache, remote string) []string {
 	return []string{
 		"--disk_cache=" + diskCache,
@@ -158,9 +141,6 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 
 	diskCold := filepath.Join(scratch, "disk-cache")
 	markers := filepath.Join(scratch, "markers")
-	// shape runs one captured shape: its setup, its bazel test and its checks, then writes its
-	// command.txt; every command also goes in the session's record. Another Bazel version than
-	// the tree's runs the shapes of otherVersionShapes alone.
 	shape := func(name, header string, body func(r *recorder, dir string) error) error {
 		if o.bazelVersion != defaultBazelVersion && !otherVersionShapes[name] {
 			return nil
@@ -305,7 +285,6 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				for i, f := range flags {
 					switch {
 					case strings.HasPrefix(f, "--build_event_json_file="):
-						// The second run's build events are no fixture.
 						flags[i] = "--build_event_json_file=" + filepath.Join(scratch, "expanded-json-run.bep.json")
 					case strings.HasPrefix(f, "--execution_log_compact_file="):
 						flags[i] = "--execution_log_json_file=" + filepath.Join(dir, "execution-log.json")
@@ -350,7 +329,6 @@ func strategyIsNot(t bep.TestResult, part string) error {
 	return nil
 }
 
-// checkResults fails unless results holds a TestResult and each passes check.
 func checkResults(results []bep.TestResult, check func(bep.TestResult) error) error {
 	if len(results) == 0 {
 		return errors.New("bep.json has no TestResult")
@@ -363,7 +341,6 @@ func checkResults(results []bep.TestResult, check func(bep.TestResult) error) er
 	return nil
 }
 
-// requireResults fails unless dir/bep.json has a TestResult and each passes check.
 func requireResults(dir string, check func(bep.TestResult) error) error {
 	s, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
 	if err != nil {
@@ -372,12 +349,8 @@ func requireResults(dir string, check func(bep.TestResult) error) error {
 	return checkResults(s.TestResults, check)
 }
 
-// shardOrRun is a testlogs subdirectory of one shard or one run of a test.
 var shardOrRun = regexp.MustCompile(`^(shard|run)_[0-9]+_of_[0-9]+$`)
 
-// keepTestlogs copies the testlogs directory of each test that dir/bep.json reports into
-// dir/testlogs/, at its path under Bazel's testlogs directory, symlinks kept as symlinks: the
-// directory of each file:// test.log, less a test_attempts, shard or run directory.
 func keepTestlogs(r *recorder, dir string) error {
 	s, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
 	if err != nil {
@@ -418,7 +391,6 @@ func keepTestlogs(r *recorder, dir string) error {
 	return nil
 }
 
-// listTree writes one line per file of root: its path, its length and its SHA-256.
 func listTree(root, list string) error {
 	var b strings.Builder
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -439,9 +411,6 @@ func listTree(root, list string) error {
 	return os.WriteFile(list, []byte(b.String()), 0o644)
 }
 
-// cutLog writes the log at src cut inside its last spawn entry (ExecLogEntry field 7, Bazel
-// 8.9.0's spawn.proto): every whole entry before that one, then the first half of its bytes,
-// compressed again as one zstd stream.
 func cutLog(r *recorder, src, dst string) error {
 	compressed, err := os.ReadFile(src)
 	if err != nil {

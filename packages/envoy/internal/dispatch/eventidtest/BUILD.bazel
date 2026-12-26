@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "eventidtest",
+    srcs = [
+        "eventidtest.go",
+        "parse.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/eventidtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@com_github_wasilibs_go_pgquery//parser",
+    ],
+)
+
+go_test(
+    name = "eventidtest_test",
+    srcs = ["parse_test.go"],
+    embed = [":eventidtest"],
+)

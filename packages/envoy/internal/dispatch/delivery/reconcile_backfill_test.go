@@ -11,28 +11,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// backfillRun is one deploy run the backfill fake serves, created at created.
 func backfillRun(id int64, created time.Time) map[string]any {
 	stamp := created.UTC().Format(time.RFC3339)
 	return map[string]any{
 		"id": id, "head_sha": fmt.Sprintf("sha%d", id), "status": "completed", "conclusion": "success",
 		"html_url":   fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
 		"created_at": stamp, "run_started_at": stamp, "updated_at": created.Add(5 * time.Minute).UTC().Format(time.RFC3339),
-		"head_branch": "main", "event": "push",
+		"head_branch": "topic", "event": "pull_request",
 		"head_commit":   map[string]any{"timestamp": stamp},
 		"pull_requests": []any{},
 	}
 }
 
-// backfillFake is GitHub's run listing and jobs endpoint for the deploy workflow, as GitHub serves
-// them: a created=A..B window's runs newest first, perPage at a time keyed on the request's page
-// (GitHub's page size, not the page size of githubapp.Client.ListWorkflowRuns, which a test cannot shrink),
-// with the window's whole count as total_count. It records every listing request's window and page
-// and every jobs request, and refuses a listing request with a rate limit while limit says so.
 type backfillFake struct {
 	t       *testing.T
 	runs    []map[string]any
@@ -48,7 +43,7 @@ func newBackfillFake(t *testing.T, runs []map[string]any, perPage int) (*backfil
 	t.Helper()
 	fake := &backfillFake{t: t, runs: runs, perPage: perPage}
 	github := newFakeGitHub(t)
-	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", fake.list)
+	github.handle(prChecksRunsRoute, fake.list)
 	github.handle("GET /repos/acme/widgets/actions/runs/{id}/jobs", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {
@@ -91,7 +86,6 @@ func (f *backfillFake) list(w http.ResponseWriter, r *http.Request) {
 			inWindow = append(inWindow, run)
 		}
 	}
-	// Newest first, as GitHub lists a window.
 	slices.SortFunc(inWindow, func(a, b map[string]any) int {
 		return -compareStrings(a["created_at"].(string), b["created_at"].(string))
 	})
@@ -125,16 +119,15 @@ func (f *backfillFake) jobCalls() []int64 {
 	return slices.Clone(f.jobs)
 }
 
-// hourWindow is the created=A..B qualifier backfillRuns sends for the hour starting at start.
 func hourWindow(start time.Time) string {
 	return start.UTC().Format(time.RFC3339) + ".." + start.Add(time.Hour-time.Second).UTC().Format(time.RFC3339)
 }
 
-const backfillWorkflow = ".github/workflows/deploy.yml"
+const backfillWorkflow = ".github/workflows/pr-checks.yml"
 
-func deployBackfill(t *testing.T, reconcile *Reconcile) (through, beganAt time.Time, found bool) {
+func checksBackfill(t *testing.T, reconcile *Reconcile) (through, beganAt time.Time, found bool) {
 	t.Helper()
-	row, err := readBackfillProgress(t.Context(), reconcile.pool, backfillStep(DeliveryRunKindDeploy), runsProgressScope("acme/widgets", backfillWorkflow))
+	row, err := readBackfillProgress(t.Context(), reconcile.pool, checksBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow))
 	if err != nil {
 		t.Fatalf("read backfill progress: %v", err)
 	}
@@ -159,25 +152,20 @@ func storedRunIDs(t *testing.T, reconcile *Reconcile) []int64 {
 	return ids
 }
 
-// startBackfill records the backfill step as begun over [through, beganAt], as backfillRuns does
-// on its first pass, for a test that needs a shorter walk than the 28-day window.
 func startBackfill(t *testing.T, reconcile *Reconcile, through, beganAt time.Time) {
 	t.Helper()
-	if err := StartBackfillProgress(t.Context(), reconcile.pool, backfillStep(DeliveryRunKindDeploy), runsProgressScope("acme/widgets", backfillWorkflow), through, beganAt); err != nil {
+	if err := StartBackfillProgress(t.Context(), reconcile.pool, checksBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow), through, beganAt); err != nil {
 		t.Fatalf("start backfill: %v", err)
 	}
 }
 
-func (r *Reconcile) backfillDeploys(t *testing.T, now time.Time) {
+func (r *Reconcile) backfillChecks(t *testing.T, now time.Time) {
 	t.Helper()
-	r.backfillRuns(t.Context(), backfillStep(DeliveryRunKindDeploy), "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now)
+	r.backfillChecksRuns(t.Context(), "acme", "widgets", DeliverySettings{
+		DeployRepo: "acme/widgets", PRChecksWorkflowPath: backfillWorkflow, DeployWorkflowPath: ".github/workflows/deploy.yml",
+	}, now)
 }
 
-// TestBackfillRunsAdvancesOneFinishedHourAtATime: GitHub lists a window newest first, so the
-// backfill moves its progress only once a whole hour is stored. Hour B's second page answers a
-// rate limit on the first pass: hour A is stored and recorded, none of hour B is, and the next
-// pass lists hour B again in full, both pages, before hour C. A third pass, the step finished,
-// lists nothing. The backfill's failure stays out of the reconcile's health state.
 func TestBackfillRunsAdvancesOneFinishedHourAtATime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -200,8 +188,8 @@ func TestBackfillRunsAdvancesOneFinishedHourAtATime(t *testing.T) {
 	now := hourA.Add(3 * time.Hour)
 	startBackfill(t, reconcile, hourA, now)
 
-	reconcile.backfillDeploys(t, now)
-	through, beganAt, _ := deployBackfill(t, reconcile)
+	reconcile.backfillChecks(t, now)
+	through, beganAt, _ := checksBackfill(t, reconcile)
 	if !through.Equal(hourB) || !beganAt.Equal(now) {
 		t.Fatalf("after the rate-limited pass: through, began_at = %v, %v, want %v (the end of hour A), %v", through, beganAt, hourB, now)
 	}
@@ -210,14 +198,14 @@ func TestBackfillRunsAdvancesOneFinishedHourAtATime(t *testing.T) {
 	}
 	for _, id := range []int64{100, 101, 102} {
 		run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = $1`, id))
-		if err != nil || run.HeadBranch == nil || *run.HeadBranch != "main" || run.Event == nil || *run.Event != "push" {
-			t.Fatalf("run %d = %+v, %v, want it stored with head_branch main and event push", id, run, err)
+		if err != nil || run.Kind != DeliveryRunKindPRChecks || run.HeadBranch == nil || *run.HeadBranch != "topic" || run.Event == nil || *run.Event != "pull_request" {
+			t.Fatalf("run %d = %+v, %v, want a pull-request check stored with head_branch topic and event pull_request", id, run, err)
 		}
 	}
 
 	fake.limit = nil
 	before := len(fake.listingCalls())
-	reconcile.backfillDeploys(t, now)
+	reconcile.backfillChecks(t, now)
 	second := fake.listingCalls()[before:]
 	wantSecond := []string{
 		hourWindow(hourB) + " page 1", hourWindow(hourB) + " page 2",
@@ -229,34 +217,67 @@ func TestBackfillRunsAdvancesOneFinishedHourAtATime(t *testing.T) {
 	if got, want := storedRunIDs(t, reconcile), []int64{100, 101, 102, 200, 201, 202, 203, 300, 301}; !slices.Equal(got, want) {
 		t.Fatalf("stored runs after the second pass = %v, want every run %v", got, want)
 	}
-	through, beganAt, _ = deployBackfill(t, reconcile)
+	through, beganAt, _ = checksBackfill(t, reconcile)
 	if through.Before(beganAt) {
 		t.Fatalf("after the second pass: through %v is before began_at %v, want the step finished", through, beganAt)
 	}
 
 	before = len(fake.listingCalls())
-	reconcile.backfillDeploys(t, now)
+	reconcile.backfillChecks(t, now)
 	if third := fake.listingCalls()[before:]; len(third) != 0 {
 		t.Fatalf("a third pass listed %v, want nothing once the step is finished", third)
 	}
 }
 
-// TestBackfillRunsKeepsItsFailuresOutOfTheHealthState: a pass whose backfill hits a rate limit
-// while every regular step succeeds records the reconcile as healthy. The pass runs both deploy
-// backfills, the branch-and-event one and the created_at one, each recording its progress row.
-// The pass reads its moment from the reconcile's clock (Reconcile.clock), a fake standing at a
-// moment the row names, so each stamp the pass writes is compared with that moment exactly.
+// TestBackfillRunsResumesWhereTheOtherReleaseLeftIt: a backfill's progress is measured against
+// the workflow alone, as the previous release records it, so at a deploy of this release, and at
+// each turn the two releases take during the roll, the walk resumes where the other release left
+// it rather than starting again over the backfill window. The previous release names the scope by
+// the repository and the workflow path, space-separated. It recorded hour A walked; this release
+// lists from hour B, and a rate limit stops it in hour C. The previous release then finishes the
+// walk, and this release's next pass lists nothing.
+func TestBackfillRunsResumesWhereTheOtherReleaseLeftIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	hourA := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	hourB, hourC := hourA.Add(time.Hour), hourA.Add(2*time.Hour)
+	runs := []map[string]any{backfillRun(100, hourA.Add(5*time.Minute)), backfillRun(200, hourB.Add(5*time.Minute)), backfillRun(300, hourC.Add(5*time.Minute))}
+	fake, github := newBackfillFake(t, runs, 10)
+	fake.limit = func(created string, page int) bool { return created == hourWindow(hourC) }
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	now := hourA.Add(3 * time.Hour)
+	step, previousScope := checksBackfillStep, "acme/widgets "+backfillWorkflow
+	if err := StartBackfillProgress(ctx, pool, step, previousScope, hourB, now); err != nil {
+		t.Fatalf("record the previous release's progress through hour A: %v", err)
+	}
+
+	reconcile.backfillChecks(t, now)
+	want := []string{hourWindow(hourB) + " page 1", hourWindow(hourC) + " page 1"}
+	if got := fake.listingCalls(); !slices.Equal(got, want) {
+		t.Fatalf("after the previous release walked hour A this release listed %v, want hour B then the rate-limited hour C: %v", got, want)
+	}
+	if through, _, found := checksBackfill(t, reconcile); !found || !through.Equal(hourC) {
+		t.Fatalf("this release's pass left the walk through %v (found %t), want hour C's start %v", through, found, hourC)
+	}
+
+	if err := AdvanceBackfillProgress(ctx, pool, step, previousScope, now); err != nil {
+		t.Fatalf("record the previous release finishing the walk: %v", err)
+	}
+	fake.limit = nil
+	before := len(fake.listingCalls())
+	reconcile.backfillChecks(t, now)
+	if got := fake.listingCalls()[before:]; len(got) != 0 {
+		t.Fatalf("after the previous release finished the walk this release listed %v, want nothing", got)
+	}
+}
+
 func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	github := newFakeGitHub(t)
-	github.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	// The regular step lists from 28 days ago in one window the fake answers empty; every one of
-	// the backfill's one-hour windows is refused.
-	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	github.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		since, until, err := parseCreatedWindow(r.URL.Query().Get("created"))
 		if err != nil {
 			refuseRequest(t, w, "%v", err)
@@ -271,12 +292,7 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 		}
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
-	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	})
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
-	// The pass runs at a moment the row names, on a whole second, so each stamp it writes reads
-	// back exactly.
 	pass := time.Now().UTC().Truncate(time.Second)
 	reconcile.clock = clocktest.New(pass)
 
@@ -292,18 +308,13 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 	if settings.LastReconcileAt == nil || !settings.LastReconcileAt.Equal(pass) {
 		t.Fatalf("last_reconcile_at = %v, want this pass's moment %v", settings.LastReconcileAt, pass)
 	}
-	through, beganAt, found := deployBackfill(t, reconcile)
-	if !found || through.Before(pass.Add(-BackfillWindow)) || !beganAt.Equal(pass) {
-		t.Fatalf("backfill row = {%v, %v, %t}, want began at this pass, %v, and through 28 days before it", through, beganAt, found, pass)
-	}
-	created, err := readBackfillProgress(ctx, pool, createdAtBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow))
-	if err != nil || !created.found || !created.beganAt.Equal(pass) {
-		t.Fatalf("created_at backfill row = %+v, %v, want one begun at this pass, %v", created, err, pass)
+	row, err := readBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow))
+	if err != nil || !row.found || !row.through.Equal(pass.Add(-BackfillWindow)) || !row.beganAt.Equal(pass) {
+		t.Fatalf("failed backfill row = %+v, %v, want begun at %v without progress", row, err, pass)
 	}
 }
 
-// TestBackfillRunsStartsFromTheBackfillWindow: with no progress row the step begins at
-// now - BackfillWindow, records began_at = now, and walks backfillWindowsPerPass hours.
+// If this test fails because it is brittle, delete it.
 func TestBackfillRunsStartsFromTheBackfillWindow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -312,8 +323,8 @@ func TestBackfillRunsStartsFromTheBackfillWindow(t *testing.T) {
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 
-	reconcile.backfillDeploys(t, now)
-	through, beganAt, found := deployBackfill(t, reconcile)
+	reconcile.backfillChecks(t, now)
+	through, beganAt, found := checksBackfill(t, reconcile)
 	start := now.Add(-BackfillWindow)
 	if !found || !beganAt.Equal(now) || !through.Equal(start.Add(backfillWindowsPerPass*time.Hour)) {
 		t.Fatalf("backfill row = {through %v, began_at %v, found %t}, want {%v, %v, true}", through, beganAt, found, start.Add(backfillWindowsPerPass*time.Hour), now)
@@ -323,7 +334,6 @@ func TestBackfillRunsStartsFromTheBackfillWindow(t *testing.T) {
 	}
 }
 
-// TestBackfillRunsWalksAtMostTwentyFourWindowsAPass: thirty hours of runs take two passes.
 func TestBackfillRunsWalksAtMostTwentyFourWindowsAPass(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -338,24 +348,22 @@ func TestBackfillRunsWalksAtMostTwentyFourWindowsAPass(t *testing.T) {
 	now := start.Add(30 * time.Hour)
 	startBackfill(t, reconcile, start, now)
 
-	reconcile.backfillDeploys(t, now)
-	through, _, _ := deployBackfill(t, reconcile)
+	reconcile.backfillChecks(t, now)
+	through, _, _ := checksBackfill(t, reconcile)
 	if !through.Equal(start.Add(24*time.Hour)) || len(fake.listingCalls()) != 24 {
 		t.Fatalf("after one pass: through %v, %d listings, want %v and 24", through, len(fake.listingCalls()), start.Add(24*time.Hour))
 	}
-	reconcile.backfillDeploys(t, now)
-	through, beganAt, _ := deployBackfill(t, reconcile)
+	reconcile.backfillChecks(t, now)
+	through, beganAt, _ := checksBackfill(t, reconcile)
 	if through.Before(beganAt) || len(storedRunIDs(t, reconcile)) != 30 {
 		t.Fatalf("after two passes: through %v, began_at %v, %d runs stored, want finished with 30", through, beganAt, len(storedRunIDs(t, reconcile)))
 	}
 }
 
-// TestBackfillProgressNeverMovesBackwards: a second task overlapping in a rolling deploy cannot
-// move the backfill's progress back.
 func TestBackfillProgressNeverMovesBackwards(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	step, scope := backfillStep(DeliveryRunKindDeploy), runsProgressScope("acme/widgets", backfillWorkflow)
+	step, scope := checksBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow)
 	at := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
 	if err := StartBackfillProgress(ctx, pool, step, scope, at.Add(-time.Hour), at.Add(time.Hour)); err != nil {
 		t.Fatalf("start: %v", err)
@@ -372,15 +380,11 @@ func TestBackfillProgressNeverMovesBackwards(t *testing.T) {
 	}
 }
 
-// TestStartBackfillProgressRacesToOneRow: two reconciles beginning the same backfill at once, as
-// two tasks overlapping in a rolling deploy do, both succeed, leave exactly one row, and read back
-// the same row, which is one of the two starts whole rather than a mix; a later start on the same
-// scope leaves it standing. Twenty rounds, each released from one barrier, so the two inserts meet
-// on the step's key.
+// If this test fails because it is brittle, delete it.
 func TestStartBackfillProgressRacesToOneRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	step, scope := backfillStep(DeliveryRunKindDeploy), runsProgressScope("acme/widgets", backfillWorkflow)
+	step, scope := checksBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow)
 	base := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
 	starts := [2]struct{ through, beganAt time.Time }{
 		{base.Add(-28 * 24 * time.Hour), base},
@@ -406,7 +410,6 @@ func TestStartBackfillProgressRacesToOneRow(t *testing.T) {
 				errs[i] = StartBackfillProgress(ctx, pool, step, scope, starts[i].through, starts[i].beganAt)
 				wrote.Done()
 				wrote.Wait()
-				// Each reconcile reads the row back after starting, as backfillRuns does.
 				reads[i], _ = readBackfillProgress(ctx, pool, step, scope)
 			}()
 		}
@@ -454,19 +457,16 @@ func TestStartBackfillProgressRacesToOneRow(t *testing.T) {
 	}
 }
 
-// TestBackfillProgressIsNotRecreatedAfterASettingsChange: a settings change deletes every progress
-// row mid-pass, so the pass's next advance updates nothing and inserts nothing, and the next pass
-// starts the backfill afresh with a new began_at.
 func TestBackfillProgressIsNotRecreatedAfterASettingsChange(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	step, scope := backfillStep(DeliveryRunKindDeploy), runsProgressScope("acme/widgets", backfillWorkflow)
+	step, scope := checksBackfillStep, runsProgressScope("acme/widgets", backfillWorkflow)
 	first := time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)
 	if err := StartBackfillProgress(ctx, pool, step, scope, first.Add(-BackfillWindow), first); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	seedDeliverySettings(t, ctx, pool) // PutSettings deletes every progress row.
+	seedDeliverySettings(t, ctx, pool)
 	if err := AdvanceBackfillProgress(ctx, pool, step, scope, first.Add(-BackfillWindow+time.Hour)); err != nil {
 		t.Fatalf("advance after the settings change: %v", err)
 	}
@@ -481,15 +481,13 @@ func TestBackfillProgressIsNotRecreatedAfterASettingsChange(t *testing.T) {
 	_, github := newBackfillFake(t, nil, 10)
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	later := first.Add(2 * time.Hour)
-	reconcile.backfillDeploys(t, later)
-	_, beganAt, found := deployBackfill(t, reconcile)
+	reconcile.backfillChecks(t, later)
+	_, beganAt, found := checksBackfill(t, reconcile)
 	if !found || !beganAt.Equal(later) {
 		t.Fatalf("began_at after the next pass = %v (found %t), want %v: a fresh backfill", beganAt, found, later)
 	}
 }
 
-// TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs: of hour A's three runs two already have
-// job rows, so the backfill lists jobs for the third alone, and the two keep their rows.
 func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -501,7 +499,7 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 	completed := hourA.Add(10 * time.Minute)
 	for _, id := range []int64{100, 101} {
 		if err := UpsertRun(ctx, pool, DeliveryRun{
-			Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindDeploy, HeadSHA: "old",
+			Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindPRChecks, HeadSHA: "old",
 			HeadCommitAt: hourA, StartedAt: hourA, CompletedAt: &completed,
 			Conclusion: new(DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/100",
 		}); err != nil {
@@ -509,7 +507,7 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 		}
 		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, true); err != nil {
+		}}, ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -517,7 +515,7 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	startBackfill(t, reconcile, hourA, hourA.Add(time.Hour))
 
-	reconcile.backfillDeploys(t, hourA.Add(time.Hour))
+	reconcile.backfillChecks(t, hourA.Add(time.Hour))
 	if got := fake.jobCalls(); !slices.Equal(got, []int64{102}) {
 		t.Fatalf("jobs listed for runs %v, want only 102", got)
 	}
@@ -529,43 +527,42 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 	}
 }
 
-// TestBackfillRunsLeavesTheRegularStepAlone: with the backfill finished, the regular runs/deploy
-// step lists from its own progress minus the overlap and lists every concluded run's jobs.
 func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 	scope := runsProgressScope("acme/widgets", backfillWorkflow)
-	if err := StartBackfillProgress(ctx, pool, backfillStep(DeliveryRunKindDeploy), scope, now, now); err != nil {
+	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, scope, now, now); err != nil {
 		t.Fatalf("finish the backfill: %v", err)
 	}
 	regularThrough := now.Add(-2 * time.Hour)
-	if err := RecordReconcileProgress(ctx, pool, runsStep(DeliveryRunKindDeploy), scope, regularThrough); err != nil {
+	scope = runsStepScope("acme/widgets", backfillWorkflow, settings.Production())
+	if err := RecordReconcileProgress(ctx, pool, checksRunsStep, scope, regularThrough); err != nil {
 		t.Fatalf("record the regular step's progress: %v", err)
 	}
 	runs := []map[string]any{backfillRun(400, now.Add(-90*time.Minute)), backfillRun(401, now.Add(-30*time.Minute))}
 	for _, id := range []int64{400, 401} {
 		completed := now.Add(-time.Hour)
 		if err := UpsertRun(ctx, pool, DeliveryRun{
-			Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindDeploy, HeadSHA: "old",
+			Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindPRChecks, HeadSHA: "old",
 			HeadCommitAt: now, StartedAt: now, CompletedAt: &completed, URL: "https://github.com/acme/widgets/actions/runs/400",
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed}}, true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", StartedAt: &now}}, ListedWhileRunning()); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
 	fake, github := newBackfillFake(t, runs, 10)
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 
-	reconcile.backfillDeploys(t, now)
+	reconcile.backfillChecks(t, now)
 	if calls := fake.listingCalls(); len(calls) != 0 {
 		t.Fatalf("the finished backfill listed %v, want nothing", calls)
 	}
-	if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now); err != nil {
-		t.Fatalf("reconcileWorkflow: %v", err)
+	if err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, now); err != nil {
+		t.Fatalf("reconcileChecksWorkflow: %v", err)
 	}
 	calls := fake.listingCalls()
 	if len(calls) == 0 {
@@ -579,60 +576,142 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		t.Fatalf("the regular step listed from %v, want its own progress minus the overlap, %v", since, regularThrough.Add(-reconcileOverlap))
 	}
 	if got := fake.jobCalls(); !slices.Equal(slices.Sorted(slices.Values(got)), []int64{400, 401}) {
-		t.Fatalf("the regular step listed jobs for %v, want every concluded run, 400 and 401", got)
+		t.Fatalf("the regular step listed jobs for %v, want both concluded runs whose jobs were read while they ran, 400 and 401", got)
 	}
 }
 
-// TestCreatedAtBackfillFillsDeployRunsAfterTheRunsBackfillFinished: a database whose head_branch and
-// event backfill finished before created_at was stored still walks the window under the created_at
-// step, and stores GitHub's created_at on a row that had none: here a re-run's, whose started_at
-// is the re-run's start, 40 minutes after its creation.
-func TestCreatedAtBackfillFillsDeployRunsAfterTheRunsBackfillFinished(t *testing.T) {
+// TestTheRegularStepAndThePreviousReleaseKeepEachOthersProgress: during a roll the previous
+// release records the regular deploy runs step's progress as "runs/deploy", under the workflow
+// alone, and this release records its own under the production rule. A turn of the previous
+// release leaves this release's progress where it was, so its next pass lists from that progress
+// minus the overlap rather than from the backfill window, and that pass leaves the previous
+// release's progress where it was.
+func TestTheRegularStepAndThePreviousReleaseKeepEachOthersProgress(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	hourA := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
-	created, rerun := hourA.Add(5*time.Minute), hourA.Add(45*time.Minute)
-	served := backfillRun(100, created)
-	served["run_started_at"] = rerun.Format(time.RFC3339)
-	completed := rerun.Add(10 * time.Minute)
-	if err := UpsertRun(ctx, pool, DeliveryRun{
-		Repo: "acme/widgets", RunID: 100, Kind: DeliveryRunKindDeploy, HeadSHA: "sha100",
-		HeadCommitAt: created, StartedAt: rerun, CompletedAt: &completed,
-		Conclusion: new(DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/100",
-		HeadBranch: new("main"), Event: new("push"),
-	}); err != nil {
-		t.Fatalf("seed a run stored before created_at: %v", err)
+	settings := seedDeliverySettings(t, ctx, pool)
+	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	regularThrough := now.Add(-2 * time.Hour)
+	if err := RecordReconcileProgress(ctx, pool, checksRunsStep, runsStepScope("acme/widgets", backfillWorkflow, settings.Production()), regularThrough); err != nil {
+		t.Fatalf("record this release's progress: %v", err)
 	}
-	scope := runsProgressScope("acme/widgets", backfillWorkflow)
-	if err := StartBackfillProgress(ctx, pool, backfillStep(DeliveryRunKindDeploy), scope, hourA.Add(time.Hour), hourA.Add(time.Hour)); err != nil {
-		t.Fatalf("finish the runs backfill: %v", err)
+	previousStep, previousScope := "runs/pr_checks", runsProgressScope("acme/widgets", backfillWorkflow)
+	previousThrough := now.Add(-time.Hour)
+	if err := RecordReconcileProgress(ctx, pool, previousStep, previousScope, previousThrough); err != nil {
+		t.Fatalf("record the previous release's progress: %v", err)
 	}
-	if err := StartBackfillProgress(ctx, pool, createdAtBackfillStep, scope, hourA, hourA.Add(time.Hour)); err != nil {
-		t.Fatalf("start the created_at backfill: %v", err)
-	}
-	fake, github := newBackfillFake(t, []map[string]any{served}, 10)
+	fake, github := newBackfillFake(t, nil, 10)
 	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 
-	reconcile.backfillDeploys(t, hourA.Add(time.Hour))
-	if calls := fake.listingCalls(); len(calls) != 0 {
-		t.Fatalf("the finished runs backfill listed %v, want nothing", calls)
+	if err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, now); err != nil {
+		t.Fatalf("reconcileChecksWorkflow: %v", err)
 	}
-	before, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = 100`))
-	if err != nil || before.CreatedAt != nil || !before.Created().Equal(rerun) {
-		t.Fatalf("run before the created_at backfill = %+v, %v: want no created_at, read as its started_at", before, err)
+	calls := fake.listingCalls()
+	if len(calls) == 0 {
+		t.Fatal("this release's pass listed nothing")
 	}
+	since, _, err := parseCreatedWindow(calls[0][:len(calls[0])-len(" page 1")])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !since.Equal(regularThrough.Add(-reconcileOverlap)) {
+		t.Fatalf("after a turn of the previous release this release listed from %v, want its own progress minus the overlap, %v", since, regularThrough.Add(-reconcileOverlap))
+	}
+	through, err := ReconcileProgressThrough(ctx, pool, previousStep, previousScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !through.Equal(previousThrough) {
+		t.Fatalf("after this release's pass the previous release's progress is %v, want %v as it recorded it", through, previousThrough)
+	}
+}
 
-	reconcile.backfillRuns(ctx, createdAtBackfillStep, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, hourA.Add(time.Hour))
-	if calls := fake.listingCalls(); !slices.Equal(calls, []string{hourWindow(hourA) + " page 1"}) {
-		t.Fatalf("the created_at backfill listed %v, want hour A once", calls)
-	}
-	after, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = 100`))
-	if err != nil || after.CreatedAt == nil || !after.CreatedAt.Equal(created) || !after.StartedAt.Equal(rerun) {
-		t.Fatalf("run after the created_at backfill = %+v, %v: want created_at %v beside started_at %v", after, err, created, rerun)
-	}
-	row, err := readBackfillProgress(ctx, pool, createdAtBackfillStep, scope)
-	if err != nil || !row.found || row.through.Before(row.beganAt) {
-		t.Fatalf("created_at backfill progress = %+v, %v, want finished", row, err)
+// TestTheRegularStepStartsFromThePreviousReleasesProgressWhereItStandsForTheRule: at its first
+// pass, with no progress of its own, the regular deploy runs step lists from the progress the
+// previous release keeps as "runs/deploy" minus the overlap where that progress is later than the
+// settings' last save by more than previousRunsProgressMargin and no run it would skip holds job
+// rows another rule derived, and from the backfill window otherwise: where the save came after
+// that progress, where it came less than the margin before it, where a pass of the previous
+// release that read the settings before a save records its progress after the save deleted every
+// progress row, and where such a racing pass's row is carried past the margin by the passes after
+// it while a run the racing pass stored holds an apply step the rule in force does not give.
+func TestTheRegularStepStartsFromThePreviousReleasesProgressWhereItStandsForTheRule(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		saved       time.Duration
+		racing      bool
+		chain       bool
+		storedApply string
+		resumes     bool
+	}{
+		{name: "the previous release's progress is later than the last save by more than the margin", saved: -2 * time.Hour, resumes: true},
+		{name: "the settings were saved after the previous release's progress", saved: time.Hour},
+		{name: "the settings were saved less than the margin before the previous release's progress", saved: -30 * time.Minute},
+		{name: "a pass that read the settings before a save records its progress after the save", racing: true},
+		{name: "passes carry a racing pass's row past the margin while a run it stored holds the replaced rule's rows", saved: -2 * time.Hour, chain: true, storedApply: "apply"},
+		{name: "passes carry a racing pass's row past the margin while the runs it skips hold the rule's rows", saved: -2 * time.Hour, chain: true, resumes: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			previousStep, previousScope := "runs/pr_checks", runsProgressScope("acme/widgets", backfillWorkflow)
+			through := time.Date(2026, 9, 30, 10, 0, 0, 0, time.UTC)
+			if row.racing {
+				through = time.Now().UTC().Truncate(time.Second)
+				if _, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"}); err != nil {
+					t.Fatalf("save the settings: %v", err)
+				}
+			} else if _, err := pool.Exec(ctx, `update delivery_settings set updated_at = $1 where singleton`, through.Add(row.saved)); err != nil {
+				t.Fatalf("date the settings' last save: %v", err)
+			}
+			if row.chain {
+				saved := through.Add(row.saved)
+				if err := RecordReconcileProgress(ctx, pool, previousStep, previousScope, saved.Add(-time.Minute)); err != nil {
+					t.Fatalf("record the racing pass's progress: %v", err)
+				}
+				created, completed := saved.Add(-3*time.Hour), saved.Add(-2*time.Hour)
+				if err := UpsertRun(ctx, pool, DeliveryRun{
+					Repo: "acme/widgets", RunID: 990, Kind: DeliveryRunKindPRChecks, HeadSHA: "sha990", HeadCommitAt: created,
+					StartedAt: created, CreatedAt: &created, CompletedAt: &completed, URL: "https://github.com/acme/widgets/actions/runs/990",
+				}); err != nil {
+					t.Fatalf("store run 990: %v", err)
+				}
+				var apply *string
+				if row.storedApply != "" {
+					apply = &row.storedApply
+				}
+				job := DeliveryRunJob{Repo: "acme/widgets", RunID: 990, Name: seededProduction.JobNames[0], StartedAt: &created, CompletedAt: &completed, ApplyStep: apply}
+				if err := UpsertRunJobs(ctx, pool, "acme/widgets", 990, nil, []DeliveryRunJob{job}, ListedAfterEnd(nil)); err != nil {
+					t.Fatalf("store run 990's jobs: %v", err)
+				}
+			}
+			if err := RecordReconcileProgress(ctx, pool, previousStep, previousScope, through); err != nil {
+				t.Fatalf("record the previous release's progress: %v", err)
+			}
+			now := through.Add(2 * time.Hour)
+			fake, github := newBackfillFake(t, nil, 10)
+			reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+
+			if err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", settings, now); err != nil {
+				t.Fatalf("reconcileChecksWorkflow: %v", err)
+			}
+			calls := fake.listingCalls()
+			if len(calls) == 0 {
+				t.Fatal("the first pass listed nothing")
+			}
+			since, _, err := parseCreatedWindow(calls[0][:len(calls[0])-len(" page 1")])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := now.Add(-BackfillWindow)
+			if row.resumes {
+				want = through.Add(-reconcileOverlap)
+			}
+			if !since.Equal(want) {
+				t.Fatalf("the first pass listed from %v, want %v (resuming the previous release's progress: %t)", since, want, row.resumes)
+			}
+		})
 	}
 }

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Codex plugin hands its server `AGENT_SECRETS_ENROLL_WAIT`, so a Codex session in an agent box
+  waits for the box's enrollment as long as the box sets, not the 20 s default.
+time: 2026-12-20T07:47:11Z
+custom:
+    Issue: INFRA-7414

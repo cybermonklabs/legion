@@ -7,19 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 )
 
-// A head whose record a listener that marks records marked, held on a check run GitHub has not
-// finished, is stamped read by a pass with no GitHub read, as the pass stamps every head its record
-// carries on by itself. The listener is then rolled back to one that writes no mark: its next write
-// of the record drops the mark, and it asks Dispatch for no read of a head it holds. The run's
-// completion webhook is lost. The pass that listed every open pull request read every open head at
-// each pass of its 5-minute Interval, so it brought the run's end to the record within one round of
-// the open heads. The server keeps the marking listener's wait for the first hour after a rollback
-// and no longer. The test asserts that the passes one hour and one hour and one Interval after the
-// last mark a listener's webhook wrote run beside the older listener again (the line says
-// listener_marks false), read the head's check runs from GitHub, and the head settles green. The
-// control is a pass that takes up only the heads it has not stamped: the stamp stays, no pass
-// takes the head up again, and the head stays held on a run GitHub has finished for as long as its
-// pull request stays at that commit.
 func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListenerIsReadAgain(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -27,8 +14,6 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 	h.listHead()
 	settlements := h.subscribe()
 
-	// A listener that marks records records the run as it starts, and its webhook write marks the
-	// record.
 	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))), "rollback-1")
 	h.pass()
 	if read := h.ciReadSHA(gitHubRepository, 7); read != headSHA {
@@ -38,8 +23,6 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 		t.Fatalf("the pass read the check runs of the head whose marked record carries it %d times, want none", len(asked))
 	}
 
-	// The listener is rolled back to one that writes no mark: its next write of the record drops the mark. GitHub
-	// then finishes the run, and the completion webhook is lost.
 	h.rewriteAsTheOlderListener()
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
 	h.noSettlement(settlements, "beside the rolled-back listener, while the run's end is not in the record")
@@ -62,20 +45,6 @@ func TestAfterTheListenerIsRolledBackBelow6376AHeadStampedBesideAMarkingListener
 	}
 }
 
-// A listener that marks records marked the record of a head that carries nothing on by itself -- a
-// suite that finished with no check run -- and was then rolled back to one that writes no mark. No
-// webhook of that head comes after the rollback, so the older listener never writes its record
-// again, and the record keeps its mark for the bucket's TTL while the pass reads the head again on
-// its doubling wait. Beside it the older listener holds another head on a check run whose
-// completion webhook is lost. The server keeps the marking listener's wait for the first hour
-// after a rollback and no longer, and the pass that listed every open pull request read every open
-// head at each pass of its 5-minute Interval. The test runs a pass every Interval, as the loop
-// does, and asserts that the passes one hour and one hour and one Interval after the last mark any
-// listener wrote read the held head's check runs again, run beside the older listener
-// (listener_marks false), and the head settles green. The control is a pass whose every read of
-// the stale marked record moves the time it last read a mark: the pass keeps the marking
-// listener's waits beside the older listener for as long as that record lives, and reads the held
-// head next at its doubling wait, 70 minutes after its first read.
 func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -105,7 +74,6 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 	})
 	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
 
-	// From here on no listener writes a mark: the listener is rolled back to one that writes no mark.
 	h.pass()
 	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
 		advance(Interval)
@@ -115,7 +83,6 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 		t.Fatalf("the pass read the head whose stale record carries nothing %d times in the hour, want it read again", len(asked))
 	}
 
-	// GitHub finishes the held head's run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T09:01:00Z"))
 	before := len(h.github.sincePath(0, checkRunsPath))
 	advance(Interval)
@@ -136,32 +103,10 @@ func TestAStaleMarkLeftByARolledBackListenerDoesNotKeepThePassBesideAMarkingList
 	}
 }
 
-// A listener that marks records marked the record of a head held on a check run GitHub had not
-// finished, and the pass stamped that head with no GitHub read. The listener is then rolled back to
-// one that writes no mark. The run ends and its completion webhook is lost, so the older listener
-// has no event of that head and never writes its record again, which keeps its mark. Beside it the
-// older listener holds another head on a run whose completion webhook is lost too. Within an
-// Interval past an hour after the last mark a listener wrote, the pass runs beside the older
-// listener, takes the stale head up again and reads its run's end from GitHub. That read writes the
-// record, as Dispatch's reads do, and the write moves the record's last event (State.LastEventAt)
-// to now while the mark stays. The server keeps the marking listener's wait for the first hour
-// after a rollback and no longer, and the pass that listed every open pull request read every open
-// head at each pass of its 5-minute Interval. The test asserts that once the other head's run has
-// ended, one of the next two passes reads that head's check runs again, that the pass runs beside
-// the older listener (listener_marks false), and that the head's record holds the run's end. It
-// reads the record rather than a settlement: the writer stamps on the pass's clock, hours ahead of
-// ciClock, on which the harness's listener counts its quiet period. The control is a pass that
-// takes the time of a marked record from its last event whoever wrote it: Dispatch's own read of
-// the stale record looks like a listener that marks records, the pass keeps the marking listener's
-// waits for another hour, and it reads the other head next at its doubling wait, more than an hour
-// on.
 func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(h.ciClock.Now())
-	// Stamp records Dispatch changes (State.LastEventAt) on the reconciler's own clock, as
-	// production's writer and pass both read the wall clock, rather than ciClock, which stays hours
-	// behind while advance moves the pass's clock on.
 	h.reconciler.Open = h.openWriter(h.reconciler.now)
 	stale := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
@@ -187,11 +132,7 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 		t.Fatalf("beside a listener that marks records the held head whose record it marked is stamped read at %q, want %q", read, stale.sha)
 	}
 
-	// From here on no listener writes a mark: the listener is rolled back to one that writes no mark. GitHub
-	// finishes the stale head's run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, stale.sha, atHead(gitHubRepository, stale.sha, checkRun(990, "build", "completed", "success", otherApp, "2026-11-05T03:30:00Z")))
-	// The mark's own time is the listener's clock at the webhook, the pass's start or later, so
-	// the pass one Interval past the hour is the first that is surely past it.
 	for elapsed := Interval; elapsed <= time.Hour+Interval; elapsed += Interval {
 		advance(Interval)
 		h.pass()
@@ -200,7 +141,6 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 		t.Fatalf("an hour and an Interval after the rollback the stale head's record is %+v, want it still marked and holding the run's end the pass read", record)
 	}
 
-	// GitHub finishes the other head's run, and its completion webhook is lost.
 	h.github.setCheckRuns(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T04:06:00Z"))
 	before := len(h.github.sincePath(0, checkRunsPath))
 	advance(Interval)
@@ -220,16 +160,6 @@ func TestAfterARollbackDispatchsOwnReadOfAStaleMarkedRecordDoesNotKeepThePassBes
 	}
 }
 
-// A process that served beside the older listener reads again, once that listener is back, the
-// heads its own passes stamped beside a listener that marks records. Process P runs a pass beside a
-// listener that writes no mark. The listener moves to one that marks records: it marks the record
-// of a head held on a run GitHub has not finished, and P's next pass stamps that head with no
-// GitHub read. The listener is then rolled back and writes that record again without the mark;
-// GitHub finishes the run, and its completion webhook is lost. P runs a pass every Interval. The
-// passes in the hour after the mark run beside a listener that marks records and read no stamped
-// head; the first pass past that hour runs beside the older listener, reads the held head's check
-// runs, and the head settles green. The control is a pass beside the older listener that reads no
-// stamped head, under which no pass reads the held head again.
 func TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStampedBesideAMarkingListener(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -274,17 +204,6 @@ func TestAProcessThatServedBesideTheOlderListenerReadsAgainTheHeadsItsPassesStam
 	}
 }
 
-// A stamped head that the older listener's round reads, and whose record then carries nothing, ends
-// unread, so once the listener moves forward to a release that marks records again a pass reads it
-// on the marking listener's wait. Process P runs beside a listener that marks records, which marks
-// the record of a head held on a run GitHub has not finished, and P stamps that head with no GitHub
-// read. The listener is rolled back and writes that record again without the mark. An hour and an
-// Interval after the mark P runs beside the older listener, reads the stamped head, which GitHub
-// still runs, and leaves it unread. The listener moves forward again: its webhook marks the record
-// of another head. GitHub finishes the held head's run, and its completion webhook is lost. A new
-// process Q, beside that listener (listener_marks true), reads the held head's check runs and the
-// head settles green. The control is a read that keeps the stamp of a head whose record carries
-// nothing, under which the held head stays stamped and no pass of Q reads it.
 func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -312,8 +231,6 @@ func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t 
 	}
 	h.noSettlement(settlements, "while GitHub still runs the held head's run")
 
-	// The listener moves forward again: its webhook marks another head's record. The held head's
-	// run ends, and its completion webhook is lost.
 	other := head(990)
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	h.seedHead(gitHubRepository, other.number, other.sha, "open", longAgo)
@@ -330,5 +247,48 @@ func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t 
 	}
 	if settled := h.settlement(settlements, "after Q's pass that found the run ended"); settled.Passed.Count != 1 {
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
+	}
+}
+
+func TestOnlyAPassBesideAListenerThatMarksRecordsStampsAHeadFromItsRead(t *testing.T) {
+	t.Parallel()
+	for _, beside := range []struct {
+		name  string
+		setup func(*harness)
+	}{
+		{"beside a listener of the release before", func(*harness) {}},
+		{"in a process that cannot tell which listener runs", func(h *harness) { failingMarks(h.reconciler) }},
+	} {
+		t.Run(beside.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			beside.setup(h)
+			h.listHead()
+			h.github.setCheckRuns(gitHubRepository, headSHA,
+				listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"), gitHubRepository, 7))
+
+			h.pass()
+
+			if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
+				t.Fatalf("the first pass read the head's check runs %d times, want once", len(asked))
+			}
+			if line := h.passLine(); line["listener_marks"] != false || number(t, line, "heads_answered") != 0 {
+				t.Errorf("the pass line is %v, want listener_marks false and no head answered", line)
+			}
+			wantStampLines(t, h, map[int64]string{})
+			if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
+				t.Errorf("the head whose answer names its pull request is stamped at %q by a pass not beside a listener that marks records, want it unread", read)
+			}
+
+			advance(Interval)
+			sent := h.github.count()
+			h.pass()
+
+			if asked := h.github.sincePath(sent, checkRunsPath); len(asked) != 1 {
+				t.Errorf("the pass one Interval on read the head's check runs %d times, want once (ci_read_sha %q)",
+					len(asked), h.ciReadSHA(gitHubRepository, 7))
+			}
+		})
 	}
 }

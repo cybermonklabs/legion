@@ -17,6 +17,9 @@
 --                                    first, comma-separated.
 --   priorities_read_corpus.multiple  copies of the issues (default 1), each with its own numbers,
 --                                    parents, relations, events and asks under the same priorities.
+--   priorities_read_corpus.full_history  whether to write each issue's full event history.
+--     Ordinary tests use at most four consecutive events, ending at the same timestamp as the
+--     full history. Issue/priority membership and the issue table's width do not change.
 -- Each stands with its first issue, <key>-1: open, in triage, under no priority, with the one
 -- event of its creation and its newest-event pair unwritten, which is the one thing
 -- 20261125144002's fill then writes (fillNewestEventPairs). Issue number n + 1 of a project is
@@ -380,11 +383,12 @@ from lived l
 -- has time to write. Every issue's first event creates it, and every status but todo is reached
 -- by a move, so no issue has fewer than two.
 cross join lateral (
-  select greatest(2, round(case
+  select least(greatest(2, round(case
     when l.events_place < 0.5 then power(15, l.events_place / 0.5)
     when l.events_place < 0.9 then 15 * power(120 / 15.0, (l.events_place - 0.5) / 0.4)
     when l.events_place < 0.99 then 120 * power(300 / 120.0, (l.events_place - 0.9) / 0.09)
-    else 300 * power(500 / 300.0, (l.events_place - 0.99) / 0.01) end)::int) as events
+    else 300 * power(500 / 300.0, (l.events_place - 0.99) / 0.01) end)::int),
+    case when current_setting('priorities_read_corpus.full_history')::boolean then 500 else 4 end) as events
 ) drawn;
 
 -- Each copy occupies the next block of numbers in its project. A parent gets the offset
@@ -496,7 +500,10 @@ from corpus_counts c cross join lateral generate_series(1, c.priorities + c.gone
 -- each priority and one more for each that has gone) and 20 visibilities over its 20 priorities,
 -- the most-written priority holding 27 of them. Each write states the value it wrote, so a
 -- description, a rank and a title is a value of its own, and the write below this one puts the
--- newest of each on the node, which is where prioritystore keeps it.
+-- newest of each on the node, which is where prioritystore keeps it. Each description cites two
+-- issues of the corpus, one by its address and one by its bare key, as 13 of production's 14 live
+-- descriptions cite `dispatch://` references, so a read that resolves them (readPriorityReferences)
+-- pays for them here.
 insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'priority', n.id, stated.kind, 'value', stated.value,
        n.made_at + stated.turn * interval '3 days', n.made_by, 0, true
@@ -506,7 +513,8 @@ cross join lateral (
   union all select 2, 'state', 'live'
   union all select 2 + writes.turn, 'description',
     'Work that moves priority ' || substr(n.id, 10) || ' forward, as its owner wrote it on turn ' || writes.turn
-    || ': the work it holds, what it leaves out, and why it matters now rather than after the work beside it.'
+    || ': the work it holds (dispatch://PRDA-' || substr(n.id, 10)::int || ', and PRDB-' || substr(n.id, 10)::int
+    || ' under it), what it leaves out, and why it matters now rather than after the work beside it.'
   from unnest(array[14,12,11,10,9,8,7,6,5,5,4,4,3,3,2,2,1,1,1,1]) with ordinality as d(n, place)
   cross join lateral generate_series(1, d.n) writes(turn)
   where d.place = substr(n.id, 10)::int

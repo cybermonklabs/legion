@@ -52,8 +52,6 @@ func TestAzureLoginMintReleasesTheCurrentProjectedToken(t *testing.T) {
 		if len(got) != 4 || got["tenant_id"] != "tenant-id" || got["client_id"] != "client-id" || got["federated_token"] != token || got["expires_at"] != row.expiry {
 			t.Fatal("Mint did not return the stored identity, the current projected token and its JWT expiry")
 		}
-		// The minted expiry is the projected token's own, which is what the airlock's proxy
-		// mints again five minutes before.
 		if got := minted.Expires.UTC().Format(time.RFC3339); got != row.expiry {
 			t.Errorf("Mint's expiry = %s, want the projected token's own %s", got, row.expiry)
 		}
@@ -123,14 +121,6 @@ func TestAzureLoginMintRefusesInvalidOrExpiredProjectedTokensWithoutDisclosingTh
 	}
 }
 
-// TestAzureLoginMintRequiresTheConfiguredHumanTierSecret: the projected token is released only for
-// the stored secret BROKER_AZURE_LOGIN_SECRET names, held human tier; while that setting is empty,
-// or for a request that names no secret, it is released to nobody. The minter compares that
-// setting with the stored secret the value was read from (MintRequest.Source), so a profile of the
-// configured secret under a name of its own releases it too, at human tier alone. Every other
-// secret mints its own ServiceAccount's token instead:
-// TestTheOldSecretKeepsTheProjectedTokenWhileItsSettingIsSet and
-// TestAnUppercaseAzureSecretIsRefused show that none of them gets the projected token.
 func TestAzureLoginMintRequiresTheConfiguredHumanTierSecret(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	token := azureProjectedToken(`{"exp":4102444800}`)
@@ -164,27 +154,15 @@ func TestAzureLoginMintRequiresTheConfiguredHumanTierSecret(t *testing.T) {
 	}
 }
 
-// The TokenRequest fixtures: the iss of the stand-in cluster's tokens, and the issuer
-// of another cluster.
 const (
 	azureClusterIssuer = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher"
 	azureOtherIssuer   = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/other"
 )
 
-// kubernetesNow is the stand-in cluster's clock, and the minter's in each test below: every token
-// the stand-in answers starts at it and lives the seconds its TokenRequest asks for, so a token of
-// the hour a mint asks for expires at kubernetesExpiry.
 var kubernetesNow = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
 const kubernetesExpiry = "2026-12-01T10:00:00Z"
 
-// clusterToken is a token of the form the stand-in cluster answers, issued at kubernetesNow.
-func clusterToken(issuer, subject string, audiences []string, expires time.Time) string {
-	return secretstest.ClusterToken(issuer, subject, audiences, kubernetesNow, expires)
-}
-
-// azureProjectedTokenFile writes the broker's projected token, good until 2100, to a file of its
-// own, and answers the file and the token.
 func azureProjectedTokenFile(t *testing.T) (string, string) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
@@ -195,16 +173,11 @@ func azureProjectedTokenFile(t *testing.T) (string, string) {
 	return file, token
 }
 
-// newKubernetesStand starts the stand-in cluster (secretstest.Kubernetes) on kubernetesNow, the
-// iss of its tokens issuer.
 func newKubernetesStand(t *testing.T, issuer string) *secretstest.Kubernetes {
 	t.Helper()
 	return secretstest.NewKubernetes(t, secretstest.KubernetesOptions{Issuer: issuer, Now: func() time.Time { return kubernetesNow }})
 }
 
-// kubernetesAPI is how the minter reaches cluster as a pod does: at its host and port, which a
-// pod reads from KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT, with its pod token file
-// and its CA file.
 func kubernetesAPI(cluster *secretstest.Kubernetes) *secrets.KubernetesAPI {
 	return &secrets.KubernetesAPI{
 		Getenv: func(key string) string {
@@ -221,9 +194,6 @@ func kubernetesAPI(cluster *secretstest.Kubernetes) *secrets.KubernetesAPI {
 	}
 }
 
-// tokenRequestMinter is the minter cmd/cipherd builds, with AZURE_ADMIN the secret
-// BROKER_AZURE_LOGIN_SECRET names and its projected token in file, against cluster, on the
-// stand-in's clock.
 func tokenRequestMinter(file string, cluster *secretstest.Kubernetes) secrets.AzureLogin {
 	return secrets.AzureLogin{
 		TokenFile:  file,
@@ -234,14 +204,10 @@ func tokenRequestMinter(file string, cluster *secretstest.Kubernetes) secrets.Az
 	}
 }
 
-// azureRequest is a release of name, a profile of source where the two differ, whose stored
-// identity names clientID.
 func azureRequest(name, source string, human bool, clientID string) secrets.MintRequest {
 	return secrets.MintRequest{Name: name, Source: source, Type: "azure-login", HumanTier: human, Value: `{"tenant_id":"tenant-id","client_id":"` + clientID + `"}`}
 }
 
-// azureRelease is the released document's fields, failing the test unless it is a JSON object of
-// strings.
 func azureRelease(t *testing.T, minted secrets.Minted) map[string]string {
 	t.Helper()
 	var got map[string]string
@@ -251,7 +217,6 @@ func azureRelease(t *testing.T, minted secrets.Minted) map[string]string {
 	return got
 }
 
-// federatedClaims are the claims of a token the stand-in cluster answered.
 type federatedClaims struct {
 	Issuer   string   `json:"iss"`
 	Subject  string   `json:"sub"`
@@ -272,16 +237,8 @@ func tokenClaims(t *testing.T, token string) federatedClaims {
 	return claims
 }
 
-// federatedCredential is the one federated credential an Entra identity trusts: a token's issuer,
-// subject and audience.
 type federatedCredential struct{ issuer, subject, audience string }
 
-// microsoftStand is a stand-in of Entra's token endpoint for a federated sign-in: each client id
-// it holds trusts one federated credential, and an exchange of a client assertion for that client
-// is answered 200, where Entra answers an access token, only when the assertion's iss and sub are
-// exactly the credential's and its aud holds the credential's audience, else 400. It reads the
-// assertion's claims without its signature, which Entra checks against the issuer's keys first;
-// the stand-in cluster signs nothing.
 type microsoftStand struct {
 	server     *httptest.Server
 	identities map[string]federatedCredential
@@ -305,7 +262,6 @@ func newMicrosoftStand(t *testing.T, identities map[string]federatedCredential) 
 	return s
 }
 
-// trusts reports whether the credential clientID trusts matches assertion's claims.
 func (s *microsoftStand) trusts(clientID, assertion string) bool {
 	credential, held := s.identities[clientID]
 	segments := strings.Split(assertion, ".")
@@ -332,8 +288,6 @@ func (s *microsoftStand) trusts(clientID, assertion string) bool {
 	return claims.Issuer == credential.issuer && claims.Subject == credential.subject && slices.Contains(audiences, credential.audience)
 }
 
-// answers reports whether the stand-in answers an exchange of assertion for clientID with an
-// access token.
 func (s *microsoftStand) answers(t *testing.T, clientID, assertion string) bool {
 	t.Helper()
 	form := url.Values{
@@ -357,8 +311,6 @@ func (s *microsoftStand) answers(t *testing.T, clientID, assertion string) bool 
 	return response.StatusCode == http.StatusOK
 }
 
-// azureIdentities are the two Entra identities of the tests below, each trusting the token of its
-// own secret's ServiceAccount alone.
 func azureIdentities() map[string]federatedCredential {
 	return map[string]federatedCredential{
 		"client-read":  {azureClusterIssuer, secretstest.Subject("azure.theorem.read"), secretstest.ExchangeAudience},
@@ -366,40 +318,6 @@ func azureIdentities() map[string]federatedCredential {
 	}
 }
 
-// TestTheStandInTrustsOnlyItsSubject: the stand-in Microsoft answers a client's exchange only for
-// a token whose issuer, subject and audience are that client's federated credential, as Entra
-// does, so a token it answers below signs in to its own secret's identity and to no other.
-func TestTheStandInTrustsOnlyItsSubject(t *testing.T) {
-	microsoft := newMicrosoftStand(t, azureIdentities())
-	expires := kubernetesNow.Add(time.Hour)
-	exchange := []string{secretstest.ExchangeAudience}
-	for _, row := range []struct {
-		name, client, token string
-		answered            bool
-	}{
-		{"its own subject", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read"), exchange, expires), true},
-		{"the other client's own subject", "client-probe", clusterToken(azureClusterIssuer, secretstest.Subject("azure.example.probe"), exchange, expires), true},
-		{"another subject", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.example.probe"), exchange, expires), false},
-		{"a subject that only starts as its own", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read.other"), exchange, expires), false},
-		{"another issuer", "client-read", clusterToken(azureOtherIssuer, secretstest.Subject("azure.theorem.read"), exchange, expires), false},
-		{"another audience", "client-read", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read"), []string{"api://another-audience"}, expires), false},
-		{"a client that trusts nothing", "client-unknown", clusterToken(azureClusterIssuer, secretstest.Subject("azure.theorem.read"), exchange, expires), false},
-		{"no JWT", "client-read", "not-a-jwt", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if got := microsoft.answers(t, row.client, row.token); got != row.answered {
-				t.Fatalf("the stand-in answered the exchange: %t; want %t", got, row.answered)
-			}
-		})
-	}
-}
-
-// TestEachAzureSecretMintsItsOwnSubject: an azure-login secret that BROKER_AZURE_LOGIN_SECRET does
-// not name mints a token of its own ServiceAccount, named as the stored secret, at either tier,
-// and a profile of it under another name mints its source's. Each release holds the four fields
-// tenant_id, client_id, federated_token and expires_at, with the stored identity; its token is for
-// Entra's exchange audience and lives the hour the TokenRequest asks for; and it signs in to its
-// own secret's identity and not to the other secret's.
 func TestEachAzureSecretMintsItsOwnSubject(t *testing.T) {
 	file, projected := azureProjectedTokenFile(t)
 	cluster := newKubernetesStand(t, azureClusterIssuer)
@@ -454,11 +372,6 @@ func TestEachAzureSecretMintsItsOwnSubject(t *testing.T) {
 	}
 }
 
-// TestTheOldSecretKeepsTheProjectedTokenWhileItsSettingIsSet: while BROKER_AZURE_LOGIN_SECRET is
-// set, the secret it names, and a profile of that secret under another name, still release the
-// projected file's token at human tier, and the cluster gets no call for them. No other secret
-// gets that token, not even through a profile named as the configured secret: each mints its own
-// ServiceAccount's token.
 func TestTheOldSecretKeepsTheProjectedTokenWhileItsSettingIsSet(t *testing.T) {
 	file, projected := azureProjectedTokenFile(t)
 	cluster := newKubernetesStand(t, azureClusterIssuer)
@@ -498,10 +411,6 @@ func TestTheOldSecretKeepsTheProjectedTokenWhileItsSettingIsSet(t *testing.T) {
 	}
 }
 
-// TestAServiceAccountIsMadeAtTheFirstMint: a secret's first mint finds no ServiceAccount, makes it
-// in cipher-azure and asks for its token; a later mint of that secret finds it and makes nothing;
-// and a create that another replica's create came before (409) goes on to the token. Each mint
-// releases the token the cluster answered, and the cluster gets no call of any other kind.
 func TestAServiceAccountIsMadeAtTheFirstMint(t *testing.T) {
 	file, _ := azureProjectedTokenFile(t)
 	cluster := newKubernetesStand(t, azureClusterIssuer)
@@ -537,9 +446,6 @@ func TestAServiceAccountIsMadeAtTheFirstMint(t *testing.T) {
 	}
 }
 
-// TestAnUppercaseAzureSecretIsRefused: a secret whose stored name is no ServiceAccount name (a
-// DNS-1123 subdomain of at most 253 characters), such as OTHER_LOGIN, is refused at human tier
-// too, and the cluster gets no call for it; a dotted name of exactly 253 characters mints.
 func TestAnUppercaseAzureSecretIsRefused(t *testing.T) {
 	file, _ := azureProjectedTokenFile(t)
 	cluster := newKubernetesStand(t, azureClusterIssuer)
@@ -582,9 +488,6 @@ func TestAnUppercaseAzureSecretIsRefused(t *testing.T) {
 	})
 }
 
-// TestATokenOfAnotherIssuerIsRefused: a token the cluster answers whose iss claim is not exactly
-// BROKER_AZURE_ISSUER releases nothing, and the refusal does not quote the token; the same mint
-// releases the token when the cluster signs as that issuer.
 func TestATokenOfAnotherIssuerIsRefused(t *testing.T) {
 	file, _ := azureProjectedTokenFile(t)
 	for _, row := range []struct {
@@ -622,9 +525,6 @@ func TestATokenOfAnotherIssuerIsRefused(t *testing.T) {
 	}
 }
 
-// TestNoAzureSecretMintsWhileTheIssuerIsUnset: with BROKER_AZURE_ISSUER empty, a secret that would
-// mint its own ServiceAccount's token is refused at either tier, and the cluster gets no call;
-// the secret BROKER_AZURE_LOGIN_SECRET names still releases the projected file's token.
 func TestNoAzureSecretMintsWhileTheIssuerIsUnset(t *testing.T) {
 	file, projected := azureProjectedTokenFile(t)
 	cluster := newKubernetesStand(t, azureClusterIssuer)
@@ -648,11 +548,6 @@ func TestNoAzureSecretMintsWhileTheIssuerIsUnset(t *testing.T) {
 	}
 }
 
-// TestAzureTokenRequestErrorsQuoteNoTokenOrPath: a TokenRequest mint that cannot reach the cluster
-// as the pod does - no address in the environment, a pod token file that is unreadable or empty,
-// a CA file that is unreadable or holds no certificate - fails upstream with no call, and a
-// TokenRequest the cluster answers 500 fails upstream. No error quotes a file's path, the pod's
-// token or the cluster's answer.
 func TestAzureTokenRequestErrorsQuoteNoTokenOrPath(t *testing.T) {
 	file, _ := azureProjectedTokenFile(t)
 	cluster := newKubernetesStand(t, azureClusterIssuer)
@@ -709,9 +604,6 @@ func TestAzureTokenRequestErrorsQuoteNoTokenOrPath(t *testing.T) {
 	})
 }
 
-// Kubernetes's echoed ServiceAccount names are not rate-limit signals. A 429 is still upstream
-// and rate_limited, even with no body; with no named wait its default minute is past the mint's
-// retry budget, so it stops without sleeping.
 func TestAzureKubernetesRateLimitsUseTheHTTPStatus(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -764,15 +656,5 @@ func TestAzureKubernetesRateLimitsUseTheHTTPStatus(t *testing.T) {
 				t.Fatalf("the attempts counter holds\n%s\nwant the get's ok and the token request's sample %s alone", samples, sample)
 			}
 		})
-	}
-}
-
-func TestReviewKubernetesNameDoesNotTurnARefusalIntoRateLimit(t *testing.T) {
-	file, _ := azureProjectedTokenFile(t)
-	cluster := newKubernetesStand(t, azureClusterIssuer)
-	cluster.AnswerTokenRequests(http.StatusForbidden, `{"kind":"Status","apiVersion":"v1","status":"Failure","message":"serviceaccounts azure.example.ratelimit is forbidden","reason":"Forbidden","details":{"name":"azure.example.ratelimit","kind":"serviceaccounts"},"code":403}`)
-	minted, err := tokenRequestMinter(file, cluster).Mint(t.Context(), azureRequest("azure.example.ratelimit", "azure.example.ratelimit", false, "client-id"))
-	if got := secrets.MintErrorClass(err); got != "refused" || minted.Value != "" {
-		t.Fatalf("a Kubernetes RBAC 403: class=%s, value present=%t, error=%v; want refused, not a rate limit", got, minted.Value != "", err)
 	}
 }

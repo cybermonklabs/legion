@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The cancel of a release that did not finish (CancelIssueRelease, release_cancel.go): what it
-// resumes, what it deletes in its one transaction, and what it leaves. The release's mark, its
-// rows' decisions and its record are in issue_release_test.go, and the wakes taken under the mark
-// in wake_start_test.go.
-
-// A cancel decided at a role stop is not carried out by that decision: the mark stands until
-// the resumes of the claims the release suspended are queued, and the two happen in one
-// transaction. A mark deleted at the decision left the row's retry reading a release that is
-// over — nothing to resume, nothing to undo — with the roles the release had already suspended
-// `released` in a pod that still stands, which is what a resume that fails, or a daemon that
-// stops between the two, produces.
 func TestACancelKeepsTheMarkUntilItsResumesAreQueued(t *testing.T) {
 	t.Parallel()
 	const first, boundary, last = 18, 20, 22
@@ -34,8 +23,6 @@ func TestACancelKeepsTheMarkUntilItsResumesAreQueued(t *testing.T) {
 	openRunningTree(t, st)
 	markRelease(t, st, first, boundary, last, 0, claim.RoleArchitect)
 	releasedClaim(t, st, claim.RoleArchitect)
-	// A notice the pod must answer, queued above the release's own rows: the cancel at the
-	// boundary that comes of it is the one every other cancel is shaped like.
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (id,kind,issue,payload,attempts,next_at,last_error)
 		values ($1,'notice',$2,'{"kind":"todo","reason":"r"}',0,now(),'')`, last+1, rootIssue); err != nil {
 		t.Fatal(err)
@@ -48,7 +35,6 @@ func TestACancelKeepsTheMarkUntilItsResumesAreQueued(t *testing.T) {
 	if !releaseMarked(t, st) {
 		t.Fatal("the decision deleted the mark; the cancel it decided had not been carried out")
 	}
-	// The row is retried — its resume failed, or the daemon stopped — and reads the same cancel.
 	retried, err := st.IssueReleaseStop(ctx, "legion", rootIssue, boundary)
 	if err != nil || retried.Act != ReleaseCancel {
 		t.Fatalf("the retried stop = %s, %v; want the cancel read again", retried.Act, err)
@@ -82,18 +68,12 @@ func TestACancelKeepsTheMarkUntilItsResumesAreQueued(t *testing.T) {
 	}
 }
 
-// A cancel resumes the claims its own release suspended and no others. A release that finishes
-// leaves its claims `released` until a wake brings them back, so an issue being released again
-// can hold claims an earlier release left: resuming those puts a role back into a pod that has
-// no work for it, with no wake, no task and no record of why it is there.
 func TestACancelResumesNoClaimAnEarlierReleaseSuspended(t *testing.T) {
 	t.Parallel()
 	const first, boundary, last = 18, 20, 22
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	// The implementer was released by an earlier release and never woken; this release was
-	// marked over the architect alone, which is the one role its stop suspended.
 	releasedClaim(t, st, claim.RoleImplementer)
 	releasedClaim(t, st, claim.RoleArchitect)
 	markRelease(t, st, first, boundary, last, 0, claim.RoleArchitect)
@@ -110,15 +90,6 @@ func TestACancelResumesNoClaimAnEarlierReleaseSuspended(t *testing.T) {
 	}
 }
 
-// A release cancelled because its issue is no longer the workflow's queues no resume at all, and
-// clears its mark all the same: those claims are the close's to end, and the close is already
-// running. A resume queued for them lands above the close's own rows and supersedes them — the
-// close's suspension then finishes without acting, its Sandbox is never deleted, and the roles
-// of an issue that has left run on in it with their launcher tokens and `gh` credentials.
-//
-// The sequence is the one production runs: the release's stops have suspended the pod's claims,
-// the root is parked while the check runs so the linger's rows are queued above the release's,
-// and the release's teardown is the next row of the lane.
 func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -130,8 +101,6 @@ func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing
 		t.Fatalf("record the implementer's suspension: %v", err)
 	}
 
-	// The root is parked: its tree lingers, its phase is done (moveRunIssue, which ends its runs),
-	// and its close queues its own rows above the release's (workflow's beginLinger).
 	moveRunIssue(t, st, rootIssue, phase.Done, func(root *record.Issue) {
 		until := time.Now().Add(time.Hour)
 		root.Status, root.LingerUntil = "backlog", &until
@@ -163,8 +132,6 @@ func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing
 		t.Fatal("the cancel queued no resume and left its mark behind; every later decision would read a release that is over")
 	}
 
-	// The lane deleted the release's own rows as it ran them, so the only rows left below the
-	// close's are its own.
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3`,
 		rootIssue, first, last); err != nil {
 		t.Fatalf("finish the release's rows: %v", err)
@@ -177,12 +144,6 @@ func TestACancelOfAnIssueOutOfTheWorkflowQueuesNoResumeSoItsCloseActs(t *testing
 	}
 }
 
-// A release can still be cancelled after such a wake, for another cause, such as a role stop that
-// met a start of another role; this test calls the cancel as the outbox does then. The pod never
-// goes away, so the wake brings nothing back. The cancel deletes the wake's resume and the start
-// the wake queued, and queues the role's own resume, which carries no task: the role starts once,
-// in the pod it was in, told nothing about a release that did not happen, and no resume stands
-// for that release. A wake taken before the mark is no wake of this release, and it stays.
 func TestACancelAfterAWakeOfARoleTheReleaseRecordedStartsTheRoleOnceWithNoWake(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -253,14 +214,6 @@ func TestACancelAfterAWakeOfARoleTheReleaseRecordedStartsTheRoleOnceWithNoWake(t
 	}
 }
 
-// R3 on the release's turn fence: a turn that starts after the release's mark is one of the ends
-// of a release, and it ends it as a cancel. The implementer's stop has recorded its claim
-// `released`, and a wake of the implementer is taken under the mark, which does not cancel the
-// release. The architect, which the release has not stopped yet, then starts a turn: its stop
-// reads the pod given work since the mark (releaseOvertaken, issue_releases.turn_start) and
-// decides the cancel. The cancel does for the woken implementer what every cancel does: it deletes
-// the wake's start and resume and queues the implementer's one resume. The control row has no
-// turn, and the architect's stop acts.
 func TestATurnAfterTheMarkCancelsTheReleaseAndStartsTheWokenRoleOnce(t *testing.T) {
 	t.Parallel()
 	for _, turned := range []bool{false, true} {
@@ -321,16 +274,6 @@ func TestATurnAfterTheMarkCancelsTheReleaseAndStartsTheWokenRoleOnce(t *testing.
 	}
 }
 
-// R3 of dispatch://INFRA-3589, for the resume. The release's stop suspends the implementer as
-// `released`, and its record of that on the mark fails, so the mark does not record the role
-// (unrecordedStops). A wake of the implementer is taken while the project runs and the release
-// stands, after an earlier release of the pod, so its resume names that earlier release. No cancel
-// resumes the implementer while that wake's start is queued, so
-// the start is its one start, and the cancel keeps the resume. This release took no pod, so the
-// cancel makes the resume name release 0, whether the project runs or is paused. No pause holds
-// it, and its kind and its seen release stay. The control is a wake of the architect, whose stop
-// the mark records, taken in the same way: a cancel made while the project is paused keeps it as a
-// held wake of the pause (holdWakesUnderPause).
 func TestACancelPairsTheKeptWakeOfARoleItsMarkDoesNotRecordWithNoRelease(t *testing.T) {
 	t.Parallel()
 	for _, paused := range []bool{false, true} {
@@ -348,8 +291,6 @@ func TestACancelPairsTheKeptWakeOfARoleItsMarkDoesNotRecordWithNoRelease(t *test
 			}
 			_, stop, _ := releaseTwoRolesThroughTheStore(t, st)
 			stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
-			// The implementer's stop suspended its claim and did not record the role on the mark,
-			// so its row stays queued.
 			releasedClaim(t, st, claim.RoleImplementer)
 			if taken, err := st.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeRoleMessage, at, 0); err != nil || !taken {
 				t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
@@ -395,8 +336,6 @@ func TestACancelPairsTheKeptWakeOfARoleItsMarkDoesNotRecordWithNoRelease(t *test
 	}
 }
 
-// architectsWake takes a wake of the root's architect at at, and answers a read of the pause
-// that holds the resume of that wake, 0 for none (pod_resumes.pause_id).
 func architectsWake(t *testing.T, st *Store, at time.Time) func() int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -414,19 +353,6 @@ func architectsWake(t *testing.T, st *Store, at time.Time) func() int64 {
 	}
 }
 
-// The reviewer's read-ahead of dispatch://INFRA-3589 at 9e3e6d92, minor 2. The release's stop
-// suspends the implementer as `released`, and its record of that on the mark fails, so the mark
-// does not record the role (unrecordedStops). A wake of the implementer takes a resume and queues
-// its start. Then an operator suspends the claim. That start now waits for the operator's resume,
-// so the role takes no first turn from it. A kept resume would be warned and recorded stuck, and it
-// would refuse the role's next wake. So the cancel deletes that resume, by the rule it keeps for a
-// role of the mark's set that another path took over (dropTakenOverWakes), whether the project
-// runs or is paused. The wake's start stays, for the operator's resume to run, and the role's next
-// wake is taken. The control is the same trace with the claim still `released`: the cancel keeps
-// the resume and pairs it with release 0 (pairUnrecordedWakesWithNoRelease), and that resume
-// refuses the next wake, since the start brings the role back. No pause holds that kept resume.
-// The control of that is a wake of the architect, whose stop the mark records, in the paused
-// rows: the paused cancel keeps it as a held wake of the pause (holdWakesUnderPause).
 func TestACancelDeletesTheWakeOfARoleItsMarkDoesNotRecordThatAnotherPathTookOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -447,8 +373,6 @@ func TestACancelDeletesTheWakeOfARoleItsMarkDoesNotRecordThatAnotherPathTookOver
 			at := time.Now().UTC()
 			_, stop, _ := releaseTwoRolesThroughTheStore(t, st)
 			stoppedByTheRelease(t, st, claim.RoleArchitect, stop)
-			// The implementer's stop suspended its claim and did not record the role on the mark,
-			// so its row stays queued.
 			releasedClaim(t, st, claim.RoleImplementer)
 			if taken, err := st.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at, 0); err != nil || !taken {
 				t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
@@ -495,20 +419,6 @@ func TestACancelDeletesTheWakeOfARoleItsMarkDoesNotRecordThatAnotherPathTookOver
 	}
 }
 
-// R3 of dispatch://INFRA-3589: a cancel queues a start for the role. The release's stop suspends
-// the implementer as `released`, and its record of that on the mark fails (ReleaseSuspendedClaim),
-// so the mark does not record the role and the stop's row stays queued (unrecordedStops). The
-// architect's stop has not run when the cancel comes. No wake of the implementer was taken, so no
-// start brings it back, and its stop's row, run again, reads the release over: the cancel queues
-// the implementer's one resume and answers it resumed, as it does for a role its mark records.
-// While the project is paused, it records the implementer stopped by the pause in place of that
-// resume, and queues no start. The control is the same trace with a wake of the implementer whose
-// start is queued: that start is the role's one start, so the cancel queues no second start and
-// answers no resume.
-//
-// The negative control is the cancel without its resume of such a role (the loop over
-// unrecordedReleased in cancelIssueRelease): the two rows with no wake fail, with no start of the
-// implementer queued and the implementer neither resumed nor stopped.
 func TestACancelResumesARoleItsMarkDoesNotRecordThatNoStartBringsBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -528,8 +438,6 @@ func TestACancelResumesARoleItsMarkDoesNotRecordThatNoStartBringsBack(t *testing
 			rootClaim(t, st, claim.RoleArchitect, supervise.StateIdle, "")
 			at := time.Now().UTC()
 			releaseTwoRolesThroughTheStore(t, st)
-			// The implementer's stop suspended its claim and did not record the role on the mark,
-			// so its row stays queued.
 			releasedClaim(t, st, claim.RoleImplementer)
 			if tc.woken {
 				if taken, err := st.TakePodWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at, 0); err != nil || !taken {
@@ -548,8 +456,6 @@ func TestACancelResumesARoleItsMarkDoesNotRecordThatNoStartBringsBack(t *testing
 				t.Fatalf("CancelIssueRelease: %v", err)
 			}
 			implementer := []claim.Role{claim.RoleImplementer}
-			// The cancel's resume is resumeRow's start, with no task; the wake's start is
-			// queueWakeStart's.
 			resumed, stopped, starts := implementer, []claim.Role(nil), []string{"implementer|||||"}
 			switch {
 			case tc.paused:
@@ -576,9 +482,6 @@ func TestACancelResumesARoleItsMarkDoesNotRecordThatNoStartBringsBack(t *testing
 	}
 }
 
-// nextChangeOfTheRoot moves the root's own generation on to 2, as a next change of the root does,
-// its work again in implementing (moveRunIssue), and leaves its tree's run (issues.tree_generation)
-// at 1. It answers the root as the record then holds it, and fails the test unless the two differ.
 func nextChangeOfTheRoot(t *testing.T, st *Store) record.Issue {
 	t.Helper()
 	ctx := context.Background()
@@ -596,13 +499,6 @@ func nextChangeOfTheRoot(t *testing.T, st *Store) record.Issue {
 	return root
 }
 
-// A tree root's architect starts at the tree's run, which a next change of the root leaves behind
-// the root's own generation (claim.StartGeneration). The release's stop suspends the architect as
-// `released` and does not record it on the mark (unrecordedStops). A wake of the architect queues
-// its start at the tree's run, as workflow's wakeRow writes it. That start is the architect's one
-// start, so the cancel looks for it at the run it serves (IssueRun.StartOf), queues no second
-// start and answers no resume. The control is the implementer in the same trace, whose start
-// serves the root's own generation.
 func TestACancelFindsTheQueuedStartOfARootsArchitectAtTheTreesRun(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
@@ -615,8 +511,6 @@ func TestACancelFindsTheQueuedStartOfARootsArchitectAtTheTreesRun(t *testing.T) 
 			rootClaim(t, st, claim.RoleImplementer, supervise.StateIdle, "")
 			rootClaim(t, st, claim.RoleArchitect, supervise.StateIdle, "")
 			releaseTwoRolesThroughTheStore(t, st)
-			// The role's stop suspended its claim and did not record the role on the mark, so its
-			// row stays queued.
 			releasedClaim(t, st, role)
 			token := claim.Token("legion-legion-legion-208-" + string(role))
 			if taken, err := st.TakePodWake(ctx, "legion", rootIssue, token, role, pods.WakeRoleMessage, time.Now().UTC(), 0); err != nil || !taken {
@@ -642,22 +536,6 @@ func TestACancelFindsTheQueuedStartOfARootsArchitectAtTheTreesRun(t *testing.T) 
 	}
 }
 
-// A cancel's resumes carry the marks of a retro Legion runs after a close (DroppedWake.RetroRun and
-// RetroWake) only where the pod is live only because that retro holds it (retroHoldsPod): the
-// outbox fences a start that carries one on the retro's record, and finishes it where the issue
-// runs again. The release here suspended the root's implementer and its architect. The root then
-// closed, and the retro after its close opened with the implementer as its agent. A message woke
-// the architect for a finding of that retro (the workflow's wakeReleased), with the start of a
-// retro's wake (record.SuperviseRequest.RetroWake), which the cancel drops.
-//
-// In the first row the root stands closed, and the retro holds its pod. The builder is told the
-// run of that retro for the claim of its agent, which the cancel reads from the record in its own
-// transaction though it dropped no wake of the agent, and the dropped start's mark of a retro's
-// wake for the architect, beside the start's kind, its detail and its task. In the second row a
-// todo took the root into its next run, which ended the retro a minute ago: the pod is live by the
-// ordinary rule, though the tree still takes a retro's wake for the hour after that end, and the
-// builder is told no mark of a retro at all, at the run each role's start serves there
-// (IssueRun.StartOf), the new run's.
 func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.T) {
 	t.Parallel()
 	const architectToken = claim.Token("legion-legion-legion-208-architect")
@@ -705,10 +583,6 @@ func TestACancelCarriesARetrosMarksOnlyWhereTheRetroAloneHoldsThePod(t *testing.
 			queueSupervise(t, st, record.SuperviseRequest{Op: "start", Tree: rootIssue, Role: claim.RoleArchitect, Generation: 1,
 				Task: woke.Task, WakeKind: woke.Kind, WakeDetail: woke.Detail, RetroWake: true})
 			if tc.readmitted {
-				// A re-admission raises the tree's run with the root's generation (admit's readmit);
-				// generation alone would be the root's next change. The root's next run stands in
-				// implementing as its walk leaves it there (moveRunIssue), and the tree's run is
-				// raised beside it.
 				moveRunIssue(t, st, rootIssue, phase.Implementing, func(root *record.Issue) {
 					root.Status, root.Generation, root.LingerUntil = "in_progress", 2, nil
 				})

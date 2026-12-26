@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// absentSessionCopyKV is the session bucket as a direct get of a replicated bucket can answer it: a
-// Get of key answers that the bucket holds no record, as a copy that has not applied the session's
-// registration answers; every other call is the bucket's own, and a read from the stream's leader
-// does not go through this handle.
 type absentSessionCopyKV struct {
 	nats.KeyValue
 	key string
@@ -33,9 +29,6 @@ func (kv absentSessionCopyKV) Get(key string) (nats.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// behindForSession makes the copy of the session bucket observer's direct gets reach answer
-// sessionID absent, after checking that observer's session cache does not hold sessionID, so the
-// reaper's read of the bucket is what the row tests.
 func behindForSession(t *testing.T, observer *listenerDeps, sessionID string) {
 	t.Helper()
 	if _, err := observer.sessions.Get(sessionID); err == nil {
@@ -49,12 +42,6 @@ func behindForSession(t *testing.T, observer *listenerDeps, sessionID string) {
 	}
 }
 
-// The interest reaper keeps the interest of a session the session bucket holds, even where the
-// copy of the bucket a direct get reaches has not applied the session's registration: the reaper
-// asks the stream's leader whether the session is gone (sessionMayBeLive). Before, the copy's
-// "no record" made the reaper delete a live session's interest, and messages for its topics went
-// nowhere until it subscribed again. Control: the interest of a session the bucket has no record
-// of is reaped through the same copy.
 func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -65,9 +52,6 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 		{"control: a session the bucket has no record of", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The interest row is stamped 20 minutes back on the clock the observer's interest
-			// registry judges it by (trailingListenersOn's), past the reaper's 15 that make it a
-			// candidate whatever the row's own wall time.
 			clock := clocktest.New(time.Now())
 			claimant, observer := trailingListenersOn(t, clock, nil)
 			const sessionID = "ses_reap_interest_copy_behind"
@@ -93,9 +77,6 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 			})
 			behindForSession(t, observer, sessionID)
 
-			// The reaper's read of the session from the stream's leader keeps its bound
-			// (roleHolderReadTimeout) on a clock the row never moves, so the read is answered by the
-			// leader, never ended by that bound: in the control row an ended read keeps the interest.
 			bounds := clocktest.New(time.Now())
 			sweep, err := observer.registry.Reap(t.Context(), func(id string) (bool, error) { return sessionMayBeLive(bounds, observer.sessions, id) }, interestLastWrite(observer.registry), 10*time.Minute)
 			var want store.InterestSweep
@@ -116,13 +97,6 @@ func TestTheInterestReaperKeepsTheInterestOfASessionACopyBehindAnswersAbsent(t *
 	}
 }
 
-// The role claim reaper keeps a claim whose holder's session the session bucket holds, even where
-// the copy of the bucket a direct get reaches has not applied that session's registration: the
-// reaper asks the stream's leader whether the holder is gone (roleHolderMayBeLive,
-// sessionMayBeLive). Before, the copy's "no record" made the reaper release a live holder's role.
-// The claim is aged past the live window and the restart grace, so the holder's session is all
-// that keeps it. Control: the claim of a holder whose session the bucket has no record of is
-// released through the same copy.
 func TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -147,9 +121,6 @@ func TestTheRoleReaperKeepsTheClaimOfAHolderACopyBehindAnswersAbsent(t *testing.
 			ageRoleClaim(t, claimant, role, 2*observer.sessions.TTL())
 			behindForSession(t, observer, holder)
 
-			// The reaper's read of the holder's session from the stream's leader keeps its bound
-			// (roleHolderReadTimeout) on a clock the row never moves, so the read is answered by the
-			// leader, never ended by that bound: in the control row an ended read keeps the claim.
 			bounds := clocktest.New(time.Now())
 			live := func(sessionID string) bool {
 				return roleHolderMayBeLive(logging.New("test"), bounds, observer.sessions, sessionID)

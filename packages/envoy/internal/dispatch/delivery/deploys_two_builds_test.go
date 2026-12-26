@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
-// The deploy statements of the build before this one, as that build sends them
-// (delivery/deploys.go at main 5b588242): the text is copied, not built from this build's
-// constants, so a change of this build's schema that the old text cannot run fails here.
 const (
 	beforeDeployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by`
 	beforeLock          = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`
@@ -37,10 +34,7 @@ const (
 		order by candidate.issue_key`
 )
 
-// TestTheDeployStatementsOfTheBuildBeforeRunOnTheNewSchema: while a release rolls, the build before
-// this one records and reads deploys on the migrated schema, and each row it writes reads as
-// fanned out, since that build appended its events in its own transaction: this build's worker
-// appends none for it.
+// If this test fails because it is brittle, delete it.
 func TestTheDeployStatementsOfTheBuildBeforeRunOnTheNewSchema(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

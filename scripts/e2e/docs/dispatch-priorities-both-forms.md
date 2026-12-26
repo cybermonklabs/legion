@@ -11,4 +11,4 @@
   Each Job runs `MACHINE_KIND=<the node's machine kind> bash scripts/e2e/dispatch-priorities-both-forms.sh --database-url <loopback PostgreSQL URL>`, which reads the metadata server's machine type where `MACHINE_KIND` is unset, and the step after the three runs `bash scripts/e2e/dispatch-priorities-both-forms.sh --read <log> <log> <log>`.
   `dispatch-priorities-both-forms.test.sh` beside it drives the reading, the series check and the verdict on fixture lines, with no server, and runs as the Bazel test `//scripts:dispatch_priorities_both_forms_test`.
   A scratch copy of the head whose summary statement adds `pg_sleep(0.25)` is the negative control: `--read` then fails naming `form=summary` under both plans.
-  A scratch copy whose `cmd/dispatch` serves its routes with no `Observer` (`accesslog.Served(nil, ...)`) is the series check's: the run fails at the first plan's `/metrics`, naming each form's count of 0.
+  A scratch copy whose `cmd/dispatch` passes no `Observer` to `newHTTPServer` is the series check's: the run fails at the first plan's `/metrics`, naming each form's count of 0.

@@ -40,7 +40,6 @@ interface MovePlace {
   before: string | null;
   after: string | null;
   index: number;
-  /** Only the attributes of a list emptied by this move, never its old text. */
   wrapper?: Node;
 }
 
@@ -80,7 +79,6 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
   };
 }
 
-/** Step `index` of the move `tr` as a transaction of its own on `state`. */
 function movePart(
   state: EditorState,
   tr: Transaction,
@@ -99,14 +97,6 @@ function movePart(
   return part;
 }
 
-/** Cut and paste must reach Yjs separately. Its same-name diff otherwise rewrites the
- * paragraphs a move passes, giving their live text types to different block IDs.
- * The intermediate state never paints: both writes run in this same synchronous command.
- * A cut creates new Yjs types: concurrent edits to the not-yet-delivered old moved types do
- * not follow it. Undo/Redo instead read the moved blocks' current, post-delivery content.
- * A host's filter, such as the issue page's row hold, may refuse any part. A refused cut makes
- * the paste throw, and a refused paste loses the moved blocks, so every part first goes through
- * a probe state; where one is refused, nothing is dispatched and the result is undefined. */
 function dispatchMove(
   view: EditorView,
   tr: Transaction,
@@ -124,24 +114,17 @@ function dispatchMove(
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
   const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
   const folds = captureFolds(view.state);
-  // Only a move that applies closes the shared typing group before its writes.
   closeSharedUndoStep(view);
-  // Each part is built again on the editor's own state: a plugin view, such as the derived
-  // heading IDs, can dispatch between the cut and the paste.
   let first: Transaction | undefined;
   for (let index = 0; index < tr.steps.length; index++) {
     const part = movePart(view.state, tr, index, localHistory, first);
     view.dispatch(part);
     first ??= part;
   }
-  // A cut temporarily removes its fold anchors. Restore this reader's folds only after the paste.
   restoreFolds(view, folds);
   return inverse;
 }
 
-/** Add the inverse to `tr`, resolved against its current blocks, not saved paragraph contents.
- * Neighbour IDs keep its insertion point through peer typing and insertions; a deleted parent
- * stays deleted. False where the moved blocks are gone or no longer one run of siblings. */
 function replayMove(tr: Transaction, back: MoveBack): boolean {
   const { doc } = tr;
   const needed = new Set(back.blocks);
@@ -158,8 +141,6 @@ function replayMove(tr: Transaction, back: MoveBack): boolean {
     if (block) blocks.push(block);
   }
   if (blocks.length === 0) return false;
-  // A peer may have reordered the blocks or put another block between them. The range from
-  // the first to the last then holds a block this move never moved, or runs backwards.
   blocks.sort((a, b) => a.pos - b.pos);
   for (let index = 1; index < blocks.length; index++) {
     const previous = blocks[index - 1];
@@ -181,14 +162,11 @@ function replayMove(tr: Transaction, back: MoveBack): boolean {
       .posAtIndex(Math.min(back.place.index, parent.node.childCount));
   return moveOutlineRange(tr, first.pos, last.pos + last.node.nodeSize, destination, {
     wrapper: back.place.wrapper,
-    // Passed paragraphs can now follow this heading. They were not part of the original cut.
     expandSections: false,
   });
 }
 
 function moveItem(moves: readonly MoveBack[]): UndoItem {
-  // UndoManager's public stack entries hold delete sets plus extensible metadata. A move's
-  // history is operational metadata, not Yjs's deletion of its stale pre-cut text types.
   return {
     deletions: Y.createDeleteSet(),
     insertions: Y.createDeleteSet(),
@@ -196,31 +174,23 @@ function moveItem(moves: readonly MoveBack[]): UndoItem {
   };
 }
 
-/** A caret as y-prosemirror saves it on a step (`getRelativeSelection`): the selection's kind and
- *  its two ends as relative positions in the Yjs document. */
 interface SavedCaret {
   type: string;
   anchor: Y.RelativePosition;
   head: Y.RelativePosition;
 }
 
-/** Where a list key found the caret and where it left it (`dispatchListKey`). */
 interface ListKeyCarets {
   before: SavedCaret;
   after: SavedCaret;
 }
 
-/** The meta key of a list key's carets, on the key's own step and on each step its Undo and Redo
- *  push. */
 const listKeyCarets = Symbol("listKeyCarets");
 
-/** `view`'s shared manager: yUndoPlugin's once the binding has adopted the build, and before that
- *  the live one `startSharedUndo` made as the first editable batch went live. */
 function sharedManagerOf(view: EditorView): Y.UndoManager | undefined {
   return yUndoPluginKey.getState(view.state)?.undoManager ?? liveUndoManagers.get(view);
 }
 
-/** Empties `view`'s shared undo and redo stacks (./document-load.ts). */
 export function clearSharedUndo(view: EditorView): void {
   sharedManagerOf(view)?.clear();
 }
@@ -229,26 +199,9 @@ function runSharedUndo(view: EditorView, action: UndoAction): boolean {
   const manager = sharedManagerOf(view);
   if (!manager) return false;
   runWithSavedCaret(view, manager, action);
-  // A shared editor never falls back to ProseMirror history, even with an empty stack.
   return true;
 }
 
-/** `manager`'s Undo or Redo. An Undo, and a list key's Redo, put the caret back where the step
- *  saved it.
- *  y-prosemirror puts the caret where a step saved it before its edit, read from
- *  `beforeTransactionSelection`, which its `stack-item-popped` listener sets. Yjs emits that
- *  event only after the undo has redrawn the editor, which then keeps the caret from before the
- *  undo: on another item, or another offset, once the undo removes the item that held it. So set
- *  it as the undo's observers start, from the step Yjs applied: it skips a step a peer's edits
- *  left with nothing to undo. Not a node selection: it can name a node a peer has deleted, which
- *  the restore then fails to select, so the undo keeps the caret it maps.
- *  A redo sets the caret only for a list key's step, where the key left it (`dispatchListKey`).
- *  Any other redo keeps the caret y-prosemirror gives it: the caret y-prosemirror saves on a redo
- *  step is read against the document the undo had already changed (`tests/shared-undo.test.ts`
- *  U18). While the first batches build, the editor has no binding and no step holds a caret, so
- *  the action keeps the caret it maps. An outliner move's step is replayed by `EditorUndoManager`
- *  through ProseMirror, whose Yjs writes have the sync plugin, not `manager`, as their origin, so
- *  it carries its own selection and takes nothing here. */
 function runWithSavedCaret(view: EditorView, manager: Y.UndoManager, action: UndoAction): void {
   const binding = ySyncPluginKey.getState(view.state)?.binding;
   if (!binding) {
@@ -263,9 +216,6 @@ function runWithSavedCaret(view: EditorView, manager: Y.UndoManager, action: Und
     const saved = step?.meta.get(binding);
     if (saved?.type === "text" || saved?.type === "all") binding.beforeTransactionSelection = saved;
   };
-  // The step this action pushes on the other stack keeps the list key's carets, and saves the one
-  // its own Undo or Redo puts back. y-prosemirror's own `stack-item-added` listener, which its
-  // plugin view added before this one, saved its caret on that step first; this overwrites it.
   const carryCarets = ({ stackItem }: { stackItem: UndoItem }) => {
     const carets: ListKeyCarets | undefined = manager.currStackItem?.meta.get(listKeyCarets);
     if (carets === undefined) return;
@@ -285,21 +235,14 @@ function runWithSavedCaret(view: EditorView, manager: Y.UndoManager, action: Und
 
 function runLocalUndo(view: EditorView, action: UndoAction): boolean {
   (action === "undo" ? undo : redo)(view.state, view.dispatch);
-  // Answered with nothing to do too: offered on, a Mod-Shift-z whose key is `z` (Caps Lock) would
-  // be read again by prosemirror-keymap, once Redo declined it, without Shift, as Mod-z's Undo.
   return true;
 }
 
-/** What a key asks of an editable view: what the key asks for (`undoKeyOf`), and nothing for a
- *  view that is destroyed, read-only or composing. */
 function undoKeyAction(view: EditorView, event: KeyboardEvent): UndoAction | null {
   if (view.isDestroyed || !view.editable || view.composing) return null;
   return undoKeyOf(event);
 }
 
-/** `props` with an Undo or Redo key offered first in its `keydown` to `run`, which says whether
- *  it took the key. A key taken is prevented and goes no further; every other key goes on to
- *  `props`' own handler. */
 function withUndoKeyDown(
   props: EditorProps,
   run: (view: EditorView, action: UndoAction) => boolean
@@ -335,8 +278,6 @@ function sharedUndoBeforeInput(view: EditorView, event: InputEvent): boolean {
   return true;
 }
 
-/** `props` with shared Undo and Redo answered first in its `keydown` and `beforeinput`. What
- *  either answers goes no further; every other event goes on to `props`' own handler. */
 export function withSharedUndoKeys(props: EditorProps): EditorProps {
   const keyed = withUndoKeyDown(props, runSharedUndo);
   return {
@@ -351,11 +292,6 @@ export function withSharedUndoKeys(props: EditorProps): EditorProps {
   };
 }
 
-/** `props` with ProseMirror history's Undo and Redo answered first in its `keydown`, for an
- *  editor whose Undo and Redo are that history's alone (`undo: 'local'`): each Undo or Redo key
- *  (`undoKeyAction`) runs its own action alone, and is prevented, even with nothing to do. Every
- *  other key goes on to `props`' own handler, and the browser's `historyUndo` and `historyRedo`
- *  input to prosemirror-history's own. */
 export function withLocalUndoKeys(props: EditorProps): EditorProps {
   return withUndoKeyDown(props, runLocalUndo);
 }
@@ -372,12 +308,10 @@ export class EditorUndoManager extends Y.UndoManager {
     super(fragment, {
       trackedOrigins: new Set([ySyncPluginKey]),
       deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
-      // Unmarked sync writes are repairs. Native Undo/Redo use this manager as their origin.
       captureTransaction: (tr) =>
         tr.meta.get("addToHistory") !== false &&
         (tr.origin !== ySyncPluginKey || tr.meta.has("addToHistory")),
     });
-    // The progressive write path is live before yUndoPlugin can use the complete mapping.
     liveUndoManagers.set(view, this);
   }
 
@@ -386,8 +320,6 @@ export class EditorUndoManager extends Y.UndoManager {
   }
 
   override stopCapturing(): void {
-    // y-prosemirror calls this for derived non-history writes, including heading IDs.
-    // Those writes must not split consecutive typing. Undo and Redo still need their boundary.
     if (this.undoing || this.redoing) super.stopCapturing();
   }
 
@@ -408,8 +340,6 @@ export class EditorUndoManager extends Y.UndoManager {
       const item = stack[stack.length - 1];
       const moves = item.meta.get(moveHistory) as readonly MoveBack[] | undefined;
       if (!moves) {
-        // Native UndoManager skips empty entries internally. Isolate one entry so an earlier
-        // text edit invalidated by a cut cannot also skip our next operational move entry.
         stack.pop();
         const one = [item];
         let result: UndoItem | null;
@@ -429,16 +359,12 @@ export class EditorUndoManager extends Y.UndoManager {
           }
         }
         if (result) {
-          // Plugin state read the isolated native stack during its Yjs transaction. Publish
-          // the restored stack's availability before another command or menu reads it.
           publishStacks(this.view);
           return result;
         }
         continue;
       }
       const tr = this.view.state.tr;
-      // An entry whose blocks a peer removed or scattered is stale. Yjs skips an entry it
-      // cannot apply too. Every move of the entry goes in one transaction, or none does.
       if (!moves.every((move) => replayMove(tr, move))) {
         stack.pop();
         continue;
@@ -447,8 +373,6 @@ export class EditorUndoManager extends Y.UndoManager {
       this.redoing = action === "redo";
       try {
         const inverse = dispatchMove(this.view, tr, false);
-        // A host's filter refused the replay. That is the host's policy, not a stale entry:
-        // the entry stays on its stack, and this Undo or Redo does nothing.
         if (!inverse) break;
         stack.pop();
         const stackItem = moveItem(inverse);
@@ -462,9 +386,6 @@ export class EditorUndoManager extends Y.UndoManager {
           },
           this,
         ]);
-        // yUndoPlugin stores a relative selection under its binding key. This operation has
-        // already carried the current selection with the current text, so do not restore one
-        // captured before the cut on a subsequent native Yjs transaction.
         const binding = ySyncPluginKey.getState(this.view.state)?.binding;
         if (binding) item.meta.delete(binding);
         this.emit("stack-item-popped", [
@@ -491,8 +412,6 @@ export class EditorUndoManager extends Y.UndoManager {
   }
 
   override destroy(): void {
-    // Plugin reconfiguration replaces the yUndo view, not its state. Remove its old stack
-    // listeners without detaching the manager's document observers.
     destroyUndoListeners.call(this);
   }
 
@@ -502,18 +421,10 @@ export class EditorUndoManager extends Y.UndoManager {
   }
 }
 
-/** `view`'s manager over `fragment`, made at the first ask and the same one at every later ask.
- *  The editor asks as its first editable batch goes live, so the manager captures the reader's
- *  edits from then on, while more batches load, and again at the adoption
- *  (`connectWithSharedUndo`), where it is made for a document that had no batch. */
 export function startSharedUndo(view: EditorView, fragment: Y.XmlFragment): EditorUndoManager {
   return liveUndoManagers.get(view) ?? new EditorUndoManager(view, fragment);
 }
 
-/** Connects `collabService` with `view`'s manager (`startSharedUndo`) as yUndoPlugin's, then
- *  puts the collab plugins before every plugin `ctx` held before the connection, the host's
- *  plugins among them, in the order they had. ySync then writes a local edit to the shared
- *  document before a plugin view dispatches a derived non-history write after it. */
 export function connectWithSharedUndo(
   view: EditorView,
   ctx: Ctx,
@@ -529,49 +440,28 @@ export function connectWithSharedUndo(
   view.updateState(view.state.reconfigure({ plugins }));
 }
 
-/** Connects `collabService` for an editor whose Undo and Redo are ProseMirror history's alone
- *  (`undo: 'local'`): yUndoPlugin's manager over `fragment` captures nothing. `withLocalUndoKeys`
- *  answers Mod-z, Mod-y and Mod-Shift-z before any keymap, and where another key reaches the
- *  collab keymap's `undo` or `redo` once Milkdown's history has declined it, as Mod-Shift-y read
- *  as `y` does, y-prosemirror's `undo` and `redo` answer false on an empty stack, so the key
- *  changes nothing there.
- *  yUndoPlugin's default manager would record the editor's writes, its history's Undo among
- *  them, and would bring what it takes back from the room, as the collaboration's change, which
- *  a host's filter of the reader's own edits lets through. */
 export function connectWithLocalUndo(collabService: CollabService, fragment: Y.XmlFragment): void {
   const undoManager = new Y.UndoManager(fragment, { captureTransaction: () => false });
   collabService.mergeOptions({ yUndoOpts: { undoManager } });
   collabService.connect();
 }
 
-/** Releases `view`'s manager, where it has one, as the editor is torn down. */
 export function releaseSharedUndo(view: EditorView): void {
   liveUndoManagers.get(view)?.release();
 }
 
-/** Close the Yjs typing group without dispatching an editor transaction. A document's shared
- *  manager ignores `stopCapturing` outside an undo (`EditorUndoManager`), so this closes its
- *  step instead. */
 function closeSharedUndoStep(view: EditorView): void {
   const manager = sharedManagerOf(view);
   if (manager instanceof EditorUndoManager) manager.closeStep();
   else manager?.stopCapturing();
 }
 
-/** Close both typing groups before or after a discrete editor action. */
 export function separateUndoStep(view: EditorView): void {
   if (view.isDestroyed) return;
   view.dispatch(closeHistory(view.state.tr));
   closeSharedUndoStep(view);
 }
 
-/** `separateUndoStep` with the binding's mux held, so that ySync's view update writes nothing to
- *  the shared document. After an Undo or Redo the editor can hold a local repair Yjs has not seen,
- *  such as the cells a table repair appends while ySync applies the step under that mux; written
- *  now, it would be a change no stack holds, and the next Redo would replay over it. The mux
- *  keeps the repair out of this step's publish only; how and when a table repair reaches Yjs is
- *  `./table-repair.ts`'s rule. Where the mux is already held, lib0's mutex runs the fallback,
- *  the same function, so the step still closes. */
 function publishStacks(view: EditorView): void {
   const binding = ySyncPluginKey.getState(view.state)?.binding;
   const run = () => separateUndoStep(view);
@@ -579,8 +469,6 @@ function publishStacks(view: EditorView): void {
   else run();
 }
 
-/** Record the action apart from typing on either side in both histories. A move a host's
- * filter refuses changes nothing: no document, no undo entry, no redo stack, no history step. */
 export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   if (view.isDestroyed || !view.editable) return;
   if (tr.getMeta(outlineMoveKey)) {
@@ -595,16 +483,6 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
   separateUndoStep(view);
 }
 
-/**
- * Record a list key's edit as its own step of the shared history, with where the key found the
- * caret and where it left it: Undo puts the caret back where the key found it, and Redo where the
- * key left it. y-prosemirror saves on a step the caret from before the last transaction of the
- * batch, read against the Yjs document from before the batch. A block id or an item number the
- * editor appends to the key makes that the caret after the key, read in the wrong document.
- * While the first batches build, before the adoption, the manager is live and the editor has no
- * binding to read a caret against (`startSharedUndo`): the key is still a step of its own, whose
- * Undo and Redo keep the caret they map, as every Undo there does (`runWithSavedCaret`).
- */
 export function dispatchListKey(view: EditorView, tr: Transaction): void {
   const manager = sharedManagerOf(view);
   if (!(manager instanceof EditorUndoManager)) {
@@ -627,16 +505,6 @@ export function dispatchListKey(view: EditorView, tr: Transaction): void {
 
 const batchMarker = new PluginKey("sharedUndoBatch");
 
-// y-prosemirror records a batch in the shared history by the addToHistory of its last
-// transaction. Its view update also writes, with the next batch, a derived write it could not
-// write when it was made, such as the heading id Milkdown sets while ySync applies a change of
-// its own. A no-step marker at the end of the batch sets that decision without adding a
-// ProseMirror history step. After a local edit whose appended writes say addToHistory: false, it
-// records the batch, so those writes do not hide the edit. After a batch that made no edit and
-// ends in no change, such as a caret move, it records nothing, so the derived write it carries is
-// no step and leaves the Redo stack as it was. Each transaction before the marker keeps its own
-// meta: Milkdown's `syncListOrderPlugin`, which comes before this plugin, numbers a list on a
-// caret move only where no transaction of the batch says `addToHistory: false`.
 export const sharedUndoBatchPlugin = $prose(
   () =>
     new Plugin({

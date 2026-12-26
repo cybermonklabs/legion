@@ -52,12 +52,10 @@ function javascriptCalls(code: string): EvalCalls {
     if (node === undefined || !ts.isObjectLiteralExpression(node)) return result;
     for (const prop of node.properties) {
       const key = propertyName(prop.name);
-      // A JSON serializer can replace the object through toJSON, including an inherited hook.
       if (forJson && (key === undefined || key === "toJSON" || key === "__proto__")) {
         result.clear();
         break;
       }
-      // A spread or unknown computed key can overwrite an earlier literal field.
       if (key === undefined) result.clear();
       else if (ts.isPropertyAssignment(prop)) result.set(key, prop.initializer);
       else result.delete(key);
@@ -102,7 +100,6 @@ function javascriptCalls(code: string): EvalCalls {
           calls.push({ name: tool, message: literal(args.get("message")) });
         } else {
           const content = args.get("content");
-          // Recognize the spelling of a literal JSON payload; do not call the serializer in the cell.
           const payload =
             content !== undefined &&
             ts.isCallExpression(content) &&
@@ -142,7 +139,6 @@ function javascriptCalls(code: string): EvalCalls {
       const value = literal(ts.isBinaryExpression(node) ? node.right : node.initializer);
       if (value !== undefined && deviceTool(value) !== undefined) devices.push(value);
     }
-    // A direct Envoy call's named reference was handled above, even when its message was dynamic.
     ts.forEachChild(node, (child) => {
       if (child !== directCallee) visit(child, node);
     });
@@ -152,7 +148,6 @@ function javascriptCalls(code: string): EvalCalls {
   return { calls, devices, references };
 }
 
-// The script of pythonCalls, which runs after eval-cell.ts's Python helpers.
 const PYTHON_CALLS = `
 def fields(pairs):
     result = {}
@@ -210,7 +205,6 @@ for node in ast.walk(tree):
 print(json.dumps({'calls': calls, 'devices': devices, 'references': sorted(references)}))
 `;
 
-/** What PYTHON_CALLS prints. */
 const PythonCalls = z.strictObject({
   calls: z.array(
     z.strictObject({
@@ -228,7 +222,6 @@ function pythonCalls(code: string): EvalCalls {
   return PythonCalls.parse(pythonCell(PYTHON_CALLS, code, "Envoy message evidence"));
 }
 
-/** Read only message arguments. Named references outside the supported call forms fail closed. */
 function readMessages(
   name: string,
   args: unknown,
@@ -250,8 +243,6 @@ function readMessages(
         const tool = deviceTool(call.path);
         if (tool !== undefined) record(tool, call.message ?? jsonMessage(call.content));
       } else {
-        // A device assigned in the cell may be the target of this dynamic write. Never treat
-        // its text as sent without a literal destination on the call itself.
         const tool = deviceTool(devices[0]);
         if (tool !== undefined) record(tool, undefined);
       }
@@ -302,8 +293,6 @@ export function collectEnvoyIntake(
       recordedLiterals.add(literal);
       break;
     }
-    // A send explained by a literal, or shared by different unreadable calls, cannot
-    // independently prove what any of those unreadable calls sent.
     if (readable) continue;
     let only: (typeof unreadable)[number] | undefined;
     for (const candidate of unreadable) {

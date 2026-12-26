@@ -12,22 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// catchUpGatesVersion is the version of the migration this file tests, so the test migrates
-// through everything before it whatever lands beside it.
 const catchUpGatesVersion = 20261106143638
 
-// A database can hold catch-up notices the previous release queued with a `gate` key when this
-// migration arrives. The design gate is a list of steps now, so a catch-up states one entry for
-// each step and record.CatchUp has no such field; the payload decodes strictly
-// (record.DecodeOutboxPayload), so a row still carrying the key would fail to decode on every
-// attempt, telling its architect nothing of its tree and releasing no notice waiting behind it.
-// The negative control is that failure read before the migration.
-//
-// After it, each catch-up decodes as the gate it already stated, read as this release reads a
-// stored gate row: the one step spec, gated under `root-issues` and not under `off`, and an open
-// entry whose approved version is the version the old payload called open. A root that had
-// registered no gate reads as the unregistered step its architect has still to register, and a
-// notice that is no catch-up is untouched.
 func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -92,7 +78,6 @@ func TestTheCatchUpMigrationRewritesTheGateKeyAsTheSpecStepsEntry(t *testing.T) 
 	}
 }
 
-// decodeNotice decodes the notice row id holds, as the outbox runner does.
 func decodeNotice(t *testing.T, store *Store, id int64) (any, error) {
 	t.Helper()
 	var payload []byte

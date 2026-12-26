@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The cases of this file hold the daemon to one rule for every model fallback
-// (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98). A refusal OpenAI gives a
-// session's content for cyber policy clears, as every model failure Oh My Pi falls back from does:
-// where the turn can still be replayed (it sent no output yet) and its chain holds a usable model
-// of another family, the turn goes on in the same session on that model, and the pinned Oh My Pi
-// itself cools no route for the refusal (session/refusal-scope.ts).
-// A claim a daemon before this one failed for such a refusal, and held, is retried as any claim
-// failed for a provider error that cannot clear, resuming its recorded session.
-
-// The plugin's report and the worker stream's turn end come from one agent_end on two channels,
-// in no fixed order. Where the turn's end reaches the daemon first and a task waits, that task is
-// sent before the report arrives. OpenAI refuses it for cyber policy too: the prompt's own result
-// keeps the task and arms the ladder's first step, and the report that arrives after it counts in
-// the run and changes nothing of that ladder: the task goes again 30 s after the refusal, behind
-// a sentence that names it. A daemon before this one failed the claim on that result.
 func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing.T) {
 	t.Parallel()
 	h := idleClaim(t)
@@ -35,14 +20,12 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
 
-	// The stream's end of the refused plugin turn wins the race: the queued task goes.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 	h.wantPrompts(sent + 1)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.errorTurn(StreamPromptResult{Error: "cyber_policy: synthetic refusal text", Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
 	h.wantNoFailure()
 
-	// The plugin's report of the first turn arrives late.
 	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
 		Message: "cyber_policy: synthetic refusal text", Unprompted: true, Code: codeCyberPolicy})
 	h.wantNoFailure()
@@ -55,26 +38,12 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingPromptAsItIs(t *testing
 	}
 }
 
-// OpenAI's cyber_policy refusal ends only the operation that got it: the claim is not failed and
-// its session goes on, on each of the two paths the daemon judges a refused turn by, whatever
-// status the refusal came with (a gateway relays it as a 503 or a 400, and a host can record
-// none). On the provider-error path, a prompt's result (providerErrored), the refused turn ends,
-// its task is taken back, and that task goes to the same session again at the ladder's first
-// step, behind a sentence that names the refusal and none of the provider's words. On the
-// turn-outcome path, the report of a turn that ran no prompt of the daemon's (unprompted,
-// unpromptedTurnEnded), the refused turn ends with no task of its own and counts in the claim's
-// run of provider-error turns, and the task the daemon queued while it ran goes to the same
-// session at its end; the route that takes that report keeps its class (api's
-// TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus). The same refusal with a 400
-// and no class is the control: it fails the claim on each path, so the reads below can see a
-// failed claim.
-func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
+func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
 	t.Parallel()
 	type refusal struct {
 		status int
 		code   string
-		// live is whether the claim outlives the refusal.
-		live bool
+		live   bool
 	}
 	refusals := []refusal{{0, codeCyberPolicy, true}, {400, codeCyberPolicy, true}, {503, codeCyberPolicy, true}, {400, "", false}}
 	name := func(r refusal) string {
@@ -113,7 +82,6 @@ func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
 
 			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
 				Message: "cyber_policy: synthetic refusal text", HTTPStatus: r.status, Unprompted: true, Code: r.code})
-			// The queued task waits for the refused turn's end: nothing is sent while that turn runs.
 			h.wantPrompts(sent)
 			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
@@ -131,10 +99,6 @@ func TestACyberPolicyRefusalEndsOnlyItsOperationOnEitherPath(t *testing.T) {
 	}
 }
 
-// outlivesTheRefusal holds the claim a refused turn left to what live says, and answers live. A
-// claim that outlives it carries no failure record and keeps the session and the launch generation
-// it had before the refusal (before), so no relaunch and no new session took the session's place.
-// A claim that does not is failed under provider_error.
 func (h *harness) outlivesTheRefusal(before Claim, live bool) bool {
 	h.t.Helper()
 	c := h.claim()
@@ -152,16 +116,8 @@ func (h *harness) outlivesTheRefusal(before Claim, live bool) bool {
 	return true
 }
 
-// heldForCyberPolicyFailure is the sentence a daemon before this one wrote when it failed a claim
-// for OpenAI's cyber-policy refusal of a turn that ran no prompt of the daemon's.
 const heldForCyberPolicyFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// failedByAnEarlierDaemon has the claim, idle, failed and stored under cause as a daemon before
-// this one left it after OpenAI's cyber-policy refusal, with that daemon's sentence, and this
-// daemon start over it. The failure itself is a 400 that cannot clear, so the process goes as a
-// failure lets it go. cause is CauseCyberPolicy, the word that daemon held the claim under, or
-// CauseProviderError, the word the claim store reads once migration
-// 20261205174728_release_cyber_policy_holds has cleared claims.held_for.
 func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
 	h.t.Helper()
 	h.pluginTurn(1, true, 400)
@@ -177,14 +133,6 @@ func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
 	}
 }
 
-// A claim a daemon before this one failed for OpenAI's cyber-policy refusal, and held, is retried
-// as any claim failed for a provider error that cannot clear. The daemon's own retry
-// (RequestRetry: a role's next phase start, a re-admission of its tree, a production check's look)
-// and the retry the operator or the controller asks (RequestAskedRetry) each launch the agent again
-// on its recorded session, with fresh budgets, of a failed claim and of one an operator stopped
-// after it failed alike. The daemon before refused the first and started the second in a new
-// session. The refused model's cooldown in that session's transcript decides when the session goes
-// back to that model.
 func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
@@ -219,11 +167,6 @@ func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) 
 	}
 }
 
-// The daemon's controller is retried by its keeper alone, whatever failed it: the keeper's retry
-// (RequestRetry) of a controller a daemon before this one held for a cyber-policy refusal launches
-// it again, and the operator's retry is refused as for every controller
-// (TestTheOperatorsRetryOfTheControllerIsRefused). The daemon before refused the keeper's retry
-// and admitted the operator's.
 func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []FailureCause{CauseCyberPolicy, CauseProviderError} {
@@ -245,13 +188,6 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 	}
 }
 
-// A retry that leaves the recorded session behind does so only once the claim is admitted
-// (retry, revive's admitted): an admission the tree lifecycle refuses — its cleanup is reserved —
-// leaves the claim exactly as it was, its session, its file, its run of provider-error turns and
-// its failure record kept on the live machine, which `legion claims list` reads, and nothing
-// abandoned or logged as a retry in a new session. The operator's --fresh-session retry takes that
-// road. Once the reservation is gone, the same retry leaves the session behind and launches the
-// agent in a new one, which is the control: the claim is one the retry does reach.
 func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t *testing.T) {
 	t.Parallel()
 	stopped := retiredOfEpoch(1)
@@ -290,10 +226,6 @@ func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t 
 	}
 }
 
-// One classification decides both what a provider error is called and whether it fails the claim
-// (classifyProviderError), so the two cannot drift for a class. A cyber-policy refusal is named by
-// its class and clears whatever its status, a 400 among them; a client error that is none of 401,
-// 403, 408 and 429 fails under provider_error, a cost cap among them, and every other error clears.
 func TestOneClassificationNamesAProviderErrorAndDecidesItsFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

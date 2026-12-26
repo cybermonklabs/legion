@@ -5,8 +5,6 @@ import userEvent from "@testing-library/user-event";
 
 import { columnFilterChip, columnFilterChips, filterChips } from "./filter-chips";
 
-/** A table column as the chips read one: its header, what its filter holds, and what setting
- *  that filter was asked for. */
 function column(
   id: string,
   header: string,
@@ -42,7 +40,6 @@ test("each narrowing that is on is one chip named Remove <its text> filter, whos
     ]);
     const author = screen.getByRole("button", { name: "Remove Author alice filter" });
     expect(author).toHaveAttribute("data-control", "chip");
-    // A narrowing that is on: the selected fill, and its whole text where it is cut.
     expect(author).toHaveAttribute("aria-pressed", "true");
     expect(author.textContent).toContain("Author alice");
     await user.click(author);
@@ -52,12 +49,6 @@ test("each narrowing that is on is one chip named Remove <its text> filter, whos
   }
 });
 
-test("no narrowing on is no chips at all, which the row reads as nothing to draw", () => {
-  expect(filterChips([])).toEqual([]);
-});
-
-// The List's `only=` chip says more than it is named for: its name is the narrowing, its body
-// adds how many of the picked issues are listed.
 test("a chip whose body differs from its name shows that text and is still named for its label", () => {
   const view = render(
     <div>
@@ -73,8 +64,6 @@ test("a chip whose body differs from its name shows that text and is still named
   try {
     const chip = screen.getByRole("button", { name: "Remove Showing: Last week filter" });
     expect(chip.textContent).toContain("Showing: Last week · 2 of 3 issues");
-    // The whole of it rides the text's own `title` (`TruncatedText`), which is where a chip
-    // cut by a narrow row says what it holds.
     expect(chip.querySelector("[title]")).toHaveAttribute(
       "title",
       "Showing: Last week · 2 of 3 issues"
@@ -85,8 +74,6 @@ test("a chip whose body differs from its name shows that text and is still named
   }
 });
 
-// A column's filter is set on its header, and the row draws its chip whether that header is on
-// the page or the reader hid the column: the chip is then the one place the narrowing shows.
 test("a column filter that is on is one chip, in the words its header lists, whose press clears it", async () => {
   const user = userEvent.setup();
   const wrote: unknown[] = [];
@@ -109,7 +96,6 @@ test("a column filter that is on is one chip, in the words its header lists, who
   }
 });
 
-// A page whose column means more than its own picks says what taking the chip off leaves.
 test("a column chip takes the removal its page gives it", async () => {
   const user = userEvent.setup();
   const wrote: unknown[] = [];

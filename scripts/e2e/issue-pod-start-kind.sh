@@ -1,63 +1,4 @@
 #!/usr/bin/env bash
-# The issue-pod start proof under gVisor, at the base and at the head. An issue pod of a large
-# repository spends its start in workspace-init, and most of that in jj's checkout of the tree:
-# this proof starts two issue pods of rust-lang/crates.io-index (389,087 files, 6.93 GB in its tree)
-# in each of two arms, `base` and then `head`, on one runner, and holds the head's workspace-init
-# run of its second pod to at most the base's. Each arm is a throwaway kind cluster of its
-# own, made and deleted in turn. `head` is the checkout's commit; `base` is its merge base with
-# main, as git reads it from main's history and the head's, fetched without trees from origin
-# (lib/merge-base.sh's merge_base_with_main). Each arm's pods run the worker image of
-# its own commit, `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of it>` by digest, and
-# the run fails naming the tag when the registry has none. Both arms run this checkout's script and
-# its driver, which build the same pod for both images: the pod template, the init container's flags
-# and its environment are the same at both commits.
-#
-# The pods are built by Legion's own code, as shared-clone-kind.sh's are: the daemon's loader reads
-# the driver's legion.yaml, and its sandboxOptions builds the Agent Sandbox runtime that launches
-# each issue's root (internal/daemon's issue_pod_start_live_test.go). The issue pod's CPU limit is
-# 4 and its memory 12Gi in both arms (issue_pod_start_kind_test.go's issuePodStartLiveResources).
-# The driver launches the first issue, whose launch makes the repository cache, waits for the
-# cache's Ready, reads the volume the first pod's claim is bound to, ends the first pod through the
-# runtime's release, and launches the second once this script has read GitHub's tip of the default
-# branch (T0). The script reads the tip again once the driver returns (T1), then reads the second
-# pod: its init containers, the run of its workspace-init and the time from its creation to its
-# roles container's start (from the typed Pod the driver read), its workspace-init log (at the head,
-# a duration on every step line and the steps within 10 s of the run; at the base, its summary
-# line's two durations), its workspace as the launched architect sees it (`jj sparse list`, `jj
-# diff`, `git status`, and the counts of `git ls-files`, `git ls-tree` and `find`), its start commit
-# against T0 and T1, its clone's refs and the two pods' volumes. A container the kernel killed for
-# memory (OOMKilled) fails the run, naming it. Each check prints `== <name>`, what it observed and
-# `ok <name> (<s>s)`; the first that fails ends the run non-zero, naming it. The last check, the
-# verdict, prints `ARM <base|head> commit=<sha> image=<image by digest> run=<s>s
-# create-to-roles=<s>s` and the second pod's workspace-init log for each arm, then the ratio of the
-# two runs.
-#
-# `--small` is issue-pod-start-small-kind.sh's run: the same proof on tmux/tmux, whose verdict is
-# that the head's run is at most the base's plus 10 s, the before-merge reading of "a pod of a small
-# repository starts no slower".
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host whose HEAD is pushed to
-# cybermonklabs/legion, as
-#   bash scripts/e2e/issue-pod-start-kind.sh
-# with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd installed. It
-# installs kind v0.33.0 by sha256 and makes each cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
-# unless LEGION_E2E_KIND names a kind binary, which then makes them on that kind's own default. Its
-# busybox is the copy that file makes too. The node's local-path volumes, three copies of the
-# repository's history and two of its tree, go to a host directory with at least 30 GB free:
-# /mnt/legion-e2e, made with sudo, on a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted),
-# and a directory of the run's work directory elsewhere. The run reads that directory's free space
-# before each arm and ends void, exit 2, naming the bytes it needs and has, below 30 GB; after each
-# arm's cluster is deleted it removes that arm's own subdirectory, which kind delete cluster leaves.
-# .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
-# `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind`, whose checkout is the
-# branch's head, for which e2e.yaml's head-worker-image job first waits on a worker-image.yaml run
-# dispatched on the branch at that head (dispatching one when none is queued, running or
-# succeeded), which publishes the head's image. Every kubectl call names its arm's kubeconfig and
-# context, so the caller's kubeconfig is never read, and each cluster is
-# deleted on any exit. ISSUE_POD_START_EVIDENCE_DIR (ISSUE_POD_START_SMALL_EVIDENCE_DIR for
-# --small; default a fresh /tmp directory, kept and printed) keeps the transcript and, for each arm,
-# the legion.yaml, the driver's result, the second pod's manifest and its workspace-init log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -87,8 +28,6 @@ transcript_to "$evidence/transcript.log"
 
 run_id=legion-issue-pod-start-$$
 work=$(mktemp -d "/tmp/legion-e2e-issue-pod-start.$$.XXXXXXXX")
-# The free space each arm needs on the volumes' host directory: the repository cache's clone and
-# each issue pod's clone and checkout (about 8 GB each for rust-lang/crates.io-index), with room.
 volume_bytes=30000000000
 check=setup
 started=$SECONDS
@@ -102,12 +41,8 @@ begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
-# void ends the run with exit 2: what it would measure cannot be measured on this runner now.
 void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 
-# remove_arm_volumes removes the arm's own subdirectory of the volumes' host directory, by its exact
-# path, once its cluster is gone. kind's node wrote it as root and the pods as their own users, so a
-# busybox container removes it.
 remove_arm_volumes() {
   [ -n "$arm_volumes" ] || return 0
   docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
@@ -115,8 +50,6 @@ remove_arm_volumes() {
   arm_volumes=
 }
 
-# cleanup tears the arm in progress down and prints the run's last line through lib/run-verdict.sh:
-# PASS only for a run that reached run_end, the script's last statement.
 cleanup() {
   local status=$? ended failed
   ended=$(run_status "$status")
@@ -135,8 +68,6 @@ worker_image() {
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${1:0:12}, the worker image of $1; run worker-image.yaml on a branch at that commit (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>)"
 }
 
-# github_tip prints GitHub's tip of the repository's default branch, as git ls-remote reads it. git's
-# own stderr, a refusal's reason among it, goes to the transcript.
 github_tip() {
   local answer
   answer=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$repository" "refs/heads/$default_branch") ||
@@ -151,9 +82,6 @@ result_value() {
     fail "the launch driver's result names no $1: $(tr '\n' ' ' <"$result")"
 }
 
-# in_workspace COMMAND… runs COMMAND in the second pod's workspace as the launched architect's agent
-# runs it (role_enter_sh): inside its role-init's namespaces, as its shim's user. Its stdout is the
-# function's, and its stderr goes to $arm_work/stderr, which read_in_workspace reports.
 in_workspace() {
   # shellcheck disable=SC2016 # expanded by the role's shell
   kind_k -n legion exec "$pod" -c roles -- sh -c "$role_enter_sh" role-enter "$role" \
@@ -205,8 +133,6 @@ run_arm() {
   begin "$arm-launch"
   result=$arm_work/result
   local first_ended=$arm_work/first-ended tip_before=$arm_work/tip-before driver tip_t0='' tip_t1
-  # The driver's container (lib/kind-sandbox.sh's kind_sandbox_on_kind) runs in the background, so
-  # the shell stays free to answer the driver's handshake.
   # shellcheck disable=SC2016 # expanded by the driver container's shell
   kind_sandbox_on_kind driver "$work" \
     -e LEGION_E2E_KUBECONFIG="$arm_work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
@@ -215,8 +141,6 @@ run_arm() {
     -e LEGION_E2E_FIRST_ENDED="$first_ended" -e LEGION_E2E_TIP_BEFORE="$tip_before" -- \
     sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=110m -test.v -test.run "^TestTwoIssuePodsStartLive\$"' "$work/issue-pod-start.test" &
   driver=$!
-  # The driver writes the first pod's name once that pod is gone, then waits for GitHub's tip,
-  # read here just before it launches the second pod (T0).
   while [ ! -s "$first_ended" ] && kill -0 "$driver" 2>/dev/null; do
     sleep 2
   done
@@ -226,11 +150,8 @@ run_arm() {
     mv "$tip_before.part" "$tip_before"
   fi
   wait "$driver" || fail "the launch driver failed"
-  # The driver returns once the second pod's workspace-init has ended and its roles started (T1).
   tip_t1=$(github_tip)
   [ -n "$tip_t0" ] || fail "the launch driver returned without ending the first pod"
-  # One read per line: an assignment's status is its last substitution's, so a failed read before
-  # it would pass unseen under errexit.
   first_pod=$(result_value first-pod)
   second_pod=$(result_value second-pod)
   second_issue=$(result_value second-issue)
@@ -294,9 +215,6 @@ run_arm() {
     sleep 2
   done
   local sparse summary_diff stat status files tree found
-  # jj diff --summary is the one jj command here that snapshots the working copy, reading every
-  # file of it: jj sparse list needs no snapshot, and jj diff --stat reads the one --summary took
-  # (--ignore-working-copy), so jj reads a large tree once per arm.
   sparse=$(read_in_workspace jj sparse list --ignore-working-copy)
   [ "$sparse" = . ] || fail "jj sparse list printed $(printf %q "$sparse"), want ."
   summary_diff=$(read_in_workspace jj diff --summary)

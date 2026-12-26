@@ -1,0 +1,10 @@
+on:
+  workflow_call:
+    inputs:
+      leg:
+        type: number
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo check

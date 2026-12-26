@@ -1,0 +1,20 @@
+on:
+  workflow_call:
+    inputs:
+      wide:
+        type: boolean
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo check
+  wide-a:
+    if: inputs.wide
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo a
+  wide-b:
+    if: inputs.wide
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo b

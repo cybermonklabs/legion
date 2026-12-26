@@ -1,9 +1,3 @@
-// Command bazel-capture writes the fixtures of tools/bazelci/testdata from the real programs:
-// Bazel 8.9.0 on the workspace capture-ws, bazel-remote, and Playwright on the specs of
-// capture-playwright and capture-playwright-projects. Each fixture directory holds command.txt,
-// the exact commands that made it; tools/bazelci/testdata/README.md lists the capture commands.
-//
-// Exit codes: 0 done, 1 a failure, 2 a usage error.
 package main
 
 import (
@@ -26,8 +20,6 @@ func main() {
 	os.Exit(status)
 }
 
-// usageError is a command line the program cannot run: a command, argument or flag it does not
-// have, or a flag's value it cannot take; it exits 2.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
@@ -47,7 +39,6 @@ func execute(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-// usageArgs makes an argument validator's refusal a usage error.
 func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := check(cmd, args); err != nil {
@@ -57,8 +48,6 @@ func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 	}
 }
 
-// options are the flags every subcommand takes: where the fixtures go, the scratch directory the
-// runs write into, and the programs they run.
 type options struct {
 	testdata       string
 	scratch        string
@@ -101,7 +90,6 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	return root
 }
 
-// resolve makes every path option absolute and fills the defaults that hang off --scratch.
 func (o *options) resolve() error {
 	var err error
 	for _, p := range []*string{&o.testdata, &o.scratch} {

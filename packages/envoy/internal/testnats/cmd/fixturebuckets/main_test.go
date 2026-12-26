@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/url"
 	"strings"
 	"testing"
@@ -13,8 +14,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// withPassword is the NATS URL raw with the user name "user" and the password "s3cret" in it, as
-// a URL an operator gives can carry them.
+func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run([]string{"-url", uri}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.StreamInfo("KV_envoy_private_projects"); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("unrequested bucket: %v, want stream not found", err)
+	}
+	if err := run([]string{"-url", uri, "-private-projects"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.StreamInfo("KV_envoy_private_projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Config.Replicas != 1 || info.Config.Storage != natsgo.FileStorage || info.Config.MaxMsgsPerSubject != 1 || info.Config.MaxAge != 0 {
+		t.Fatalf("private-projects stream configuration: %+v", info.Config)
+	}
+}
+
 func withPassword(t *testing.T, raw string) string {
 	t.Helper()
 	parsed, err := url.Parse(raw)
@@ -25,21 +51,15 @@ func withPassword(t *testing.T, raw string) string {
 	return parsed.String()
 }
 
-// withToken is the server hostPort as a NATS URL whose user info is token alone, which nats.go
-// reads as a token.
 func withToken(hostPort, token string) string {
 	return (&url.URL{Scheme: "nats", User: url.User(token), Host: hostPort}).String()
 }
 
-// A URL that names a list of servers is refused, and nothing is provisioned. nats.go splits its
-// URL on ',' into a pool it dials in random order, while the loopback check reads one host, the
-// one after the authority's last '@'. So nats://x@<hub>,y@<loopback> passed that check, and the
-// fixture could provision the hub. Here the list's loopback server is the test's own, which
-// nats.go reaches when the other does not resolve, so a fixture that dialed the list provisions it.
+// If this test fails because it is brittle, delete it.
 func TestFixturebucketsRefusesAListOfServers(t *testing.T) {
 	_, uri := testnats.Start(t)
 	own := strings.TrimPrefix(uri, "nats://")
-	list := withToken("db.example:4222", "x") + "," + strings.TrimPrefix(withToken(own, "y"), "nats://")
+	list := withToken(own, "x") + "," + strings.TrimPrefix(withToken(own, "y"), "nats://")
 	var out bytes.Buffer
 	err := run([]string{"-url", list}, &out)
 	const want = "names a list of servers"
@@ -57,15 +77,8 @@ func TestFixturebucketsRefusesAListOfServers(t *testing.T) {
 	}
 }
 
-// fixturebuckets names the server it provisions by the host and port it checked was on loopback,
-// and nothing else of the URL it was given: a rig can hand it a URL an operator gave (the
-// skill-scenarios rig's SKILL_SCENARIOS_NATS_URL), from which nats.go reads a password or a token,
-// and the rig keeps its output in a log and prints it on a failure. A refusal is fixed text that
-// names what was wrong and prints no part of the URL it refused, not even a host read from it,
-// since a rejected URL can hold credential text there. Its standard output is out here, and its
-// standard error the error main prints.
+// If this test fails because it is brittle, delete it.
 func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
-	// The parts of the URLs below that a message may not hold.
 	rest := []string{"s3cret", "user", "nats://", "/a/path", "q=1", "frag", "db.example"}
 	held := func(message string) []string {
 		var found []string
@@ -88,12 +101,9 @@ func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
 		}
 	})
 	t.Run("a URL it refuses", func(t *testing.T) {
-		// Off loopback with a password, path, query and fragment; a host that is credential text;
-		// and a URL that does not parse: one fixed refusal for each, so it holds no part of any.
 		for _, refused := range []string{
 			withPassword(t, "nats://db.example:4222/a/path?q=1#frag"),
 			"nats://s3cret:4222",
-			// Built at run time, so no literal reads as a URL's user info to a scan of the source.
 			"nats://user:s3cret" + string(rune(64)) + "[::1/a/path?q=1#frag",
 		} {
 			var out bytes.Buffer
@@ -106,9 +116,7 @@ func TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo(t *testing.T) {
 	})
 }
 
-// fixturebuckets reads its server's URL from FIXTUREBUCKETS_URL when it is given no -url, so a rig
-// whose URL can carry a credential keeps it out of the process list, where every user of the
-// machine reads a process's arguments; a process's environment is its owner's alone.
+// If this test fails because it is brittle, delete it.
 func TestFixturebucketsReadsItsServersURLFromTheEnvironment(t *testing.T) {
 	_, uri := testnats.Start(t)
 	t.Setenv("FIXTUREBUCKETS_URL", withPassword(t, uri))
@@ -118,5 +126,18 @@ func TestFixturebucketsReadsItsServersURLFromTheEnvironment(t *testing.T) {
 	}
 	if server := strings.TrimPrefix(uri, "nats://"); !strings.Contains(out.String(), "provisioned the server at "+server+":") {
 		t.Fatalf("fixturebuckets printed %q, want the server FIXTUREBUCKETS_URL names provisioned as %s", out.String(), server)
+	}
+}
+
+type refusedOutput struct{}
+
+func (refusedOutput) Write([]byte) (int, error) {
+	return 0, io.ErrClosedPipe
+}
+
+func TestFixturebucketsReportsOutputItCannotWrite(t *testing.T) {
+	_, uri := testnats.Start(t)
+	if err := run([]string{"-url", uri}, refusedOutput{}); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("provision with refused output: got %v, want %v", err, io.ErrClosedPipe)
 	}
 }

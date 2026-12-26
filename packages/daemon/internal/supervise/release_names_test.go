@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// An operator's release (ReleaseNames, `legion claims release-names`) frees every name the claim
-// holds but those of the session it records, and only once the secrets broker answers that no
-// enrollment of this daemon's login carries anything for them (Enroller.Carried): the broker's own
-// rows stand in for the time window the release once estimated. A claim at the cap that needs a
-// new session — usually one an operator just gave a new one with forget-session — is refused the
-// release while the broker still carries its old session, frees nothing then, and once the carry
-// ends the release frees the old session's names and every earlier one, marks the abandoned
-// session released, and the claim's next registration of a new session is admitted. The
-// recovery needs no second switch and no wait the operator works out.
-//
-// The controls (the pull request records each run): ReleaseNames asking the broker nothing frees
-// the old session while the broker carries it; releasable keeping no current name frees the
-// claim's own current session, which it still resumes.
 func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *testing.T) {
 	t.Parallel()
 	ends := epoch.Add(12 * time.Hour)
@@ -127,9 +114,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A broker that refuses the question for good (a 4xx) is ErrCarryRefused, not an outage, and an
-	// answer too long to read is a carry the release cannot list, refused as one (side review of
-	// #4355): neither frees anything.
 	t.Run("a broker that refuses the question frees nothing", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -176,8 +160,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A release with no name to free asks no broker and says so, rather than reporting a check
-	// that never ran (review of #4355, F3).
 	t.Run("a release with nothing to free asks no broker", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
@@ -191,18 +173,12 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		}
 	})
 
-	// A release whose commit freed the abandoned session's names but whose answer was lost leaves
-	// memory without the mark, and the claim's next write erases the stored one (review of #4355,
-	// F2). Run again, the release has nothing to free and marks the session all the same, so the
-	// boot does not hold its names for this claim again.
 	t.Run("a release with nothing to free marks the abandoned session", func(t *testing.T) {
 		h := newHarness(t)
 		broker := h.withSecrets()
 		h.reach(StateReady)
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
 		h.must(RequestForgetSession{Claim: h.token, Session: session, By: SuspendedByOperator})
-		// The store as a committed release left it: the abandoned session's names freed, the
-		// mark that commit wrote erased by the claim's next write, which wrote memory's claim.
 		h.store.mu.Lock()
 		for name, holder := range h.store.holds {
 			if holder == h.token {
@@ -227,17 +203,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 	})
 }
 
-// A release is one store write, the delete of the names and the claim's record of the abandoned
-// session it freed together (Store.ReleaseHolds; review of #4355): a claim write the store refuses
-// frees no name, and the machine does not mark the abandoned session released, so the claim's
-// record and the store's holds still agree and the operator's next run frees the names and marks
-// the session once. The names it would have freed leave the machine's cache all the same (a lost
-// answer may hide a commit; TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached), which costs
-// the claim one store call at its next registration of one of them.
-//
-// The controls (the pull request records each run): the machine marking the session released
-// before the write leaves memory marked after the refusal; the store freeing the names before it
-// writes the claim (two commits) leaves the claim holding none of them after the refusal.
 func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -278,8 +243,6 @@ func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	}
 }
 
-// unlistedAnswer is the broker client's answer that was too long to read whole (cipher's
-// CarriedAnswerTooLargeError), as the machine sees it (UnlistedCarryError).
 type unlistedAnswer struct{}
 
 func (unlistedAnswer) Error() string {
@@ -287,9 +250,6 @@ func (unlistedAnswer) Error() string {
 }
 func (unlistedAnswer) UnlistedCarry() bool { return true }
 
-// lostAnswerStore commits a release and then answers it as a write the claim-write bound cut
-// after the database was handed it (cutAfterTheBegin), as a commit whose answer the deadline cut
-// off is: the one answer write would make a call again for.
 type lostAnswerStore struct{ Store }
 
 func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error) {
@@ -299,18 +259,6 @@ func (s lostAnswerStore) ReleaseHolds(ctx context.Context, c Claim, holds []Hold
 	return nil, cutAfterTheBegin
 }
 
-// A release whose commit's answer is lost freed its names all the same, so it drops them from the
-// machine's cache (heldNames) whatever the write answers (review of #4355, F1): a name left cached
-// would let the claim register it again without asking the store, after another claim took it.
-// Here the freed name is the base name of an earlier file of the current session, which does not
-// contain the id; with the answer lost, the claim's next registration of that file is still
-// refused, as it is with the answer delivered. And the lost answer is a cut write would make again
-// for, yet the release is made once and answered as the cut: it is the exception to the retry
-// (Machine.write), since a second try would free nothing and answer the names freed as none.
-//
-// The control (the pull request records the run): ReleaseNames returning on the error before it
-// drops the names: "the re-registration of /state/sessions/implementer.jsonl, whose name
-// legion-legion-LEGION-209-tester now holds, = <nil>, want the hold's refusal" in the lost row.
 func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 	t.Parallel()
 	const other = claim.Token("legion-legion-LEGION-209-tester")
@@ -363,14 +311,6 @@ func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 	}
 }
 
-// Before its agent registers, a Claude Code launch's chosen session id is held and registered for
-// the pod to trade under (ensureRegistered) while the claim records no session, so a release keeps
-// it as the claim's current session (review of #4355, F2; red team P3-1): another claim cannot then
-// take it while the pod's registration renews it.
-//
-// The control (the pull request records the run): ReleaseNames keeping only the session the claim
-// records: "the release freed [{session ses_chosen}], the session the claim's live pod-session
-// registration names".
 func TestAReleaseKeepsTheSessionALaunchChoseAndRegistered(t *testing.T) {
 	t.Parallel()
 	const pod = "pod-uid-54"
@@ -400,17 +340,6 @@ func TestAReleaseKeepsTheSessionALaunchChoseAndRegistered(t *testing.T) {
 	}
 }
 
-// A release by a daemon that registers pod sessions (Deps.Registrar) has the secrets broker
-// release the session names it would free before it frees any (releaseSessions): the names of
-// kind session alone, since no registration holds a file's name. A broker that does not answer
-// that it released them is asked three times, a second and then two apart, each failure logged at
-// Warn with the attempt and the broker's reason, and the release frees nothing: it answers
-// ErrReleaseUnanswered for a 5xx, and for a 404 from a broker of a build before the route, and
-// ErrReleaseRefused for any other 4xx but a 408 or a 429, a refusal a retry cannot change. A broker
-// that answers at the third attempt lets every name free.
-//
-// The control (the pull request records the run): releaseSessions reading every permanent refusal
-// as one for good fails the 404 row, which answers ErrReleaseRefused.
 func TestAReleaseFreesNoNameTheBrokerHasNotReleased(t *testing.T) {
 	t.Parallel()
 	unavailable := &cipher.APIError{Status: http.StatusServiceUnavailable, Code: "UNKNOWN", Message: "no healthy upstream"}

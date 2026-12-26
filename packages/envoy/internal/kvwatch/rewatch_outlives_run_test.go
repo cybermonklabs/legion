@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A reconnect hook passes its run's context to Rewatch, and that context ends once the run is over
-// or its connection is lost; the watcher the Rewatch installed is the cache's from then on, so it
-// must not end with that context. Only the move's requests are made under it (watch): a watcher
-// living in the run's context would end as the hook returned, leave the cache frozen with a
-// terminal error, and wait for the listener's self-health rebuild to notice.
 func TestAWatcherARewatchInstalledOutlivesTheRunThatInstalledIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

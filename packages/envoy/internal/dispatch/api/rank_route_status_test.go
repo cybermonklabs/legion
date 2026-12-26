@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A page of the one board order filtered by route_status is cut in SQL, judged against the
-// listener's roster as a row's reach is judged (routeRoster.reach): for each state, the pages of
-// both routes, read two at a time, hold exactly the open issues whose route reaches that state, in
-// the one order, each row naming that state, and the total counts them. Issues of three projects
-// share ranks, so a page boundary falls between projects.
 func TestARouteStatusPageInTheOneOrderHoldsExactlyTheIssuesInThatState(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,10 +66,6 @@ func TestARouteStatusPageInTheOneOrderHoldsExactlyTheIssuesInThatState(t *testin
 	}
 }
 
-// A route_status page in the one order shows each row in the state its membership was judged
-// by: the listener answers a live holder at the first read of its sessions and none after, and
-// the server keeps no answer, so a listing that read the roster again to fill each row's reach
-// would show the rows it picked as live as no_holder.
 func TestARouteStatusPageInTheOneOrderShowsTheRosterItWasJudgedBy(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -107,9 +98,6 @@ func TestARouteStatusPageInTheOneOrderShowsTheRosterItWasJudgedBy(t *testing.T) 
 	}
 }
 
-// While the listener does not answer, a route_status page in the one order for a judged state
-// answers as the listing in the default order does: an empty or unrouted listing is an empty
-// page, and one with a routed issue is 503 ENVOY_UNAVAILABLE.
 func TestARouteStatusPageInTheOneOrderAnswersAsTheListingWhileTheListenerIsDown(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}

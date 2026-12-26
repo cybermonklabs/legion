@@ -1,9 +1,3 @@
-// named_issuers_backfill_test.go drives the REAL compiled broker, trusting two named Kubernetes
-// issuers, on a real Postgres that holds the rows a broker from before migration 0058 writes, each
-// recording no issuer: at its boot the broker writes the URL of the first issuer of
-// BROKER_K8S_OIDC_ISSUER into each Kubernetes row that records none, so a later reorder of that
-// list leaves the issuer such a row is read as where it was. Every request and answer is logged,
-// with no token, as the live run's transcript.
 package main
 
 import (
@@ -20,26 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer: one database holds, each recording no
-// issuer as a broker from before migration 0058 writes it, the credential of a
-// BROKER_SERVICE_LOGINS account's token login made from A's token, the enrollment of a
-// BROKER_SERVICES account's pod made under that credential, and a Google machine's credential.
-// The broker boots with BROKER_K8S_OIDC_ISSUER=a=<A>,b=<B>: the credential and the enrollment then
-// record A's URL, the Google machine's credential records none, and the boot logs one line naming
-// A with the one credential and the one enrollment it wrote. The credential authenticates, as the
-// credential this broker made from A's token for a second account does. The broker restarts with
-// b=<B>,a=<A>, each account's entry naming no issuer and so taking B alone: the old credential is
-// then 401 LAUNCHER_INVALID, as the credential this broker made from A's token is, and the
-// credential and the enrollment still record A's URL.
-//
-// Control, run by hand: with the boot's write taken out of main, the old rows still record no
-// issuer after the first boot, and after the restart the old credential, read as B's, still
-// authenticates.
 func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	t.Parallel()
 	const (
-		// oldLogin's credential and its pod's enrollment stand for rows a broker from before
-		// migration 0058 wrote; newLogin's credential is one this broker made.
 		oldLogin = "system:serviceaccount:legion-system:legion-daemon-old"
 		newLogin = "system:serviceaccount:legion-system:legion-daemon-new"
 		podUID   = "pod-of-the-old-login"
@@ -50,13 +27,10 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey := a.PublishKey(t, "a-key")
 	b.PublishKey(t, "b-key")
-	// env is the broker's environment with BROKER_K8S_OIDC_ISSUER set to issuers and each login's
-	// entry naming no issuer.
 	env := func(issuers string) []string {
 		return namedIssuersEnv(t, databaseURL, issuers,
 			"BROKER_SERVICE_LOGINS="+namedService+"="+oldLogin+" "+namedService+"="+newLogin)
 	}
-	// stop asks broker to stop and fails t unless it exits cleanly.
 	stop := func(broker *brokerProcess) {
 		t.Helper()
 		broker.Terminate(t)
@@ -65,8 +39,6 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 		}
 	}
 
-	// The old rows: written by this broker, and then made to record no issuer, as a broker from
-	// before migration 0058 writes them.
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: env(bothIssuers(a, b))})
 	client := namedClient{t: t, base: "http://" + broker.Addr}
 	got, old := client.tokenLogin(clusterToken(t, a, aKey, oldLogin, ""), proofKey(t))
@@ -94,8 +66,6 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 		googleID, uuid.NewString(), google.MachineSubject(google.Identity{Account: "fleet@example-project.iam.gserviceaccount.com"}, "machine-key")); err != nil {
 		t.Fatalf("insert a Google machine's credential: %v", err)
 	}
-	// recordsIssuers runs a subtest for each row, failing it unless the row records A's URL, or none
-	// for the Google machine's credential.
 	recordsIssuers := func(prefix string) {
 		t.Helper()
 		for _, row := range []struct {
@@ -142,7 +112,6 @@ func TestARowFromBeforeTheIssuerColumnKeepsItsFirstIssuer(t *testing.T) {
 	recordsIssuers("after a restart with B first, ")
 }
 
-// issuerOf is the issuer the row of table whose id is id records, nil for none, read through db.
 func issuerOf(t *testing.T, db *pgx.Conn, table, id string) *string {
 	t.Helper()
 	var issuer *string
@@ -152,7 +121,6 @@ func issuerOf(t *testing.T, db *pgx.Conn, table, id string) *string {
 	return issuer
 }
 
-// printedIssuer is issuer quoted, or none.
 func printedIssuer(issuer *string) string {
 	if issuer == nil {
 		return "no issuer"

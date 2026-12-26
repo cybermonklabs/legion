@@ -1,54 +1,23 @@
-/** The witness's loss judge: what a concurrent sequence kept of its case's fixture, read from the
- *  trees of every surface a person reads the document through.
- *
- *  A case's fixture names its words, the marks those words carry and the boolean box state of
- *  each of its task items (`FixtureExpectation`); each writer's step names what it deletes on
- *  purpose and the words it adds. A word, a mark or a box state the fixture holds, that no writer
- *  deleted, and that a surface lacks is a loss, named with that surface. Nodes are never counted:
- *  a change of nodes that keeps every word, mark and box state is no loss, and a surface that holds
- *  text twice, a whole word or a fragment of one, records the duplicate and loses nothing.
- *
- *  Words are read as text, not as whole tokens. Two concurrent header deletes left the measured
- *  cell `**A**` + `**A1**`, whose text is `AA1`: `A1` is still there, and the `A` before it is a
- *  duplicated fragment, not a lost `A1` and a new word. So a word is kept where a surface's text
- *  holds it, inside a longer run or not, and whatever is left over once every kept word is taken
- *  out is a whole word again (duplicated), a piece of a fixture word (a duplicated fragment) or
- *  text of no fixture word (extra).
- *
- *  Everything here is pure over its arguments, so the unit rows of
- *  `e2e/__tests__/witness-judge.test.ts` read it with no browser. */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-/** A mark a fixture word carries: `strong` over `DELTA`. */
 export interface MarkExpectation {
   readonly word: string;
   readonly mark: string;
 }
 
-/** A task item's box: the words the item holds, its nested blocks' among them, and whether its
- *  box is checked. A plain item carries no box and has no entry. */
 export interface BoxExpectation {
   readonly words: readonly string[];
   readonly checked: boolean;
 }
 
-/** What a case's fixture holds, as the judge reads it: every word in document order, each word's
- *  marks, and each task item's box. */
 export interface FixtureExpectation {
   readonly words: readonly string[];
   readonly marks: readonly MarkExpectation[];
   readonly boxes: readonly BoxExpectation[];
 }
 
-/** What one writer's step deletes on purpose. */
 export type Deletion = FixtureExpectation;
 
-/** The deletion of nothing. */
-export const NOTHING: Deletion = { words: [], marks: [], boxes: [] };
-
-/** One surface a person reads the document through, read once: its tree, or the refusal it
- *  answered instead. `process` names the process it was read from, where it was one. */
 export interface SurfaceRead {
   readonly name: string;
   readonly process?: string;
@@ -56,8 +25,6 @@ export interface SurfaceRead {
   readonly refused?: string;
 }
 
-/** A word, a mark or a box state a surface lost, with the surface and the process it was read
- *  from, where it was one. */
 export interface Loss {
   readonly kind: "word" | "mark" | "box";
   readonly what: string;
@@ -66,7 +33,6 @@ export interface Loss {
   readonly detail: string;
 }
 
-/** Text a surface holds more often than the fixture and the steps give it. */
 export interface Duplicate {
   readonly kind: "word" | "fragment";
   readonly text: string;
@@ -75,8 +41,6 @@ export interface Duplicate {
   readonly within: string;
 }
 
-/** Text a surface holds that is no expected word and no piece of one: a word a writer deleted on
- *  purpose that the merge kept (`deleted word`), or text of no fixture or added word (`other`). */
 export interface Extra {
   readonly kind: "deleted word" | "other";
   readonly text: string;
@@ -93,15 +57,12 @@ export interface ContentJudgement {
   readonly expected: FixtureExpectation;
 }
 
-/** What the mounted editor's cell content match admits, read without constructing a cell or
- *  applying a transaction. */
 export interface CellContentRule {
   readonly content: string | null;
   readonly oneParagraph: boolean;
   readonly twoParagraphs: boolean;
 }
 
-/** A schema result is not a measurement of preserved or lost content. */
 export interface NotProducibleJudgement {
   readonly verdict: "not producible";
   readonly reason: string;
@@ -115,8 +76,6 @@ export function cellCannotSplit(rule: CellContentRule): boolean {
   return rule.content === "paragraph" && rule.oneParagraph && !rule.twoParagraphs;
 }
 
-/** Records the requested cell transaction's impossibility only while every read confirms the
- *  exact one-paragraph rule. A changed schema must be exercised, not labelled impossible. */
 export function judgeNotProducible(
   source: string,
   rules: readonly CellContentRule[]
@@ -140,19 +99,16 @@ export function judgeNotProducible(
   };
 }
 
-/** One block of text of a tree: its text, and for each character the marks it carries. */
 interface TextBlock {
   readonly text: string;
   readonly marks: readonly (readonly string[])[];
 }
 
-/** One list item of a tree: its box state, `null` for a plain item, and its words. */
 interface ItemRead {
   readonly checked: boolean | null;
   readonly words: readonly string[];
 }
 
-/** A tree's text blocks and list items, in document order. */
 interface TreeRead {
   readonly blocks: readonly TextBlock[];
   readonly items: readonly ItemRead[];
@@ -164,8 +120,6 @@ function tokens(text: string): string[] {
   return text.split(WHITESPACE).filter((token) => token !== "");
 }
 
-/** Reads `tree` into its text blocks and its list items. A node whose children hold text is a
- *  text block (a paragraph, a heading, a code block); a hard break reads as a space. */
 function readTree(tree: DocumentJSON): TreeRead {
   const blocks: TextBlock[] = [];
   const items: ItemRead[] = [];
@@ -200,7 +154,6 @@ function readTree(tree: DocumentJSON): TreeRead {
   return { blocks, items };
 }
 
-/** Whether every character of `text[from, from + length)` of `block` carries `mark`. */
 function covered(block: TextBlock, from: number, length: number, mark: string): boolean {
   for (let index = from; index < from + length; index += 1) {
     if (!(block.marks[index] ?? []).includes(mark)) return false;
@@ -208,9 +161,6 @@ function covered(block: TextBlock, from: number, length: number, mark: string): 
   return length > 0;
 }
 
-/** What `tree` holds as a fixture names it: every word in document order, each mark that covers a
- *  whole word, and each task item's box with the words the item holds. The case table's
- *  expectations are held to this reading of each seed (`e2e/__tests__/witness-cases.test.ts`). */
 export function expectationOf(tree: DocumentJSON): FixtureExpectation {
   const read = readTree(tree);
   const words: string[] = [];
@@ -233,7 +183,6 @@ export function expectationOf(tree: DocumentJSON): FixtureExpectation {
   return { boxes, marks, words };
 }
 
-/** `from` with one of each of `taken` removed, where it holds one. */
 function without<T>(from: readonly T[], taken: readonly T[], same: (a: T, b: T) => boolean): T[] {
   const left = [...from];
   for (const item of taken) {
@@ -243,9 +192,6 @@ function without<T>(from: readonly T[], taken: readonly T[], same: (a: T, b: T) 
   return left;
 }
 
-/** What every surface must still hold: the fixture, less what each writer deleted on purpose, and
- *  with the words each writer added. A mark whose word was deleted goes with it, and a box keeps
- *  the words of its item that no writer deleted. */
 export function expected(
   fixture: FixtureExpectation,
   deleted: readonly Deletion[],
@@ -269,19 +215,17 @@ export function expected(
   return { boxes, marks, words };
 }
 
-/** One run of a surface's text the judge takes words out of: the token it came from and what of
- *  that token no expected word has taken yet, as pieces cut where a word was taken. */
 interface Run {
   readonly token: string;
   pieces: string[];
 }
 
-/** Takes `word` out of the first piece of `runs` that holds it exactly, else the first that holds
- *  it inside a longer piece; answers the run it came from, or undefined where none holds it. */
 function take(runs: readonly Run[], word: string): Run | undefined {
   for (const exact of [true, false]) {
     for (const run of runs) {
-      const at = run.pieces.findIndex((piece) => (exact ? piece === word : piece.includes(word)));
+      const at = exact
+        ? run.pieces.indexOf(word)
+        : run.pieces.findIndex((piece) => piece.includes(word));
       if (at < 0) continue;
       const piece = run.pieces[at] ?? "";
       const start = piece.indexOf(word);
@@ -295,17 +239,14 @@ function take(runs: readonly Run[], word: string): Run | undefined {
   return undefined;
 }
 
-/** Whether `words` holds `word`, inside a longer run of text or not, as a word is read. */
 export function holdsWord(words: readonly string[], word: string): boolean {
   return words.some((token) => token.includes(word));
 }
 
-/** Whether a list item holds `word`, inside a longer run of text or not, as a word is read. */
 function holds(item: ItemRead, word: string): boolean {
   return holdsWord(item.words, word);
 }
 
-/** What the items of a surface holding any of `words` read as, for a box loss's sentence. */
 function describeItems(items: readonly ItemRead[], words: readonly string[]): string {
   const holding = items.filter((item) => words.some((word) => holds(item, word)));
   if (holding.length === 0) return "no item holds them";
@@ -313,12 +254,10 @@ function describeItems(items: readonly ItemRead[], words: readonly string[]): st
   return holding.map((item) => `an item that reads ${state(item)}`).join(", ");
 }
 
-/** What a box loss names: the box state and the words of its item left. */
 function boxName(box: BoxExpectation): string {
   return `checked=${box.checked} of the item holding ${box.words.join(" ") || "no word left"}`;
 }
 
-/** Judges one surface against `want`, adding to the three lists. */
 function judgeSurface(
   surface: SurfaceRead,
   want: FixtureExpectation,
@@ -349,9 +288,6 @@ function judgeSurface(
       lost.push({ ...where, detail: "no text of the surface holds it", kind: "word", what: word });
     }
   }
-  // What no expected word took: an expected word again is a duplicate, a word a writer deleted
-  // on purpose is extra text the merge kept, and a piece of any fixture or added word is a
-  // duplicated fragment, such as the `A` of the measured `AA1`.
   const wanted = [...new Set(want.words)];
   const deletedWords = fixtureWords.filter((word) => !wanted.includes(word));
   const known = [...wanted, ...deletedWords];
@@ -430,8 +366,6 @@ function judgeSurface(
   }
 }
 
-/** The judgement of `surfaces` against the fixture, less each writer's deletions and with each
- *  writer's added words. A surface that answered no tree loses everything it should hold. */
 export function judge(input: {
   readonly fixture: FixtureExpectation;
   readonly deleted: readonly Deletion[];

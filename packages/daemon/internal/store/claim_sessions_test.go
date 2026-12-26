@@ -21,19 +21,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// claimSessionsVersion is the version of the migration that made claim_sessions, so a test can
-// migrate through everything before it whatever lands beside it.
 const claimSessionsVersion = 20261116144907
 
-// sessionHold is the hold of a session id.
 func sessionHold(id string) supervise.Hold {
 	return supervise.Hold{Kind: supervise.HoldSessionID, Name: id}
 }
 
-// incompressible is n bytes PostgreSQL's pglz cannot shorten, so a value of it is stored, and
-// indexed, at its full length: the base64 of a chain of SHA-256 digests.
 func incompressible(n int) string {
 	var raw []byte
 	for sum := sha256.Sum256([]byte("claim_sessions")); len(raw)*4/3 < n+4; sum = sha256.Sum256(sum[:]) {
@@ -42,7 +38,6 @@ func incompressible(n int) string {
 	return base64.StdEncoding.EncodeToString(raw)[:n]
 }
 
-// holdOne holds the one name h for token, and answers the claim that holds it.
 func holdOne(ctx context.Context, t *testing.T, s *Store, project string, token claim.Token, h supervise.Hold) claim.Token {
 	t.Helper()
 	holders, err := s.HoldSessions(ctx, project, token, []supervise.Hold{h})
@@ -52,18 +47,6 @@ func holdOne(ctx context.Context, t *testing.T, s *Store, project string, token 
 	return holders[0]
 }
 
-// Each name of a session is held for the first claim of its project that records it
-// (plan E's t-e-54), and nothing that happens to that claim after frees it:
-// two claims racing for the same new names are answered one holder, a call records all of its
-// names or none, the hold outlives the claim's retirement and its row, and a name two claims
-// recorded before the table existed is held for neither and named for an operator to settle. A hold
-// is its project's, as a daemon serves one project: another project's claim of the same name is
-// another daemon's, whose pods the broker keeps apart (exchange.LaunchedBy).
-//
-// The controls (the pull request records each run): a conflict that hands the name to its latest
-// caller (`on conflict (project, kind, name) do update set claim = excluded.claim`) answers the
-// second claim as the holder; a call that commits the names it could take answers a third claim
-// as refused a name the second never held.
 func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 	t.Parallel()
 	const first, second, third = claim.Token("legion-LEGION-209-implementer"), claim.Token("legion-LEGION-209-tester"), claim.Token("legion-LEGION-209-reviewer")
@@ -98,8 +81,6 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 				{Kind: supervise.HoldFileName, Name: fmt.Sprintf("2026_ses_raced_%d.jsonl", race)},
 				{Kind: supervise.HoldFileID, Name: fmt.Sprintf("ses_raced_%d", race)},
 			}
-			// The two ask for the names in opposite orders: the store takes them in one order, so
-			// the two wait on each other one way and neither deadlocks.
 			reversed := slices.Clone(names)
 			slices.Reverse(reversed)
 			var wg sync.WaitGroup
@@ -118,7 +99,7 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 				}()
 			}
 			close(start)
-			wg.Wait()
+			testwait.Returns(t, "the two racing holds to end", wg.Wait)
 			if errs[0] != nil || errs[1] != nil {
 				t.Fatalf("race %d: the holds failed: %v, %v", race, errs[0], errs[1])
 			}
@@ -174,11 +155,6 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		}
 	})
 
-	// The migration's backfill is SQL, and the rule a registration holds by is Go
-	// (supervise.RecordedHolds): the rows below are what each answers for the same claims, every
-	// kind of name and its edges among them, and the two must be one answer. A name past
-	// claim.MaxSessionNameBytes is held by neither, and does not stop the migration: a 3,200-byte id
-	// would be past the 2,704 bytes a btree row holds (review N3).
 	t.Run("the migration holds each recorded name as RecordedHolds does, and one two claims record for none", func(t *testing.T) {
 		ctx := context.Background()
 		store := emptyStore(t)
@@ -206,8 +182,6 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 			project string
 			hold    supervise.Hold
 		}
-		// current and abandoned are the claims recording each name in their current session and
-		// only in the session they last abandoned, as the boot reads them (store.recordedNames).
 		current, abandonedOnly := map[key][]claim.Token{}, map[key][]claim.Token{}
 		for _, row := range rows {
 			var abandoned any
@@ -294,8 +268,6 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 				t.Errorf("the migration holds %s %s %s for %q, which RecordedHolds names for no claim", k.project, k.hold.Kind, k.hold.Name, holder)
 			}
 		}
-		// The edges RecordedHolds and the SQL must agree on, named so a change to both that drops
-		// one is still caught.
 		for _, k := range []key{
 			{"legion", supervise.Hold{Kind: supervise.HoldFileID, Name: "ses_shared"}},
 			{"legion", supervise.Hold{Kind: supervise.HoldFileName, Name: "same.jsonl"}},
@@ -330,8 +302,6 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		if len(wantConflicts) != 4 {
 			t.Fatalf("the rows above give %d names held for none, want 4: %+v", len(wantConflicts), wantConflicts)
 		}
-		// A name no row can hold, which a daemon from before the bound recorded, is named too, for
-		// the claim whose current session records it (review round 11): 310's id and its file's name.
 		for _, row := range rows {
 			if row.project != "legion" {
 				continue
@@ -352,17 +322,11 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		if !slices.EqualFunc(conflicts, wantConflicts, sameConflicts) {
 			t.Errorf("the session conflicts read %+v, want %+v", conflicts, wantConflicts)
 		}
-		// ses_taken: 304's current session records it and 305's abandoned one, so the boot suspends
-		// 304 alone (review R2-2).
 		taken := SessionConflict{Hold: sessionHold("ses_taken"), Claims: []claim.Token{"legion-LEGION-304-implementer"}, Abandoned: []claim.Token{"legion-LEGION-305-implementer"}}
 		if !slices.ContainsFunc(conflicts, func(c SessionConflict) bool { return sameConflicts(c, taken) }) {
 			t.Errorf("the session conflicts read %+v, want %+v among them", conflicts, taken)
 		}
 
-		// A daemon from before the hold, as one rolled back is, records names no row holds: one
-		// another claim holds already, and one no row holds. The boot's backfill holds the second
-		// for its claim and leaves the first as it is, and the conflict read names the claim that
-		// took the first.
 		if _, err := store.Pool().Exec(ctx, `update claims set session = 'ses_own', session_file = '/rolled/back/took.jsonl'
 			where token = 'legion-LEGION-306-implementer'`); err != nil {
 			t.Fatalf("record what a rolled-back daemon let a claim register: %v", err)
@@ -391,14 +355,6 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 	})
 }
 
-// A claim holds at most supervise.MaxHeldNamesPerClaim names (review N2 of #4220). A call whose new
-// names fill the cap exactly records them; one whose new names would take the claim past it answers
-// supervise.ErrHeldNamesCap and records none of them, the claim keeping every row it held; a call of
-// names the claim holds already adds none and is answered as before; and another claim of the
-// project holds its own names as before. However many calls a claim makes, its rows stop at the cap.
-//
-// The control (the pull request records the run): HoldSessions with no count after its inserts;
-// the calls past the cap are admitted, and the claim's rows grow past it.
 func TestAClaimsHeldNamesStopAtTheCap(t *testing.T) {
 	t.Parallel()
 	const holder, other = claim.Token("legion-LEGION-401-implementer"), claim.Token("legion-LEGION-402-implementer")
@@ -412,8 +368,6 @@ func TestAClaimsHeldNamesStopAtTheCap(t *testing.T) {
 		}
 		return n
 	}
-	// The holder registers sessions of three names each, as an Oh My Pi session gives, until the
-	// next would pass the cap.
 	session := func(i int) []supervise.Hold {
 		return supervise.RecordedHolds(fmt.Sprintf("ses_%04d", i), fmt.Sprintf("/state/sessions/--w--/2026-11-16T00-00-00-000Z_ses_%04d.jsonl", i))
 	}
@@ -426,7 +380,6 @@ func TestAClaimsHeldNamesStopAtTheCap(t *testing.T) {
 			t.Fatalf("session %d of %d under the cap: %v", i, full, err)
 		}
 	}
-	// Fill the cap exactly with single names.
 	for i := heldBy(holder); i < supervise.MaxHeldNamesPerClaim; i++ {
 		if holders, err := store.HoldSessions(ctx, "legion", holder, []supervise.Hold{sessionHold(fmt.Sprintf("ses_fill_%d", i))}); err != nil || holders[0] != holder {
 			t.Fatalf("a name up to the cap answers %v, %v", holders, err)
@@ -455,14 +408,6 @@ func TestAClaimsHeldNamesStopAtTheCap(t *testing.T) {
 	}
 }
 
-// An operator's release frees a claim's names through ReleaseHolds (supervise.Machine.ReleaseNames),
-// which deletes only the names the table holds for that claim: asked to free every name of two
-// sessions, one its own and one another claim's, it frees and answers its own, in kind and then
-// name order, and the other claim's stay that claim's. Once freed, another claim takes them.
-// ClaimHolds answers what the claim holds, in the same order.
-//
-// The control (the pull request records the run): the delete without its `h.claim = $2` clause
-// frees the other claim's names too, and the test fails naming them.
 func TestReleaseHoldsFreesOnlyItsOwnClaimsNames(t *testing.T) {
 	t.Parallel()
 	const holder, other = claim.Token("legion-LEGION-501-implementer"), claim.Token("legion-LEGION-502-implementer")
@@ -505,17 +450,6 @@ func TestReleaseHoldsFreesOnlyItsOwnClaimsNames(t *testing.T) {
 	}
 }
 
-// A release is one transaction (ReleaseHolds): the delete of the claim's names and the write of
-// the claim that marks its abandoned session released commit together or not at all (review of
-// #4355). With the claim's write refused by the database, the release frees no name, and the
-// claim read back after it — what the next boot reads — still records the abandoned session as
-// not released, while the table still holds that session's names for it: the record and the
-// table agree, and the boot has nothing to hold. With the refusal gone, the release frees the
-// names and records the mark together, and the next boot holds none of them again.
-//
-// The control (the pull request records the run): the delete committed on the pool before the
-// transaction, two commits, frees the names although the claim write was refused, and the test
-// fails counting them.
 func TestAReleaseWhoseClaimWriteIsRefusedFreesNoName(t *testing.T) {
 	t.Parallel()
 	const holder = claim.Token("legion-LEGION-701-implementer")
@@ -578,15 +512,6 @@ func TestAReleaseWhoseClaimWriteIsRefusedFreesNoName(t *testing.T) {
 	}
 }
 
-// A session the claim abandoned and an operator's release then freed (supervise.AbandonedSession.
-// Released) gives the boot no name: the boot holds only the names of the claim's current session,
-// and once another claim takes a freed name, the boot's conflict read names no conflict for it,
-// since the releasing claim records the session only to say where it went. An abandoned session no
-// release freed still gives its names, as before.
-//
-// The control (the pull request records the run): recordedNames reading the abandoned session
-// whatever its released mark holds the released session's names for the claim again at boot, and
-// the test fails counting them.
 func TestTheBootHoldsNoNameOfAReleasedAbandonedSession(t *testing.T) {
 	t.Parallel()
 	const holder, other = claim.Token("legion-LEGION-601-implementer"), claim.Token("legion-LEGION-602-implementer")
@@ -631,13 +556,10 @@ func TestTheBootHoldsNoNameOfAReleasedAbandonedSession(t *testing.T) {
 	}
 }
 
-// abandoningFile is the Oh My Pi session file of session that recordAbandoningClaim's rows name.
 func abandoningFile(session string) string {
 	return "/state/sessions/--w--/2026-11-16T00-00-00-000Z_" + session + ".jsonl"
 }
 
-// recordAbandoningClaim records token's claim, failed, on session and file, with the session it
-// last abandoned an hour ago, its release marked when released is set.
 func recordAbandoningClaim(t *testing.T, store *Store, token claim.Token, session, file, abandoned, abandonedFile string, released bool) {
 	t.Helper()
 	if _, err := store.Pool().Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation,
@@ -652,9 +574,6 @@ func recordAbandoningClaim(t *testing.T, store *Store, token claim.Token, sessio
 	}
 }
 
-// statementTracer counts every statement a pool sends and every row its statements answer, and
-// holds each statement back by delay before it goes, which gives a loopback Postgres the round trip
-// of one across a network.
 type statementTracer struct {
 	delay    time.Duration
 	sent     atomic.Int64
@@ -678,14 +597,11 @@ func (s *statementTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx
 	}
 }
 
-// statementTracedStore is a second Store on store's database whose pool sends every statement
-// through tracer.
 func statementTracedStore(t *testing.T, store *Store, tracer pgx.QueryTracer) *Store {
 	t.Helper()
 	return secondStore(t, store, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 }
 
-// secondStore is a second Store on store's database, its pool configured by configure.
 func secondStore(t *testing.T, store *Store, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -695,7 +611,6 @@ func secondStore(t *testing.T, store *Store, configure func(*pgxpool.Config)) *S
 	}
 	u, err := url.Parse(testDSN(t))
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
 	u.Path = "/" + name
@@ -709,11 +624,11 @@ func secondStore(t *testing.T, store *Store, configure func(*pgxpool.Config)) *S
 		t.Fatal(err)
 	}
 	other := &Store{pool: NewPool(raw)}
+	other.Pool().UseProject(store.Pool().Project())
 	t.Cleanup(other.Close)
 	return other
 }
 
-// explainPlan is PostgreSQL's plan for query with args on store's database, as text.
 func explainPlan(t *testing.T, store *Store, query string, args ...any) string {
 	t.Helper()
 	rows, err := store.Pool().Query(context.Background(), "explain (costs off) "+query, args...)
@@ -727,11 +642,6 @@ func explainPlan(t *testing.T, store *Store, query string, args ...any) string {
 	return strings.Join(lines, "\n")
 }
 
-// tuplesReadBy is how many tuples of claim_sessions call reads, by sequential scan or by index, from
-// pg_stat_user_tables. call runs on a Store of one connection, whose statistics that connection
-// flushes on demand (pg_stat_force_next_flush, PostgreSQL 15 and later), so the count is its call's
-// alone; nothing else reads claim_sessions while it runs. A count that never moves is no
-// measurement: a conflict read of recorded names reads at least one tuple, so the test fails.
 func tuplesReadBy(t *testing.T, store *Store, call func(one *Store)) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -759,7 +669,6 @@ func tuplesReadBy(t *testing.T, store *Store, call func(one *Store)) int64 {
 	before := read()
 	call(one)
 	flush()
-	// The flush lands as the connection goes idle, so the read waits for it a little.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if after := read(); after != before {
@@ -772,29 +681,8 @@ func tuplesReadBy(t *testing.T, store *Store, call func(one *Store)) int64 {
 	}
 }
 
-// productionClaims is the size of the largest project at the time of writing: its daemon booted
-// with 7,508 claims on 2026-11-16 (`legion daemon started`, field claims), about 250 more a day.
 const productionClaims = 7508
 
-// The boot holds every recorded name and reads every conflict on each boot, inside a 30 s budget
-// (internal/daemon's bootTimeout), so its cost must not grow with the project's names (review R2-1
-// of #4220): over a project of production size, 7,508 claims recorded as Oh My Pi records them, half
-// with an abandoned session, which is 33,786 names, the whole boot step is a few statements and
-// takes well inside the budget while each statement is held back by a millisecond, the round trip
-// of a database reached across a network. The time bound is a third of the budget, so a loaded
-// runner has room; the statement bound is what does not depend on the runner.
-//
-// Nor may it grow with the rows the table has gathered (reviews N2 and F2): a claim may hold up to
-// supervise.MaxHeldNamesPerClaim names, most of them of sessions it no longer records, and nothing
-// deletes a hold. So the steady step is measured again with half a million rows no claim records
-// any more, as 245 claims at the cap would hold: the conflict read must read, on the server, at
-// most twice the tuples of claim_sessions that the claims' names are. The read looks each name up
-// by key; the planner's choice is logged, not asserted, since it follows the table's statistics.
-//
-// The controls (the pull request records each run): HoldRecordedSessions as a statement per name,
-// which sends 33,786 inserts and, at a millisecond each, takes past the bound; and SessionConflicts
-// as 723aa7826a's join, which the planner runs over this table as a hash join over a sequential
-// scan, reading every stale row.
 func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	t.Parallel()
 	const (
@@ -824,7 +712,6 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	tracer := &statementTracer{delay: time.Millisecond}
 	traced := statementTracedStore(t, store, tracer)
 
-	// The first boot after a rollback holds every name.
 	started := time.Now()
 	held, err := traced.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC())
 	firstTook, firstSent, firstPlanning := time.Since(started), tracer.sent.Swap(0), tracer.planning.Swap(0)
@@ -832,7 +719,6 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 		t.Fatalf("the first hold held %d names, %v; want %d", held, err, names)
 	}
 
-	// Every boot after it holds nothing and reads every conflict.
 	started = time.Now()
 	again, err := traced.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC())
 	if err != nil || again != 0 {
@@ -845,8 +731,6 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	steadyTook, steadySent, steadyPlanning := time.Since(started), tracer.sent.Load(), tracer.planning.Load()
 	t.Logf("%d claims, %d names, a millisecond a statement: the first hold %d statements in %v; a steady boot step %d statements in %v",
 		productionClaims, names, firstSent, firstTook, steadySent, steadyTook)
-	// The same steady step on the pool with no added delay: on a loopback it is the step's own cost,
-	// and against a database reached through a proxy that adds latency, the cost at that latency.
 	started = time.Now()
 	if _, err := store.HoldRecordedSessions(ctx, "legion", "LEGION", time.Now().UTC()); err != nil {
 		t.Fatal(err)
@@ -856,7 +740,6 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 	}
 	t.Logf("a steady boot step on the database as LEGION_TEST_PG_DSN reaches it, with no added delay: %v", time.Since(started))
 
-	// Half a million rows of sessions no claim records any more.
 	const stale = 500_000
 	if _, err := store.Pool().Exec(ctx, `insert into claim_sessions (project, kind, name, claim)
 		select 'legion', 'session', 'stale_' || n, 'legion-LEGION-' || (n % $2::int + 1) || '-implementer'
@@ -883,9 +766,6 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 			stale, staleSent, stalePlanning, staleTook, statementBound, timeBound)
 	}
 
-	// The rows returned say nothing of the rows the server reads (review F2), so the read's tuples
-	// of claim_sessions are counted too: at most twice the names the claims record. The planner's
-	// choice is not asserted, since it follows the table's statistics; the plan is logged.
 	var kinds, recordedNamesOf []string
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		current, abandoned, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())

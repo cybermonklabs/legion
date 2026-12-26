@@ -1,0 +1,1 @@
+ci-size: .github/workflows/ci.yaml:targets step 1 writes a computed matrix without --largest "$CI_LARGEST_LEGS", so its writer could exceed the declared largest leg count

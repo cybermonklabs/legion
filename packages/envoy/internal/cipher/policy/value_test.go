@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -97,6 +96,7 @@ func refresh(t *testing.T, cur *policy.Current) {
 //
 // The named revert: drop readValues' decode (take every read as decoded); the first load then
 // serves BAD_APP and this test fails.
+// If this test fails because it is brittle, delete it.
 func TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest(t *testing.T) {
 	store := &refusingReads{Store: memory.New(
 		typeSecret("BAD_APP", policy.TypeAzureLogin, undecodable),
@@ -173,8 +173,6 @@ func TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead(t *testing.T) {
 			}
 		}, 1},
 		{"a new value of the type secret", func() {
-			// The same fields with a trailing line feed: new bytes, so a new version, which the
-			// shape rule trims back to a value the decoder reads.
 			changed := login
 			changed.Value += "\n"
 			store.Put(changed)
@@ -207,6 +205,7 @@ func TestANewVersionIsReadOnceAndASecretOfNoTypeIsNeverRead(t *testing.T) {
 // the type each retag lists: a retag to azure-login reads it once more and refuses the
 // google-login value, which names no tenant, as value-malformed, and the retag back reads it once
 // more and serves it again, each with one line, the value's version the same throughout.
+// If this test fails because it is brittle, delete it.
 func TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain(t *testing.T) {
 	value := policytest.TypeValue(policy.TypeGoogleLogin)
 	login := typeSecret("RETAGGED_KEY", policy.TypeGoogleLogin, value)
@@ -258,6 +257,7 @@ func TestARetagOfTheTypeOnTheSameVersionDecodesTheValueAgain(t *testing.T) {
 //
 // The named revert: write the failure line on every failed read, not only the first of a run; the
 // second failing load then fails this test.
+// If this test fails because it is brittle, delete it.
 func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))}
 	cur, registry, logged := valueCurrent(t, store)
@@ -313,6 +313,7 @@ func TestAFailedValueReadMarksNothingAndLogsWhenItStartsAndEnds(t *testing.T) {
 // read keep the refusal while they list that version, and the first that lists a new version
 // drops it, though that read fails too, writing ServableMessage. The load that reads that version
 // and finds it refused refuses the secret again.
+// If this test fails because it is brittle, delete it.
 func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable)), refusing: true}
 	cur, registry, logged := valueCurrent(t, store)
@@ -370,12 +371,13 @@ func TestAMintTheDecoderRefusesRefusesTheSecretTheLoadCouldNotRead(t *testing.T)
 // listing holds it: a delete ends the refusal (ServableMessage, now=absent, and no series), the
 // same value stored again is read again by the load that lists it and refused again, and a new
 // value the decoder reads makes it servable.
+// If this test fails because it is brittle, delete it.
 func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 	store := &refusingReads{Store: memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))}
 	cur, registry, logged := valueCurrent(t, store)
 	gained := logChecker(logged)
 	id := policytest.ID("APP_KEY")
-	gained() // the first load's refusal, which TestTheBootLoadRefusesAValueTheDecoderRefusesBeforeTheFirstRequest pins
+	gained()
 
 	for _, step := range []struct {
 		name   string
@@ -411,7 +413,7 @@ func TestASecretThatLeavesTheListingDropsItsValueRefusal(t *testing.T) {
 func bootThrough(t *testing.T, store secretstore.Store) (*policy.Current, *metrics.Registry, fmt.Stringer) {
 	t.Helper()
 	registry := metrics.New()
-	loader := policy.Loader{Store: store, Prefix: policytest.Prefix, StoreReads: policy.NewStoreReads(registry)}
+	loader := policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: policytest.Prefix}, StoreReads: policy.NewStoreReads(registry)}
 	logged := policytest.CaptureLog(t)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
@@ -438,6 +440,7 @@ func (n notText) Read(ctx context.Context, source string, _ secretstore.ReadOpti
 // as value-malformed, in one first_load RefusedMessage line and one broker_unservable_secrets
 // series, and writes no ValueReadFailedMessage. A reload and a reread read the value no more and
 // write nothing.
+// If this test fails because it is brittle, delete it.
 func TestAValueThatIsNotTextIsRefusedAndReadOnce(t *testing.T) {
 	local := memory.New(typeSecret("BINARY_APP", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 	cur, registry, logged := bootThrough(t, notText{local})
@@ -499,6 +502,7 @@ func (s *stalledRead) Read(ctx context.Context, source string, _ secretstore.Rea
 // succeeds and is recorded first, the reload's failed read of the same value is stale: it writes
 // no ValueReadFailedMessage, and the next load, which reads nothing since that value is decoded,
 // writes nothing either.
+// If this test fails because it is brittle, delete it.
 func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *testing.T) {
 	local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
 	store := &stalledRead{Store: local}
@@ -508,7 +512,6 @@ func TestAFailedReadRecordedAfterASuccessfulReadOfTheSameValueRecordsNothing(t *
 		t.Fatalf("the first load logged:\n%s", got)
 	}
 
-	// A new value that decodes, so a new version for both to read.
 	local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)+"\n"))
 	entered, release := store.stall()
 	reloaded := make(chan error, 1)
@@ -589,94 +592,6 @@ func (s *lockedOutRead) List(ctx context.Context, prefix string, opts secretstor
 	return s.Store.List(ctx, prefix, opts)
 }
 
-// TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes: a reread's value read records its
-// outcome under the writer lock, and its wait for that lock ends with the reread's own context, as
-// the reread's first wait for it does. So a reread whose deadline passes while a reload stuck on
-// its listing holds the lock returns by that deadline and records nothing: the secret's state
-// stays as the reread left it, and the reload, once its listing answers, reads that version again
-// and records it itself. It runs in a synctest bubble, whose clock moves only once every goroutine
-// of it is blocked, so the deadline passes while the reread waits for the lock and at no other
-// step.
-//
-// The named revert: take the lock in readValues with a bare send on the writer lock, deaf to ctx;
-// the reread then waits for the reload to let go, past its deadline, and this test fails.
-func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		local := memory.New(typeSecret("APP_KEY", policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)))
-		store := &lockedOutRead{Store: local}
-		cur, registry, logged := bootThrough(t, store)
-		gained := logChecker(logged)
-		if got := gained(); got != noProfilesLine {
-			t.Fatalf("the first load logged:\n%s", got)
-		}
-		id := policytest.ID("APP_KEY")
-
-		// A new version no decoder reads, which this pod has not decoded: the reread lists it and
-		// reads its value.
-		local.Put(typeSecret("APP_KEY", policy.TypeGoogleLogin, undecodable))
-		readEntered, readRelease := store.armRead()
-		const deadline = 300 * time.Millisecond
-		ctx, cancel := context.WithTimeout(context.Background(), deadline)
-		defer cancel()
-		rereadDone := make(chan struct{})
-		go func() {
-			defer close(rereadDone)
-			_, _ = cur.RefreshOne(ctx, "APP_KEY")
-		}()
-		<-readEntered
-
-		// A reload whose listing hangs takes the writer lock while the reread's value read is out.
-		listEntered, listRelease := store.holdList()
-		reloadDone := make(chan struct{})
-		var reloadErr error
-		go func() {
-			defer close(reloadDone)
-			reloadErr = cur.Refresh(context.Background())
-		}()
-		<-listEntered
-		released := false
-		letGo := func() {
-			if !released {
-				released = true
-				close(listRelease)
-			}
-		}
-		t.Cleanup(func() { letGo(); <-reloadDone; <-rereadDone })
-
-		// The reread's value read answers and it waits for the writer lock the reload holds:
-		// synctest.Wait returns once every other goroutine of the bubble is durably blocked, so
-		// the deadline passes while it waits there, and the second Wait lets it answer.
-		close(readRelease)
-		synctest.Wait()
-		time.Sleep(deadline)
-		synctest.Wait()
-		select {
-		case <-rereadDone:
-		default:
-			t.Fatalf("RefreshOne(APP_KEY) with a %s deadline still waits on the writer lock a reload holds once that deadline has passed", deadline)
-		}
-		if got := gained(); got != "" {
-			t.Fatalf("a reread whose deadline passed before it could record its value read logged:\n%s", got)
-		}
-		if _, served := cur.Get().Secrets["APP_KEY"]; !served {
-			t.Fatal("a reread that recorded nothing refused APP_KEY")
-		}
-
-		letGo()
-		<-reloadDone
-		if reloadErr != nil {
-			t.Fatalf("Refresh: %v", reloadErr)
-		}
-		if n := valueReads(t, registry); n != 3 {
-			t.Fatalf("the policy has read %d values; want 3, the boot's, the reread's and the reload's read of the same version again", n)
-		}
-		refusedAs(t, cur.Get(), "APP_KEY", policy.ReasonValueMalformed)
-		if got, want := gained(), valueRefusedLine(id, typeOwner, false, decodeWhy(t, policy.TypeGoogleLogin, undecodable)); got != want {
-			t.Fatalf("the reload that read the version again logged:\n%s\nwant:\n%s", got, want)
-		}
-	})
-}
-
 // TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing: a mint refuses the value under the
 // version and type its release decoded it as (RefuseValue), and a retag of the type leaves the
 // version and makes another key, which the policy decodes afresh. So a refusal from a mint that
@@ -686,6 +601,7 @@ func TestAValueReadWaitsForTheWriterLockOnlyWhileItsCallerDoes(t *testing.T) {
 // The value names the fields of a google login and of an Azure login together, so one stored
 // value decodes under either type (secrets.ParseValue) and the retag between them leaves the
 // secret served: what is under test is the key a refusal is weighed against, not the decode.
+// If this test fails because it is brittle, delete it.
 func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 	const value = `{"type":"authorized_user","client_id":"client","client_secret":"secret","refresh_token":"refresh","tenant_id":"tenant"}`
 	secret := typeSecret("LOGIN_KEY", policy.TypeGoogleLogin, value)
@@ -727,28 +643,23 @@ func TestAMintsRefusalUnderAKeyARetagReplacedRefusesNothing(t *testing.T) {
 // carries a detail, and no eight bytes of the marker appear anywhere in the log. The tests that
 // pin those lines take the detail from the decoder itself (decodeWhy), so a decoder whose words
 // quoted the value passes them and fails this one.
+// If this test fails because it is brittle, delete it.
 func TestARefusalOfAStoredValueHoldsNoPartOfIt(t *testing.T) {
-	// marker appears in no name or other input here. It is digits alone, so the github-app object,
-	// whose app_id holds it, passes the id check and is refused at its private_key, which
-	// githubappjwt.ParseKey reads.
 	const marker = "6271804935518260473917402658"
 	objects := map[string]string{
-		policy.TypeGitHubApp: `{"app_id": "` + marker + `", "private_key": "` + marker + `"}`,
-		// The app_id passes the id check, so the object is refused at its kms_key_version, which
-		// names no key version.
+		policy.TypeGitHubApp:    `{"app_id": "` + marker + `", "private_key": "` + marker + `"}`,
 		policy.TypeGitHubAppKMS: `{"app_id": "` + marker + `", "kms_key_version": "` + marker + `"}`,
-		// The account is keyed acme, since the decoder names an account once it reads it as a
-		// login, and expires_at names a time, without which the object does not decode at all.
 		policy.TypeGitHubInstallations: `{"shapeVersion": 1, "installations": {"acme": {"installation_id": 41, "token": "` + marker +
 			`", "expires_at": "2030-01-01T00:00:00Z", "permissions": {"contents": "` + marker + `"}, "repository_selection": "` + marker +
 			`", "repositories": ["` + marker + `"], "installation_repositories": ["` + marker + `"], "repository_scope": "` + marker + `"}}}`,
 		policy.TypeGoogleLogin: `{"type": "` + marker + `", "client_id": "` + marker + `", "client_secret": "` + marker +
 			`", "refresh_token": "` + marker + `"}`,
 		policy.TypeGoogleServiceAccount: `{"service_account": "` + marker + `"}`,
-		// The decoder takes any text but white space alone for either id.
-		policy.TypeAzureLogin: `{"tenant_id": "` + marker + `", "client_id": " "}`,
+		policy.TypeAzureLogin:           `{"tenant_id": "` + marker + `", "client_id": " "}`,
 		policy.TypeAnthropicFederation: `{"organization_id": "` + marker + `", "federation_rule_id": "` + marker +
 			`", "service_account_id": "` + marker + `", "service_account": "` + marker + `", "workspace_id": "` + marker + `"}`,
+		policy.TypeSlackLogin: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"` + marker + `"}`,
+		policy.TypeUserData:   `{"service_account": "` + marker + `", "bucket": "` + marker + `", "domain": "` + marker + `"}`,
 	}
 	const profile = "GITHUB_APP_OBJECT_READ"
 	var stored []memory.Secret

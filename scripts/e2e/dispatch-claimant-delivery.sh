@@ -1,33 +1,6 @@
 #!/usr/bin/env bash
-# The live proof that Dispatch's outbox publishes a person's answer, comment or untargeted message
-# on an issue a session has claimed to that session's own topic, `notifications.agent.<session>`
-# (addClaimantRoute, packages/envoy/internal/dispatch/outbox/publisher.go). It runs the real
-# envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's own
-# (internal/testnats/cmd/natsd) and the e2e harness's fake Envoy listener
-# (packages/dispatch/e2e/fake-envoy.ts), drives it over HTTP as three sessions and one person, and
-# reads which `notifications.agent.*` topics carried each event's envelope, `dispatch-<event id>`
-# (dispatch-claimant-delivery.ts beside this script). The mention cases also prove that a person's
-# new comment mentioning a session skips that session's own copy only when the mention's send
-# landed (attempt.leftToMention): the fake listener refuses the send to make it fail. Each case
-# prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>`; every case runs, and any FAIL
-# exits 1.
-#
-# Dispatch presents packages/dispatch/e2e/fake-listener-account-token as its identity at the fake
-# listener, which checks no bearer, as packages/dispatch/e2e/run-server.sh does: a Dispatch with no
-# identity refuses every send before it calls the listener.
-#
-#   DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [DISPATCH_BIN=<envoy-dispatch>] bash scripts/e2e/dispatch-claimant-delivery.sh
-#
-# DATABASE_URL is required and must name a loopback host: the run empties its `public` schema
-# before the server migrates it, keeping the extensions that schema holds, and leaves what the run
-# wrote there for inspection.
-# DISPATCH_BIN names a prebuilt envoy-dispatch (the negative control runs one built from the base
-# commit); unset, the script builds ./cmd/dispatch from this checkout. The ports are
-# CLAIMANT_E2E_DISPATCH_PORT (19051) and CLAIMANT_E2E_ENVOY_PORT (19053), each refused when
-# something already answers on it; natsd listens on a port the kernel picks, on a loopback address
-# of its own (127.0.0.1 off Linux). The work directory, under TMPDIR, holds the binaries and every
-# process's log: removed when the run passes, kept and printed when it fails.
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -38,25 +11,20 @@ begin() { check=$1; echo "== $check"; }
 note() { echo "   $*"; }
 pass() { echo "ok $check"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
-# What lib/rig.sh reads of its caller: start_process and await_start log under $evidence/logs, the
-# work directory's once the build makes it.
 evidence=''
 timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
+. "$root/scripts/e2e/lib/port-range.sh"
 
-# DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
 dispatch_bin=${DISPATCH_BIN:-}
 database_url=${DATABASE_URL:-}
-dispatch_port=${CLAIMANT_E2E_DISPATCH_PORT:-19051}
-envoy_port=${CLAIMANT_E2E_ENVOY_PORT:-19053}
+dispatch_port=${CLAIMANT_E2E_DISPATCH_PORT:-}
+envoy_port=${CLAIMANT_E2E_ENVOY_PORT:-}
 
-# A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
-# DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
-# PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them: require_loopback_dsn in
-# scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -64,16 +32,11 @@ for name in "${inherited[@]}"; do
   esac
 done
 
-# The work directory is made once the prerequisites hold, so a refused run leaves nothing behind.
 work=''
 nats_pid=''
 fake_envoy_pid=''
 dispatch_pid=''
 
-# cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh,
-# which exits with rc: the script's own status for EXIT, 128 plus the signal's number for INT and
-# TERM. PASS needs rc 0 and run_end, the script's last statement, so a run that a HUP ended, whose
-# EXIT trap reads 0, reads FAIL as an interrupted run does. The work directory goes with a pass.
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
@@ -110,13 +73,8 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the d
 if [ -n "$dispatch_bin" ]; then
   [ -x "$dispatch_bin" ] || fail "DISPATCH_BIN=$dispatch_bin is not an executable file"
 fi
-for port in "$dispatch_port" "$envoy_port"; do
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-done
-[ "$dispatch_port" != "$envoy_port" ] || fail "the Dispatch and fake Envoy ports are both $dispatch_port"
+port_problem=$(given_ports_problem "dispatch claimant delivery" "$dispatch_port" "$envoy_port") ||
+  fail "$port_problem; leave a port unset so the run holds one"
 note "database host $db_host (URL not printed)"
 pass
 
@@ -127,7 +85,7 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
@@ -137,15 +95,10 @@ go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/
 pass
 
 begin reset-database
-# Empty, migrations included: the server migrates the new schema at boot, so a base binary and this
-# checkout's each start from a database of their own migrations. empty_public_schema
-# (lib/loopback-dsn.sh) says what goes and why the schema's extensions stay.
 empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 pass
 
 begin nats
-# The port is the kernel's pick (`-p -1`) and the address natsd's own, both read back from the line
-# the server logs once it listens.
 start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
   grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
@@ -157,41 +110,44 @@ pass
 
 begin fake-envoy
 FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+if [ -z "$envoy_port" ]; then
+  await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
+    reported_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:' envoy_port
+fi
 await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
   curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
 note "fake Envoy listener on http://127.0.0.1:$envoy_port"
 pass
 
 begin dispatch
-# The server gets this environment and nothing else. Identity is the production cookie, minted at
-# the dev sign-in route (DISPATCH_DEV_SIGNIN=1) with a signing key the process generates for itself;
-# HOME and the XDG directories name nothing, so no envoy.json, data directory or AWS profile of the
-# caller's is read. Sessions authenticate with a token minted for this run.
 agent_token=$(openssl rand -hex 24)
+claimant_settings=(
+  PATH="$PATH"
+  TMPDIR="$work"
+  HOME=/nonexistent
+  XDG_CACHE_HOME=/nonexistent
+  XDG_CONFIG_HOME=/nonexistent
+  XDG_DATA_HOME=/nonexistent
+  DATABASE_URL="$database_url"
+  DISPATCH_AGENT_TOKEN="$agent_token"
+  DISPATCH_DEV_SIGNIN=1
+  DISPATCH_IDENTITY=cookie
+  DISPATCH_INSECURE_COOKIE=1
+  DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_WEB_DIST="$work/web-dist"
+  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
+  ENVOY_URL="http://127.0.0.1:$envoy_port"
+  NATS_URLS="$nats_url"
+)
+if [ -z "$dispatch_port" ]; then
+  setting_flags "${claimant_settings[@]}"
+  start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
+else
+  start_with_settings dispatch "${claimant_settings[@]}" \
+    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- "$dispatch_bin"
+fi
 dispatch_url=http://127.0.0.1:$dispatch_port
-# Its settings are this shell's and reach the server through the environment
-# (start_with_settings), so the database password and the agent token are in no process's
-# arguments, which every user of the machine reads while it runs.
-start_with_settings dispatch \
-  PATH="$PATH" \
-  TMPDIR="$work" \
-  HOME=/nonexistent \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  DATABASE_URL="$database_url" \
-  DISPATCH_AGENT_TOKEN="$agent_token" \
-  DISPATCH_DEV_SIGNIN=1 \
-  DISPATCH_IDENTITY=cookie \
-  DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT="$dispatch_port" \
-  DISPATCH_SERVER_URL="$dispatch_url" \
-  DISPATCH_WEB_DIST="$work/web-dist" \
-  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
-  ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  NATS_URLS="$nats_url" \
-  -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, outbox publishing to $nats_url"

@@ -1,0 +1,30 @@
+on: [merge_group]
+env:
+  CI_EXEMPT_RIG_JOB: test-rig
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo targets
+  rig-image:
+    needs: [targets]
+    if: github.event_name != 'pull_request' && (inputs.job == '' || inputs.job == 'test-rig') && needs.targets.outputs.reach-test-rig == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo image
+  test-rig:
+    needs: [targets, rig-image]
+    if: github.event_name != 'pull_request' && (inputs.job == '' || inputs.job == 'test-rig') && needs.targets.outputs.reach-test-rig == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      matrix:
+        rig: [one, two, three]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Fetch the rig image
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      - name: Run this rig's tests
+        run: bazel test --config=ci //packages/rig/${{ matrix.rig }}/...
+      - name: Build this leg's assigned targets
+        run: bazel build --config=ci --target_pattern_file="$RUNNER_TEMP/ci-targets/build-parts/1.txt"

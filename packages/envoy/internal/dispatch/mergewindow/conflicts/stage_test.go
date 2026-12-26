@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -13,12 +14,117 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
+
+const stagingRef = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+
+//nolint:paralleltest // The maintenance recovery check sets the package's store budget.
+func TestDiskPressureRefusesStagingBurstAndAllowsRecovery(t *testing.T) {
+	o := mergewindowtest.NewOrigin(t)
+	gitDir := t.TempDir()
+	handler := conflicts.NewDiskGuardedHandler(gitDir, o.URL(), 2)
+	var total, available atomic.Uint64
+	total.Store(100)
+	var knownBlockSize atomic.Bool
+	knownBlockSize.Store(true)
+	conflicts.SetGitVolumeStat(handler, func(path string, volume *syscall.Statfs_t) error {
+		if path != gitDir {
+			return fmt.Errorf("measured %q, not the worker volume %q", path, gitDir)
+		}
+		volume.Blocks, volume.Bavail = total.Load(), available.Load()
+		if knownBlockSize.Load() {
+			volume.Bsize = 4096
+		}
+		return nil
+	})
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	req := conflicts.StageRequest{
+		Repo: "o/r", Base: o.SHA("main"),
+		Members: []conflicts.StageMember{{Number: 1, Head: o.SHA("m_new")}},
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func() error {
+		resp, err := server.Client().Post(server.URL+"/v1/staging", "application/json", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		text, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(text, []byte("git disk pressure")) {
+			return fmt.Errorf("staging under disk pressure: %s: %s", resp.Status, text)
+		}
+		return nil
+	}
+	available.Store(20)
+	var burst sync.WaitGroup
+	for range 16 {
+		burst.Go(func() {
+			if err := refused(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	burst.Wait()
+	if entries, err := os.ReadDir(gitDir); err != nil || len(entries) != 0 {
+		t.Fatalf("refused requests wrote Git state: %v (%v)", entries, err)
+	}
+
+	client := conflicts.NewClient(server.URL, server.Client())
+	total.Store(1 << 28)
+	available.Store(1 << 20)
+	if err := refused(); err != nil {
+		t.Fatalf("exactly 4 GiB available on a shared disk: %v", err)
+	}
+	available.Add(1)
+	knownBlockSize.Store(false)
+	if err := refused(); err != nil {
+		t.Fatalf("unreadable block size: %v", err)
+	}
+	knownBlockSize.Store(true)
+	if shared, err := client.Stage(t.Context(), req); err != nil || shared.SHA == "" {
+		t.Fatalf("4 GiB and one block available on a shared disk: %+v, %v", shared, err)
+	}
+	total.Store(100)
+	available.Store(21)
+	first, err := client.Stage(t.Context(), req)
+	if err != nil || first.SHA == "" {
+		t.Fatalf("staging with room: %+v, %v", first, err)
+	}
+	conflicts.SetStoreBudget(t, 4096)
+	planted := filepath.Join(gitDir, "o", "r", "comparison-objects", "unused-fixture")
+	if err := os.WriteFile(planted, bytes.Repeat([]byte{'x'}, 8192), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	available.Store(20)
+	if err := refused(); err != nil {
+		t.Fatal(err)
+	}
+	conflicts.WaitMaintenance(handler)
+	if _, err := os.Stat(planted); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pressure blocked collection of comparison objects: %v", err)
+	}
+	available.Store(21)
+	second, err := client.Stage(t.Context(), req)
+	if err != nil || second.SHA != first.SHA {
+		t.Fatalf("staging after maintenance: %+v, %v; want %s", second, err, first.SHA)
+	}
+}
 
 func TestStageKeepsTheTokenOutOfArgvAndErrors(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
@@ -39,13 +145,12 @@ func TestStageKeepsTheTokenOutOfArgvAndErrors(t *testing.T) {
 	}
 	bin := t.TempDir()
 	argv := filepath.Join(bin, "argv")
-	// Record argv and make receive-pack fail with the header in stderr. Other commands use git.
-	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %q\nfor arg do\n if [ \"$arg\" = push ]; then\n  printf 'push-fault: %%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\n  exit 1\n fi\ndone\nexec %q \"$@\"\n", argv, realGit)
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %s\nfor arg do\n if [ \"$arg\" = push ]; then\n  printf 'push-fault: %%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\n  exit 1\n fi\ndone\nexec %s \"$@\"\n", shellword.Word(argv), shellword.Word(realGit))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	req.Push, req.Ref, req.ExpectSHA = true, "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1", built.SHA
+	req.Push, req.Ref, req.ExpectSHA = true, stagingRef, built.SHA
 	_, err = client.Stage(t.Context(), req)
 	if err == nil || !strings.Contains(err.Error(), "push-fault") || !strings.Contains(err.Error(), "[redacted]") {
 		t.Fatalf("push error did not exercise redaction: %v", err)
@@ -102,7 +207,7 @@ func TestStageRefusesAStaleStackWithItsUpperMember(t *testing.T) {
 		t.Fatalf("current stack control = %+v, %v", control, err)
 	}
 	req.Members[1].Head = upper
-	req.Ref = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
+	req.Ref = stagingRef
 	req.ExpectSHA = control.SHA
 	for _, push := range []bool{false, true} {
 		req.Push = push

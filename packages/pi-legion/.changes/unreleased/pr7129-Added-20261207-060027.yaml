@@ -21,7 +21,6 @@ body: |-
   It refuses arm `a` when the record lists no sentence or a listed sentence appears in no prompt part.
   It also refuses a prompt part that holds a listed sentence more than once, or any other tree difference from its commit.
   Arms `h` and `a` run each split case twice per model family, giving 24 runs per arm.
-  `scored-job.sh owner-cases` runs `a` in `controls` and `all`, and builds `ctl-a` only where split runs.
 time: 2026-12-07T06:00:27Z
 custom:
   Issue: pr7129

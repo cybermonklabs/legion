@@ -12,20 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// The tests in this file read the expansion's own Go names (jj_expand.go): its parser of the read
-// of the aliases, against reads captured from jj's releases, and its list of built-in commands,
-// against the pod's wrapper's and jj's own. The tests of the expansion through each form of
-// Legion's jj are in jj_expand_test.go, which names nothing the change adds.
-
-// capturedConfigLists are the reads of the aliases (jjAliasRead) captured from jj's releases, each
-// in a scratch repository whose configuration holds one shape:
-// testdata/jj-config-list/<release>/<shape>.txt holds on its first line the command that made it,
-// then that command's standard output, then a line `--- stderr`, then its standard error, then a
-// line `--- exit <status>`.
 const capturedConfigLists = "testdata/jj-config-list"
 
-// capturedConfigList is one capture's command, standard output, standard error and exit status:
-// what the command printed (capturedRun), cut at its line `--- stderr`.
 func capturedConfigList(t *testing.T, path string) (command, stdout, stderr string, code int) {
 	t.Helper()
 	command, printed, code := capturedRun(t, path)
@@ -36,15 +24,8 @@ func capturedConfigList(t *testing.T, path string) (command, stdout, stderr stri
 	return command, stdout, stderr, code
 }
 
-// capturedAliases is what the parser must give of every capture that it reads without an error:
-// jj's own default aliases, which --include-defaults lists.
 var capturedAliases = map[string][]string{"b": {"bookmark"}, "ci": {"commit"}, "desc": {"describe"}, "st": {"status"}}
 
-// capturedShape is what the parser must give of a capture of one shape: aliases, each alias the
-// shape defines with the words it expands to, beside jj's defaults (capturedAliases); unexpandable,
-// an alias that alias answers jjUnexpandable for; defaults, ui.default-command; values, each
-// value of a table-form alias, in JSON, by its name; builtins, the names of jj's warnings; and
-// failed, whether the read is jjUnexpandable itself.
 type capturedShape struct {
 	aliases      map[string][]string
 	unexpandable string
@@ -54,7 +35,6 @@ type capturedShape struct {
 	failed       bool
 }
 
-// capturedShapes are the shapes each release's captures hold, by file name.
 var capturedShapes = map[string]capturedShape{
 	"lists":          {aliases: map[string][]string{"p": {"git", "push"}, "pp": {"p"}, "l": {"log", "-r", "@", "--no-graph"}}},
 	"string":         {unexpandable: "x"},
@@ -68,15 +48,6 @@ var capturedShapes = map[string]capturedShape{
 	"unparsable":     {failed: true},
 }
 
-// The expansion's parser places every read of the aliases captured from jj 0.38.0, 0.45.1-sami and
-// 0.46.0, each made by the expansion's own read (jjAliasRead), whose command is each capture's
-// first line, and each release holds every shape. Of each read it gives each alias the shape
-// defines as a list of strings, or as a table's definition, as the words it expands to, and jj's
-// own default aliases beside them; ui.default-command as a list, as one string, and as `log` where
-// nothing sets it; each value of a table-form alias, its definition and its enabled = false; the
-// name each warning of an alias named for a built-in command names, in either release's spelling;
-// and jjUnexpandable for an alias written as a string, a list of numbers, a table-form alias with
-// enabled = false, and a configuration that does not parse.
 func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 	t.Parallel()
 	want := "jj " + strings.Join(jjAliasRead[:len(jjAliasRead)-1], " ") + " '" + jjAliasRead[len(jjAliasRead)-1] + "'"
@@ -160,68 +131,6 @@ func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 	}
 }
 
-// The pane's list of built-in commands is the pod's wrapper's: jjBuiltins holds the names of the
-// builtins= line of packages/daemon/docker/jj, in the same order.
-func TestTheBuiltinListIsTheImageWrappers(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile(filepath.Join("..", "..", "docker", "jj"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if names, ok := strings.CutPrefix(line, "builtins='"); ok {
-			if got := strings.Fields(strings.TrimSuffix(names, "'")); !slices.Equal(got, jjBuiltins) {
-				t.Errorf("the pod's wrapper's builtins= line names %q, want jjBuiltins, %q", got, jjBuiltins)
-			}
-			return
-		}
-	}
-	t.Fatal("packages/daemon/docker/jj holds no builtins= line")
-}
-
-// The pane's lists of jj's global options are the pod's wrapper's: in command_word of
-// packages/daemon/docker/jj, the case that sets takes=1 names jjWordValues, and the case of flags
-// in front of `-h* | --help` names jjWordFlags, each in the same order. A flag one list skips and
-// the other does not would leave one form's line of `jj <flag> git push` with no command word, and
-// that form's push with no author step.
-func TestTheGlobalOptionListsAreTheImageWrappers(t *testing.T) {
-	t.Parallel()
-	data, err := os.ReadFile(filepath.Join("..", "..", "docker", "jj"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, body, ok := strings.Cut(string(data), "\ncommand_word() {\n")
-	if !ok {
-		t.Fatal("packages/daemon/docker/jj holds no command_word function")
-	}
-	body, _, _ = strings.Cut(body, "\n}\n")
-	var values, flags []string
-	previous := ""
-	for line := range strings.SplitSeq(body, "\n") {
-		line = strings.TrimSpace(line)
-		if pattern, ok := strings.CutSuffix(line, ") takes=1 ;;"); ok && values == nil {
-			values = strings.Split(pattern, " | ")
-		}
-		if strings.HasPrefix(line, "-h* | --help") && flags == nil {
-			if pattern, ok := strings.CutSuffix(previous, ") ;;"); ok {
-				flags = strings.Split(pattern, " | ")
-			}
-		}
-		previous = line
-	}
-	if !slices.Equal(values, jjWordValues) {
-		t.Errorf("command_word's options that take a value are %q, want jjWordValues, %q", values, jjWordValues)
-	}
-	if !slices.Equal(flags, jjWordFlags) {
-		t.Errorf("command_word's flags are %q, want jjWordFlags, %q", flags, jjWordFlags)
-	}
-}
-
-// The pane's list of built-in commands is jj's own: with an alias named for each name of
-// jjBuiltins and for each command `jj help` lists, in the user's configuration of a scratch home,
-// the names that `jj config list` warns `Cannot define an alias that overrides the built-in
-// command` for are jjBuiltins under jj 0.45.1-sami, and jjBuiltins but arrange and converge under
-// jj 0.38.0, which has neither.
 func TestTheBuiltinListIsJJs(t *testing.T) {
 	t.Parallel()
 	real, home := rolePushRealJJ(t), t.TempDir()

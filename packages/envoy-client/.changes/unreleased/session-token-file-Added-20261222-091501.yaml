@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch and Envoy can read the session runtime's token from disk for each request and each new NATS connection, without exchanging or renewing a token themselves.
+time: 2026-12-22T09:15:01Z
+custom:
+  Issue: INFRA-9357

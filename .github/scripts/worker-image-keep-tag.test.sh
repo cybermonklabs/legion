@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Tests for `worker-image-keep-tag.sh`: non-release runs keep any image the commit's tag names;
 # only release builds verify main's attestation and the release version before keeping it.
-# (.github/ci-notes/ci-job-worker-image.md#why-the-build-keeps-the-image-its-commits-tag-already-names).
 #
 # Each case runs the real script with a stand-in `docker` and a stand-in `gh` first on PATH.
 #

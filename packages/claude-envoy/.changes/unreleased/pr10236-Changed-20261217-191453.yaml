@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The `legion` tool's `handoff_complete` description says a verdict, and a fail's `return_to`,
+    come from the tester or a role of the issue's plan, as the daemon, which reads no `roles`
+    setting, takes them. A role outside Legion's own runs on Oh My Pi, so no Claude Code pane runs
+    one.
+time: 2026-12-17T19:14:53Z
+custom:
+    Issue: pr10236

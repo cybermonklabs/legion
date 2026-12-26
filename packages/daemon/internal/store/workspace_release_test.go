@@ -15,22 +15,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// noReaderDecline is a decline of rootIssue's pod pod that no path can read, read at at through
-// the architect by act, with the two notices the daemon writes for it: the architect's notice and
-// the controller's, of kind workspace-no-reader, encoded as the daemon encodes them.
 func noReaderDecline(t *testing.T, pod string, at time.Time, act PodReleaseAct) IdleReleaseDecline {
 	t.Helper()
 	return noReaderDeclineOf(t, rootIssue, pod, at, act)
 }
 
-// noReaderDeclineOf is noReaderDecline of issue's pod pod.
 func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodReleaseAct) IdleReleaseDecline {
 	t.Helper()
 	reason := fmt.Sprintf("The daemon keeps the pod %s of %s. No path of the pod can read its workspace.", pod, issue)
@@ -49,16 +46,12 @@ func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodRel
 			Controller: IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}
 }
 
-// noReaderNotices is each queued row of rootIssue whose notice is of kind workspace-no-reader, as
-// "<outbox kind> <role or ->", in the order the rows were queued.
 func noReaderNotices(t *testing.T, st *Store) []string {
 	t.Helper()
 	return rowsAsText(t, st, `select kind || ' ' || coalesce(payload->>'role', '-') from outbox
 		where issue = $1 and payload->>'kind' = 'workspace-no-reader' order by id`, rootIssue)
 }
 
-// releaseRecordsOf is rootIssue's records of its pods that no path could read, read as the routes
-// read them.
 func releaseRecordsOf(t *testing.T, st *Store) WorkspaceReleaseRecords {
 	t.Helper()
 	records, err := st.WorkspaceReleaseRecords(context.Background(), "legion", rootIssue)
@@ -68,7 +61,6 @@ func releaseRecordsOf(t *testing.T, st *Store) WorkspaceReleaseRecords {
 	return records
 }
 
-// observedPods is the pod of each observation of records, in the order the read answers them.
 func observedPods(records WorkspaceReleaseRecords) []string {
 	var observed []string
 	for _, o := range records.Observations {
@@ -77,14 +69,6 @@ func observedPods(records WorkspaceReleaseRecords) []string {
 	return observed
 }
 
-// A read of an issue's pod that no path can read writes its observation with the two notices that
-// tell of it in one transaction, once for each pod. The first read queues one row for the architect
-// and one for the controller, and the observation names both. A second read of the same pod, made
-// by another act after the decline's delete, queues nothing, and the observation outlives that
-// delete. A caller's transaction that rolls back after the decline leaves neither the observation
-// nor its rows. Four declines of one pod at once make one pair between them. A new pod uid is a new
-// observation, with its own pair. Each step fails on the violation it names: a notice to one
-// recipient alone, a second notice, or an observation that the decline's delete took.
 func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	t.Parallel()
 	if workspaceNoReaderKind != string(record.WorkspaceNoReaderNotice) {
@@ -133,7 +117,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	}
 
 	errRolledBack := errors.New("the caller's transaction fails after the decline")
-	err = Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, st.Pool(), "the caller's transaction", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseLeftPodClose))
 		if err != nil || !told {
 			return fmt.Errorf("the read of pod-b in the caller's transaction = %t, %w", told, err)
@@ -163,7 +147,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 		})
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, "the four concurrent declines to end", wg.Wait)
 	if err := errors.Join(errs...); err != nil {
 		t.Fatalf("the concurrent reads of pod-c: %v", err)
 	}
@@ -185,13 +169,6 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	}
 }
 
-// A later read of a pod an observation names, one that again finds no path that can read it,
-// records itself on that observation as the pod's last read: its moment and its evidence, as the
-// first read's are stored, beside the first read's moment, act and evidence, which stay. It queues
-// no second pair of notices. A read that began before the last read on record, and commits after
-// it, leaves that last read. The first read of a pod records no last read, and the first read of
-// another pod is an observation of its own with none, which leaves the first pod's last read as it
-// was. Each step fails where the last read is missing, moved by the wrong read, or told again.
 func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -253,10 +230,6 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 	}
 }
 
-// A read of an observed pod that began before the read the observation records, and that commits
-// after it, as two acts that read one pod at once can, is no later read of that pod: the
-// observation keeps no last read, so its lastReadAt never names a moment before its observedAt,
-// which the records print as a read again before the first.
 func TestAReadThatBeganBeforeAnObservedPodsFirstReadIsNotItsLastRead(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -284,17 +257,6 @@ func TestAReadThatBeganBeforeAnObservedPodsFirstReadIsNotItsLastRead(t *testing.
 	t.Fatal("the records hold no observation of pod-a")
 }
 
-// A person's confirmation that the workspace of a pod no path can read may go is recorded only for
-// such a pod, and holds only while nothing of the issue has moved since. It is refused for a pod no
-// read found unreadable, for a pod whose decline on record is an ordinary failed read or a read
-// that found work, for another pod than the decline names, for a controller's request with no
-// person or no reference, for one with no reason or no pod, and for an issue of another project,
-// each by its own error, and none of them writes a record. The operator's request that names no
-// person records `operator`. The same request twice, and the controller's at the same fence, answer
-// the first record, its person and moment kept. The record holds over the pod in the idle view and
-// at an act's read; a later turn of a claim, and a later start, end its authority and keep the
-// record, and a confirmation given after the turn holds and records its use. The records read
-// answers them all after the decline is deleted.
 func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -321,7 +283,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	}
 	refused := func(name string, request PodReleaseRequest, want error) {
 		t.Helper()
-		if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", request); !errors.Is(err, want) {
+		if confirmed, err := st.ConfirmPodRelease(ctx, "legion", request); !errors.Is(err, want) {
 			t.Fatalf("%s: the confirmation = %+v, %v; want it refused with %v", name, confirmed, err, want)
 		}
 	}
@@ -365,7 +327,8 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the confirmations after the refusals = %+v, want none", got)
 	}
 
-	first, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator("pod-b"))
+	firstResult, err := st.ConfirmPodRelease(ctx, "legion", operator("pod-b"))
+	first, recorded := firstResult.Confirmation, firstResult.Recorded
 	if err != nil || !recorded {
 		t.Fatalf("the operator's confirmation of pod-b recorded %t, %v; want it recorded", recorded, err)
 	}
@@ -375,7 +338,8 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the operator's confirmation = %+v, want pod-b, recorded as the operator's at start row 3 and turn %s, unused", first, turn)
 	}
 	for name, request := range map[string]PodReleaseRequest{"the same request again": operator("pod-b"), "the controller's at the same fence": controller} {
-		again, recorded, err := st.ConfirmPodRelease(ctx, "legion", request)
+		againResult, err := st.ConfirmPodRelease(ctx, "legion", request)
+		again, recorded := againResult.Confirmation, againResult.Recorded
 		if err != nil || recorded || again.ID != first.ID || again.ConfirmedBy != "operator" || !again.ConfirmedAt.Equal(first.ConfirmedAt) || again.By != first.By {
 			t.Fatalf("%s = %+v, recorded %t, %v; want the first record unchanged and nothing recorded: %+v", name, again, recorded, err, first)
 		}
@@ -409,7 +373,8 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the confirmations after a later turn = %+v, want the first kept and unused", got)
 	}
 
-	second, recorded, err := st.ConfirmPodRelease(ctx, "legion", controller)
+	secondResult, err := st.ConfirmPodRelease(ctx, "legion", controller)
+	second, recorded := secondResult.Confirmation, secondResult.Recorded
 	if err != nil || !recorded || second.ID == first.ID || second.ConfirmedBy != "a person" || second.Source != controller.Source ||
 		second.By != (PauseActor{Kind: PauseByController, Session: "ses_controller"}) || !second.TurnStart.Equal(at.Add(time.Minute)) {
 		t.Fatalf("the controller's confirmation after the turn = %+v, recorded %t, %v; want a new record at the new fence", second, recorded, err)
@@ -436,10 +401,6 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	}
 }
 
-// The read of the records of a whole project, which the state takes for every issue it shows, is
-// each issue's own: for each issue that holds a record it answers what the read of that issue alone
-// answers, its observations and its confirmations newest first, and it answers no entry for an
-// issue that holds none and none for a record of another project.
 func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -454,11 +415,12 @@ func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
 			t.Fatalf("the read of %s's %s: %v", read.issue, read.pod, err)
 		}
 	}
-	confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", By: PauseActor{Kind: PauseByOperator},
+	result, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", By: PauseActor{Kind: PauseByOperator},
 		Reason: "The person read the reader evidence and lets the workspace go."})
 	if err != nil {
 		t.Fatalf("confirm pod-b: %v", err)
 	}
+	confirmed := result.Confirmation
 	if _, err := st.Pool().Exec(ctx, `insert into workspace_no_reader_observations
 		(project, issue, pod_uid, operation, observed_at, architect_outbox_id, controller_outbox_id)
 		values ('other', 'OTHER-1', 'pod-x', 'idle_release', now(), 900001, 900002)`); err != nil {
@@ -493,7 +455,6 @@ func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
 	}
 }
 
-// declineRow is the reason, head and count of commits of rootIssue's decline row.
 func declineRow(t *testing.T, st *Store) (reason, head string, commits int) {
 	t.Helper()
 	if err := st.Pool().QueryRow(context.Background(), `select reason, head, commits from idle_release_declines where issue = $1`,
@@ -503,16 +464,6 @@ func declineRow(t *testing.T, st *Store) (reason, head string, commits int) {
 	return reason, head, commits
 }
 
-// Work that a read of a pod found survives a later read of the same pod that found no path that
-// can read it, so no person's word deletes it. The sequence: a role's shim reads pod-a and finds
-// commit C, so the decline is unpushed_work with one commit; a turn of the role, which pushes
-// nothing, ends that work hold; a read through the pod's launcher then finds no reader. That
-// decline keeps C, one commit, and holds the pod for it as a decline of unpushed work does
-// (pods.IdleDecline.HoldsUnpushedWork), whose next turn ends the hold again. The decline's own read
-// answers C for pod-a and nothing for another pod. A confirmation is refused
-// (ErrPodReleaseNotNoReader) and records nothing, and a confirmation already on file at the same
-// fence holds for no act and ends no decline. The control: once a read finds the work gone (the
-// decline's delete) and the next read finds no reader, the confirmation is recorded.
 func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -568,14 +519,13 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	if work, err := st.DeclinedWorkOf(ctx, "legion", rootIssue, "pod-b"); err != nil || work.Holds() {
 		t.Fatalf("the work the decline names for pod-b = %+v, %v; want none: C was found on pod-a", work, err)
 	}
-	if confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", operator); !errors.Is(err, ErrPodReleaseNotNoReader) {
+	if confirmed, err := st.ConfirmPodRelease(ctx, "legion", operator); !errors.Is(err, ErrPodReleaseNotNoReader) {
 		t.Fatalf("the confirmation of pod-a = %+v, %v; want it refused with %v while the decline keeps C", confirmed, err, ErrPodReleaseNotNoReader)
 	}
 	if got := releaseRecordsOf(t, st).Confirmations; len(got) != 0 {
 		t.Fatalf("the confirmations after the refusal = %+v, want none", got)
 	}
 
-	// A confirmation on file at the fence the claims stand on now, as one taken before C was found.
 	var onFile int64
 	if err := st.Pool().QueryRow(ctx, `insert into workspace_release_confirmations
 		(project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason, confirmed_at, started_row, turn_start)
@@ -603,22 +553,11 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(4*time.Minute), PodReleaseIdleRelease)); err != nil {
 		t.Fatalf("the next read that found no reader: %v", err)
 	}
-	if _, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator); err != nil || !recorded {
-		t.Fatalf("control: the confirmation once no decline keeps work recorded %t, %v; want it recorded", recorded, err)
+	if result, err := st.ConfirmPodRelease(ctx, "legion", operator); err != nil || !result.Recorded {
+		t.Fatalf("control: the confirmation once no decline keeps work = %+v, %v; want it recorded", result, err)
 	}
 }
 
-// A confirmation is refused while a claim of the issue that records a process is in a turn, by the
-// idle rule's own test of a claim (claimInTurn: a live claim in no state the idle rule releases a
-// pod in), since that turn can write to the disk after the person's word and a turn that started
-// before the confirmation does not end it. A working architect with a process in pod-a and one
-// whose launch is not yet known are each refused ErrPodReleaseInTurn, and nothing is recorded. A
-// claim that records no process blocks nothing, since it cannot write to the disk now: here an
-// implementer whose launch waits for the update round over pod-a, and a retired and a failed
-// claim whose last turns started and never recorded their ends. Once the architect is idle, the
-// confirmation is recorded beside the launching implementer, and the implementer's start of a
-// process after it moves its start row past the confirmation's fence, so the confirmation no
-// longer holds for an act (pods.ReleaseConfirmation.Holds).
 func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -658,7 +597,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 
 	for _, inTurn := range []supervise.ClaimState{supervise.StateWorking, supervise.StateLaunchUncertain} {
 		state(inTurn)
-		confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", operator)
+		confirmed, err := st.ConfirmPodRelease(ctx, "legion", operator)
 		if !errors.Is(err, ErrPodReleaseInTurn) {
 			t.Fatalf("the confirmation while the architect is %s = %+v, %v; want it refused with %v", inTurn, confirmed, err, ErrPodReleaseInTurn)
 		}
@@ -673,7 +612,8 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		t.Fatalf("the confirmations after the refusals = %+v, want none", got)
 	}
 	state(supervise.StateIdle)
-	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", operator)
+	result, err := st.ConfirmPodRelease(ctx, "legion", operator)
+	confirmed, recorded := result.Confirmation, result.Recorded
 	if err != nil || !recorded {
 		t.Fatalf("the confirmation once the architect is idle recorded %t, %v; want it recorded beside the launching implementer with no process and the retired and failed claims' open turns", recorded, err)
 	}
@@ -681,7 +621,6 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		t.Fatalf("the confirmation an act reads holds = %t, %v; want it to hold", holds, err)
 	}
 
-	// The implementer's launch starts its process in pod-a after the confirmation.
 	if _, err := st.Pool().Exec(ctx, `update claims set state = 'ready', locator = (select locator from claims where token = $2),
 		last_start_row = (select max(last_start_row) from claims where issue = $3) + 1 where token = $1`,
 		string(implementer), string(architect), rootIssue); err != nil {
@@ -692,13 +631,90 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 	}
 }
 
-// A turn that starts while a confirmation is taken, committed between the confirmation's read of
-// the issue's claims and its record (afterConfirmationClaims), on a connection of its own as a
-// claim's turn start is written, with no serializer, is a turn after the confirmation's fence. The
-// claims in a turn and the fence come from that one read, so the record takes the turn start the
-// read found, T0, and the turn's start at T1 ends its authority for an act's read and its use, in
-// the turn and after it ends. Two reads, the claims in a turn and then the fence, would record T1
-// as the fence, and the confirmation would hold over the turn's work.
+func TestAConfirmationOfAPodAPauseStopCoversRecordsConsentWithWarningMetadata(t *testing.T) {
+	t.Parallel()
+	const commitC = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b"
+	naming := func(pod string) *string { return &pod }
+	for _, tc := range []struct {
+		name   string
+		stop   *string
+		noRule bool
+		left   bool
+		retro  bool
+		kept   bool
+		warn   bool
+		want   error
+	}{
+		{name: "a_stop_names_the_pod", stop: naming("pod-a"), warn: true},
+		{name: "a_stop_names_no_pod", stop: naming(""), warn: true},
+		{name: "a_request_that_names_no_rule", stop: naming("pod-a"), noRule: true, left: true, warn: true},
+		{name: "the_issue_left_the_workflow", stop: naming("pod-a"), left: true},
+		{name: "a_retro_keeps_the_left_pod_live", stop: naming("pod-a"), left: true, retro: true, warn: true},
+		{name: "control:_a_stop_names_another_pod", stop: naming("pod-b")},
+		{name: "control:_no_stop"},
+		{name: "the_decline_keeps_work", stop: naming("pod-a"), kept: true, want: ErrPodReleaseNotNoReader},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			if tc.kept {
+				if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: at.Add(-time.Minute), Role: claim.RoleImplementer,
+					Reason: pods.DeclineUnpushedWork, Head: commitC, Commits: 1, PodUID: "pod-a"}); err != nil {
+					t.Fatalf("the shim's read that found C: %v", err)
+				}
+			}
+			if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+				t.Fatalf("the read of pod-a that found no reader: %v", err)
+			}
+			if tc.stop != nil {
+				stoppedAt := at.Add(-time.Hour)
+				pause, _ := pauseLegion(t, st, stoppedAt)
+				recordStopIn(t, st, pause, PauseStopClaim{Claim: "legion-legion-legion-208-implementer", Tree: rootIssue, Issue: rootIssue,
+					Role: claim.RoleImplementer}, *tc.stop, stoppedAt)
+				endPause(t, st, pause.ID, stoppedAt.Add(time.Minute))
+			}
+			if tc.left {
+				if _, err := st.Pool().Exec(ctx, `update issues set status = 'done' where key = $1`, rootIssue); err != nil {
+					t.Fatalf("take %s out of the workflow: %v", rootIssue, err)
+				}
+			}
+			if tc.retro {
+				if _, err := st.Pool().Exec(ctx, `insert into run_retros
+					(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
+					values ($1, 1, $1, now() - interval '2 hours', now() - interval '1 hour',
+						now() - interval '1 hour', now() + interval '23 hours', 'legion-legion-legion-208-implementer')`, rootIssue); err != nil {
+					t.Fatalf("open the retro that keeps %s's pod live: %v", rootIssue, err)
+				}
+			}
+			request := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a", By: PauseActor{Kind: PauseByOperator},
+				Reason: "The person read the reader evidence and lets the workspace go.", OutOfWorkflow: record.OutOfWorkflow}
+			if tc.noRule {
+				request.OutOfWorkflow = nil
+			}
+			result, err := st.ConfirmPodRelease(ctx, "legion", request)
+			if tc.want == nil {
+				if err != nil || !result.Recorded || result.Confirmation.PodUID != "pod-a" || result.PauseStopped != tc.warn {
+					t.Fatalf("the confirmation of pod-a = %+v, %v; want it recorded with pause-stop warning %t", result, err, tc.warn)
+				}
+				again, err := st.ConfirmPodRelease(ctx, "legion", request)
+				if err != nil || again.Recorded || again.PauseStopped != tc.warn || !reflect.DeepEqual(again.Confirmation, result.Confirmation) {
+					t.Fatalf("the repeat = %+v, %v; want the original confirmation %+v with warning %t", again, err, result.Confirmation, tc.warn)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) || result != (PodReleaseConfirmationResult{}) {
+				t.Fatalf("the confirmation of pod-a = %+v, %v; want no result and refusal %v", result, err, tc.want)
+			}
+			if got := releaseRecordsOf(t, st).Confirmations; len(got) != 0 {
+				t.Fatalf("the confirmations after the refusal = %+v, want none", got)
+			}
+		})
+	}
+}
+
 func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -728,8 +744,9 @@ func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
 			t.Errorf("start the architect's turn as the confirmation is taken: %v", err)
 		}
 	}
-	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
+	result, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
 		By: PauseActor{Kind: PauseByOperator}, Reason: "The person read the reader evidence and lets the workspace go."})
+	confirmed, recorded := result.Confirmation, result.Recorded
 	if err != nil || !recorded || !turnStarted {
 		t.Fatalf("the confirmation recorded %t, %v, with the turn started between its read of the claims and its record %t; want it recorded after that read found the architect idle",
 			recorded, err, turnStarted)

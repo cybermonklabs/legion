@@ -7,14 +7,6 @@ import (
 	"strings"
 )
 
-// The merge window steps of this change's checks. Each reads the window's verdict for its ready
-// pull requests, the merge-window check runs the evaluator of the step's Dispatch posts to the
-// step's fake GitHub (delivery_rank_window_live_test.go), and each places its issues in the one
-// board order through Dispatch's moves before it opens their pull requests.
-
-// oneOrderWindow is c-one-order's window paragraph: W1 of A (P1, place 40) and W2 of B (P3, place
-// 30) have ready pull requests that conflict. W1's verdict is held and names W2, and W2's verdict
-// is not held by W1.
 func (p *deliveryRankProof) oneOrderWindow() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
@@ -28,9 +20,6 @@ func (p *deliveryRankProof) oneOrderWindow() {
 	win.verdicts("W1 held by W2, and W2 not held by W1", func(v map[int]rankVerdict) bool { return v[1].held(2) && v[2].free() }, pr1, pr2)
 }
 
-// ownPlaceWindow is c-own-place's window paragraph: child C2 at place 90 under a root at place 10,
-// and an unrelated issue U at place 50, have ready pull requests that conflict. C2's verdict is
-// held and names U, and U's verdict is not held by C2.
 func (p *deliveryRankProof) ownPlaceWindow() {
 	board, win := p.windowBoard()
 	r := board.project("A", 1)
@@ -46,10 +35,6 @@ func (p *deliveryRankProof) ownPlaceWindow() {
 	win.verdicts("C2 held by U, and U not held by C2", func(v map[int]rankVerdict) bool { return v[1].held(2) && v[2].free() }, prC2, prU)
 }
 
-// dependenciesWindow is c-dependencies' window paragraph: issue L (place 90) is an unfinished
-// prerequisite of issue D at place 10, and L has a ready pull request. The ready pull request of an
-// unrelated issue K at place 50 conflicts with it. K's verdict is held and names L, and L, at D's
-// rank, is not held by K.
 func (p *deliveryRankProof) dependenciesWindow() {
 	board, win := p.windowBoard()
 	r := board.project("A", 1)
@@ -67,10 +52,6 @@ func (p *deliveryRankProof) dependenciesWindow() {
 	win.verdicts("K held by L, and L not held by K", func(v map[int]rankVerdict) bool { return v[2].held(1) && v[1].free() }, prL, prK)
 }
 
-// dependenciesStack is c-dependencies' stack paragraph: lower layer L3 (place 90) and its ready
-// upper layer V (place 10) are in one project, V's GitHub stack's, its base L3's branch. The ready
-// pull request of K3 (place 50) conflicts with L3. A request for L3 alone passes, at V's rank, and
-// K3's verdict is held and names the stack, both its layers.
 func (p *deliveryRankProof) dependenciesStack() {
 	board, win := p.windowBoard()
 	r := board.project("A", 1)
@@ -88,10 +69,6 @@ func (p *deliveryRankProof) dependenciesStack() {
 	win.verdicts("L3 alone free, and K3 held by the stack", func(v map[int]rankVerdict) bool { return v[1].free() && v[3].held(1, 2) }, prL3, prV, prK3)
 }
 
-// dependenciesDependant is c-dependencies' dependant paragraph, "Prerequisite and its dependant":
-// issue X (place 90) is an unfinished prerequisite of issue Y (place 10) in one project, and their
-// ready pull requests conflict. X shares Y's effective rank, so neither verdict is held for the
-// other.
 func (p *deliveryRankProof) dependenciesDependant() {
 	board, win := p.windowBoard()
 	r := board.project("A", 1)
@@ -107,14 +84,6 @@ func (p *deliveryRankProof) dependenciesDependant() {
 	win.verdicts("X and Y both free, neither held for the other", func(v map[int]rankVerdict) bool { return v[1].free() && v[2].free() }, prX, prY)
 }
 
-// unreadWindow is c-unread's step: W3 of A and W4 of B have ready pull requests that conflict, and
-// W4 ranks above W3, so W3 is held by W4. Then W4's rank is unreadable to the window for one
-// evaluation: W3's verdict posts no new success and names what the window could not read, by W4's
-// pull request and never by W4's key. The fixture is a cycle of blocked_by links through W4's
-// issue, the one case besides the closure's bound where Dispatch's loader reads no rank of an
-// issue: Dispatch's own routes refuse such a link (DEPENDENCY_CYCLE), so the step writes it in the
-// isolated database alone, wakes the evaluator with the window's notification, and takes it away
-// again once W3's verdict names it.
 func (p *deliveryRankProof) unreadWindow() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)

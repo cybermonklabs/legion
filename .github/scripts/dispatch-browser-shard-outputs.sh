@@ -2,16 +2,16 @@
 # Restore the test outputs of the browser group targets one leg of the nightly's shard job ran,
 # for the leg's artifact uploads.
 #
-#   dispatch-browser-shard-outputs.sh <leg> full <bep.json>
+#   dispatch-browser-shard-outputs.sh <leg> <bep.json>
 #
-# The nightly runs the full lane only, so `full` is the one lane it takes. targets.txt beside
-# <bep.json> holds the labels dispatch-browser-shard-by-name.sh recorded before Bazel ran, each a
-# group target //packages/dispatch:e2e_full_shard_<n>. The group's runner names its outputs with
-# the identity full-shard-<n>. Before it reads the BEP, this writes the leg's manifest,
-# $RUNNER_TEMP/leg-report/rows/shard-<leg>.targets, one identity a line for each label, so a group
-# that left nothing is still owed: the merge job's readings refuse a blob report no manifest names
-# and name each identity whose report did not arrive. A label list that is missing, names no
-# label, names a label twice or names a label that is no full-lane group target fails the leg.
+# targets.txt beside <bep.json> holds the labels dispatch-browser-shard-by-name.sh recorded before
+# Bazel ran, each a group target of the full lane, //packages/dispatch:e2e_full_shard_<n>. The
+# group's runner names its outputs with the identity full-shard-<n>. Before it reads the BEP, this
+# writes the leg's manifest, $RUNNER_TEMP/leg-report/rows/shard-<leg>.targets, one identity a line
+# for each label, so a group that left nothing is still owed: the merge job's readings refuse a
+# blob report no manifest names and name each identity whose report did not arrive. A label list
+# that is missing, names no label, names a label twice or names a label that is no full-lane group
+# target fails the leg.
 #
 # For each label the BEP must hold exactly one test result, with no Bazel shard but the first.
 # From that result it copies:
@@ -29,20 +29,18 @@
 # still copied for upload.
 #
 # The BEP names every file Bazel materialized, after execution or test-result reuse alike.
-# Never borrow a previous lane's RUNNER_TEMP files.
+# Never borrow RUNNER_TEMP files an earlier step left.
 # The workflow passes --nozip_undeclared_test_outputs. A cached result brings its outputs through
 # setup-bazel's --remote_download_regex=.*testlogs/.* (remote-cache.sh).
 set -euo pipefail
 
-if [ "$#" -ne 3 ]; then
-  echo "::error::dispatch-browser-shard-outputs.sh takes <leg> full <bep.json>" >&2
+if [ "$#" -ne 2 ]; then
+  echo "::error::dispatch-browser-shard-outputs.sh takes <leg> <bep.json>" >&2
   exit 1
 fi
 leg=$1
-lane=$2
-bep=$3
+bep=$2
 [[ $leg =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid browser leg: $leg" >&2; exit 1; }
-[ "$lane" = full ] || { echo "::error::invalid browser lane: $lane (the nightly's legs run the full lane only)" >&2; exit 1; }
 targets="$(dirname "$bep")/targets.txt"
 label_pattern="^//packages/dispatch:e2e_full_shard_([1-9][0-9]*)$"
 
@@ -148,8 +146,8 @@ collect() {
   return "$failed"
 }
 
-# Clear once, including when the BEP or the label list is missing, so no preceding lane can
-# supply a report.
+# Clear once, including when the BEP or the label list is missing, so no files an earlier step
+# left can supply a report.
 rm -rf "$RUNNER_TEMP/leg-report" "$RUNNER_TEMP/dispatch-e2e-record" "$RUNNER_TEMP/test-results"
 
 if [ ! -f "$targets" ]; then

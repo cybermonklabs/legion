@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// The index builder must obtain its text configuration from search_items_bm25_config(), the one
-// SQL source of it, rather than silently retaining an old literal.
 func TestBM25IndexBuildUsesTheSharedConfiguration(t *testing.T) {
 	t.Parallel()
 	db := withoutSearchIndexes(t)

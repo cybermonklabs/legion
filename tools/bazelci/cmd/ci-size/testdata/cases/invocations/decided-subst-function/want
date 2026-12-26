@@ -1,0 +1,2 @@
+exit 0
+not-followed	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/web		bunx playwright test --config e2e/playwright.config.ts --project=chromium '$specs'	selection not read: no config file, or a variable argument	run by .github/scripts/suite.sh

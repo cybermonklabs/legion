@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// TestABrokerCallErrorNamesNoCredentialTheURLCarries: a session's renew against a broker that
-// never answers, or at a URL that does not parse, fails with an error the helper logs and
-// records as the session's last error (which `agent-secrets register --wait` prints). For an
-// AGENT_SECRETS_URL redact.URL will not print, it names the URL as redact.NotPrinted and the
-// failure's class alone; for a clean one, it reads as net/http wrote it.
 func TestABrokerCallErrorNamesNoCredentialTheURLCarries(t *testing.T) {
 	t.Parallel()
 	s, err := newSession(1, 1, "runtime", "", nil, nil)
@@ -36,9 +31,6 @@ func TestABrokerCallErrorNamesNoCredentialTheURLCarries(t *testing.T) {
 	}))
 	defer closing.Close()
 	overHTTPS := "https://" + strings.TrimPrefix(plain.URL, "http://")
-	// refused is a port this test holds that refuses each dial. The last four rows keep
-	// 127.0.0.1:1: their address does not parse, or names no host or no http scheme, so they dial
-	// nothing.
 	refused := testport.Refused(t)
 	for _, row := range []struct{ base, want string }{
 		{"http://" + refused, `Post "http://` + refused + `/v1/enrollments//renew": dial tcp ` + refused + `: connect: connection refused`},

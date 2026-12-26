@@ -62,6 +62,15 @@
             }
           },
           {
+            "name": "DISPATCH_PUSH_VAPID_KEY",
+            "valueFrom": {
+              "secretKeyRef": {
+                "key": "DISPATCH_PUSH_VAPID_KEY",
+                "name": "example-dispatch-dispatch"
+              }
+            }
+          },
+          {
             "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
             "valueFrom": {
               "secretKeyRef": {
@@ -89,6 +98,10 @@
           {
             "name": "DISPATCH_LISTEN_HOST",
             "value": "0.0.0.0"
+          },
+          {
+            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+            "value": "off"
           },
           {
             "name": "NATS_URLS",

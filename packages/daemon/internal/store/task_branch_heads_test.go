@@ -11,20 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// checkpointed is what CheckpointTaskBranch answered.
 type checkpointed struct {
 	held, kept bool
 	err        error
 }
 
-// A checkpoint of an older task_branch row's heads and the queue of a newer row of its task, run
-// at once, leave the older row keeping no head, whichever of the two holds the older row first: a
-// checkpoint that waits for the queue's commit keeps nothing, and a queue that waits for the
-// checkpoint's commit takes off the heads it kept. Either other end lets the older row run after
-// the newer one at heads read before the newer one was queued (record's supersedeTaskBranchHeads).
-// The first transaction commits once the second waits on its lock of the older row, or once the
-// second has ended without waiting, which leaves the older row keeping the heads. A checkpoint
-// under a lease that does not hold the row is neither held nor kept.
 func TestACheckpointBesideANewerRowsQueueLeavesNoHeadKept(t *testing.T) {
 	t.Parallel()
 	const lease = "older-row-lease"

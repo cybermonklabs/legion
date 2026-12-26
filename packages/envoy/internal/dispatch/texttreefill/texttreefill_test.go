@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -28,11 +26,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// openFill is a migrated database of this test's own and the pool the pass works through, holding
-// no stored text but the ones the test seeds. The migrations seed the lens catalogue
-// (20261123174710 and 20261123174720), whose kinds' words and sources' standards and references
-// are stored texts the pass takes as it takes any other, so openFill deletes those rows: each test
-// counts the texts it seeded.
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -44,9 +37,6 @@ func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	return database, fill
 }
 
-// seed runs each statement against the database, failing the test on the first that will not run.
-// Each is sent on its own with no arguments, which is how a statement holding several of them
-// reaches Postgres whole.
 func seed(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -56,7 +46,6 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// storedTreeOf is the tree the table holds for text in mode, and whether it holds one at all.
 func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text string) ([]byte, bool) {
 	t.Helper()
 	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
@@ -68,8 +57,6 @@ func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text s
 	return tree, held
 }
 
-// withFillBatch stands the pass at a batch size of its own for one test, so a handful of seeded
-// texts takes the several batches a corpus takes.
 func withFillBatch(t *testing.T, size int) {
 	t.Helper()
 	was := fillBatch
@@ -77,17 +64,6 @@ func withFillBatch(t *testing.T, size int) {
 	t.Cleanup(func() { fillBatch = was })
 }
 
-// withRetainBatch stands the retention at a batch size of its own for one test, so a handful of
-// seeded trees takes the several batches a table of them takes.
-func withRetainBatch(t *testing.T, size int) {
-	t.Helper()
-	was := retainBatch
-	retainBatch = size
-	t.Cleanup(func() { retainBatch = was })
-}
-
-// The stored texts of one of every kind of row that holds one, each distinct so that each has a
-// row of its own in the table.
 const (
 	commentBody       = "The *staging* run is green; see [the log](https://example.test/log)."
 	messageBody       = "**Hold** the deploy until the migration lands."
@@ -104,14 +80,8 @@ const (
 	componentProse    = "The **front door** terminates TLS and routes by host."
 )
 
-// seededBodies are the texts of seedOneOfEveryKind a reader is shown as a body - a comment's, a
-// message's and a broadcast's - which the pass stores in the body mode (texttrees.ModeOfKind); it
-// stores every other kind's in the latest mode.
 var seededBodies = []string{commentBody, messageBody, broadcastBody}
 
-// seedOneOfEveryKind writes one row of every kind of row outside graph_nodes that holds a stored
-// text, by direct SQL and not through a write path, which is what a text written before this table
-// existed is.
 func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	const artifactID = "11111111-1111-4111-8111-111111111111"
@@ -158,15 +128,6 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 	}
 }
 
-// Every kind of row outside graph_nodes that holds a stored text is one the pass reaches
-// (TestTheFillStoresTheTreeOfEveryNodeModelText has the node model's), the two the API's census
-// cannot see among them: a broadcast's body and a direct message's. Each text's stored tree is
-// the bytes a reader is served, in the mode the reader is shown it in - a body in the body mode,
-// which no latest-mode row of it stands beside, and every other text in the latest mode - so a
-// read of it after the pass copies them and parses nothing. The pass takes one row a batch, so it
-// crosses from each kind to the next at a batch's edge and reads every kind past a key, the
-// component's pair of a project and an id among them: nine rows, two of them asks, and a last batch
-// that finds none past the component.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -203,16 +164,8 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	}
 }
 
-// nodeModelText is one stored text of a node-model kind that seedNodeModelTexts writes: the kind
-// of its row, the field it stands in, and the text.
 type nodeModelText struct{ kind, field, text string }
 
-// seedNodeModelTexts writes one row of graph_nodes of each node-model kind that holds a stored
-// text - a risk, a constraint of each of its two shapes, a lens, a run of the command bar and a
-// lens kind, each holding its texts in its row's attributes, and a finding of the lens, placed
-// under it by its part_of tuple as the finding write places one, whose text is its `text` tuple -
-// by direct SQL and not through a write path, which is what a text written before its write stored
-// its tree is. Each text is distinct, so each has a row of its own in the table.
 func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 	t.Helper()
 	ctx := context.Background()
@@ -280,11 +233,6 @@ func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 	return append(texts, finding)
 }
 
-// The node model's texts are stored texts of graph_nodes - a risk's three, a constraint's five, a
-// lens's verdict, a run's words and a lens kind's words in the row's attributes, and a finding's
-// text in its `text` tuple - which api's reads answer with their trees under `Dispatch-Trees: 1`.
-// Each one written before its write stored its tree gets one from the pass of a version whose pass
-// has not run, in the latest mode its reader is shown it in: the bytes that reader is served.
 func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -318,7 +266,6 @@ func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
 	}
 }
 
-// A resumed graph-node batch uses the id portion of the (kind,id) primary key and the time bound.
 func TestGraphNodeKeysetResumesPastItsKeyAndKeepsItsTimeBound(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -343,9 +290,6 @@ func TestGraphNodeKeysetResumesPastItsKeyAndKeepsItsTimeBound(t *testing.T) {
 	}
 }
 
-// seedBroadcasts writes count broadcasts, each a minute older than the one before it, and answers
-// them newest first. A broadcast carries no foreign key of its own, so a corpus of them is a
-// corpus of stored texts and nothing else.
 func seedBroadcasts(t *testing.T, database *store.Store, count int) []string {
 	t.Helper()
 	bodies := make([]string, count)
@@ -362,11 +306,6 @@ func seedBroadcasts(t *testing.T, database *store.Store, count int) []string {
 	return bodies
 }
 
-// A pass that stops - a shutdown, a deploy, a pod replaced - starts again at the cursor its last
-// batch committed, and takes only the texts past it. The cursor is the kind the batch reached and
-// the last key it stored of that kind, in the kind's key order. Making the cursor's write the thing
-// under test is what the negative control turns off: a pass that stores its batch and leaves the
-// cursor where it was reads the whole corpus again on the next process.
 func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -375,7 +314,6 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	withFillBatch(t, 2)
 	version := pmdoc.DisplayTreeVersionNow()
 
-	// One batch, as far as a process that is stopped right after its first batch commits gets.
 	at, err := openCursor(ctx, fill, version)
 	if err != nil {
 		t.Fatalf("open the cursor: %v", err)
@@ -399,7 +337,6 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 			kind, after, kindBroadcast, second)
 	}
 
-	// The process that comes back reads the cursor, not the clock.
 	done, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil {
 		t.Fatalf("fill after the restart: %v", err)
@@ -413,10 +350,6 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	}
 }
 
-// A pass reads only the rows written before its time bound, text_tree_rebuild.through: a row
-// written at or after it was stored by its write, or by a pass of the release before, which moves
-// the bound down past the rows it stores. Of six broadcasts, the three written after a bound set
-// between them get no tree from the pass, and the three before it do.
 func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -440,9 +373,6 @@ func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 	}
 }
 
-// Each non-finding source can read its rows in primary-key order without a sort. This test prices
-// out sorts and sequential and bitmap scans; it proves an ordered path exists, not that the
-// planner chooses it. The finding source's default plan is checked separately below.
 func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -489,8 +419,6 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 	}
 }
 
-// The finding source's default plan must find blocks through lens placements and probe the block
-// primary key by id rather than scan all block nodes. The fixture has one lens per finding.
 func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
 	ctx := context.Background()
 	database, _ := openFill(t)
@@ -534,9 +462,6 @@ func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
 	}
 }
 
-// A finished pass is finished: the version's row says done, and a later tick takes no batch at
-// all. That is what keeps an hourly loop from reading the whole corpus once an hour for the life
-// of a build.
 func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -569,10 +494,6 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	}
 }
 
-// A deploy that raises the display parser version is a deploy whose reads miss every stored tree,
-// because a tree is served only at the version that read it. The pass keys on the version this
-// build runs at, finds no finished row for it, and stores the new version's trees beside the old
-// ones.
 func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -597,17 +518,12 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 			t.Errorf("no tree of %q at the new version", body)
 		}
 	}
-	// The version before this one keeps its rows: the pods still running it read them.
 	rows := versionCounts(t, database)
 	if rows[was] != len(bodies) || rows[was+1] != len(bodies) {
 		t.Errorf("the table holds %v, want %d rows at each of versions %d and %d", rows, len(bodies), was, was+1)
 	}
 }
 
-// The retention drops no version while this build's own fill is unfinished: a pass stopped before
-// its fill reached the end leaves the old version whole, and the pass that
-// finishes the fill then drops it. The two would otherwise run over the same table at the same
-// time, the delete of one version beside the inserts of another.
 func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
 	ctx := context.Background()
 	database, _ := openFill(t)
@@ -634,7 +550,6 @@ func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
 	}
 }
 
-// versionCounts is how many rows text_trees holds at each display parser version.
 func versionCounts(t *testing.T, database *store.Store) map[int]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -657,10 +572,11 @@ func versionCounts(t *testing.T, database *store.Store) map[int]int {
 	return counts
 }
 
-// seedTrees writes count rows of text_trees at version, each with a sum of its own, and the
-// version's finished cursor. The tree bytes are no reading of any text: the retention reads none.
 func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	t.Helper()
+	if err := store.EnsureTextTreePartition(context.Background(), database.Pool, version); err != nil {
+		t.Fatalf("make the partition of version %d: %v", version, err)
+	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into text_trees (sum, mode, version, tree)
 		select sha256(convert_to($1::integer || '/' || n, 'UTF8')), 0, $1::integer, '\x7b7d'::bytea
@@ -674,9 +590,50 @@ func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	}
 }
 
-// The retention deletes older versions in batches of at most retainBatch rows, one statement each
-// and a rest after each as long as it ran, and then the cursor of every version it dropped.
-func TestTheRetentionDeletesInBatchesAndKeepsTheBuildVersions(t *testing.T) {
+func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	now := pmdoc.DisplayTreeVersionNow()
+	for _, version := range []int{now - 2, now - 1, now} {
+		seedTrees(t, database, version, 3000)
+	}
+	seed(t, database, `analyze public.text_trees`)
+	plan := func(settings ...string) json.RawMessage {
+		return explaintest.AnalyzedPlanUnder(t, ctx, fill, retainBoundQuery, settings, now, "current", store.OwnerLockLegacyWindow.Seconds())
+	}
+	control := plan(`set local enable_indexonlyscan = off`, `set local enable_indexscan = off`, `set local enable_bitmapscan = off`)
+	explaintest.RequireControlFails(t, "the retention bound planned with index scans off", "the control",
+		"a bound that reads each partition through its version index from one that reads its heap", control,
+		func(tb testing.TB) { requireBoundReadsPartitionsByIndex(tb, control) })
+	requireBoundReadsPartitionsByIndex(t, plan())
+}
+
+func requireBoundReadsPartitionsByIndex(tb testing.TB, plan json.RawMessage) {
+	tb.Helper()
+	nodes := explaintest.Nodes(tb, plan)
+	partition := func(node explaintest.Node) bool { return strings.HasPrefix(node.Relation, "text_trees_") }
+	reads := 0
+	for index, node := range nodes {
+		if partition(node) {
+			if node.Type != "Index Only Scan" {
+				tb.Errorf("the retention bound's plan reads %s with a %s:\n%s", node.Relation, node.Type, explaintest.Outline(tb, plan))
+			}
+			reads++
+		}
+		if node.Type == "Sort" || node.Type == "Seq Scan" {
+			for _, under := range explaintest.Subtree(nodes, index) {
+				if partition(nodes[under]) {
+					tb.Errorf("a %s of the retention bound's plan reads %s:\n%s", node.Type, nodes[under].Relation, explaintest.Outline(tb, plan))
+				}
+			}
+		}
+	}
+	if reads == 0 {
+		tb.Errorf("the retention bound's plan reads no partition of text_trees:\n%s", explaintest.Outline(tb, plan))
+	}
+}
+
+func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -685,57 +642,37 @@ func TestTheRetentionDeletesInBatchesAndKeepsTheBuildVersions(t *testing.T) {
 	seedTrees(t, database, now-1, 4)
 	seedTrees(t, database, now, 3)
 	seed(t, database, fmt.Sprintf(`insert into text_tree_builds (build_commit, version) values ('previous', %d)`, now-1))
-	withRetainBatch(t, 10)
-	fake := clocktest.New(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
-	fill, tracer := tracedFill(t, database, fake, 100*time.Millisecond)
-	rests := newRestRecorder(fake)
+	fill, tracer := tracedFill(t, database, nil, 0)
 
-	done, err := retain(ctx, fill, now, "current", rests.pace(discard))
+	done, err := retain(ctx, fill, now, "current")
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
-	if done.trees != 25 || done.cursors != 2 {
-		t.Errorf("the retention deleted %d trees and %d cursors, want 25 and 2", done.trees, done.cursors)
+	if want := []string{"text_trees_legacy", fmt.Sprintf("text_trees_v%d", now-3), fmt.Sprintf("text_trees_v%d", now-2)}; done.keptFrom != now-1 || !slices.Equal(done.dropped, want) || len(done.skipped) != 0 || done.cursors != 2 {
+		t.Errorf("the retention kept from %d, dropped %v, skipped %v and deleted %d cursors; want %d, %v, none and 2",
+			done.keptFrom, done.dropped, done.skipped, done.cursors, now-1, want)
 	}
-	if want := []int64{10, 10, 5}; !slices.Equal(tracer.deletes, want) {
-		t.Errorf("the retention deleted %v rows a statement, want %v: batches of at most %d", tracer.deletes, want, retainBatch)
-	}
-	if len(rests.rests) != 2 {
-		t.Errorf("the retention rested %d times, want once after each of its two full batches: %+v", len(rests.rests), rests.rests)
-	}
-	for index, rest := range rests.rests {
-		if rest.worked <= 0 || rest.rested < rest.worked {
-			t.Errorf("rest %d was %s after %s of work, want at least as long as the work", index, rest.rested, rest.worked)
-		}
+	if len(tracer.deletes) != 0 {
+		t.Errorf("the retention deleted rows of text_trees, %v a statement, want none: it drops partitions", tracer.deletes)
 	}
 	counts := versionCounts(t, database)
 	if len(counts) != 2 || counts[now] != 3 || counts[now-1] != 4 {
 		t.Errorf("the table holds %v, want 4 rows at version %d and 3 at %d", counts, now-1, now)
 	}
-	var cursors []int
-	rows, err := database.Pool.Query(ctx, `select version from text_tree_rebuild order by version`)
-	if err != nil {
-		t.Fatalf("read the cursors: %v", err)
-	}
-	if cursors, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
-		t.Fatalf("read the cursors: %v", err)
-	}
-	if want := []int{now - 1, now}; !slices.Equal(cursors, want) {
-		t.Errorf("the cursors left are those of versions %v, want %v", cursors, want)
+	if got, want := cursorVersions(t, database), []int{now - 1, now}; !slices.Equal(got, want) {
+		t.Errorf("the cursors left are those of versions %v, want %v", got, want)
 	}
 
-	// Nothing is deleted twice, and a second pass of the retention finds nothing to do.
-	again, err := retain(ctx, fill, now, "current", rests.pace(discard))
+	again, err := retain(ctx, fill, now, "current")
 	if err != nil {
 		t.Fatalf("run the retention again: %v", err)
 	}
-	if again.trees != 0 || again.cursors != 0 {
-		t.Errorf("the second retention deleted %d trees and %d cursors, want none", again.trees, again.cursors)
+	if len(again.dropped) != 0 || again.cursors != 0 {
+		t.Errorf("the second retention dropped %v and %d cursors, want none", again.dropped, again.cursors)
 	}
 }
 
-// The bound never rises above the version this build runs at, even when newer trees exist.
-func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
+func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
@@ -748,25 +685,18 @@ func TestTheRetentionNeverDeletesTheVersionThisBuildRunsAt(t *testing.T) {
 		restore()
 	}
 
-	done, err := retain(ctx, fill, now, "current", unpaced())
+	done, err := retain(ctx, fill, now, "current")
 	if err != nil {
 		t.Fatalf("run the retention: %v", err)
 	}
-	if done.trees != 0 {
-		t.Errorf("the retention deleted %d rows, want none: the two newest versions are above this build's", done.trees)
+	if done.keptFrom != now || !slices.Equal(done.dropped, []string{"text_trees_legacy"}) {
+		t.Errorf("the retention kept from %d and dropped %v, want %d and the empty legacy partition alone: the two newest versions are above this build's", done.keptFrom, done.dropped, now)
 	}
-	if counts := versionCounts(t, database); counts[now] != 1 {
-		t.Errorf("the table holds %v, want the row at this build's version %d", counts, now)
+	if counts := versionCounts(t, database); counts[now] != 1 || counts[now+1] != 1 || counts[now+2] != 1 {
+		t.Errorf("the table holds %v, want a row at each of %d, %d and %d", counts, now, now+1, now+2)
 	}
 }
 
-// The shape of the corpus this change shipped against: 140,622 stored texts holding 5.8 GB of
-// markdown, an average of 41.2 KB a text, most of them short and a few very long - an issue
-// comment is a paragraph, a document version is the whole document and every version of it is a
-// text of its own. The buckets below are a mix of that average and that skew: per thousand texts,
-// 600 of a few hundred bytes, 250 of a few kilobytes, 100 of tens of kilobytes, 42 of hundreds
-// and 8 of megabytes, which the generator writes as 42 KB a text, since it fills each bucket's
-// size with whole sentences and stops just past it.
 var corpusMix = []struct {
 	texts int
 	size  int
@@ -778,25 +708,12 @@ var corpusMix = []struct {
 	{texts: 8, size: 3 << 20},
 }
 
-// The real corpus the pass has to get through, from the census this change was specified against
-// (sjawhar/legion#2712, INFRA-635).
 const (
 	corpusTexts = 140622
 	corpusBytes = 5.8e9
 	corpusBound = 24 * time.Hour
 )
 
-// The pass gets through the whole corpus well inside a day at two workers and at its pace, a rest
-// after each batch as long as the batch ran (pacer). What is measured is a pass over a seeded
-// corpus of corpusMix's shape - every batch, every reading, every insert and every rest the real
-// pass makes - and what is extrapolated from it is the time the same pass takes over 140,622 texts
-// and 5.8 GB, by text and by byte, plus the count of the rows left, which is the one read that
-// grows with the corpus rather than with the batch: a batch reads its rows by key, but the pass
-// counts every row under its bound once as it begins (rowsLeft).
-//
-// Seeding a corpus of 5.8 GB to measure the same rate would take an hour of a CI run and a disk
-// to put it on; the rate per byte and per text is what the bound needs, and that is measured
-// here.
 func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -813,8 +730,6 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 			done.texts, done.batches, done.finished, texts)
 	}
 
-	// The count a pass makes as it begins, over the seeded corpus: every row of every kind under
-	// the bound, read once a pass however many batches follow.
 	counted := time.Now()
 	if _, err := rowsLeft(ctx, fill, cursor{through: time.Now()}); err != nil {
 		t.Fatalf("time the count of the rows left: %v", err)
@@ -828,6 +743,9 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	rows, trees, total, relation := tableSize(t, database)
 	if rows != texts {
 		t.Errorf("the table holds %d trees, want one for each of the %d texts", rows, texts)
+	}
+	if total == 0 || relation == 0 {
+		t.Errorf("text_trees holds %d rows on %d bytes in all and %d bytes of table, want a size above 0: its rows live in its partitions", rows, total, relation)
 	}
 	t.Logf("seeded %d texts, %d bytes of markdown; the pass stored them in %s with %d workers in %d batches",
 		texts, bytes, elapsed.Round(time.Millisecond), fillWorkers, done.batches)
@@ -843,18 +761,9 @@ func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
 	}
 }
 
-// seedCorpus writes broadcasts of corpusMix's shape, newest first, and answers how many texts and
-// how many bytes of markdown it wrote. They are written by direct SQL, which is what every text
-// written before this table existed is: no row of text_trees comes with them.
-//
-// One round of the mix is a thousand texts and about 41 MB, which is what CI seeds. An operator
-// measuring the whole corpus rather than its rate sets LEGION_FILL_CORPUS_ROUNDS: 140 rounds is
-// 140,000 texts and about 5.8 GB, the corpus this change was specified against, and takes a disk
-// and an hour that no CI run has (INFRA-635).
 func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 	t.Helper()
 	ctx := context.Background()
-	// A fixed seed, so two runs of this test measure the same corpus.
 	random := rand.New(rand.NewPCG(1, 2))
 	minute := 0
 	rounds := corpusRounds(t)
@@ -885,10 +794,6 @@ func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
 	return texts, written
 }
 
-// corpusRounds is how many rounds of corpusMix seedCorpus writes: one, which is what CI measures
-// the rate from, or what LEGION_FILL_CORPUS_ROUNDS names for an operator measuring a corpus of
-// the real one's size. A value that is not a positive number fails the test rather than being
-// read as one, so a mistyped run is never reported as the thousand-text run.
 func corpusRounds(t *testing.T) int {
 	t.Helper()
 	written := os.Getenv("LEGION_FILL_CORPUS_ROUNDS")
@@ -902,15 +807,8 @@ func corpusRounds(t *testing.T) int {
 	return rounds
 }
 
-// corpusSeedBatch is how many texts one seeding statement carries: enough that the small buckets
-// go in one statement each, few enough that the megabyte bucket does not build a statement of
-// hundreds of megabytes.
 const corpusSeedBatch = 8
 
-// markdownOfSize is about size bytes of the markdown a stored text holds: paragraphs with the
-// marks a comment carries, a heading every few of them, and a list. It is built from a word list
-// and numbers that vary rather than one repeated phrase, so the parse it costs is the parse a
-// real text costs and the trees it makes compress about as a real text's do.
 func markdownOfSize(random *rand.Rand, size int) string {
 	words := []string{
 		"deploy", "migration", "index", "rolled", "pod", "answer", "release", "commit", "handed",
@@ -943,14 +841,12 @@ func markdownOfSize(random *rand.Rand, size int) string {
 	return text.String()
 }
 
-// tableSize is what text_trees holds and what it costs: its rows, the bytes of tree in them
-// before Postgres compresses any of it, everything the table owns on disk with its TOAST and its
-// index, and the table's own heap.
 func tableSize(t *testing.T, database *store.Store) (rows int, trees, total, relation int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*)::int, coalesce(sum(octet_length(tree)), 0),
-		       pg_total_relation_size('text_trees'), pg_table_size('text_trees')
+		       (select coalesce(sum(pg_total_relation_size(relid)), 0)::bigint from pg_partition_tree('text_trees')),
+		       (select coalesce(sum(pg_table_size(relid)), 0)::bigint from pg_partition_tree('text_trees'))
 		  from text_trees
 	`).Scan(&rows, &trees, &total, &relation); err != nil {
 		t.Fatalf("read the table's size: %v", err)

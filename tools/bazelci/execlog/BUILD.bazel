@@ -4,7 +4,6 @@ go_test(
     name = "execlog_test",
     srcs = ["execlog_test.go"],
     data = [
-        # Bazel's captured execution logs and build event files (testdata/bazel).
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep

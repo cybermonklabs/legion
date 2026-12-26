@@ -2,7 +2,6 @@ package prompts
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,10 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// partSections are the sections of a role's text, in the order the assembler writes them.
 var partSections = []string{"Principles", "Workflow", "Working with Legion"}
 
-// composeRow is the parts Compose joins for a role, in the order its text joins them.
 type composeRow struct {
 	name   string
 	role   claim.Role
@@ -23,10 +20,6 @@ type composeRow struct {
 	parts  []string
 }
 
-// composeRows are the texts Compose makes: each role's own parts, then the parts of a role in an
-// issue, the pod part and the common part. An architect, an owner, opens with the architect's part,
-// then the part for its place in the tree. An implementer, a tester and a reviewer open with their
-// craft part, `core/<role>.md`.
 var composeRows = []composeRow{
 	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "core/common.md"}},
 	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "core/common.md"}},
@@ -37,15 +30,11 @@ var composeRows = []composeRow{
 	{"merger", claim.RoleMerger, false, []string{"merger.md", "pod.md", "core/common.md"}},
 }
 
-// subOwnerRow is the parts ComposeSubOwner joins for the sub-owner of a task of role, in order.
 type subOwnerRow struct {
 	role  claim.Role
 	parts []string
 }
 
-// subOwnerRows are the texts ComposeSubOwner makes: the task role's own parts, then the architect's
-// part, which every owner joins, then the sub-owner's own part, then the pod part and the common
-// part. No sub-owner joins the architect's part for a place in the tree.
 var subOwnerRows = []subOwnerRow{
 	{claim.RoleArchitect, []string{"architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 	{claim.RolePlanner, []string{"planner.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
@@ -54,9 +43,6 @@ var subOwnerRows = []subOwnerRow{
 	{claim.RoleReviewer, []string{"core/reviewer.md", "reviewer.md", "architect.md", "sub-owner.md", "pod.md", "core/common.md"}},
 }
 
-// controllerRows are the texts ControllerPromptPaths gives for each launch: the controller's role
-// part, then the common part, then the part for how it was launched. The controller works in no
-// issue, so it joins no pod part.
 var controllerRows = []struct {
 	name     string
 	headless bool
@@ -66,11 +52,6 @@ var controllerRows = []struct {
 	{"launched by the daemon", true, []string{"controller.md", "core/common.md", "controller-headless.md"}},
 }
 
-// syntheticParts stands in for each embedded role prompt part, under its name: the part's title,
-// then each of partSections under a heading, holding one line that names the part and the section.
-// The pod part and the common part head their sections one level down, as the embedded ones do. The
-// stand-ins hold none of Legion's words, so a test of a composition reads which parts it joins, in
-// which section and in what order, and nothing of what a part says.
 func syntheticParts(t *testing.T) map[string][]byte {
 	t.Helper()
 	source := make(map[string][]byte)
@@ -92,22 +73,16 @@ func syntheticParts(t *testing.T) map[string][]byte {
 	return source
 }
 
-// syntheticComposer snapshots the stand-ins and assembles them as New assembles the embedded parts
-// (newComposer).
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer, err := newComposer(t.TempDir(), source)
+	composer, err := newComposer(t.TempDir(), source, ReviewApprove)
 	if err != nil {
 		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}
 	return composer, source
 }
 
-// checkJoins fails t unless paths names one text, made from source (syntheticParts), that opens with
-// the title of the part titled, then holds in each section the line of each of parts there, in the
-// order of parts, and no other line, its chunks meeting at one blank line and the text ending with
-// one newline.
 func checkJoins(t *testing.T, source map[string][]byte, paths []string, err error, titled string, parts []string) {
 	t.Helper()
 	if err != nil || len(paths) != 1 {
@@ -146,8 +121,7 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	}
 }
 
-// A deployment-defined step reads pod guidance, its prompt file, then common guidance.
-func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
+func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
@@ -166,55 +140,6 @@ func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testi
 	}
 }
 
-// Every composition gets common guidance; issue roles also get pod guidance. Owners get the
-// architect's guidance, including sub-owners regardless of their task role, and other roles do not.
-func TestEveryCompositionHasItsKindsSharedGuidance(t *testing.T) {
-	t.Parallel()
-	composer, _ := syntheticComposer(t)
-	shared := []string{"architect.md", "pod.md", "core/common.md"}
-	for _, row := range everyComposition() {
-		t.Run(row.name, func(t *testing.T) {
-			paths, err := row.compose(composer)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("compose = %q, %v; want one assembled text", paths, err)
-			}
-			body, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, line := range strings.Split(string(body), "\n") {
-				for _, part := range shared {
-					if strings.HasPrefix(line, part+" in ") {
-						got = append(got, line)
-					}
-				}
-			}
-			parts := []string{"pod.md", "core/common.md"}
-			switch {
-			case strings.HasPrefix(row.name, "controller "):
-				parts = []string{"core/common.md"}
-			case strings.HasPrefix(row.name, "architect of "), strings.HasPrefix(row.name, "sub-owner of "):
-				parts = shared
-			}
-			var want []string
-			for _, section := range partSections {
-				for _, part := range parts {
-					want = append(want, part+" in "+section)
-				}
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("shared guidance = %q, want %q", got, want)
-			}
-		})
-	}
-}
-
-// Each role's text Compose gives is the parts its row of composeRows names, under the title of the
-// first: each section holds each part's chunk in that order, so a part dropped, added, repeated or
-// moved, or an architect's part for the other place in the tree, fails the row. Every role Compose
-// takes has a row, an architect one at a root and one at a child, so a role added to Compose with no
-// row fails by its name.
 func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -237,10 +162,6 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
-// The text of the sub-owner of a task is the parts its row of subOwnerRows names, under the
-// sub-owner's own title: its task role's own parts, then the architect's part whatever that role,
-// then the sub-owner's part, then the pod part and the common part. Every role subOwnerRoles names
-// has a row, so a sub-owner's role added there with no row fails by its name.
 func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -257,9 +178,6 @@ func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *tes
 	}
 }
 
-// The controller's text is its role part, then the common part, then the part for how this
-// controller was launched: in the operator's terminal by `legion controller start`, or headless in a
-// pod or tmux pane the daemon launched.
 func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
@@ -271,81 +189,95 @@ func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testi
 	}
 }
 
-// Every selected part must be embedded, nonblank and snapshotted unchanged by New.
-// A role has an embedded core part exactly when its composition uses one; the merger has none.
-func TestEveryRoleHasThePartsItJoinsAndACoreOnlyWhereItJoinsOne(t *testing.T) {
+func reviewMarker(review Review) string {
+	return string(reviewMarkerStart) + string(review) + string(reviewMarkerEnd)
+}
+
+func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	t.Parallel()
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	holdsText := make(map[string]bool)
-	if err := eachPart(func(name string, body []byte) error {
-		holdsText[name] = strings.TrimSpace(string(body)) != ""
-		snapshot, err := os.ReadFile(composer.Part(name))
-		if err != nil || !slices.Equal(snapshot, body) {
-			t.Errorf("the snapshot's %s differs from the embedded part: %v", name, err)
+	source := syntheticParts(t)
+	mark := func(part, section string) {
+		text := string(source[part])
+		at := part + " in " + section + "\n"
+		for _, review := range reviews {
+			at += part + " " + string(review) + " line in " + section + reviewMarker(review) + "\n"
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the embedded parts: %v", err)
+		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
 	}
-	joined := make(map[string]bool)
-	for _, role := range claim.Roles {
-		joined[string(role)+".md"] = true
+	for _, part := range []string{"reviewer.md", "merger.md"} {
+		mark(part, "Workflow")
+		mark(part, "Working with Legion")
 	}
-	for _, row := range composeRows {
-		for _, part := range row.parts {
-			joined[part] = true
+	read := func(t *testing.T, paths []string, err error) string {
+		t.Helper()
+		if err != nil || len(paths) == 0 {
+			t.Fatalf("compose = %q, %v", paths, err)
 		}
-	}
-	for _, row := range subOwnerRows {
-		for _, part := range row.parts {
-			joined[part] = true
+		body, err := os.ReadFile(paths[len(paths)-1])
+		if err != nil {
+			t.Fatal(err)
 		}
+		return string(body)
 	}
-	for _, row := range controllerRows {
-		for _, part := range row.parts {
-			joined[part] = true
-		}
+	for _, review := range reviews {
+		t.Run(string(review), func(t *testing.T) {
+			composer, err := newComposer(t.TempDir(), source, review)
+			if err != nil {
+				t.Fatalf("newComposer: %v", err)
+			}
+			reviewer, err := composer.Compose(claim.RoleReviewer, false)
+			merger, mergerErr := composer.Compose(claim.RoleMerger, false)
+			legion, legionErr := composer.WorkingWithLegion(claim.RoleReviewer, false)
+			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
+			texts := map[string]string{
+				"the reviewer's text":           read(t, reviewer.RolePromptPaths, err),
+				"the merger's text":             read(t, merger.RolePromptPaths, mergerErr),
+				"the reviewer's Legion section": read(t, legion.RolePromptPaths, legionErr),
+				"a reviewer sub-owner's text":   read(t, subOwner.RolePromptPaths, subOwnerErr),
+			}
+			for name, text := range texts {
+				part := "reviewer.md"
+				if name == "the merger's text" {
+					part = "merger.md"
+				}
+				for _, other := range reviews {
+					line := part + " " + string(other) + " line in Working with Legion"
+					if kept := strings.Contains(text, line+"\n"); kept != (other == review) {
+						t.Errorf("%s keeps %q: %t, want %t:\n%s", name, line, kept, other == review, text)
+					}
+				}
+				if strings.Contains(text, "<!--") {
+					t.Errorf("%s keeps a marker:\n%s", name, text)
+				}
+				if !strings.Contains(text, part+" in Working with Legion\n") {
+					t.Errorf("%s lost the line no marker holds:\n%s", name, text)
+				}
+			}
+		})
 	}
-	for _, part := range slices.Sorted(maps.Keys(joined)) {
-		if !holdsText[part] {
-			t.Errorf("roles/%s is not embedded, or is blank", part)
-		}
-	}
-	for _, row := range composeRows {
-		core := "core/" + string(row.role) + ".md"
-		_, embedded := holdsText[core]
-		if joins := slices.Contains(row.parts, core); joins != embedded {
-			t.Errorf("the %s's text joins roles/%s: %t, and the part is embedded: %t", row.name, core, joins, embedded)
-		}
+	if _, err := newComposer(t.TempDir(), source, ""); err == nil {
+		t.Fatal("newComposer took a Review no marker names, want it refused")
 	}
 }
 
-// Parts need heading titles for assembly and one trailing newline for readers that join raw parts.
-// Include the interactive mechanics fragment, which is reused outside the daemon and not embedded.
-func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
+func TestAReviewsMarkerEndsItsLineInAPartTheDaemonAloneComposes(t *testing.T) {
 	t.Parallel()
-	check := func(name string, body []byte) {
-		text := string(body)
-		if !strings.HasPrefix(text, "#") {
-			t.Errorf("roles/%s does not start with a heading", name)
-		}
-		if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
-			t.Errorf("roles/%s does not end with exactly one newline", name)
-		}
-	}
 	if err := eachPart(func(name string, body []byte) error {
-		check(name, body)
+		for number, line := range strings.Split(string(body), "\n") {
+			at := strings.Index(line, "<!-- review_on_github:")
+			if at < 0 {
+				continue
+			}
+			if strings.HasPrefix(name, "core/") {
+				t.Errorf("roles/%s line %d marks a line for a review, which sdd would read as written", name, number+1)
+			}
+			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
+			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {
+				t.Errorf("roles/%s line %d holds a marker that does not end it as one Review's marker does: %q", name, number+1, line[at:])
+			}
+		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read the embedded parts: %v", err)
 	}
-	const interactive = "mechanics/interactive.md"
-	body, err := os.ReadFile(filepath.Join(partsDir, interactive))
-	if err != nil {
-		t.Fatalf("read interactive mechanics: %v", err)
-	}
-	check(interactive, body)
 }

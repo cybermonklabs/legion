@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// testEpoch is when the rows of this file reserved an operation they write by hand.
 var testEpoch = time.Unix(1_700_000_000, 0)
 
 // A record names only its own family's consumers: its current, each retired name and an open
@@ -44,49 +44,49 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 		{name: "control: a durable's own current", prefix: "listener-m", record: Record{Current: "listener-m~A", Start: 3}, served: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness()
-			record := tc.record
-			record.Key = key
-			data, err := json.Marshal(record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := DecodeRecord(key, data); err != nil {
-				t.Fatalf("control: today's reader refused %s: %v", data, err)
-			}
-			for _, name := range []string{"session~A", "listener-m~A"} {
-				if _, err := h.server.create(key)(context.Background(), name, Start{Seq: 3}); err != nil {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness()
+				record := tc.record
+				record.Key = key
+				data, err := json.Marshal(record)
+				if err != nil {
 					t.Fatal(err)
 				}
-			}
-			h.store.put(key, record)
-			names := h.names("p1")
-			names.cfg.Prefix = func(string) string { return tc.prefix }
-			names.cfg.Fixed = func(logical string) string { return "s-" + logical }
-			creates := len(h.server.creates)
-			// Each call is bounded: a record taken as served can leave a call waiting on an
-			// operation the row's clock never lets settle.
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, err = names.Select(ctx, key, h.server.create(key))
-			if tc.served {
-				if err != nil {
-					t.Fatalf("Select of %+v = %v, want it served", record, err)
+				if _, err := DecodeRecord(key, data); err != nil {
+					t.Fatalf("control: today's reader refused %s: %v", data, err)
 				}
-				return
-			}
-			if !errors.Is(err, ErrMalformedRecord) {
-				t.Fatalf("Select of %+v = %v, want ErrMalformedRecord", record, err)
-			}
-			if _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
-				t.Fatalf("Cleanup of %+v = %v, want ErrMalformedRecord", record, err)
-			}
-			if _, err := names.Delete(ctx, key, nil); !errors.Is(err, ErrMalformedRecord) {
-				t.Fatalf("Delete of %+v = %v, want ErrMalformedRecord", record, err)
-			}
-			if len(h.server.creates) != creates || len(h.server.deletes) != 0 {
-				t.Fatalf("the refused record had the server create %v and delete %v", h.server.creates[creates:], h.server.deletes)
-			}
+				for _, name := range []string{"session~A", "listener-m~A"} {
+					if _, err := h.server.create(key)(context.Background(), name, Start{Seq: 3}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				h.store.put(key, record)
+				names := h.names("p1")
+				names.cfg.Prefix = func(string) string { return tc.prefix }
+				names.cfg.Fixed = func(logical string) string { return "s-" + logical }
+				creates := len(h.server.creates)
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				_, err = names.Select(ctx, key, h.server.create(key))
+				if tc.served {
+					if err != nil {
+						t.Fatalf("Select of %+v = %v, want it served", record, err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrMalformedRecord) {
+					t.Fatalf("Select of %+v = %v, want ErrMalformedRecord", record, err)
+				}
+				if _, err := names.Cleanup(ctx, key); !errors.Is(err, ErrMalformedRecord) {
+					t.Fatalf("Cleanup of %+v = %v, want ErrMalformedRecord", record, err)
+				}
+				if _, err := names.Delete(ctx, key, nil); !errors.Is(err, ErrMalformedRecord) {
+					t.Fatalf("Delete of %+v = %v, want ErrMalformedRecord", record, err)
+				}
+				if len(h.server.creates) != creates || len(h.server.deletes) != 0 {
+					t.Fatalf("the refused record had the server create %v and delete %v", h.server.creates[creates:], h.server.deletes)
+				}
+			})
 		})
 	}
 }
@@ -99,8 +99,7 @@ func TestARecordNamesOnlyItsOwnFamilysConsumers(t *testing.T) {
 func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 	const key, other = "ses-1", "ses-2"
 	for _, tc := range []struct {
-		name string
-		// owner is the key the named consumer's metadata names.
+		name   string
 		owner  string
 		record Record
 		call   func(ctx context.Context, names *Names, h *harness) error
@@ -130,38 +129,39 @@ func TestARecordTakesOnlyAConsumerWhoseMetadataNamesItsKey(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness()
-			if _, err := h.server.create(tc.owner)(context.Background(), "session~X", Start{Seq: 3}); err != nil {
-				t.Fatal(err)
-			}
-			record := tc.record
-			record.Key = key
-			h.store.put(key, record)
-			names := h.names("p1")
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			creates := len(h.server.creates)
-			err := tc.call(ctx, names, h)
-			if tc.owner == key {
-				if err != nil {
-					t.Fatalf("the call over its own consumer = %v, want it served", err)
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness()
+				if _, err := h.server.create(tc.owner)(context.Background(), "session~X", Start{Seq: 3}); err != nil {
+					t.Fatal(err)
 				}
-				return
-			}
-			if !errors.Is(err, ErrMalformedRecord) {
-				t.Fatalf("the call over %s's consumer = %v, want ErrMalformedRecord", tc.owner, err)
-			}
-			if !h.server.holds("session~X") || len(h.server.deletes) != 0 || len(h.server.creates) != creates {
-				t.Fatalf("the refused call touched the server: held %t, deletes %v, creates %v", h.server.holds("session~X"), h.server.deletes, h.server.creates[creates:])
-			}
-			if got := h.store.record(t, key); got.Current != tc.record.Current {
-				t.Fatalf("the refused call published %q over the record's current %q", got.Current, tc.record.Current)
-			}
+				record := tc.record
+				record.Key = key
+				h.store.put(key, record)
+				names := h.names("p1")
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				creates := len(h.server.creates)
+				err := tc.call(ctx, names, h)
+				if tc.owner == key {
+					if err != nil {
+						t.Fatalf("the call over its own consumer = %v, want it served", err)
+					}
+					return
+				}
+				if !errors.Is(err, ErrMalformedRecord) {
+					t.Fatalf("the call over %s's consumer = %v, want ErrMalformedRecord", tc.owner, err)
+				}
+				if !h.server.holds("session~X") || len(h.server.deletes) != 0 || len(h.server.creates) != creates {
+					t.Fatalf("the refused call touched the server: held %t, deletes %v, creates %v", h.server.holds("session~X"), h.server.deletes, h.server.creates[creates:])
+				}
+				if got := h.store.record(t, key); got.Current != tc.record.Current {
+					t.Fatalf("the refused call published %q over the record's current %q", got.Current, tc.record.Current)
+				}
+			})
 		})
 	}
 }
 
-// selectCall is Select of ses-1, which reads the record's current.
 func selectCall(ctx context.Context, names *Names, h *harness) error {
 	_, err := names.Select(ctx, "ses-1", h.server.create("ses-1"))
 	return err
@@ -191,32 +191,34 @@ func TestStep0AdoptsOnlyACandidateAsItsOperationReservedIt(t *testing.T) {
 		{name: "control: a start clamped earlier", created: Start{Seq: 5}, adopted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness()
-			if _, err := h.server.create(key)(context.Background(), "session~N", tc.created); err != nil {
-				t.Fatal(err)
-			}
-			h.store.put(key, Record{Key: key, Start: 9, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~N", ReservedAt: h.clock.Now()}})
-			names := h.names("p2")
-			names.cfg.Adopt = func(context.Context, string, *jetstream.ConsumerInfo) error { return tc.family }
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			sel, err := names.Select(ctx, key, h.server.create(key))
-			switch {
-			case tc.adopted:
-				if err != nil || sel.Record.Current != "session~N" {
-					t.Fatalf("Step 0 = %q, %v; want session~N adopted", sel.Record.Current, err)
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness()
+				if _, err := h.server.create(key)(context.Background(), "session~N", tc.created); err != nil {
+					t.Fatal(err)
 				}
-				return
-			case tc.family == errRead:
-				if !errors.Is(err, errRead) || errors.Is(err, ErrUnexpectedConsumer) {
-					t.Fatalf("Step 0 over a failed read = %v, want the read's error and no refused candidate", err)
+				h.store.put(key, Record{Key: key, Start: 9, Op: &Op{Kind: OpCreate, Owner: "p1", Candidate: "session~N", ReservedAt: time.Now()}})
+				names := h.names("p2")
+				names.cfg.Adopt = func(context.Context, string, *jetstream.ConsumerInfo) error { return tc.family }
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				sel, err := names.Select(ctx, key, h.server.create(key))
+				switch {
+				case tc.adopted:
+					if err != nil || sel.Record.Current != "session~N" {
+						t.Fatalf("Step 0 = %q, %v; want session~N adopted", sel.Record.Current, err)
+					}
+					return
+				case tc.family == errRead:
+					if !errors.Is(err, errRead) || errors.Is(err, ErrUnexpectedConsumer) {
+						t.Fatalf("Step 0 over a failed read = %v, want the read's error and no refused candidate", err)
+					}
+				case !errors.Is(err, ErrUnexpectedConsumer) || !strings.Contains(err.Error(), "session~N"):
+					t.Fatalf("Step 0 = %v, want ErrUnexpectedConsumer naming session~N", err)
 				}
-			case !errors.Is(err, ErrUnexpectedConsumer) || !strings.Contains(err.Error(), "session~N"):
-				t.Fatalf("Step 0 = %v, want ErrUnexpectedConsumer naming session~N", err)
-			}
-			if record := h.store.record(t, key); record.Current != "" || record.Op == nil || !h.server.holds("session~N") {
-				t.Fatalf("the candidate was published or removed: record %+v, held %t", record, h.server.holds("session~N"))
-			}
+				if record := h.store.record(t, key); record.Current != "" || record.Op == nil || !h.server.holds("session~N") {
+					t.Fatalf("the candidate was published or removed: record %+v, held %t", record, h.server.holds("session~N"))
+				}
+			})
 		})
 	}
 }

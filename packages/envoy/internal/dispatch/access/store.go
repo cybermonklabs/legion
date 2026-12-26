@@ -98,11 +98,14 @@ func MemberKind(ctx context.Context, q store.Queryer, login string) (model.Membe
 // takes the name and then the projects its delete sweeps; a write of a project's list that names a
 // group takes the same name before the project (LockForAccessWrite), so a delete of that group and
 // the write are ordered by the name: the delete waits for the write and then sweeps its row, or the
-// write, seeing the delete committed, finds no group.
+// write, seeing the delete committed, finds no group. Each lock of this package lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait), since its holder may rightly hold it past the role's default, and the
+// statements after it run under the bound in force before.
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`, name); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
 	}
 	return nil
@@ -145,9 +148,9 @@ func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, group, removed stri
 // RemovalOwes reports whether a removal of the person login from project key's list owes the
 // revocation of their machine logins, as q reads it: the list names them and they are a restricted
 // member. It is the one rule for it: LockForAccessWrite reads it with no lock to decide whether to
-// take the person's approval lock first, and the removal route a later slice adds reads it again
-// under the project's lock, before it takes them off, to decide whether to record the debt. Its
-// error names the project and never the person (TestNoAccessErrorNamesAPerson).
+// take the person's approval lock first, and the removal route (api's project_access.go) reads it
+// again under the project's lock, before it takes them off, to decide whether to record the debt.
+// Its error names the project and never the person (TestNoAccessErrorNamesAPerson).
 func RemovalOwes(ctx context.Context, q store.Queryer, key, login string) (bool, error) {
 	var owes bool
 	if err := q.QueryRow(ctx, `
@@ -161,9 +164,9 @@ func RemovalOwes(ctx context.Context, q store.Queryer, key, login string) (bool,
 
 // ReadOwner answers project key's owner as q reads it, nil for a project with none, and
 // ErrProjectNotFound for an unknown key, taking no lock. LockForAccessWrite reads it again under
-// the project's owner lock, and only that read decides a write; a write route, which a later slice
-// adds, reads it first to refuse a caller who does not own the project before it takes any lock,
-// so a refused write holds up no other.
+// the project's owner lock, and only that read decides a write; a write route (api's
+// project_access.go) reads it first to refuse a caller who does not own the project before it
+// takes any lock, so a refused write holds up no other.
 func ReadOwner(ctx context.Context, q store.Queryer, key string) (*string, error) {
 	var owner *string
 	err := q.QueryRow(ctx, `select owner from projects where key = $1`, key).Scan(&owner)
@@ -223,18 +226,24 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 
 // OwnerAllowed answers owner's stored form, the canonical login, when owner may own a project or a
 // group: a full member who has signed in. Anyone else - a restricted member, or a login nobody has
-// signed in with - is ErrOwnerNotAllowed. Every write of this package that names an owner holds it
-// to this: a transfer (SetOwner) and a group's write (PutGroup). The access migration's fill and the
-// insert trigger store a default assignee as owner without it (projects_owner_from_default); no
-// route reads owner yet, and the slice whose reads first do holds what they read to this rule.
+// signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
+// transfer (SetOwner), a group's write (PutGroup), and a project's create, whose default assignee
+// the insert trigger stores as its owner (projects_owner_from_default; api's createProjectFrom). It
+// reads the person's row for share, held until q's transaction ends, so a change of their kind
+// (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
+// that makes them an owner and refuses them, or commits first and is read here. The access
+// migration's fill stored a default assignee as owner without it, so the access routes, which read
+// the owner, hold what they read to it too: a stored owner who is not a full member does not act as
+// one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
-	kind, err := MemberKind(ctx, q, login)
-	if err != nil {
-		return "", err
+	var kind string
+	err := q.QueryRow(ctx, `select member_kind from people where email = $1 for share`, login).Scan(&kind)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("read a person's member kind: %w", err)
 	}
-	if kind != model.MemberFull {
-		return "", OwnerNotAllowed(login)
+	if model.MemberKind(kind) != model.MemberFull {
+		return "", errOwnerNotAllowed
 	}
 	return login, nil
 }
@@ -246,13 +255,14 @@ func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, e
 // every session tied to them keeps it as a project it reached (accessrule.RecordReachedProjects). A
 // project its owner already owns is answered as it is, and nothing is written: no event, no record.
 func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
-	login, err := OwnerAllowed(ctx, tx, owner)
-	if err != nil {
+	// The project's owner lock comes before the new owner's people row, the order SetMemberKind
+	// takes them in, and the previous owner is read under it, the lock updateProject takes before
+	// the row, so it is the owner the write replaces.
+	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	// The previous owner is read under the project's owner lock, the lock updateProject takes
-	// before the row, so it is the owner the write replaces.
-	if err := lockProject(ctx, tx, key); err != nil {
+	login, err := OwnerAllowed(ctx, tx, owner)
+	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	var previous string
@@ -299,18 +309,17 @@ func GiveOwnerless(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner
 	return err
 }
 
-// OwnerNotAllowed is the refusal of login as an owner: one who is no full member who has signed in,
-// or, to a caller that may not see them, a person it is answered for exactly as for such a one.
-func OwnerNotAllowed(login string) error {
-	return fmt.Errorf("%w: %s is not one", ErrOwnerNotAllowed, model.CanonicalLogin(login))
-}
+// errOwnerNotAllowed is the refusal of a person as an owner: one who is no full member who has
+// signed in. It names nobody, since an access route sends its text to the caller
+// (api's writeAccessError), and the caller named the person.
+var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotAllowed)
 
 // SetVisibility makes project key public or private. It appends project.access_changed in tx.
-// Whether the deployment lets a project be private at all is the caller's to decide first. A
-// switch from public to private records the project as one each session whose stored listener
-// list names it reached, at the transaction's commit, through the projects table's trigger
-// (projectMadePrivateFunctionBody), so a switch made by an SQL statement alone records them too;
-// it does not withdraw what sessions read while the project was public.
+// Who may switch it is the caller's to decide first: the project's owner or an administrator
+// (api's project_access.go). A switch from public to private records the project as one each
+// session whose stored listener list names it reached, at the transaction's commit, through the
+// projects table's trigger (projectMadePrivateFunctionBody), so a switch made by an SQL statement
+// alone records them too; it does not withdraw what sessions read while the project was public.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -400,7 +409,7 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 // project's owner lock (lockProject, which LockForAccessWrite also takes) in the order every access
 // write takes its locks, and a project's row is written only under that project's owner lock.
 func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`); err != nil {
 		return fmt.Errorf("lock the Slack channels: %w", err)
 	}
 	return nil
@@ -749,7 +758,7 @@ func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key,
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	event, err := ev.Append(ctx, tx, projectChangeEvent(key, change, by))
+	event, err := ev.Append(ctx, tx, projectChangeEvent(key, change, access.Visibility, by))
 	if err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("append project.access_changed: %w", err)
 	}
@@ -763,20 +772,22 @@ func appendProjectChange(ctx context.Context, tx pgx.Tx, ev *events.Broker, key,
 }
 
 // projectChangeEvent is the project.access_changed of one write of project key's access: the
-// project and the change alone (model.ProjectAccessEventPayload), to which the broker adds the
-// project's delivery-rank revision as it stores the event.
-func projectChangeEvent(key, change string, by model.Actor) model.Event {
+// project, the change and the project's visibility after the write alone
+// (model.ProjectAccessEventPayload), to which the broker adds the project's delivery-rank revision
+// as it stores the event.
+func projectChangeEvent(key, change, visibility string, by model.Actor) model.Event {
 	return model.Event{
 		ProjectKey: &key, Type: "project.access_changed", Actor: by.Recorded(),
-		Payload: model.ProjectAccessEventPayload{Project: key, Change: change},
+		Payload: model.ProjectAccessEventPayload{Project: key, Change: change, Visibility: visibility},
 	}
 }
 
 // recordProjectChanges writes, in tx, the server's own record of each project.access_changed of
 // eventIDs (project_access_changes): principal, which the change named, and the owner and visibility
-// of the event's project as tx left them. The payload names none of these, since every reader of the
-// project's events reads it; a live resume, which a later slice adds, is to read this record to tell
-// whether a change in its gap moved what its caller sees, and no route serves it.
+// of the event's project as tx left them. The payload names neither the principal nor the owner,
+// since every reader of the project's events reads it; a live resume, which a later slice adds, is
+// to read this record to tell whether a change in its gap moved what its caller sees, and no route
+// serves it.
 func recordProjectChanges(ctx context.Context, tx pgx.Tx, eventIDs []int64, principal string) error {
 	if _, err := tx.Exec(ctx, `
 		insert into project_access_changes (event_id, principal, owner, visibility)
@@ -954,7 +965,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 // lock, so no two writes wait on each other in a cycle. Its errors name no person: an error can
 // reach a log line (TestNoAccessErrorNamesAPerson).
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`, owner); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int
@@ -1016,9 +1027,22 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock the projects that listed group %s: %w", name, err)
 	}
+	// Each project's visibility as the lock leaves it, which its project.access_changed carries.
+	visibilities := make(map[string]string, len(projects))
+	rows, err = tx.Query(ctx, `select key, visibility from projects where key = any($1)`, projects)
+	if err != nil {
+		return nil, fmt.Errorf("read the visibility of the projects that listed group %s: %w", name, err)
+	}
+	var key, visibility string
+	if _, err := pgx.ForEachRow(rows, []any{&key, &visibility}, func() error {
+		visibilities[key] = visibility
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the visibility of the projects that listed group %s: %w", name, err)
+	}
 	changes := make([]model.Event, 0, len(projects)+1)
 	for _, project := range projects {
-		changes = append(changes, projectChangeEvent(project, model.AccessGroupRemoved, by))
+		changes = append(changes, projectChangeEvent(project, model.AccessGroupRemoved, visibilities[project], by))
 	}
 	changes = append(changes, groupChangeEvent(name, model.AccessGroupDeleted, by))
 	appended := make([]model.Event, len(changes))

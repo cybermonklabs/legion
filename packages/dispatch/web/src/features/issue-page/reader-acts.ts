@@ -21,17 +21,11 @@ type ReaderActs = RefObject<AbortController | undefined>;
 
 const FollowingReaderActs = createContext<ReaderActs | undefined>(undefined);
 
-/**
- * Shares one following's watch across both issue layouts, nested providers and Details' portal.
- * Opening stops and continued redirects retain that permission only while it remains live (see
- * `components/focus-place.ts`).
- */
 export function FollowingReaderActsProvider({
   children,
   choice,
 }: {
   children: ReactNode;
-  /** The page choice the chooser draws (`useIssuePageChoice`); undefined for a page's own. */
   choice?: IssuePageChoice;
 }): ReactNode {
   const inherited = useContext(FollowingReaderActs);
@@ -47,10 +41,6 @@ export function FollowingReaderActsProvider({
   );
 }
 
-/**
- * Starts the keyed watch before sibling layout effects read it. A same-following choice swap
- * expires it through suspended reveals and swaps back, as required by `components/focus-place.ts`.
- */
 function FollowingReaderActsWatch({
   choice,
   into,
@@ -80,21 +70,12 @@ function FollowingReaderActsWatch({
   return null;
 }
 
-/** The following's watch, supplied before the issue read by `FollowingReaderActsProvider`. */
 export function useFollowingReaderActs(): ReaderActs {
   const acts = useContext(FollowingReaderActs);
   if (acts === undefined) throw new Error("the issue page has no following's reader-act watch");
   return acts;
 }
 
-/**
- * Replaces the address with `to`, the page of the issue that owns the address's item
- * (`useItemLanding`'s `owner`), as the same following of the address (`ContinuedFollowing`):
- * the page's root keeps that following's watch across the move to the other issue
- * (`FollowingReaderActsProvider`), and the state says whether the watch had ended as the
- * address was replaced, for the shell's page-change landing (`app.tsx`). Both issue pages draw
- * it. See the module doc of `components/focus-place.ts`.
- */
 export function ContinuedRedirect({ to }: { readonly to: string }): null {
   const following = useFollowing();
   const acts = useFollowingReaderActs();
@@ -108,7 +89,6 @@ export function ContinuedRedirect({ to }: { readonly to: string }): null {
   return null;
 }
 
-/** Details' own modal stop as `useDialog` opens it, before it registers the open dialog. */
 export function detailsDialogOpeningFocus(into: Node): boolean {
   return (
     into instanceof HTMLElement &&

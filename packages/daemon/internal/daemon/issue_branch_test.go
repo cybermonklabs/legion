@@ -24,13 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const branchBaseCommit = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// branchCreated, branchExists, branchRefused and branchFailed are GitHub's answers to a create of a
-// ref: a create, a ref GitHub has, a refusal a retry meets again, and GitHub's own trouble.
 var (
 	branchCreated = func() (int, string) {
 		return http.StatusCreated, `{"ref":"refs/heads/legion/LEGION-208","object":{"sha":"` + branchBaseCommit + `"}}`
@@ -46,12 +45,6 @@ var (
 	}
 )
 
-// branchGitHub is GitHub's REST API for acme/widgets as an issue_branch row calls it: the
-// repository, naming defaultBranch (main unless a test sets another before its first request), the
-// ref of that branch, and each create of a ref answered by answer. It records each read's path, in
-// order, and each create, with the launches the runtime had made when it came. A booted daemon's
-// start lists the repository's open pull requests, none, and that listing is not recorded as a
-// read.
 type branchGitHub struct {
 	url           string
 	mu            sync.Mutex
@@ -129,20 +122,16 @@ func (g *branchGitHub) answerWith(answer func() (int, string)) {
 	g.answer = answer
 }
 
-// roleTokens mints a token named for the App it is minted as, so a request shows which App made it.
 type roleTokens struct{}
 
-func (roleTokens) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (roleTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-app-token-for-" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-func (t roleTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
+func (t roleTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{Token: string(role) + "-app-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-// branchAdmission is an outbox over a fresh database whose admission admits LEGION-208 when the
-// test applies its todo, on acme/widgets at the default branch GitHub named when admission recorded
-// it, release/v7.1, with GitHub answered by github and the runner's clock the test's own.
 type branchAdmission struct {
 	runner *outbox
 	rt     *fake.Runtime
@@ -157,7 +146,7 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	github := newBranchGitHub(t, rt, answer)
 	github.defaultBranch = "release/v7.1"
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: servedRepositories{"acme/widgets": "release/v7.1"}, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: servedRepositories{"acme/widgets": "release/v7.1"}, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := time.Now()
 	var logs bytes.Buffer
@@ -173,6 +162,7 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 			}
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	applyFact(t, pool, "dispatch", "todo", intake.DispatchIssue{
 		Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "todo", Title: "Workflow", Rank: "U", HandedOver: true,
@@ -181,7 +171,6 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 	return &branchAdmission{runner: runner, rt: rt, clock: &clock, logs: &logs}, github
 }
 
-// run runs the outbox's due rows once, a minute of the runner's clock after its previous run.
 func (b *branchAdmission) run(t *testing.T) {
 	t.Helper()
 	*b.clock = b.clock.Add(time.Minute)
@@ -194,11 +183,6 @@ func (b *branchAdmission) launches() int {
 	return len(b.rt.CallsOf("Spawn")) + len(b.rt.CallsOf("Resume"))
 }
 
-// Admitting a root creates its branch on GitHub at the default branch its record names, as the
-// implement App, before its architect starts: the architect's start waits for the branch's row.
-// The row reads that branch's ref and creates the branch at its commit; it asks GitHub nothing of
-// the repository's default branch, which admission recorded. A branch GitHub already has (its
-// create answered 422 "Reference already exists") is the same success.
 func TestAdmissionCreatesTheRootsBranchAtTheDefaultBranchBeforeItsArchitectStarts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -228,10 +212,6 @@ func TestAdmissionCreatesTheRootsBranchAtTheDefaultBranchBeforeItsArchitectStart
 	}
 }
 
-// A create GitHub fails with its own trouble leaves the root's architect unstarted: the branch's row
-// retries on the outbox's backoff, each attempt logged with the repository, the ref, GitHub's
-// status and its body, and the start behind it waits. Once a create passes, the architect starts.
-// A refusal a retry meets again ends the row instead (issue_branch_refusal_test.go).
 func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.T) {
 	t.Parallel()
 	admitted, github := newBranchAdmission(t, branchFailed)
@@ -279,16 +259,13 @@ func TestARefusedBranchCreateHoldsTheArchitectBackUntilACreatePasses(t *testing.
 	}
 }
 
-// A branch row of a generation the issue has left, or of a tree that lingers, asks GitHub for
-// nothing and finishes: a refused create of a parked tree never retries forever, and the starts it
-// held back meet their own fences.
 func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	github := newBranchGitHub(t, nil, branchRefused)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{}, project: "legion",
-		githubAPI: github.url}
+		githubAPI: github.url, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	until := time.Now().Add(time.Hour)
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted,
 		Generation: 2, Status: "in_progress", Rank: "U"})
@@ -311,20 +288,16 @@ func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 	}
 }
 
-// refusingOwnerTokens refuses every mint, naming nothing, so a test reads what the caller names.
 type refusingOwnerTokens struct{}
 
-func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
+func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("GitHub is down")
 }
 
-func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string, []string) (appauth.Lease, error) {
+func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
 	return appauth.Lease{}, errors.New("GitHub is down")
 }
 
-// Branch creation mints the implement App's token for the owner of the repository the issue's
-// record names, and a mint that fails names that owner, so the outbox's failure line says whose
-// installation refused.
 func TestBranchCreationNamesTheOwnerItMintsFor(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -332,7 +305,7 @@ func TestBranchCreationNamesTheOwnerItMintsFor(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow",
 		Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: refusingOwnerTokens{}}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, tokens: refusingOwnerTokens{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	want := "mint the implement App token for zeta/tools: GitHub is down"
 	if err := runner.createBranch(context.Background(), issue); err == nil || err.Error() != want {
 		t.Errorf("createBranch with a refused mint = %v, want %q", err, want)

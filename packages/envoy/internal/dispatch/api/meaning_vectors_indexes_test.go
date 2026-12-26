@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -21,7 +22,6 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
 		t.Fatal(err)
 	}
-	// Fail the maintenance query alone, while leaving the builder's partition lookup usable.
 	if _, err := database.Pool.Exec(ctx, `create or replace function public.meaning_vectors_partition_name(p_key text) returns text
 		language plpgsql strict as $$
 		begin

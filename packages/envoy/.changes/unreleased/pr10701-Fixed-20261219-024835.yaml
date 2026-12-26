@@ -1,0 +1,5 @@
+kind: Fixed
+body: A session whose consumer position is past only a stream read that trails it now keeps its place. A stream read reports the copy of the stream of the server that answers it, which can trail the copy a consumer's position comes from; one such read used to move a live position to the stream's first sequence, so a relay restart, a registration or a delete handed the session its whole history again. Before a position is taken as past the end, the listener now reads the stream again, at once and then after pauses of 50 ms doubling to 200 ms, until a read catches it up or 1 s (at most half of the call's remaining time) has passed since the first reread, a read already in flight finishing within the call's own bound; only a position still past the end is moved. A position a later read caught up with is logged at INFO as `session consumer position past one stream read, caught up by a later read`, with `session_id`, `position`, `stream_last_seq`, `caught_up_last_seq` and `waited_ms`.
+time: 2026-12-19T02:48:35.281915631Z
+custom:
+    Issue: pr10701

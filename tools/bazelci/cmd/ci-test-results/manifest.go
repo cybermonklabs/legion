@@ -18,7 +18,6 @@ const proofRepository = "cybermonklabs/legion"
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// File references name only declared, hash-verified source members, never local filesystem paths.
 type inputRef struct {
 	Source string `json:"source"`
 	Member string `json:"member,omitempty"`
@@ -72,17 +71,16 @@ type bepBinding struct {
 }
 
 type reportInput struct {
-	Name    string      `json:"name"`
-	Side    string      `json:"side"`
-	Package string      `json:"package"`
-	Format  string      `json:"format"`
-	Data    inputRef    `json:"data"`
-	BEP     *bepBinding `json:"bep,omitempty"`
-	// Command records the actual native producer; it is evidence, never executed by this tool.
-	NativeCommand []string `json:"native_command,omitempty"`
-	Flags         []string `json:"flags,omitempty"`
-	Configuration string   `json:"configuration"`
-	Seed          *int     `json:"seed,omitempty"`
+	Name          string      `json:"name"`
+	Side          string      `json:"side"`
+	Package       string      `json:"package"`
+	Format        string      `json:"format"`
+	Data          inputRef    `json:"data"`
+	BEP           *bepBinding `json:"bep,omitempty"`
+	NativeCommand []string    `json:"native_command,omitempty"`
+	Flags         []string    `json:"flags,omitempty"`
+	Configuration string      `json:"configuration"`
+	Seed          *int        `json:"seed,omitempty"`
 }
 
 type raceInput struct {
@@ -91,16 +89,12 @@ type raceInput struct {
 	PassLog      inputRef `json:"pass_log"`
 }
 
-// moveInput is one test the change moves to another package: a LOST line of the consumer's kept
-// reading that the consumer excuses as moved. Packages are named as the kept profile names them.
 type moveInput struct {
 	Test string `json:"test"`
 	From string `json:"from"`
 	To   string `json:"to"`
 }
 
-// These declarations travel unchanged with the reader result. They do not assert that a
-// consumer's allocation, fault experiment or source-closure review has been approved.
 type consumerBinding struct {
 	Consumer          string         `json:"consumer"`
 	Population        string         `json:"population"`
@@ -115,19 +109,18 @@ type consumerBinding struct {
 }
 
 type proofManifest struct {
-	Schema     int           `json:"schema"`
-	Repository string        `json:"repository"`
-	Profile    string        `json:"profile"`
-	BaseSHA    string        `json:"base_sha,omitempty"`
-	HeadSHA    string        `json:"head_sha,omitempty"`
-	Options    readerOptions `json:"options"`
-	Sources    []sourceInput `json:"sources"`
-	Reports    []reportInput `json:"reports"`
-	Race       *raceInput    `json:"race,omitempty"`
-	Reading    *readingInput `json:"reading,omitempty"`
-	Moves      []moveInput   `json:"moves,omitempty"`
-	// PullRequest, Suites and InputExceptions are the run-provenance profile's candidate, the
-	// consumer's declared suite set and the reports whose base and head inputs may differ.
+	Schema          int               `json:"schema"`
+	Repository      string            `json:"repository"`
+	Profile         string            `json:"profile"`
+	BaseSHA         string            `json:"base_sha,omitempty"`
+	HeadSHA         string            `json:"head_sha,omitempty"`
+	Options         readerOptions     `json:"options"`
+	Sources         []sourceInput     `json:"sources"`
+	Reports         []reportInput     `json:"reports"`
+	Race            *raceInput        `json:"race,omitempty"`
+	Reading         *readingInput     `json:"reading,omitempty"`
+	Moves           []moveInput       `json:"moves,omitempty"`
+	RequireFiles    []string          `json:"require_files,omitempty"`
 	PullRequest     *pullRequestInput `json:"pull_request,omitempty"`
 	Suites          []suiteInput      `json:"suites,omitempty"`
 	InputExceptions []inputException  `json:"input_exceptions,omitempty"`
@@ -139,14 +132,10 @@ type pullRequestInput struct {
 	BaseRef string `json:"base_ref"`
 }
 
-// suiteInput is a suite the consumer's check needs, with the class the consumer declares for it:
-// a slow suite is held back from pull requests. The class is declared, not read from ci.yaml.
 type suiteInput struct {
 	Suite string `json:"suite"`
-	Slow  bool   `json:"slow"`
 }
 
-// inputException names reports whose base and head runs may differ in the named dispatch inputs.
 type inputException struct {
 	Reports []string `json:"reports"`
 	Keys    []string `json:"keys"`
@@ -214,13 +203,13 @@ func (m *proofManifest) validate() error {
 		return fmt.Errorf("manifest options cannot name local report paths; use bound references")
 	}
 	refs := make(map[inputRef]bool)
-	keys := make(map[string]bool)
+	sources := make(map[string]sourceInput, len(m.Sources))
 	physical := make(map[sourcePhysicalID]string)
 	for _, s := range m.Sources {
-		if s.Key == "" || keys[s.Key] || s.RunID < 1 || s.Attempt < 1 || s.JobID < 1 || s.JobName == "" || !commitPattern.MatchString(s.HeadSHA) {
+		if _, repeated := sources[s.Key]; s.Key == "" || repeated || s.RunID < 1 || s.Attempt < 1 || s.JobID < 1 || s.JobName == "" || !commitPattern.MatchString(s.HeadSHA) {
 			return fmt.Errorf("source %q needs unique key, run, attempt, exact head and job id/name", s.Key)
 		}
-		keys[s.Key] = true
+		sources[s.Key] = s
 		if (s.Artifact == nil) == (s.Log == nil) {
 			return fmt.Errorf("source %s needs exactly one artifact or job log", s.Key)
 		}
@@ -263,11 +252,14 @@ func (m *proofManifest) validate() error {
 			return err
 		}
 	}
-	if !commitPattern.MatchString(m.HeadSHA) || len(m.Reports) == 0 {
+	if !commitPattern.MatchString(m.HeadSHA) || len(m.Reports) == 0 && m.Profile != "kept-bun-v1" {
 		return fmt.Errorf("comparison needs exact head_sha and nonempty reports")
 	}
-	if len(m.Moves) != 0 && m.Profile != "same-suite-v1" {
-		return fmt.Errorf("only the same-suite profile takes moves")
+	if len(m.Moves) != 0 && m.Profile != "same-suite-v1" && m.Profile != "kept-bun-v1" {
+		return fmt.Errorf("only the same-suite and Bun kept profiles take moves")
+	}
+	if len(m.RequireFiles) != 0 && m.Profile != "kept-bun-v1" {
+		return fmt.Errorf("only the Bun kept profile takes require_files")
 	}
 	if (m.PullRequest != nil || len(m.Suites) != 0 || len(m.InputExceptions) != 0) && m.Profile != "runs-recorded-v1" {
 		return fmt.Errorf("only the runs profile takes pull_request, suites and input_exceptions")
@@ -333,7 +325,7 @@ func (m *proofManifest) validate() error {
 				return fmt.Errorf("an input exception names its reports and input keys")
 			}
 			for _, k := range e.Keys {
-				if k != "as-pull-request-labels" && k != "migration-base" {
+				if k != "migration-base" {
 					return fmt.Errorf("input %q may not differ between base and head", k)
 				}
 			}
@@ -342,6 +334,45 @@ func (m *proofManifest) validate() error {
 					return fmt.Errorf("input exception names unknown report %q", name)
 				}
 			}
+		}
+	case "kept-bun-v1":
+		if !commitPattern.MatchString(m.BaseSHA) || m.BaseSHA == m.HeadSHA || m.Race != nil || len(m.Options.Packages) != 0 || len(m.Sources) == 0 || len(m.RequireFiles) == 0 {
+			return fmt.Errorf("kept-bun-v1 needs distinct base_sha and head_sha, sources and require_files, and no race or package-list options")
+		}
+		if c := m.Binding.MeasurementCommit; c != "" && c == m.BaseSHA {
+			return fmt.Errorf("a measurement commit must differ from base_sha and head_sha")
+		}
+		required := make(map[string]bool, len(m.RequireFiles))
+		for _, f := range m.RequireFiles {
+			if !validMember(f) || required[f] {
+				return fmt.Errorf("require_files entry %q must be a distinct repository-relative file", f)
+			}
+			required[f] = true
+		}
+		moved := make(map[string]bool, len(m.Moves))
+		for _, mv := range m.Moves {
+			if mv.Test != "" || !bunIdentity(mv.From) || !bunIdentity(mv.To) || mv.From == mv.To || moved[mv.From] {
+				return fmt.Errorf("Bun move %+v needs no test, and a from and a to that differ, each `<file>: <name>`, with each from once", mv)
+			}
+			moved[mv.From] = true
+		}
+		artifacts := make(map[[2]string]string)
+		for _, s := range m.Sources {
+			side := m.bunSide(s.HeadSHA)
+			if side == "" || s.Artifact == nil {
+				return fmt.Errorf("source %s must be an artifact of head_sha, base_sha or the bound measurement commit", s.Key)
+			}
+			if err := bunUnread(s); err != nil {
+				return err
+			}
+			if !bunName(s.Artifact.Name) {
+				return fmt.Errorf("source %s: artifact name %q must be one path component, %s<its job id> or %s followed by the leg it names, since it names a directory of its side's store", s.Key, s.Artifact.Name, bunWrapperPrefix, bunLegPrefix)
+			}
+			place := [2]string{side, s.Artifact.Name}
+			if first, ok := artifacts[place]; ok {
+				return fmt.Errorf("sources %s and %s both put artifact %s in the %s store", first, s.Key, s.Artifact.Name, side)
+			}
+			artifacts[place] = s.Key
 		}
 	}
 	names := make(map[string]bool)
@@ -353,7 +384,12 @@ func (m *proofManifest) validate() error {
 		if err := check(r.Data); err != nil {
 			return err
 		}
-		if r.Format != "go-json" && r.Format != "test-log" {
+		switch {
+		case m.Profile == "kept-bun-v1":
+			if r.Format != "bun-junit" {
+				return fmt.Errorf("report %s: kept-bun-v1 takes only bun-junit reports", r.Name)
+			}
+		case r.Format != "go-json" && r.Format != "test-log":
 			return fmt.Errorf("report %s: format must be go-json or test-log", r.Name)
 		}
 		if (r.BEP == nil) == (len(r.NativeCommand) == 0) {
@@ -365,6 +401,19 @@ func (m *proofManifest) validate() error {
 			}
 			if err := check(b.Stream); err != nil {
 				return err
+			}
+			if r.Format == "bun-junit" {
+				s := sources[b.Stream.Source]
+				if !bunEvents(b.Stream.Member) || r.Data.Source != b.Stream.Source || !bunLeg(s) || b.Log != (inputRef{}) || b.Executed != nil {
+					return fmt.Errorf("report %s: a bun-junit report binds its result in a run's build events of a bazel-bep artifact (bep.json, ordinary/bep.json or fresh/bep.json) and its test.xml in that artifact, with no log or executed binding", r.Name)
+				}
+				if side := m.bunSide(s.HeadSHA); side != r.Side {
+					return fmt.Errorf("report %s: its artifact is of the %s side", r.Name, side)
+				}
+				if label := bunLabel.FindStringSubmatch(b.Result.Label); label == nil || label[1] != r.Package {
+					return fmt.Errorf("report %s: package must be the Bazel package of its target %s", r.Name, b.Result.Label)
+				}
+				continue
 			}
 			if err := check(b.Log); err != nil {
 				return err

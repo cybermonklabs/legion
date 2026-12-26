@@ -1,5 +1,0 @@
-go_test(
-    name = "lone_test",
-    srcs = ["lone_test.go"],
-    tags = ["no-sandbox"],
-)

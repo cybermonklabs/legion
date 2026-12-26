@@ -1,9 +1,3 @@
-/** The parser program's sources and the glue forms a checkout's Go declarations choose: the glue,
- *  the docs glue, the version-blocks, role-name, upload-precondition and ask-state glues, and the
- *  declared glues, each chosen once per checkout by the one selector of them all
- *  (selectParserBuild). Every glue but the docs, role-name and upload-precondition glues is a table
- *  of one type (Glue) whose form the one chooser picks by the signatures the package declares
- *  (chosenForm). */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -14,8 +8,6 @@ import {
   parserGlue,
 } from "./scored-runs-contracts";
 
-/** The program and the files it adds to Dispatch's packages whatever the commit, each with the
- *  path the overlay gives it in an envoy module. */
 const SOURCES = [
   ["cmd/dispatch-blocks/main.go", "dispatch-blocks.go"],
   ["internal/dispatch/docs/skill_scenarios_blocks.go", "dispatch-blocks-docs.go"],
@@ -24,26 +16,14 @@ const SOURCES = [
   ["internal/dispatch/routes/skill_scenarios_blocks.go", "dispatch-blocks-routes.go"],
 ] as const;
 
-/** A module whose declarations no one form of a glue fits: a rig error by name, as a build Go
- *  refuses is, never a form chosen otherwise. Its message names the glue and each line the
- *  package declares what the glue reads in. */
 class NoGlueForm extends Error {}
 
-/** A non-test Go file of a package, or a part of one, as the declaration scans read it
- *  (goSources): its text, and its code, that text with each comment and each string, rune and raw
- *  string literal blanked (blanked), so a span of the one is the same part of the file as the same
- *  span of the other. A scan finds what it reads in the code alone, so nothing a comment or a
- *  literal holds reads as declared, and names what it found as the text holds it. */
 type GoCode = { readonly text: string; readonly code: string };
 
-/** The lines of a package's files (goSources) that declare one name a glue reads. */
 type Declared = (files: readonly GoCode[]) => GoCode[];
 
-/** The Go package of an envoy module a glue reads and adds its form to. */
 type GluePackage = "api" | "docs" | "pmdoc";
 
-/** What a glue's refusal names (Glue `refusal`): the package it read, the names it reads, the text
- *  of each line of the package's files that declares one of them, by name, and those files. */
 type Held = {
   readonly directory: string;
   readonly names: readonly string[];
@@ -51,14 +31,6 @@ type Held = {
   readonly code: readonly GoCode[];
 };
 
-/**
- * A glue whose form the declarations of one package of a commit choose (chosenForm): the package
- * it reads (`reads`) and where in it its form goes (`placed`); each name of a declaration its
- * forms are chosen by, with the lines that declare it (`declarations`); each form, by the name
- * it is known by, with its source and the signature of each of those declarations a package it is
- * for declares (`declares`), the others being ones such a package declares none of; and the words
- * of its refusal of a package no one form fits, after the module and the commit (`refusal`).
- */
 type Glue = {
   readonly reads: GluePackage;
   readonly placed: string;
@@ -69,15 +41,12 @@ type Glue = {
   readonly refusal: (held: Held) => string;
 };
 
-/** The source of a form of `G`, a glue. */
 type SourceOf<G extends Glue> = G["forms"][keyof G["forms"]]["source"];
 
-/** Each line of a package's files whose code `pattern`, a global and multiline one, matches. */
 function linesOf(pattern: RegExp): Declared {
   return (files) => files.flatMap((file) => spansOf(pattern, file));
 }
 
-/** Each span of `file` whose code `pattern`, a global one, matches. */
 function spansOf(pattern: RegExp, { text, code }: GoCode): GoCode[] {
   return [...code.matchAll(pattern)].map(({ index, 0: found }) => ({
     text: text.slice(index, index + found.length),
@@ -85,8 +54,6 @@ function spansOf(pattern: RegExp, { text, code }: GoCode): GoCode[] {
   }));
 }
 
-/** The declaration of the function, or the method, `name` (its receiver's type before a dot),
- *  each found by its `func` line. */
 function declaredFunction(name: string): Declared {
   const [owner, method] = name.split(".");
   return linesOf(
@@ -99,15 +66,12 @@ function declaredFunction(name: string): Declared {
   );
 }
 
-/** The declaration of the member `field` of the struct type `owner`, found by its line inside
- *  that type's declaration, trimmed. */
 function declaredMember(owner: string, field: string): Declared {
   const body = new RegExp(`^type ${owner} struct \\{([\\s\\S]*?)^\\}`, "gm");
   const line = new RegExp(`^\\s*${field}\\b.*$`, "gm");
   return (files) =>
     files.flatMap(({ text, code }) =>
       [...code.matchAll(body)].flatMap(({ index, 0: struct, 1: held = "" }) => {
-        // The type's body ends its declaration, all but the closing brace.
         const start = index + struct.length - held.length - 1;
         return spansOf(line, { text: text.slice(start, start + held.length), code: held }).map(
           (found) => ({ text: found.text.trim(), code: found.code.trim() })
@@ -116,14 +80,6 @@ function declaredMember(owner: string, field: string): Declared {
     );
 }
 
-/**
- * The name of the form of `glue` that `code`, the Go files (goSources) of the package of `module`,
- * a checkout's envoy module at `commit`, that the glue reads, chooses: the one form whose
- * declarations the code holds, each declared once and as that form's signature of it reads, and
- * none of the glue's other names. A package that declares one of them otherwise, or twice, or a
- * mix no one form is for, throws NoGlueForm in the glue's own words, naming each line it declares
- * them in: a rig error, as a build that fails is, never a form chosen otherwise.
- */
 function chosenForm<G extends Glue>(
   glue: G,
   module: string,
@@ -154,8 +110,6 @@ function chosenForm<G extends Glue>(
   );
 }
 
-/** The source of the form of `glue` that `module` at `commit` takes (chosenForm), whose package's
- *  code is `code`. */
 function formSource<G extends Glue>(
   glue: G,
   module: string,
@@ -165,20 +119,11 @@ function formSource<G extends Glue>(
   return glue.forms[chosenForm(glue, module, commit, code)].source as SourceOf<G>;
 }
 
-/** The refusal words of a glue whose form is the one whose declarations a package holds by name,
- *  `what` it is called: the names it reads, and each line that declares one, by name. */
 function namedRefusal(what: string): Glue["refusal"] {
   return ({ directory, names, lines }) =>
     `no one form of its ${what} matches what ${directory} declares of ${names.join(", ")}: ${lines.join("; ") || "it declares none"}`;
 }
 
-/** The glue (scored-runs-contracts.ts PARSER_GLUE_FORMS), the program's call of Dispatch's own
- *  mapping of an error to its answer, `writeHandlerError`, as a commit's api package declares it,
- *  with the request or without it: each form's source holds that call alone
- *  (skillScenariosWriteHandlerError, which dispatch-blocks-api.go's SkillScenariosRefusal calls).
- *  A commit that declares the method in another way takes a form of its own here, the call as
- *  that commit declares it, and never a copy of Dispatch's code. A check records the form by its
- *  name (glueForm). */
 const HANDLER_ERROR_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_glue.go",
@@ -205,13 +150,6 @@ const HANDLER_ERROR_GLUE = {
     `no one form of its glue (${parserGlue.options.join(", ")}) calls writeHandlerError as ${directory} declares it: ${lines.length === 0 ? "it declares none" : lines.join("; ")}`,
 } as const satisfies Glue & { forms: Record<ParserGlue, unknown> };
 
-/**
- * The form of the glue (HANDLER_ERROR_GLUE) whose call `module`, a checkout's envoy module at
- * `commit`, whose api package's code (goSources) is `api`, declares `writeHandlerError` for: the
- * one whose declaration the Go files of its api package hold. A module that declares it in no
- * form's way, or not at all, throws, naming what it declares: a rig error, as a build that fails
- * is, never a form chosen otherwise.
- */
 export function glueForm(
   module: string,
   commit: string,
@@ -220,13 +158,8 @@ export function glueForm(
   return chosenForm(HANDLER_ERROR_GLUE, module, commit, api);
 }
 
-/** Where the docs glue's form goes in an envoy module, beside dispatch-blocks-docs.go. */
 const DOCS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_glue.go";
 
-/** The functions of Dispatch's docs package that one form of the docs glue calls, the form for a
- *  commit whose docs package declares them: the steps of a new document's seed and of the most
- *  permissive replacement that read the text alone, and the rule of a check block's own attributes
- *  apart from the database. */
 const DOCS_NAMES = [
   "SeedRendering",
   "ReplacementRendering",
@@ -234,16 +167,6 @@ const DOCS_NAMES = [
   "introducedCIChecks",
 ] as const;
 
-/** Each form of the docs glue (scored-runs-contracts.ts PARSER_DOCS_GLUE_FORMS), the program's
- *  calls of the steps of a write that read the text alone, which a commit's docs package declares
- *  in one of two ways: its source, which holds those calls alone (SkillScenariosSeed,
- *  SkillScenariosReplacement, skillScenariosReplaceRefusal and skillScenariosCheckText, which
- *  dispatch-blocks-docs.go calls), and whether it is the form for a docs package that declares
- *  DOCS_NAMES, every one of them, or for one that declares none of them. A build takes the form
- *  that matches what the module's docs package declares (docsGlueForm). Only the form that calls
- *  refuseCICheckText holds a write to the rule of a check block's own attributes: in a docs package
- *  that declares none of DOCS_NAMES that rule sits inside refuseCICheckBlocks, which reads the
- *  database (dispatch-blocks.ts DispatchBlocks checksCheckBlocks). */
 export const DOCS_GLUE_SOURCES: Readonly<
   Record<ParserDocsGlue, { source: string; declares: boolean }>
 > = {
@@ -257,40 +180,22 @@ export const DOCS_GLUE_SOURCES: Readonly<
   },
 };
 
-/** Where the role-name glue's form goes in an envoy module, beside dispatch-blocks-api.go. */
 const ROLE_NAME_GLUE_PLACED = "internal/dispatch/api/skill_scenarios_role_name.go";
 
-/** Each form of the role-name glue, the program's call of Dispatch's own refusal of a file or an
- *  image an upload stores under the name of an issue's document that plays a role, by whether a
- *  commit's api package declares that refusal, `fileUnderRoleNameRefusal` (parserDeclarations):
- *  for a package that declares it, its source holds that call alone (SkillScenariosRoleNameRefusal,
- *  which dispatch-blocks.go's `role-name` calls); for one that does not, its source refuses
- *  nothing, as Dispatch at such a commit refuses no such upload. A build takes the form its
- *  declarations choose, so the refusal and its words are Dispatch's own, never a copy of its code. */
 export const ROLE_NAME_GLUE_SOURCES = {
   declared: "dispatch-blocks-api-with-role-name.go",
   undeclared: "dispatch-blocks-api-without-role-name.go",
 } as const;
 
-/** The source of a form of the role-name glue (ROLE_NAME_GLUE_SOURCES). */
 type RoleNameGlue = (typeof ROLE_NAME_GLUE_SOURCES)[keyof typeof ROLE_NAME_GLUE_SOURCES];
 
-/** The role-name glue's form (ROLE_NAME_GLUE_SOURCES) that `declares`, what a module's api and
- *  model packages declare (parserDeclarations), chooses: the one that calls Dispatch's refusal
- *  where it declares `fileUnderRoleNameRefusal`, else the one that refuses nothing. */
 export function roleNameGlue(declares: ParserDeclarations): RoleNameGlue {
   return ROLE_NAME_GLUE_SOURCES[declares.fileUnderRoleNameRefusal ? "declared" : "undeclared"];
 }
 
-/** Where the upload-precondition glue's form goes in an envoy module, beside
- *  dispatch-blocks-api.go. */
 const UPLOAD_PRECONDITION_GLUE_PLACED =
   "internal/dispatch/api/skill_scenarios_upload_precondition.go";
 
-/** Each form of the upload-precondition glue, the program's read of artifactUploadInput's
- *  `precondition` (skillScenariosUploadPrecondition, which SkillScenariosReadUpload calls), by
- *  whether a commit's api package declares that member (`uploadPrecondition`, parserDeclarations):
- *  the member itself where it declares it, else none. */
 export const UPLOAD_PRECONDITION_GLUE_SOURCES = {
   declared: "dispatch-blocks-api-with-upload-precondition.go",
   undeclared: "dispatch-blocks-api-without-upload-precondition.go",
@@ -298,20 +203,10 @@ export const UPLOAD_PRECONDITION_GLUE_SOURCES = {
 type UploadPreconditionGlue =
   (typeof UPLOAD_PRECONDITION_GLUE_SOURCES)[keyof typeof UPLOAD_PRECONDITION_GLUE_SOURCES];
 
-/** The upload-precondition glue's form (UPLOAD_PRECONDITION_GLUE_SOURCES) that `declares`, what a
- *  module's api and model packages declare (parserDeclarations), chooses: the one that reads
- *  artifactUploadInput's precondition where it declares that member, else the one that reads none. */
 export function uploadPreconditionGlue(declares: ParserDeclarations): UploadPreconditionGlue {
   return UPLOAD_PRECONDITION_GLUE_SOURCES[declares.uploadPrecondition ? "declared" : "undeclared"];
 }
 
-/** The version-blocks glue, the program's read of a version's text as GET
- *  /api/v1/artifacts/{id}/versions/{number}?blocks=true reads it (SkillScenariosVersionBlocks,
- *  which dispatch-blocks.go's `version-blocks` calls), by how a commit's docs package declares
- *  VersionBlocks, the function that route calls for blocks=true: for a package that declares it as
- *  `declared`'s signature reads, its source holds that call alone; for one that declares none,
- *  whose route reads no `blocks` and answers the version as it answers it without one, its source
- *  reads nothing and says so. */
 export const VERSION_BLOCKS_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
@@ -324,17 +219,21 @@ export const VERSION_BLOCKS_GLUE = {
           /^func VersionBlocks\(\w+ string\) \(string, \[\]model\.ArtifactBlock, error\)/,
       },
     },
+    stored: {
+      source: "dispatch-blocks-docs-with-stored-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
     undeclared: { source: "dispatch-blocks-docs-without-version-blocks.go", declares: {} },
   },
   refusal: ({ directory, lines }) =>
     `no form of its version-blocks glue calls VersionBlocks as ${directory} declares it: ${lines.join("; ")}`,
 } as const satisfies Glue;
 
-/** The source of a form of the version-blocks glue (VERSION_BLOCKS_GLUE). */
 export type VersionBlocksGlue = SourceOf<typeof VERSION_BLOCKS_GLUE>;
 
-/** The form of the version-blocks glue (VERSION_BLOCKS_GLUE) `module` at `commit` takes, whose
- *  docs package's code is `docs`. */
 export function versionBlocksGlue(
   module: string,
   commit: string,
@@ -343,16 +242,8 @@ export function versionBlocksGlue(
   return formSource(VERSION_BLOCKS_GLUE, module, commit, docs);
 }
 
-/** Each line of a docs package's code that declares one of the ask-state glue's names, in the
- *  order the code holds them, which its refusal names. */
 const ASK_DECLARATIONS = /^func (?:setAskServerAttributes|keptAskState|servedAskTree)\(.*$/gm;
 
-/** The ask-state glue restores the checkout's stored attributes and, where its text route uses a
- *  different tree, renders that served form through the checkout's own functions: its form for a
- *  docs package that writes the state onto the ask block (`attributes`), and its form for one
- *  that keeps it on the ask's node and serves its text routes an attribute-free tree beside an
- *  asks member (`nodes`). Chosen by declaration, never by a commit's date or by the captured
- *  answer's state. */
 export const ASK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_asks.go",
@@ -385,11 +276,8 @@ export const ASK_GLUE = {
   },
 } as const satisfies Glue;
 
-/** The source of a form of the ask-state glue (ASK_GLUE). */
 type AskGlue = SourceOf<typeof ASK_GLUE>;
 
-/** The form of the ask-state glue (ASK_GLUE) `module` at `commit` takes, whose docs package's code
- *  is `docs`. */
 export function askGlue(
   module: string,
   commit: string,
@@ -398,17 +286,8 @@ export function askGlue(
   return formSource(ASK_GLUE, module, commit, docs);
 }
 
-/** The signature of validateWrittenAskBlocks, which two forms of the written-ask glue call. */
 const VALIDATE_WRITTEN_ASK_BLOCKS = /^func validateWrittenAskBlocks\(\w+ \*pmdoc\.Node\) error/;
 
-/** The written-ask glue, the rules a commit's docs package holds a written text's ask blocks to:
- *  dispatch-blocks-docs-with-written-ask-reads.go calls readWrittenAskBlockStrictly for an upload's
- *  changed ask blocks, validateWrittenAskBlocks for a seed's and askRefusalInstead in place of a
- *  replacement's parse refusal; dispatch-blocks-docs-with-written-ask-blocks.go, for a package
- *  that declares validateWrittenAskBlocks alone, calls readAskBlockStrictly and
- *  validateWrittenAskBlocks; dispatch-blocks-docs-with-ask-content-errors.go, for one that
- *  declares none, calls pmdoc.AskContentError for both. The last two leave out the ask refusal in
- *  place of the parse's, which such a package does not make. */
 export const WRITTEN_ASK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_written_asks.go",
@@ -435,15 +314,6 @@ export const WRITTEN_ASK_GLUE = {
   refusal: namedRefusal("written-ask glue"),
 } as const satisfies Glue;
 
-/** The layout glue, a commit's docs package's render of the text an upload stores, its refusal of
- *  an edit's precondition, and whether its writes hold a check block's own attributes to a rule
- *  at all (refuseCICheckBlocks, in either of the two signatures it was declared with):
- *  dispatch-blocks-docs-with-layout.go calls renderTreeWithLayout and
- *  adviseRemovedPreconditionBlock and says the rule is held;
- *  dispatch-blocks-docs-without-layout.go, for a package that declares none of the three, calls
- *  renderTree and leaves out the advice on a precondition's block the document no longer holds
- *  and the rule, which such a package neither gives nor makes (dispatch-blocks.ts DispatchParser
- *  holdsCheckBlockRule). */
 export const LAYOUT_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_layout.go",
@@ -469,9 +339,6 @@ export const LAYOUT_GLUE = {
   refusal: namedRefusal("layout glue"),
 } as const satisfies Glue;
 
-/** The read-back glue delegates to the docs package's declared readBack API: either a valid
- * document, or its node with the exact rendering and offsets finishBatch supplies.
- * A package with neither readBack nor Written omits the read-back, as its edit route does. */
 export const READ_BACK_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_read_back.go",
@@ -501,10 +368,6 @@ export const READ_BACK_GLUE = {
   refusal: namedRefusal("read-back glue"),
 } as const satisfies Glue;
 
-/** The schema glue, a commit's install of the block schema a case's bundle holds:
- *  dispatch-blocks-pmdoc-with-install.go calls pmdoc's Install;
- *  dispatch-blocks-pmdoc-without-install.go, for a pmdoc package that declares none, leaves out
- *  the install, since such a commit reads by the schema its build embeds and installs none. */
 export const SCHEMA_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_install.go",
@@ -519,8 +382,6 @@ export const SCHEMA_GLUE = {
   refusal: namedRefusal("schema glue"),
 } as const satisfies Glue;
 
-/** The input types the input glue reads, each a write route's whose input a commit's api package
- *  may name or leave to a type its handler declares inside itself. */
 const INPUT_TYPES = [
   "createIssueInput",
   "updateIssueInput",
@@ -530,17 +391,9 @@ const INPUT_TYPES = [
   "editArtifactInput",
 ] as const;
 
-/** The input glue, a commit's read of those routes' bodies:
- *  dispatch-blocks-api-with-input-types.go reads each into the route's own type with decodeJSON;
- *  dispatch-blocks-api-without-input-types.go, for an api package that declares none of
- *  INPUT_TYPES, reads each with decodeJSON into a map of its members and an edit's `ops` and
- *  `precondition` from theirs, and leaves out the refusals the handler's own type makes, of a
- *  member it does not declare and of a member whose value it cannot hold, which no function of
- *  such a commit exposes: each answer it gives says so (`untyped`). */
 export const INPUT_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_inputs.go",
-  // Each type found by its `type` line.
   declarations: Object.fromEntries(
     INPUT_TYPES.map((name) => [name, linesOf(new RegExp(`^type ${name}\\b.*$`, "gm"))])
   ),
@@ -556,10 +409,6 @@ export const INPUT_GLUE = {
   refusal: namedRefusal("input glue"),
 } as const satisfies Glue;
 
-/** The JSON-body glue, a commit's read of an edit's body: dispatch-blocks-api-with-json-body.go
- *  calls decodeJSONBody and replaceFieldsRefusal; dispatch-blocks-api-without-json-body.go, for an
- *  api package that declares neither, calls decodeJSON and leaves out the refusal of a replace op
- *  by the members its body names, which such a commit does not make. */
 export const JSON_BODY_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_json_body.go",
@@ -581,11 +430,6 @@ export const JSON_BODY_GLUE = {
   refusal: namedRefusal("JSON-body glue"),
 } as const satisfies Glue;
 
-/** The blank-upload glue, a commit's refusals of an upload with no content:
- *  dispatch-blocks-api-with-blank-refusals.go calls createRoleNameRefusal and
- *  blankWriteToADocumentThatExists; dispatch-blocks-api-without-blank-refusals.go, for an api
- *  package that declares neither, refuses nothing, since such a commit refuses an inline upload
- *  with no content in its handler before either and makes neither refusal. */
 export const BLANK_UPLOAD_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_blank_uploads.go",
@@ -607,13 +451,6 @@ export const BLANK_UPLOAD_GLUE = {
   refusal: namedRefusal("blank-upload glue"),
 } as const satisfies Glue;
 
-/** The document-text glue, a commit's refusal of the text an upload would store as a markdown
- *  document, which SkillScenariosReadUpload asks once artifactKind has read the upload:
- *  dispatch-blocks-api-with-document-text.go calls documentTextRefusal;
- *  dispatch-blocks-api-without-document-text.go, for an api package that declares none, answers
- *  whether that handler's condition holds, so SkillScenariosReadUpload calls the handler for its
- *  own refusal. documentTextRefusal is generic, so its `func` line is found by its name alone,
- *  which its type parameters follow (not declaredFunction). */
 export const DOCUMENT_TEXT_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_document_text.go",
@@ -631,13 +468,6 @@ export const DOCUMENT_TEXT_GLUE = {
   refusal: namedRefusal("document-text glue"),
 } as const satisfies Glue;
 
-/** The block-id glue, the program's read and write of a node's block id
- *  (pmdoc.SkillScenariosBlockID and SkillScenariosSetBlockID, which dispatch-blocks.go and
- *  dispatch-blocks-docs.go call), by how a commit's pmdoc package declares Attrs:
- *  dispatch-blocks-pmdoc-with-attribute-map.go, for a package that declares it as
- *  map[string]any, reads and writes the string it maps BlockIDAttr to;
- *  dispatch-blocks-pmdoc-with-attribute-struct.go, for one that declares it as a struct and
- *  declares Node.ID and Node.SetID, which read and replace the block id it holds, calls them. */
 export const BLOCK_ID_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_block_ids.go",
@@ -663,14 +493,6 @@ export const BLOCK_ID_GLUE = {
   refusal: namedRefusal("block-id glue"),
 } as const satisfies Glue;
 
-/** The fork-copy glue, the program's copy of a held tree into the empty fork it marks a quote on
- *  (pmdoc.SkillScenariosForkCopy, which dispatch-blocks-docs-anchor.go's SkillScenariosAnchor
- *  calls), by whether a commit's pmdoc package declares UpdateHolding:
- *  dispatch-blocks-pmdoc-with-update-holding.go, for a package that declares it, calls it with the
- *  held tree as both the tree it writes and the tree the write starts from: the copy sets nothing
- *  the held tree does not hold, so it keeps a stored element or value the build reads but cannot
- *  write yet; dispatch-blocks-pmdoc-without-update-holding.go, for one that declares none, calls
- *  Update, that package's one write of a tree into a fragment. */
 export const FORK_COPY_GLUE = {
   reads: "pmdoc",
   placed: "internal/dispatch/pmdoc/skill_scenarios_fork_copy.go",
@@ -688,15 +510,6 @@ export const FORK_COPY_GLUE = {
   refusal: namedRefusal("fork-copy glue"),
 } as const satisfies Glue;
 
-/** The coverage glue, a commit's docs package's hold of an edit's block guard to the blocks its
- *  batch requires and what its edit's outcome holds of the blocks the guard left unnamed
- *  (skillScenariosCoverage and skillScenariosUnguarded, which dispatch-blocks-docs.go's
- *  skillScenariosEdit calls): dispatch-blocks-docs-with-unguarded-blocks.go, for a package whose
- *  requirePreconditionCoverage answers those blocks beside its refusal and whose EditOutcome
- *  holds them (UnguardedBlocks), puts what it answers on the outcome, as that commit's ApplyOps
- *  does; dispatch-blocks-docs-without-unguarded-blocks.go, for one whose batch-tree call
- *  answers its refusal alone, and dispatch-blocks-docs-with-node-coverage.go, for the older
- *  three-argument node-tree call, leave the outcome unchanged and answer no unguarded member. */
 export const COVERAGE_GLUE = {
   reads: "docs",
   placed: "internal/dispatch/docs/skill_scenarios_coverage.go",
@@ -731,7 +544,6 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
-/** The source of a form of each declared glue. */
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
 type ReadBackGlue = SourceOf<typeof READ_BACK_GLUE>;
@@ -744,8 +556,6 @@ type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
 
-/** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
- *  package's code is `docs`. */
 export function writtenAskGlue(
   module: string,
   commit: string,
@@ -754,8 +564,6 @@ export function writtenAskGlue(
   return formSource(WRITTEN_ASK_GLUE, module, commit, docs);
 }
 
-/** The form of the layout glue (LAYOUT_GLUE) `module` at `commit` takes, whose docs package's code
- *  is `docs`. */
 export function layoutGlue(
   module: string,
   commit: string,
@@ -764,8 +572,6 @@ export function layoutGlue(
   return formSource(LAYOUT_GLUE, module, commit, docs);
 }
 
-/** The form of the read-back glue (READ_BACK_GLUE) `module` at `commit` takes, whose docs
- *  package's code is `docs`. */
 export function readBackGlue(
   module: string,
   commit: string,
@@ -774,8 +580,6 @@ export function readBackGlue(
   return formSource(READ_BACK_GLUE, module, commit, docs);
 }
 
-/** The form of the schema glue (SCHEMA_GLUE) `module` at `commit` takes, whose pmdoc package's
- *  code is `pmdoc`. */
 export function schemaGlue(
   module: string,
   commit: string,
@@ -784,8 +588,6 @@ export function schemaGlue(
   return formSource(SCHEMA_GLUE, module, commit, pmdoc);
 }
 
-/** The form of the input glue (INPUT_GLUE) `module` at `commit` takes, whose api package's code is
- *  `api`. */
 export function inputGlue(
   module: string,
   commit: string,
@@ -794,8 +596,6 @@ export function inputGlue(
   return formSource(INPUT_GLUE, module, commit, api);
 }
 
-/** The form of the JSON-body glue (JSON_BODY_GLUE) `module` at `commit` takes, whose api package's
- *  code is `api`. */
 export function jsonBodyGlue(
   module: string,
   commit: string,
@@ -804,8 +604,6 @@ export function jsonBodyGlue(
   return formSource(JSON_BODY_GLUE, module, commit, api);
 }
 
-/** The form of the blank-upload glue (BLANK_UPLOAD_GLUE) `module` at `commit` takes, whose api
- *  package's code is `api`. */
 export function blankUploadGlue(
   module: string,
   commit: string,
@@ -814,8 +612,6 @@ export function blankUploadGlue(
   return formSource(BLANK_UPLOAD_GLUE, module, commit, api);
 }
 
-/** The form of the document-text glue (DOCUMENT_TEXT_GLUE) `module` at `commit` takes, whose api
- *  package's code is `api`. */
 export function documentTextGlue(
   module: string,
   commit: string,
@@ -824,8 +620,6 @@ export function documentTextGlue(
   return formSource(DOCUMENT_TEXT_GLUE, module, commit, api);
 }
 
-/** The form of the block-id glue (BLOCK_ID_GLUE) `module` at `commit` takes, whose pmdoc
- *  package's code is `pmdoc`. */
 export function blockIdGlue(
   module: string,
   commit: string,
@@ -834,8 +628,6 @@ export function blockIdGlue(
   return formSource(BLOCK_ID_GLUE, module, commit, pmdoc);
 }
 
-/** The form of the fork-copy glue (FORK_COPY_GLUE) `module` at `commit` takes, whose pmdoc
- *  package's code is `pmdoc`. */
 export function forkCopyGlue(
   module: string,
   commit: string,
@@ -844,8 +636,6 @@ export function forkCopyGlue(
   return formSource(FORK_COPY_GLUE, module, commit, pmdoc);
 }
 
-/** The form of the coverage glue (COVERAGE_GLUE) `module` at `commit` takes, whose docs package's
- *  code is `docs`. */
 export function coverageGlue(
   module: string,
   commit: string,
@@ -854,8 +644,6 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
-/** Every glue the one chooser holds (chosenForm), each of whose forms a build may add where its
- *  `placed` says. */
 const CHOSEN_GLUES: readonly Glue[] = [
   HANDLER_ERROR_GLUE,
   VERSION_BLOCKS_GLUE,
@@ -873,9 +661,6 @@ const CHOSEN_GLUES: readonly Glue[] = [
   COVERAGE_GLUE,
 ];
 
-/** The form of each of the parser's glues a checkout's declarations choose (selectParserBuild):
- *  the glue's and the docs glue's by name (parserGlue, parserDocsGlue), every other by its
- *  source. */
 export type ParserBuildForms = {
   glue: ParserGlue;
   docsGlue: ParserDocsGlue;
@@ -896,24 +681,13 @@ export type ParserBuildForms = {
   coverageGlue: CoverageGlue;
 };
 
-/** What a build of the parser in one checkout takes (selectParserBuild): the form of each glue,
- *  and what the checkout's api and model packages declare, which the build stamps into the
- *  program. */
 export type ParserBuildSelection = {
   readonly forms: ParserBuildForms;
   readonly declares: ParserDeclarations;
 };
 
-/** The Go files (goSources) of each package of a module the chosen glues read. */
 type GlueCode = Readonly<Record<GluePackage, readonly GoCode[]>>;
 
-/**
- * The one selector of the parser's glues: what `module`, a checkout's envoy module at `commit`,
- * takes for a build (ParserBuildSelection), reading its api, docs, pmdoc and model packages' code
- * once each. It returns every selected form, or throws NoGlueForm when unsupported or ambiguous
- * declarations match no one form (glueForm, docsGlueForm, versionBlocksGlue, askGlue and each
- * declared glue's selector). That is a rig error, never a form chosen otherwise.
- */
 export function selectParserBuild(module: string, commit: string): ParserBuildSelection {
   const code: GlueCode = {
     api: goSources(apiPackage(module)),
@@ -945,9 +719,6 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
   };
 }
 
-/** What a build of the program in `module` adds to its overlay (`go build -overlay`), by the path
- *  it places each file at: the program's sources (SOURCES) and the source of each form of `forms`,
- *  each where its glue places it. */
 export function parserOverlay(module: string, forms: ParserBuildForms): Record<string, string> {
   const placed = (at: string, source: string): [string, string] => [
     path.join(module, at),
@@ -975,9 +746,6 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
   ]);
 }
 
-/** The paths of the program's sources in this checkout: SOURCES, and each form of its docs glue,
- *  of its role-name and upload-precondition glues and of each glue the one chooser holds
- *  (CHOSEN_GLUES). */
 export const SOURCE_FILES = [
   ...SOURCES.map(([, source]) => source),
   ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
@@ -986,22 +754,18 @@ export const SOURCE_FILES = [
   ...CHOSEN_GLUES.flatMap((glue) => Object.values(glue.forms).map(({ source }) => source)),
 ].map((source) => path.join(import.meta.dir, source));
 
-/** The api package of `module`, a checkout's envoy module. */
 function apiPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "api");
 }
 
-/** The docs package of `module`, a checkout's envoy module. */
 function docsPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "docs");
 }
 
-/** The pmdoc package of `module`, a checkout's envoy module. */
 function pmdocPackage(module: string): string {
   return path.join(module, "internal", "dispatch", "pmdoc");
 }
 
-/** The names `directory` holds: none where it is absent or no directory. */
 function entriesOf(directory: string): string[] {
   try {
     return readdirSync(directory);
@@ -1012,23 +776,16 @@ function entriesOf(directory: string): string[] {
   }
 }
 
-/** A Go string, rune or raw string literal. */
 const GO_LITERAL = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`[^`]*`/g;
 
-/** A Go line or block comment. */
 const GO_COMMENT = /\/\/[^\n]*|\/\*[\s\S]*?\*\//;
 
-/** A Go literal or comment, a literal first, so the marks of a comment inside a literal stay in
- *  it. */
 const GO_LITERAL_OR_COMMENT = new RegExp(`${GO_LITERAL.source}|${GO_COMMENT.source}`, "g");
 
-/** `part`, Go code, with every character but a newline blanked, so each line keeps its place. */
 function blanked(part: string): string {
   return part.replace(/[^\n]/g, " ");
 }
 
-/** Each non-test Go file of `directory`, with comments and literals blanked for declaration
- *  scans and the original text kept for diagnostics and the SQL statement choice. */
 function goSources(directory: string): GoCode[] {
   return entriesOf(directory)
     .filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))
@@ -1038,19 +795,10 @@ function goSources(directory: string): GoCode[] {
     });
 }
 
-/** Whether one of `sources`, Go files of one package, declares the function `name`. */
 function declaresFunction(sources: readonly GoCode[], name: string): boolean {
   return sources.some(({ code }) => new RegExp(`^func ${name}\\(`, "m").test(code));
 }
 
-/**
- * The form of the docs glue (DOCS_GLUE_SOURCES) that `module`, a checkout's envoy module at
- * `commit`, whose docs package's code (goSources) is `docs`, takes: the one for a docs package
- * that declares every one of DOCS_NAMES where the Go files of its docs package declare them all,
- * and the one for a docs package that declares none where they declare none. A module that
- * declares some of them and not the others matches no form and throws NoGlueForm, naming what it
- * declares: a rig error, as a build that fails is, never a form chosen otherwise.
- */
 export function docsGlueForm(
   module: string,
   commit: string,
@@ -1069,42 +817,21 @@ export function docsGlueForm(
   return form;
 }
 
-/** storeArtifact's statement that makes a file or an image at a role's slug that role's document,
- *  by a Markdown upload over it (api/artifacts.go): no function of Dispatch's holds that
- *  conversion, so its statement is what a read of the api package finds it by. */
 const ROLE_FILE_CONVERSION = /update artifacts set kind = 'doc', role = /;
 
-/** The code shape of uploadArtifactFor's file-precondition refusal. Find the branch in code
- *  with literals blanked, then read its own comparison, not a branch quoted inside a literal. */
 const FILE_PRECONDITION_REFUSAL =
   /if\s+kind\s*!=\s*\{\s*\w+\.writeHandlerError\([^;{}]*&docs\.ErrInvalidPrecondition\s*\{/g;
 
-/** What the api package of `module`, a checkout's envoy module, declares, read from its Go files
- *  and never from a test's: Dispatch's refusal of a file under a role document's name
- *  (`fileUnderRoleNameRefusal`), which chooses the role-name glue's form (ROLE_NAME_GLUE_SOURCES),
- *  its check of who writes an issue's spec (`refuseSpecWriter`), its conversion of a file or
- *  an image at a role's slug into that role's document (ROLE_FILE_CONVERSION), and its refusal of a
- *  file or image upload naming a precondition (FILE_PRECONDITION_REFUSAL). The model package's
- *  Version fields decide whether file versions carry tokens, and ArtifactApproval's CarriesVersion
- *  field whether approval answers name carry versions; artifactUploadInput's precondition field
- *  decides whether uploads read a precondition. */
 export function parserDeclarations(module: string): ParserDeclarations {
   return declarationsOf(module, goSources(apiPackage(module)));
 }
 
-/** Whether the Dispatch of `module`, a checkout's envoy module, reads the `referenced_by_count`
- *  of `GET /api/v1/issues/{key}`: its api package's own Go files, never a test's, declare
- *  `issueReadCountsBacklinks` (api/issue_queries.go), which answers `none` with a null count and
- *  refuses another value. A Dispatch whose api package declares none ignores the member and
- *  counts, as envoy-client's `DispatchClient.getIssue` says (dispatch-replay.ts issueReadForm). */
 export function issueReadCounts(module: string): boolean {
   return declaresFunction(goSources(apiPackage(module)), "issueReadCountsBacklinks");
 }
 
-/** parserDeclarations of `module`, whose api package's files (goSources) are `api`. */
 function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarations {
   const model = goSources(path.join(module, "internal", "dispatch", "model"));
-  // Only the SQL choice reads a view with literals kept; declaration scans use code alone.
   const sql = api.map(({ text }) =>
     text.replace(GO_LITERAL_OR_COMMENT, (part) =>
       part.startsWith("//") || part.startsWith("/*") ? blanked(part) : part
@@ -1112,7 +839,6 @@ function declarationsOf(module: string, api: readonly GoCode[]): ParserDeclarati
   );
   return {
     fileUnderRoleNameRefusal: declaresFunction(api, "fileUnderRoleNameRefusal"),
-    specWriter: declaresFunction(api, "refuseSpecWriter"),
     roleFileConversion: sql.some((source) => ROLE_FILE_CONVERSION.test(source)),
     filePreconditionRefusal: api.some((file) =>
       spansOf(FILE_PRECONDITION_REFUSAL, file).some(({ text }) =>

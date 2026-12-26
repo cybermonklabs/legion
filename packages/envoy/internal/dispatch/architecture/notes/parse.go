@@ -1,15 +1,3 @@
-// Package notes holds the rules of one architecture note set: every *.md
-// file of .dispatch/architecture/ at one commit. IsNote, with GitKind or
-// FileKind, decides which entries of the directory are notes, CheckSize
-// bounds a note, ReadSet reads the note set of a checkout's directory by
-// those two, and Parse validates the set and returns its model. IsNote and
-// CheckSize are the one note rule and bound that both the Dispatch server's
-// GitHub reader (githubapp's Dir and DirFiles) and the architecture-check
-// and spec-check commands (cmd/architecture-check and cmd/spec-check, through
-// ReadSet) call. The package is pure, with no database and no network; the
-// architecture package's importer owns fetching and projection. Apart from
-// the standard library, it imports only gopkg.in/yaml.v3 and
-// internal/dispatch/text.
 package notes
 
 import (
@@ -34,8 +22,6 @@ type Component struct {
 	Paths     []string
 }
 
-// Model is a validated component set. Components are sorted by id so
-// projection order is deterministic.
 type Model struct {
 	Components []Component
 }
@@ -66,9 +52,6 @@ func Parse(files map[string][]byte) (Model, error) {
 			continue
 		}
 		content := files[name]
-		// Text only: the prose lands in a text column and the snapshot in
-		// jsonb, neither of which takes invalid UTF-8 or NUL — reject here so
-		// the failure is a named model problem, not a projection error.
 		if !text.StorableBytes(content) {
 			problems = append(problems, fmt.Errorf("%s: file must be valid UTF-8 text without NUL bytes", name))
 			continue
@@ -78,8 +61,6 @@ func Parse(files map[string][]byte) (Model, error) {
 			problems = append(problems, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
-		// YAML spells U+0000 in plain ASCII ("\0", "\x00", "\u0000"), so the
-		// decoded front matter is checked as the bytes were.
 		if field := unstorableFrontMatter(matter); field != "" {
 			problems = append(problems, fmt.Errorf("%s: front matter %s must be valid UTF-8 text without NUL characters", name, field))
 			continue
@@ -144,8 +125,6 @@ func Parse(files map[string][]byte) (Model, error) {
 	return model, nil
 }
 
-// unstorableFrontMatter names the first front-matter field holding a
-// string PostgreSQL cannot store (text.Storable), or returns "".
 func unstorableFrontMatter(matter frontMatter) string {
 	fields := []struct {
 		name   string
@@ -194,18 +173,6 @@ func containmentCycles(ids []string, components map[string]Component, firstFile 
 	return problems
 }
 
-// splitFrontMatter separates the optional leading `---` YAML block from the
-// markdown body. A file without front matter is all body with defaults; an
-// empty block (`---` immediately closed by `---`) is the same. The closer is
-// the first line after the opener that is exactly `---` (CR-trimmed) — a
-// `---foo` line or a horizontal rule inside the body is not one. Front-matter
-// keys are checked against the known set, so a typo (`depends-on`,
-// `parents`) is a named problem rather than a silently dropped edge. A byte
-// order mark the file starts with is passed over before the opener is looked
-// for, as a reader of markdown drops it before the first line, so a file that
-// starts with one reads its front matter as the file without it would; a file
-// with no front matter is all body, its mark included, and a second mark is
-// the first line's text, so the line behind two opens no front matter.
 func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	markdown := string(content)
 	var matter frontMatter

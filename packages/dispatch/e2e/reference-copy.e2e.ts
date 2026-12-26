@@ -17,20 +17,9 @@ import {
 import { conversationTurn } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 
-/**
- * A reader who copies a sentence citing a comment gets the comment's `dispatch://` address in the
- * copy's plain text, where the page draws the comment's citation, and a link to the comment's page
- * in its rich text; pasted into a reply, the text draws a reference to the comment that opens it.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
-/** The reply's first paragraph, which holds no reference. */
 const LEAD = "The mirror has replayed the ledger to its last entry.";
 
 // SLOW(>=2s): an issue, a live session list and a thread seeded, a copy and paste through the
-// system clipboard, and a reply sent from the Inbox and read back there on a fresh load.
 test("a copied sentence citing a comment holds the comment's address, and pasted into a reply draws a reference to the comment", async ({
   context,
   page,
@@ -38,7 +27,6 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
-  // The session that wrote the cited comment, live under a title, so its citation is certain.
   await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
   const cited = await createComment(
     issue.key,
@@ -61,8 +49,6 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   await expect(reply).toHaveCount(1);
   await expect(reply.locator(`a[data-dispatch-ref="${address}"]`)).toHaveText(citation);
 
-  // The reader selects the reply's words, from its first character to its last, as a drag over
-  // them does, and copies them with the platform's shortcut.
   const own = await reply.locator(".dispatch-markdown").evaluate((body) => {
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, (node) =>
       node.textContent === "" ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT
@@ -80,7 +66,6 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
     selection.setBaseAndExtent(first, 0, last, last.data.length);
     return selection.toString();
   });
-  // The browser's own text of the selection draws the citation, where the copy writes the address.
   expect(own).toContain(`Read ${citation} before you ship.`);
   await page.keyboard.press("ControlOrMeta+C");
   const copied = await page.evaluate(async () => {
@@ -95,16 +80,10 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
     }));
     return { links, text: await (await item.getType("text/plain")).text() };
   });
-  // The plain text is the browser's own, paragraph break and all, with the comment's address in
-  // place of the citation drawn over it.
   expect(copied.text).toBe(own.replace(citation, address));
   expect(copied.text).toBe(`${LEAD}\n\n${sentence}`);
-  // The rich text links the comment's page on this Dispatch, under the words the page drew.
   expect(copied.links).toEqual([{ href: new URL(commentPage, page.url()).href, words: citation }]);
 
-  // Pasted into the thread's reply box and sent, the text draws a reference to the comment. The
-  // reply keeps the thread in the Inbox, read; the stored reply is read back in its thread on a
-  // fresh load of the Inbox.
   const rowId = replyRowId(root);
   const listed = async () =>
     ((await listMyReplies({ kind: ["reply"], state: "inbox" })).rows ?? []).find(
@@ -131,10 +110,6 @@ test("a copied sentence citing a comment holds the comment's address, and pasted
   await expect(link).toHaveAttribute("href", commentPage);
 });
 
-/** Selects everything from the start of `from` to the end of `to`, as a drag from one to the
- *  other does (a drag takes the focus off a field the page focused), and copies it with the
- *  platform's shortcut: the browser's own text of the selection, and the clipboard's text/plain
- *  and the address of each link of its text/html. */
 async function copyBetween(page: Page, from: Locator, to: Locator) {
   const own = await page.evaluate(
     ([start, end]) => {
@@ -173,7 +148,6 @@ async function copyBetween(page: Page, from: Locator, to: Locator) {
 }
 
 // SLOW(>=2s): an issue, two cited comments, a live session list and a thread seeded, one cold
-// load of the Inbox and its reading pane, and two copies through the system clipboard.
 test("a copy that runs past one body, from a reply's head into its body or from one message into the next, holds the address of each reference in it", async ({
   context,
   page,
@@ -211,14 +185,12 @@ test("a copy that runs past one body, from a reply's head into its body or from 
   const commentPage = (id: string) =>
     new URL(`/issues/${issue.key}/comments/${id}`, page.url()).href;
 
-  // From the reply's head - its author, what it is on and its time - to the end of its body.
   const fromHead = await copyBetween(page, reply, reply.locator(".dispatch-markdown"));
   expect(fromHead.own).toContain(`Read ${citation} before you ship.`);
   expect(fromHead.text).toContain(`Read ${secondAddress} before you ship.`);
   expect(fromHead.text).not.toContain(citation);
   expect(fromHead.links).toContain(commentPage(second.id));
 
-  // From the start of the first message's body to the end of the reply's.
   const acrossTwo = await copyBetween(
     page,
     asked.locator(".dispatch-markdown"),
@@ -235,7 +207,6 @@ test("a copy that runs past one body, from a reply's head into its body or from 
 });
 
 // SLOW(>=2s): an issue, a cited comment, a live session list and a citing comment seeded, one
-// cold load of the issue's Conversation, and one copy through the system clipboard.
 test("a copy of a comment on the issue page's Conversation holds the address of each reference in it", async ({
   context,
   page,
@@ -261,7 +232,6 @@ test("a copy of a comment on the issue page's Conversation holds the address of 
   const turn = conversationTurn(page, "comment", citing.id);
   const link = turn.locator(`a[data-dispatch-ref="${address}"]`);
   await expect(link).toHaveText(citation);
-  // The inner locator is queried inside each body, so it names the link alone.
   const body = turn
     .locator(".dispatch-markdown")
     .filter({ has: page.locator(`a[data-dispatch-ref="${address}"]`) });
@@ -277,7 +247,6 @@ test("a copy of a comment on the issue page's Conversation holds the address of 
 });
 
 // SLOW(>=2s): an issue, a cited comment, a live session list and a comment thread seeded, one
-// cold load of the issue's Dashboard, and one copy through the system clipboard.
 test("a copy of a thread's words on the issue's Dashboard holds the address of each reference in it", async ({
   context,
   page,
@@ -286,12 +255,8 @@ test("a copy of a thread's words on the issue's Dashboard holds the address of e
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Replay the mirror" });
   await setLiveSessions([THREAD_SESSION]);
-  // The reader's own comment, so its citation names a person: Dashboard's first load reads no
-  // agent's name, so a session's comment cites an agent unnamed.
   const cited = await createComment(issue.key, { body: "Hold the deploy." });
   const address = `dispatch://${issue.key}/comment/${cited.id}`;
-  // The reader's thread, whose reply they have not read: Dashboard lists it as what waits on them
-  // and draws each of its writes through the row's own pass (`ThreadItem`'s `RowText`).
   const root = await seedCommentThread(
     issue.key,
     "Is the mirror ready?",
@@ -311,12 +276,9 @@ test("a copy of a thread's words on the issue's Dashboard holds the address of e
   const item = waitingOf(page.locator("#issue-dashboard-panel")).getByTestId(
     `dashboard-item-thread-${root}`
   );
-  // The comment reads as its citation (R2), drawn by the row's own pass, which alone marks the
-  // link it draws with the reference it names.
   const link = item.locator(`a[data-row-reference="${address}"]`);
   await expect(link).toHaveText(new RegExp(`^${literal(issue.key)} · comment by \\S`));
   const citation = (await link.textContent()) ?? "";
-  // The inner locator is queried inside each body, so it names the link alone.
   const words = item
     .locator(".dispatch-markdown")
     .filter({ has: page.locator(`a[data-row-reference="${address}"]`) });

@@ -13,11 +13,6 @@ import (
 
 func init() { addTourSteps("snippets", snippetsTourSteps) }
 
-// snippetsTourSteps are the route tour's steps of the GitHub snippet route: a repository no project
-// names, answered with no lines and no GitHub read, and a project's default repository at a commit,
-// answered with its lines. Neither names a missing object: the first step is the route's answer to
-// a repository no project names, 200 with no snippet and no 404 of Dispatch's, which tells no
-// reader which repositories projects name (github_snippet.go, namesAStoredObject).
 func snippetsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	return []tourStep{
@@ -47,10 +42,6 @@ func snippetsTourSteps() []tourStep {
 	}
 }
 
-// snippetRepository makes a project of the tour's own whose default repository is a repository of
-// its own, which the tour's GitHub answers as one the App reads, holding main.go with content at
-// the commit a snippet's one GraphQL read names (c0, shaOne), and answers the repository's owner
-// and name.
 func (tour *routeTour) snippetRepository(t *testing.T, content string) (owner, repo string) {
 	t.Helper()
 	owner, repo = "tour", "snippet-"+uuid.NewString()[:8]

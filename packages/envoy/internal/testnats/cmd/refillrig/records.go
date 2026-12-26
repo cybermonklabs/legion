@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// machineID is the machine every seeded record names; the script runs the listener under the same
-// ENVOY_MACHINE_ID.
 const machineID = "e2e-refill"
 
-// recordSet is one named set of records: count records, written at variant.
 type recordSet struct {
 	name    string
 	count   int
@@ -50,7 +47,6 @@ func parseSets(spec string) ([]recordSet, error) {
 
 func sessionID(set string, index int) string { return fmt.Sprintf("ses_refill_%s_%d", set, index) }
 
-// parseSessionID names the set and index of a seeded session id.
 func parseSessionID(id string) (string, int, bool) {
 	rest, ok := strings.CutPrefix(id, "ses_refill_")
 	if !ok {
@@ -71,18 +67,10 @@ func sessionTitle(set string, index, variant int) string {
 	return fmt.Sprintf("refill %s %d v%d", set, index, variant)
 }
 
-// sessionDir is the directory a seeded session's records name: its set's, and the variant they
-// were written at. The listener keeps a registration's dir on the interest row it writes and serves
-// it on GET /v1/interests/, so a poll reads an interest row's variant from it (variantOf). The
-// session record names the same directory, so the two buckets agree.
 func sessionDir(set string, variant int) string {
 	return fmt.Sprintf("/refill/%s/v%d", set, variant)
 }
 
-// topics are the topics a seeded session subscribes to besides its own agent subject: the role
-// topic for the first session of a set seeded with a role, which makes that session the role's
-// holder in every list row (cmd/listener roleNames), and none for any other. A registration names
-// no other topic: a poll reads a row's variant from its directory (sessionDir), not from a topic.
 func topics(index int, role string) []string {
 	out := []string{}
 	if role != "" && index == 0 {
@@ -91,8 +79,6 @@ func topics(index int, role string) []string {
 	return out
 }
 
-// sessionRecord is the record a registration of the set's index-th session writes, naming its own
-// key as every writer's does (session.SessionEntry.SessionID).
 func sessionRecord(set recordSet, index int, now int64) session.SessionEntry {
 	return session.SessionEntry{
 		SessionID:      sessionID(set.name, index),

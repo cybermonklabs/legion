@@ -1,0 +1,3 @@
+exit 1
+jobs	pull_request	UNRESOLVED	suite
+jobs	merge_group	UNRESOLVED	suite

@@ -1,60 +1,12 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/proxy-chain-check.sh
-#
-# Runs the proxy chain's checks end to end on the local stack (scripts/dev-airlock.sh) and says
-# whether each passed, so the implementer and the tester run the same command and read the same
-# evidence. It shares judge-check.sh's stack helpers (lib/check-stack.sh) and copies its result
-# block. Three parts:
-#
-#   k27      (the default) each broker pod signs with an intermediate from the pool, renews it
-#            with 2 days left, keeps signing no later than its end while the pool fails, takes
-#            the next one when the pool answers again, is not ready while it holds none, and
-#            signs for a new host once the pool's policy names it. Its negative control is a
-#            broker whose renewal margin is 0 (BROKER_PROXY_TEST_RENEWAL_MARGIN=0s).
-#   k21      the local half of k21's control: a broker whose mounted pair is an intermediate and
-#            its chain starts and signs; one whose mounted intermediate has no chain is refused.
-#   compat   a client of the release before the chain (--old-client-ref, the newest
-#            legion-envoy-v* tag by default), given a release whose root field carries two roots
-#            - a self-signed authority as today's and the pool's test root - writes both into its
-#            bundle and reaches a bound host through a broker signing under either. Its control
-#            is a release carrying the pool's root alone, under which the same client cannot
-#            reach a broker signing under the other.
-#
-# How the stack lets it drive days of a broker's life in minutes: every broker and the ca stand
-# read one clock file (PROXY_CLOCK_OFFSET_FILE, BROKER_PROXY_TEST_CLOCK_OFFSET_FILE), a Go
-# duration they add to the system's clock, and this script moves it by writing that file. A
-# client verifying at the system's time would see each certificate dated days ahead, so a call at
-# a moved clock is made by openssl s_client, under agent-secrets, through the proxy with the
-# grant's own proxy URL, verifying the chain the broker presented against the pool's test root
-# alone at the moved time (-attime). The first call of k27 is made by curl as well, at no offset.
-#
-# A step that needs another broker - the second process, a broker on another profiles file, the
-# control's margin - starts one more broker on the stack's own database, stands and identities
-# with its environment read out of the stack broker's (lib/exec-env.sh), and points the stack's two
-# fronts at it, as judge-check.sh does. The stack runs one broker of its own (--one-broker).
-#
-# No line it prints is a credential: the stand-in value S records is compared by SHA-256 and
-# length, and a certificate by its serial number and its dates.
-#
-# Usage: packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat] [--keep-stack]
-#                                                     [--old-client-ref <ref>]
-# Needs what dev-airlock.sh needs (bash, curl, jq, go, psql and a Postgres server named by
-# DEV_BROKER_POSTGRES_URL, or Docker), and openssl 3. compat also builds the old client from git.
-# A part takes the stack's start plus a few minutes; k27's wait for the retry after the pool
-# answers again can take up to its 5-minute backoff.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-# A broker this script starts gets the stack broker's environment through its own environment,
-# never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
-# The stack's banners are read from their own blocks of its log alone (lib/rig-banner.sh).
 # shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
 . "$SCRIPT_DIR/lib/rig-banner.sh"
-# The stack helpers this script and judge-check.sh share: await, stack_start, broker_env,
-# start_extra_broker, log_records and logged_addr.
 CHECK_NAME=proxy-chain-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$SCRIPT_DIR/lib/check-stack.sh"
@@ -127,9 +79,6 @@ STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 EXTRA_BROKER_PIDS=()
 
-# kill_extra_brokers stops every broker this run started of its own and waits for each to go: a
-# broker of this script's still holding a connection to the stack's database keeps dev-airlock.sh's
-# own cleanup from dropping it.
 kill_extra_brokers() {
 	local pid
 	for pid in "${EXTRA_BROKER_PIDS[@]+"${EXTRA_BROKER_PIDS[@]}"}"; do
@@ -147,8 +96,6 @@ cleanup() {
 		echo "proxy-chain-check: stop it with kill $STACK_PID, which drops its databases" >&2
 		return
 	fi
-	# SIGTERM, never SIGKILL: dev-airlock.sh's own EXIT trap is what stops its processes and
-	# drops the two databases it made.
 	if [ -n "$STACK_PID" ]; then
 		kill "$STACK_PID" 2>/dev/null || true
 		wait "$STACK_PID" 2>/dev/null || true
@@ -161,7 +108,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# --- What a run says (judge-check.sh's) -----------------------------------------------------
 
 EXPECTED=()
 OBSERVED=()
@@ -177,9 +123,7 @@ observe() {
 }
 control() { CONTROL+=("$1"); }
 
-# assert records one property from a condition the caller has already evaluated: "0" passes and
-# anything else, an empty answer included, fails.
-assert() { # <status> <what the property is> <what was seen>
+assert() {
 	TOTAL=$((TOTAL + 1))
 	if [ "${1:-}" = 0 ]; then
 		PASSED=$((PASSED + 1))
@@ -202,7 +146,6 @@ report() {
 	echo
 	printf '%s\n' "${VERDICTS[@]+"${VERDICTS[@]}"}"
 	echo
-	# A run that asserted nothing proved nothing.
 	if [ "$TOTAL" -eq 0 ]; then
 		echo "check $PART: UNKNOWN (no property was evaluated)"
 		return 1
@@ -218,26 +161,19 @@ report() {
 digest() { printf '%s' "$1" | sha256sum | cut -c1-16; }
 shape() { printf 'len=%d sha256=%s' "${#1}" "$(digest "$1")"; }
 
-# --- The stack ---------------------------------------------------------------------------------
 
-# start_stack runs dev-airlock.sh with one broker of its own and reads its banner
-# (lib/check-stack.sh's stack_start), then the stored value the demo profile releases.
 start_stack() {
 	stack_start --one-broker
 	DEMO_VALUE="$(jq -r '.secrets[] | select(.name | endswith("airlock-demo-token")) | .value' "$AIRLOCK_MEMORY_SECRETS_FILE")"
 	echo "proxy-chain-check: the stack is up (broker pid ${BROKER_PIDS[0]}, work directory $AIRLOCK_DIR)" >&2
 }
 
-# stop_broker stops one broker this run started.
-stop_broker() { # <pid>
+stop_broker() {
 	kill "$1" 2>/dev/null || true
 	wait "$1" 2>/dev/null || true
 }
 
-# front_backends points the stack's two fronts at the brokers the caller names, by writing the
-# backends files they reread at each connection they accept, so every call the CLI makes - its
-# requests signed for the front's own URL - reaches that broker.
-front_backends() { # <api addr> <proxy addr>
+front_backends() {
 	printf '%s\n' "$1" >"$AIRLOCK_DIR/api-backends"
 	printf '%s\n' "$2" >"$AIRLOCK_DIR/proxy-backends"
 }
@@ -248,40 +184,29 @@ healthz() { curl -sS -o "$WORK_DIR/healthz.body" -w '%{http_code}' "http://$1/he
 
 records() { curl -sS "$1"; }
 records_count() { records "$1" | jq 'length'; }
-# last_authorization is the Authorization header the stand behind a records route last recorded.
 last_authorization() { records "$1" | jq -r '.[-1].header.Authorization[0] // ""'; }
 
-# --- The clock and the intermediates ----------------------------------------------------------
 
-# set_clock_at moves the stack's clock so it reads epoch now: it writes the offset from the
-# system's clock into the clock file, through a file of its own renamed over it, so a reader never
-# reads half a write.
-set_clock_at() { # <epoch seconds>
+set_clock_at() {
 	local offset=$(($1 - $(date +%s)))
 	printf '%ss\n' "$offset" >"$PROXY_CLOCK_OFFSET_FILE.next"
 	mv "$PROXY_CLOCK_OFFSET_FILE.next" "$PROXY_CLOCK_OFFSET_FILE"
 }
 
-# clock_now is the stack's clock, in epoch seconds: the system's plus the file's offset.
 clock_now() {
 	local offset
 	offset="$(tr -d '[:space:]' <"$PROXY_CLOCK_OFFSET_FILE")"
 	echo $(($(date +%s) + ${offset%s}))
 }
 
-# intermediates prints each "proxy intermediate" line a broker's log holds, one per line:
-# its serial, its start and end in epoch seconds, and its names, comma-separated.
-intermediates() { # <log>
+intermediates() {
 	log_records 'proxy intermediate' "$1" | jq -r '.[] |
 		"\(.serial) \(.not_before | fromdateiso8601) \(.not_after | fromdateiso8601) \(.names | split(" ") | join(","))"' 2>/dev/null || true
 }
 
 intermediate_count() { intermediates "$1" | grep -c . || true; }
 
-# await_count waits until the counter function, run on log, reads n or more, and answers whether
-# that happened within the seconds given. AWAITED is the whole seconds it waited, rounded down, or
-# the seconds given when the count never came.
-await_count() { # <counter> <log> <n> <seconds>
+await_count() {
 	local counter="$1" i
 	AWAITED=0
 	for ((i = 0; i < $4 * 2; i++)); do
@@ -295,22 +220,17 @@ await_count() { # <counter> <log> <n> <seconds>
 	return 1
 }
 
-# await_intermediates waits for a broker's log to hold n intermediate lines.
-await_intermediates() { # <log> <n> <seconds>
+await_intermediates() {
 	await_count intermediate_count "$@"
 }
 
-# failed_requests is how many "proxy intermediate request failed" lines a broker's log holds, and
-# last_failure the error of the last one.
 failed_requests() { log_records 'proxy intermediate request failed' "$1" | jq 'length'; }
 last_failure() { log_records 'proxy intermediate request failed' "$1" | jq -r '.[-1].error // ""'; }
 
-await_failed_requests() { # <log> <n> <seconds>
+await_failed_requests() {
 	await_count failed_requests "$@"
 }
 
-# The serials the broker logs are lower-case hex with no leading zero; openssl prints upper case,
-# with one when it pads to whole bytes.
 serial_norm() {
 	local s="${1,,}"
 	s="${s#serial=}"
@@ -318,19 +238,17 @@ serial_norm() {
 	printf '%s' "${s:-0}"
 }
 
-ca_post() { # <path> [body]
+ca_post() {
 	curl -sS -f -o /dev/null -X POST -H 'Content-Type: application/json' --data "${2:-}" "$PROXY_CA_URL$1"
 }
 
-# policy_of is the ca stand's policy a profiles file gives: the names of its hosts.
 policy_of() { jq -c -f "$SCRIPT_DIR/lib/ca-policy.jq" "$1"; }
 
-# --- One call through the proxy, verified at a moment ----------------------------------------
+wider_profiles() {
+	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["t.airlock.test"] | .generation = ((.generation // 0) + 1)' "$1"
+}
 
-# The client a call at a moved clock runs under agent-secrets: openssl s_client through the proxy
-# URL the release names, its password read from the environment and not from an argument, the
-# placeholder agent-secrets put in AIRLOCK_DEMO_TOKEN in the Authorization header, and the chain
-# the broker presented verified against the one root the caller names at the moment it names.
+
 write_client() {
 	cat >"$WORK_DIR/s-client.sh" <<'CLIENT'
 #!/usr/bin/env bash
@@ -354,10 +272,7 @@ CLIENT
 	chmod +x "$WORK_DIR/s-client.sh"
 }
 
-# call reads one call: the client's exit status, the HTTP status, how many certificates the
-# broker presented, the leaf's subject, start and end, and the serial and issuer of the
-# certificate after it, into CALL_*. A call that never ran reads as status "none".
-call() { # <name> <host> <path> <attime> <root file>
+call() {
 	local out="$WORK_DIR/calls/$1"
 	rm -rf "$out"
 	agent-secrets AIRLOCK_DEMO_TOKEN -- "$WORK_DIR/s-client.sh" "$2" "$3" "$4" "$5" "$out" >"$WORK_DIR/calls-$1.out" 2>&1 || true
@@ -383,7 +298,6 @@ call() { # <name> <host> <path> <attime> <root file>
 
 day=86400
 
-###############################################################################################
 
 check_k27() {
 	expect "the first call's leaf chains through an intermediate to the test root, and lasts at most 25 hours"
@@ -401,11 +315,8 @@ check_k27() {
 	read -r serial0 start0 end0 names0 <<<"$first"
 	observe "step 1: the stack's broker (pid ${BROKER_PIDS[0]}) logged its first intermediate: serial ${serial0:-none}, $(date -u -d "@${start0:-0}" +%FT%TZ) to $(date -u -d "@${end0:-0}" +%FT%TZ), names $names0"
 
-	# Step 1: the first call, by curl at no offset and by s_client against the root alone.
 	local curl_status s_mark
 	s_mark="$(records_count "$AIRLOCK_S_RECORDS")"
-	# The command writes curl's status to a file of its own: agent-secrets prints lines of its own
-	# on the same streams. Single quotes, since each variable is the command's, not this script's.
 	# shellcheck disable=SC2016
 	agent-secrets AIRLOCK_DEMO_TOKEN -- sh -c 'printf "Authorization: Bearer %s" "$AIRLOCK_DEMO_TOKEN" | curl -sS -o /dev/null -w "%{http_code}" -H @- "$AIRLOCK_S_URL/ok" >"$1"' \
 		first-curl "$WORK_DIR/curl-status" >"$WORK_DIR/curl.log" 2>&1 || true
@@ -421,7 +332,6 @@ check_k27() {
 	assert "$([ "$CALL_CERTS" -ge 1 ] && [ "$CALL_LEAF_END" -gt 0 ] && [ $((CALL_LEAF_END - CALL_LEAF_START)) -le $((25 * 3600)) ] && [ "$CALL_LEAF_END" -le "${end0:-0}" ] && echo 0 || echo 1)" \
 		"the first call's leaf lasts at most 25 hours and no later than its intermediate" "$CALL_CERTS certificate(s), $(((CALL_LEAF_END - CALL_LEAF_START) / 60)) minutes"
 
-	# Step 2: 5 days and 1 minute after the intermediate's start.
 	local set_at renewal_seconds second serial1
 	set_clock_at $((start0 + 5 * day + 60))
 	set_at="$(date +%s)"
@@ -436,7 +346,6 @@ check_k27() {
 	assert "$([ "$CALL_STATUS" = 0 ] && [ "$CALL_HTTP" = 200 ] && [ "$CALL_SIGNER_SERIAL" = "$(serial_norm "${serial1:-x}")" ] && echo 0 || echo 1)" \
 		"the call at 5 days and 1 minute succeeds, signed under the new intermediate" "$CALL_SUMMARY"
 
-	# Negative control: the renewal margin at 0, on a broker of its own.
 	local control_line control_serial control_start wait_for
 	start_extra_broker margin-zero BROKER_PROXY_TEST_RENEWAL_MARGIN=0s
 	local control_pid="$EXTRA_PID" control_log="$EXTRA_LOG"
@@ -458,7 +367,6 @@ check_k27() {
 		"$control_count line(s), the call signed by ${CALL_SIGNER_SERIAL:-none} against the first $control_serial"
 	stop_broker "$control_pid"
 
-	# Step 3: start again; the stand-in fails from 4 days on; the leaf at 6 days and 12 hours.
 	start_extra_broker again
 	local again_pid="$EXTRA_PID" again_log="$EXTRA_LOG" again_api="$EXTRA_API_ADDR" again_proxy="$EXTRA_PROXY_ADDR"
 	await_intermediates "$again_log" 1 60 || true
@@ -480,7 +388,6 @@ check_k27() {
 		"the leaf at 6 days and 12 hours ends no later than the old intermediate's end at 7 days" \
 		"leaf end $(date -u -d "@$CALL_LEAF_END" +%FT%TZ), the intermediate's $(date -u -d "@${again_end:-0}" +%FT%TZ)"
 
-	# Step 4: the stand-in answers again.
 	ca_post /answer || true
 	local answered=failed
 	await_intermediates "$again_log" 2 360 && answered=ok
@@ -489,7 +396,6 @@ check_k27() {
 		"when the stand-in answers again, the broker logs a new intermediate" "$(intermediate_count "$again_log") line(s) after ${AWAITED}s"
 	front_backends_stack
 
-	# Step 5: a second process started while the stand-in fails.
 	ca_post /fail || true
 	start_extra_broker second
 	local second_pid="$EXTRA_PID" second_log="$EXTRA_LOG" second_api="$EXTRA_API_ADDR"
@@ -503,11 +409,8 @@ check_k27() {
 	stop_broker "$second_pid"
 	stop_broker "$again_pid"
 
-	# Step 6: add a host, apply the stand-in's policy first, roll, call the new host.
 	local wider="$WORK_DIR/profiles-with-t.json"
-	jq '(.kinds[] | select(.name == "stest") | .hosts) += ["t.airlock.test"]' "$AIRLOCK_PROFILES_FILE" >"$wider"
-	# The order matters: a broker rolled onto the wider file before the policy names the new host
-	# is refused its intermediate and is not ready.
+	wider_profiles "$AIRLOCK_PROFILES_FILE" >"$wider"
 	start_extra_broker early BROKER_PROFILES_FILE="$wider"
 	local early_pid="$EXTRA_PID" early_log="$EXTRA_LOG" early_api="$EXTRA_API_ADDR"
 	await_failed_requests "$early_log" 1 60 || true
@@ -515,7 +418,7 @@ check_k27() {
 	early_health="$(healthz "$early_api")"
 	early_code="$(jq -r '.code // ""' "$WORK_DIR/healthz.body" 2>/dev/null || true)"
 	early_failure="$(last_failure "$early_log")"
-	observe "step 6: a broker rolled onto the wider file before the policy was applied: GET /healthz $early_health $early_code, its refusal: $(cut -c1-220 <<<"$early_failure")"
+	observe "step 6: a broker rolled onto the wider file, at profile generation $(jq -c '.generation' "$wider") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE"), before the policy was applied: GET /healthz $early_health $early_code, its refusal: $(cut -c1-220 <<<"$early_failure")"
 	stop_broker "$early_pid"
 	ca_post /policy "$(policy_of "$wider")" || true
 	start_extra_broker rolled BROKER_PROFILES_FILE="$wider"
@@ -535,10 +438,7 @@ check_k27() {
 	stop_broker "$rolled_pid"
 }
 
-# mounted_intermediate asks the ca stand for an intermediate for a key made here, as a mounted
-# pair would be made, and writes the pair: the certificate file holding the intermediate and, with
-# chain, the root after it.
-mounted_intermediate() { # <dir> <with chain: yes|no>
+mounted_intermediate() {
 	mkdir -p "$1"
 	openssl ecparam -name prime256v1 -genkey -noout -out "$1/key.pem" 2>/dev/null
 	openssl req -new -key "$1/key.pem" -subj '/CN=mounted proxy intermediate' -out "$1/csr.pem" 2>/dev/null
@@ -579,7 +479,6 @@ check_k21() {
 	broker_env BROKER_LISTEN_ADDR="127.0.0.1:0" BROKER_AIRLOCK_LISTEN_ADDR="127.0.0.1:0" BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
 		BROKER_PROXY_CA_POOL= BROKER_PROXY_TEST_CA_URL= \
 		BROKER_AIRLOCK_CA_CERT_FILE="$WORK_DIR/unchained/chain.pem" BROKER_AIRLOCK_CA_KEY_FILE="$WORK_DIR/unchained/key.pem"
-	# Bounded, so a broker that wrongly started is a failed control rather than a run that hangs.
 	(with_broker_env "$(command -v timeout)" 60 "$BROKER_BIN") >"$refused" 2>&1 || status=$?
 	control "the same start with the intermediate alone and no root after it exited $status: $(grep -m1 -o 'no chain to its root[^"]*' "$refused" | cut -c1-160)"
 	assert "$([ "$status" != 0 ] && grep -q 'no chain to its root' "$refused" && ! grep -q '"message":"broker listening"' "$refused" && echo 0 || echo 1)" \
@@ -596,10 +495,8 @@ check_compat() {
 	expect "control: given a release carrying the pool's root alone, the same client cannot verify a broker signing under the other"
 
 	start_stack
-	# The old client, built from the tag's own tree.
 	local old="$WORK_DIR/old"
 	mkdir -p "$old/src"
-	# From the repository's root, where the tag's packages/envoy is that path.
 	if ! git -C "$ENVOY_DIR/../.." archive "$ref" packages/envoy | tar -x -C "$old/src"; then
 		assert 1 "the old client is built from $ref" "git archive of $ref failed"
 		return
@@ -611,8 +508,6 @@ check_compat() {
 	fi
 
 	local today_root="$PROXY_STANDS_CA_CERT_FILE" pool_root="$PROXY_ROOT_FILE"
-	# Today's form: the mounted self-signed authority, with the pool's root among the release
-	# roots; and the pool's form, with today's authority among them, as rollout steps 2 and 4 have.
 	start_extra_broker today BROKER_PROXY_CA_POOL= BROKER_PROXY_TEST_CA_URL= \
 		BROKER_AIRLOCK_CA_CERT_FILE="$PROXY_STANDS_CA_CERT_FILE" BROKER_AIRLOCK_CA_KEY_FILE="$PROXY_STANDS_CA_KEY_FILE" \
 		BROKER_PROXY_RELEASE_ROOTS_FILE="$pool_root"
@@ -621,17 +516,11 @@ check_compat() {
 	local pool_api="$EXTRA_API_ADDR" pool_proxy="$EXTRA_PROXY_ADDR"
 	await_intermediates "$EXTRA_LOG" 1 60 || true
 
-	# A certificate's base64 body, one line: the same body is the same DER, so a bundle holds a
-	# root exactly when its own one-line text holds the root's.
 	body_of() { sed '/^-----/d' "$1" | tr -d '\r\n'; }
 	local today_body pool_body
 	today_body="$(body_of "$today_root")"
 	pool_body="$(body_of "$pool_root")"
-	# old_call runs the old client for one name through the brokers the fronts point at: it reads
-	# whether the bundle the client wrote holds each root, and curl's answer from S at the path
-	# given. Each step asks for a name no step before it asked for, so its grant, and the release
-	# the client writes its bundle from, are the broker's under test and no earlier one.
-	old_call() { # <step> <NAME> <path>
+	old_call() {
 		local out="$WORK_DIR/old-$1" bundle
 		mkdir -p "$out"
 		# shellcheck disable=SC2016 # each variable is the command's, not this script's
@@ -659,9 +548,6 @@ check_compat() {
 	assert "$([ "$OLD_HAS_TODAY" = yes ] && [ "$OLD_HAS_POOL" = yes ] && [ "$OLD_STATUS" = 200 ] && echo 0 || echo 1)" \
 		"the old client writes both roots into its bundle and reaches S through a broker signing under the pool's root" "bundle $OLD_HAS_TODAY/$OLD_HAS_POOL, curl $OLD_STATUS"
 
-	# Control: the release from the stack's own broker, which carries the pool's root alone, and
-	# the proxy of the broker signing under today's authority.
-	# The control's name allows GET /read alone, which is the path it calls.
 	front_backends "${BROKER_API_ADDRS[0]}" "$today_proxy"
 	old_call control AIRLOCK_SCOPED_TOKEN /read
 	control "the $ref client given the release of a broker with no release roots (the pool's root alone), through the proxy of the broker signing under today's authority: bundle holds today's authority $OLD_HAS_TODAY, the pool's root $OLD_HAS_POOL; curl to S answered $OLD_STATUS $OLD_ERROR"
@@ -670,10 +556,7 @@ check_compat() {
 	front_backends_stack
 }
 
-###############################################################################################
 
-# From here on a step that answers non-zero is a property that did not pass, not the end of the
-# run (judge-check.sh's rule).
 set +e
 
 case "$PART" in

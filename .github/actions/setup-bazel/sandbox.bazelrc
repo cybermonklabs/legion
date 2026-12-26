@@ -1,5 +1,5 @@
 # The options setup-bazel adds to ~/.bazelrc in a job that builds or tests, once the job has the
-# unprivileged user namespaces linux-sandbox needs (.github/ci-notes/ci-caches.md#the-sandbox).
+# unprivileged user namespaces linux-sandbox needs.
 # They are plain option lines, not a --config of the checkout's .bazelrc: a Bazel command over an
 # older tree, whose .bazelrc defines no such config, takes them too, and --config=ci pins no
 # sandbox, so a developer runs it on a machine without linux-sandbox. setup-bazel puts a digest of

@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// The walk gives the log's issue events (issue.created, issue.updated and issue.closed) in the
-// log's order, each with its sequence, type, actor kind, status and labels, and passes over every
-// other event. A loop that stops early leaves the later events undecoded, so an event the walk
-// cannot decode after the stop is no error.
 func TestWalkIssueEventsGivesEachIssueEventAndPassesOverTheRest(t *testing.T) {
 	t.Parallel()
 	events := []json.RawMessage{
@@ -47,10 +43,6 @@ func TestWalkIssueEventsGivesEachIssueEventAndPassesOverTheRest(t *testing.T) {
 	}
 }
 
-// An event the walk cannot read is an error naming its position, and the walk ends there: an event
-// that does not decode as a Dispatch event, and an issue event whose payload is no JSON object (a
-// string, no payload field, or `null`), as the live decoder refuses each. The events before it are
-// given, and none after it.
 func TestWalkIssueEventsRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

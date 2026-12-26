@@ -19,18 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The harness the readings of the priorities read share: a server whose pool holds one connection,
-// which runs every
-// statement under a forced plan with JIT off, the statements one request sent, each statement's
-// plan on that connection under EXPLAIN (ANALYZE, BUFFERS), the plans the connection ran each
-// statement under (pg_prepared_statements), and the database's own time for each
-// (pg_stat_statements). Its readers are TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan,
-// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed,
-// TestThePrioritiesReadCostDoesNotGrowWithTheIssues and TestThePrioritiesReadAtTenTimesTheMembers.
-
-// prioritiesReadForm is one of the read's two forms: the full read, which the priorities page,
-// a priority's own page and the issue page send, and the summary, which the sidebar sends.
-// name is how a reading line names it, called how a sentence does.
 type prioritiesReadForm struct {
 	name, called string
 	summary      bool
@@ -41,7 +29,6 @@ var prioritiesReadForms = []prioritiesReadForm{
 	{name: "summary", called: "the summary", summary: true},
 }
 
-// target is the form's request with projects named, as a client sends it.
 func (f prioritiesReadForm) target(projects []string) string {
 	values := url.Values{}
 	for _, project := range projects {
@@ -56,9 +43,6 @@ func (f prioritiesReadForm) target(projects []string) string {
 	return "/api/v1/priorities"
 }
 
-// prioritiesReadPlan is one of the two plans a connection runs a prepared statement under: the
-// generic plan Postgres may keep from a statement's sixth run, and the plan made for the values
-// of each run. mode is the plan_cache_mode that forces it.
 type prioritiesReadPlan struct {
 	name, mode, called string
 }
@@ -68,16 +52,8 @@ var prioritiesReadPlans = []prioritiesReadPlan{
 	{name: "custom", mode: "force_custom_plan", called: "the plan made for its values"},
 }
 
-// prioritiesReadWarmReads is how many times a request is read on a connection before it is
-// measured: the first, which names its statements, and nine more. The plan is forced, so they
-// warm the caches and choose nothing.
 const prioritiesReadWarmReads = 10
 
-// prioritiesReadServer is a server over the corpus whose pool holds one connection, which runs
-// every statement under plan: store is that pool, which every read of handler runs on, and trace
-// sees what a counted request sends. The connection also runs with
-// pg_stat_statements.track_planning on, so the database's time of a read counts the planning a
-// plan made for its values pays on every run.
 type prioritiesReadServer struct {
 	plan    prioritiesReadPlan
 	handler http.Handler
@@ -85,13 +61,6 @@ type prioritiesReadServer struct {
 	trace   *speedTrace
 }
 
-// newPrioritiesReadServer opens that server over database, whose connections run with JIT off
-// (withJITOff), and stops the test unless its connection does and runs plan's mode. The corpus ran
-// the fills of priority_members (fillPriorityMembers), so the server reads the stored membership
-// and its fields: it reads each fill's record once and keeps the answer (priorityMembersFilled,
-// priorityMembersFieldsFilled), which a deployment's first read after it starts pays, and this
-// reads them here, before the first counted read, so every read counted and timed is the steady
-// state's. It stops the test unless the server reads both fills done.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -116,14 +85,10 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
 }
 
-// counted makes one GET of target as alice on a context the trace counts, holds it to 200 OK,
-// and answers the response, every statement the server sent for it, in the order it sent them,
-// each with the arguments it was sent with, and the round trips it sent them in, as the trace of
-// TestPrioritiesReadSpeed counts them (speedTrace).
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
 	t.Helper()
 	s.trace.take()
-	response := listRead(t, s.handler, target, listReadOptions{counted: true})
+	response := listRead(t, s.handler, target, listReadOptions{counted: true, trees: true})
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
 	}
@@ -134,12 +99,10 @@ func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.Re
 	return response, sent, roundTrips
 }
 
-// read is one GET of target as alice, held to 200 OK, and the time the server took to answer it,
-// from the request's start to the last byte the recorder took.
 func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	t.Helper()
 	began := time.Now()
-	response := dispatchRequest(t, s.handler, http.MethodGet, target, nil, "alice")
+	response := listRead(t, s.handler, target, listReadOptions{trees: true})
 	took := time.Since(began)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
@@ -147,37 +110,63 @@ func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	return took
 }
 
-// warm makes the first, counted read of target and the reads after it, prioritiesReadWarmReads
-// in all, and answers the first's response, the statements it sent, named
-// (prioritiesReadStatements), and the round trips it sent them in.
-func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, []prioritiesReadStatement, int) {
+func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, prioritiesRequest) {
 	t.Helper()
+	s.read(t, target)
 	response, sent, roundTrips := s.counted(t, target)
 	for range prioritiesReadWarmReads - 1 {
 		s.read(t, target)
 	}
-	return response, prioritiesReadStatements(sent), roundTrips
+	return response, newPrioritiesRequest(t, sent, roundTrips)
 }
 
-// prioritiesReadStatement is one statement a read sent, with the name a line gives it.
+type prioritiesRequest struct {
+	sent       []prioritiesReadStatement
+	own        []prioritiesReadStatement
+	resolve    prioritiesReadStatement
+	roundTrips int
+}
+
+func newPrioritiesRequest(t *testing.T, sent []speedStatement, roundTrips int) prioritiesRequest {
+	t.Helper()
+	texts := make([]string, len(sent))
+	for index, statement := range sent {
+		texts[index] = statement.sql
+	}
+	withoutViewerResolve(t, texts)
+	request := prioritiesRequest{sent: prioritiesReadStatements(sent), roundTrips: roundTrips}
+	for _, statement := range request.sent {
+		if isViewerResolve(statement.sql) {
+			request.resolve = statement
+			continue
+		}
+		request.own = append(request.own, statement)
+	}
+	return request
+}
+
 type prioritiesReadStatement struct {
 	name string
 	speedStatement
 }
 
-// prioritiesReadStatements names each statement a read sent by the package's own text of it, so
-// a reading says which statement it is of; a text that is none of these is named by its place.
 func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 	named := make([]prioritiesReadStatement, 0, len(sent))
+	own := 0
 	for place, statement := range sent {
 		name := fmt.Sprintf("statement %d", place+1)
 		switch {
+		case isViewerResolve(statement.sql):
+			name = "the sight gate's resolve of what the caller sees (access.Resolve)"
 		case statement.sql == priorityReadQuery:
 			name = "the full statement"
 		case statement.sql == prioritySummaryQuery:
 			name = "the summary statement"
-		case place == 0 && strings.Contains(statement.sql, "from priority_nodes"):
+		case own == 0 && strings.Contains(statement.sql, "from priority_nodes"):
 			name = "the live priorities"
+		}
+		if !isViewerResolve(statement.sql) {
+			own++
 		}
 		named = append(named, prioritiesReadStatement{name: name, speedStatement: statement})
 	}
@@ -447,83 +436,6 @@ func (node prioritiesPlanNode) render(to *strings.Builder, depth int) {
 	for _, child := range node.Plans {
 		child.render(to, depth+1)
 	}
-}
-
-// prioritiesStatementTime is one statement's count in pg_stat_statements on the corpus's
-// database: its calls and the milliseconds it spent executing and planning over them.
-type prioritiesStatementTime struct {
-	calls              int64
-	executing, planned float64
-}
-
-// prioritiesReadQueryIDs is each statement's query id, the key pg_stat_statements counts it
-// under, read as EXPLAIN (GENERIC_PLAN, VERBOSE) names it for the statement's own text. It stops
-// the test where the server does not preload pg_stat_statements or EXPLAIN names no id, since the
-// database's time of a read could then not be read.
-func prioritiesReadQueryIDs(t *testing.T, database *store.Store, statements []prioritiesReadStatement) []int64 {
-	t.Helper()
-	ctx := context.Background()
-	var libraries string
-	if err := database.Pool.QueryRow(ctx, "select current_setting('shared_preload_libraries')").Scan(&libraries); err != nil {
-		t.Fatalf("read shared_preload_libraries: %v", err)
-	}
-	if !strings.Contains(libraries, "pg_stat_statements") {
-		t.Fatalf("cannot read the database's time of the read: the server does not preload pg_stat_statements (shared_preload_libraries = %q)", libraries)
-	}
-	if _, err := database.Pool.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
-		t.Fatalf("cannot read the database's time of the read: create pg_stat_statements, which the server preloads: %v", err)
-	}
-	// The EXPLAIN is sent by the simple protocol, which carries the statement's text and its
-	// placeholders as they are, where a prepared EXPLAIN would take them for its own parameters.
-	connection, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("cannot read the database's time of the read: take a connection: %v", err)
-	}
-	defer connection.Release()
-	ids := make([]int64, 0, len(statements))
-	for _, statement := range statements {
-		results, err := connection.Conn().PgConn().Exec(ctx, "explain (generic_plan, verbose, format json) "+statement.sql).ReadAll()
-		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
-			t.Fatalf("cannot read the database's time of %s: explain it for its query id: %d results, %v", statement.name, len(results), err)
-		}
-		raw := results[0].Rows[0][0]
-		var plans []struct {
-			QueryID *int64 `json:"Query Identifier"`
-		}
-		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 || plans[0].QueryID == nil {
-			t.Fatalf("cannot read the database's time of %s: EXPLAIN (VERBOSE) names no query id for it (%v): %.300s", statement.name, err, raw)
-		}
-		ids = append(ids, *plans[0].QueryID)
-	}
-	return ids
-}
-
-// prioritiesReadStatementTimes is pg_stat_statements' count of each query id on database's
-// database, its top-level calls alone, a statement it holds no row of counting none.
-func prioritiesReadStatementTimes(t *testing.T, database *store.Store, ids []int64) map[int64]prioritiesStatementTime {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select queryid, sum(calls)::bigint, sum(total_exec_time)::float8, sum(total_plan_time)::float8
-		from pg_stat_statements
-		where dbid = (select oid from pg_database where datname = current_database()) and toplevel and queryid = any($1::bigint[])
-		group by queryid`, ids)
-	if err != nil {
-		t.Fatalf("cannot read the database's time of the read: read pg_stat_statements: %v", err)
-	}
-	defer rows.Close()
-	times := make(map[int64]prioritiesStatementTime, len(ids))
-	for rows.Next() {
-		var id int64
-		var counted prioritiesStatementTime
-		if err := rows.Scan(&id, &counted.calls, &counted.executing, &counted.planned); err != nil {
-			t.Fatalf("cannot read the database's time of the read: read a row of pg_stat_statements: %v", err)
-		}
-		times[id] = counted
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("cannot read the database's time of the read: read pg_stat_statements: %v", err)
-	}
-	return times
 }
 
 // readMilliseconds is d in milliseconds, as the reading lines print a time.

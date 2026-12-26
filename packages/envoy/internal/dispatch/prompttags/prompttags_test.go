@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// A tag of the message is escaped in any case, its name ending at any character that is no name
-// character or at the end of the text, as a reader may take it: a space of any kind, a vertical
-// tab, a "/" or a "-" after the name, and a closing the text ends on. A "<" before any other
-// name, one whose name goes on (<textarea>, <text_x>, <texts>), and an escape written in another
-// case stay as written, so a text that holds no tag of the message is its own byte for byte. Each
-// text reads back exactly as it was written.
 func TestEscapeEscapesEachFormOfATagOfTheMessage(t *testing.T) {
 	tags := New("text", "thread", "person_text")
 	for _, test := range []struct{ text, escaped string }{
@@ -34,8 +28,6 @@ func TestEscapeEscapesEachFormOfATagOfTheMessage(t *testing.T) {
 	}
 }
 
-// Found names each tag of the message a text holds, in order, as the text writes it, and nothing
-// else that opens with "<".
 func TestFoundNamesEachTagOfTheMessageAsWritten(t *testing.T) {
 	tags := New("text", "thread", "person_text")
 	got := tags.Found("<Text kind=x> a < b <textarea> </thread\v<PERSON_TEXT/> ends </text")

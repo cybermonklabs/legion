@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "chips_test",
+    size = "small",
     srcs = [
         "bare_test.go",
         "chips_test.go",
@@ -31,5 +32,4 @@ go_test(
         "//packages/contracts:fixtures/rendered-answers.json",  # keep
     ],
     embed = [":chips"],
-    deps = ["//packages/envoy/internal/dispatch/text"],
 )

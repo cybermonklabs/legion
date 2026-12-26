@@ -1,0 +1,15 @@
+kind: Fixed
+body: >-
+  A member of a lingering tree that stood in verifying no longer keeps its pod, with nobody in
+  it, until the tree's close at the end of the linger. The linger spares the member's production
+  check worker and its retro's agent and queues no suspension of that pod; the check's close in
+  verifying retired the worker and deleted nothing, and the retro's end in verifying stopped
+  nothing, so a pod a look woke after the linger began stood for up to the whole linger, whether
+  the check passed, failed, closed as not run, or passed beside a check with no pass: no idle pass
+  lists a member of a lingering tree whose claims have all stopped. While the tree lingers, the
+  close of the member's last open check now queues its Sandbox's suspension where no retro of it is
+  open, and the report or the bound of its retro closes the agent's claim and queues the suspension
+  where no check of it is open.
+time: 2026-12-20T05:41:14Z
+custom:
+    Issue: lingering-member-pod

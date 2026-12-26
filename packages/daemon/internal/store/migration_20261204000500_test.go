@@ -10,16 +10,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stackedMergeSnapshotsVersion is the migration that clears each merge snapshot a release before
-// this one wrote from a merge into another issue's branch.
 const stackedMergeSnapshotsVersion = 20261204000500
 
-// stackedMergeSnapshotsRelease names the release whose way back the migration's header carries, as
-// a failure to read that block names it.
 const stackedMergeSnapshotsRelease = "the release that clears stacked merge snapshots"
 
-// runTheStackedMergeSnapshotsWayBack runs this migration's way back on conn. A rollback runs it
-// in the place the store's recorded application order determines, before the tree run's way back.
 func runTheStackedMergeSnapshotsWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, stackedMergeSnapshotsVersion, stackedMergeSnapshotsRelease), ""); err != nil {
@@ -27,17 +21,6 @@ func runTheStackedMergeSnapshotsWayBack(t *testing.T, conn *wayBackConn) {
 	}
 }
 
-// A database migrated through 20261203085337_phase_step_key, below every migration Migrate then
-// applies up to this one, can hold a merge snapshot that an earlier release saved from a
-// merge into another issue's branch. After Migrate:
-// ACME-1's snapshot (into ACME-0's branch legion/ACME-0 on the same repository and project, matched
-// without case on repo) has all six snapshot columns null, its merge history reads no merge and no
-// snapshot, and the start of its next change does not take legion/ACME-0 as its base. Each control
-// snapshot stays unchanged: a snapshot into the default branch main (even where another issue holds
-// a pull request row whose branch is main), a snapshot into a base of the project's own
-// (release/2026-12), a snapshot into a branch of an issue of another project, a snapshot into the
-// issue's own branch, a snapshot into a branch of another repository, and an issue whose default
-// branch is empty.
 func TestStackedMergeSnapshotsUpgradeClearsStackedSnapshots(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -136,11 +119,6 @@ func TestStackedMergeSnapshotsUpgradeClearsStackedSnapshots(t *testing.T) {
 	}
 }
 
-// The database before the migration holds every lower migration, including 20261204000400_tree_run
-// and the four below it, 20261204000100_task_held to 20261204000300_delivery_branch.
-// The migration clears stacked merge snapshots and leaves every control snapshot unchanged. The way
-// back deletes only this migration's schema_version row (and runs again with no error), and the
-// roll forward applies this migration again with the same result.
 func TestStackedMergeSnapshotsMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -191,8 +169,6 @@ func TestStackedMergeSnapshotsMigrationAndWayBack(t *testing.T) {
 		}
 	}
 
-	// Re-seed a stacked snapshot before rolling forward to verify the roll forward runs the
-	// migration again and clears it with the same result.
 	exec(`update issues set merge_number = 11, merge_head = 'head-11', merge_sha = 'sha-11',
 		merge_base = 'legion/ACME-0', merge_repo = 'acme/widgets', merged_at = '2026-12-01T00:00:00Z'
 		where key = 'ACME-1'`)

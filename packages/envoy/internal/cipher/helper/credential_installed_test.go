@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/credential_installed_test.go
 //go:build linux
 
 package helper
@@ -11,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt holds installCredential's one publication:
-// a subscriber that took CredentialInstalled before an install is woken by it, and a reader that
-// has seen the install issued (LoginStatus) takes a channel that install does not close.
-// The hook reads inside the install, so the check that the channel a reader takes after "issued"
-// differs from the one taken before the install (after != pre) fails on every run against a
-// split publication.
 func TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt(t *testing.T) {
 	t.Parallel()
 	b := &Broker{}
@@ -38,7 +31,6 @@ func TestAnInstallsWakeReachesOnlyTheSubscribersBeforeIt(t *testing.T) {
 		after = b.CredentialInstalled()
 	}
 	install("lcred-first")
-	// A replacement stops the previous expiry watch. Stop the last one when the test ends.
 	defer func() { close(b.cred.Load().gone) }()
 	testwait.Receive(t, "the install to wake the subscriber that took its channel before it", pre)
 

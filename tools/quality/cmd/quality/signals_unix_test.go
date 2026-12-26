@@ -29,7 +29,6 @@ func TestSignalContextHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	if mode == "ignored" {
-		// Ignored hangup remains ignored; SIGTERM must still cancel the root context.
 		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
 			t.Fatal(err)
 		}

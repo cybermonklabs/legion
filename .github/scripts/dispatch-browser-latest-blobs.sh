@@ -37,8 +37,8 @@
 # a leg's rows, which reads as a shorter suite rather than as an error.
 #
 # One artifact matched: actions/download-artifact extracts it into <download-dir> itself and not
-# into a directory named for it; the note that cites the action's source is
-# .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in.
+# into a directory named for it (v8.0.1's src/download-artifact.ts, at the pinned commit, writes
+# into `path` when merge-multiple is set or when one artifact matches).
 # So <download-dir> holds that artifact's blob-report/ and rows/ at its top. A run whose pattern
 # matches one artifact - one leg uploaded a blob, on one attempt - downloads it so, and read as
 # an entry's name, blob-report/ is no leg's artifact: the step failed that run's merge job when

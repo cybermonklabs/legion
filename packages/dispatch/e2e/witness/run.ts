@@ -1,34 +1,8 @@
-/** The witness driver: `runWitness` runs one case of `cases.ts` in one topology and one order on
- *  real Dispatch processes, with real browser pages, records every surface, judges what it lost,
- *  and writes and attaches the record before it returns it.
+/**
  *
- *  A run seeds the case's fixture as an agent, opens a raw room observer on each process
- *  (`room-probe.ts`) and each writer's page pinned to its process, its document socket on a wire
- *  (`doc-wire.ts`), and waits for each writer's writable admission. Once the seed has settled it
- *  records the stored seed (`shadow.ts`), holds every writer's frames both ways, runs each writer's
- *  step with the producer the row prepared, and requires the writer's own tree to show the step:
- *  a producer that does not make the step is an unexercised case, never a measurement. It then
- *  releases the frames in the order "Two-process orders" gives (`orderHow`), with the document
- *  lock (`store-gate.ts`) or a process's append pause where the order names one, and proves the
- *  order happened from what each room and the store hold, deletion-only steps included: a failed
- *  precondition is an unexercised schedule, never no loss.
  *
- *  Once every hold is released and the room has settled it reads the room's verdict on each
- *  process, has each process run one schema-admission re-check and reads it again, then reads the
- *  stored state, the live Markdown and newest version on each process, each writer page's pending
- *  edits before and after a reload, the reloaded page, and a fresh reader in a fresh context on
- *  each process.
- *  Every read is made here, inside the row, before any quiesce or reset: `resetDatabase`'s
- *  quiesce closes rooms and cancels settlement (`docs/service.go`), so it is cleanup, never an
- *  observation barrier. It judges every surface (`judge.ts`), writes and attaches the record
- *  (`record.ts`), and only then closes what it opened. A run that met any error throws
- *  `WitnessError` after the record is attached, so no error reads as a loss or as no loss.
  *
- *  It runs on `main`'s server and web unchanged: it reads only routes, test hooks and tables `main`
- *  has, and asks a process for nothing its own ticker does not do. The one hook it calls that
- *  earlier builds lack, the schema-admission re-check, runs the pass that build's ticker runs, and
- *  a process of such a build gets a whole live window to run it instead (`recheckEachProcess`,
- *  `settle.ts`). */
+ */
 
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -51,6 +25,7 @@ import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
 import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
 import { expectationOf, holdsWord, judge, judgeNotProducible, type SurfaceRead } from "./judge";
+import { awaitRecheck } from "./recheck";
 import {
   emptyRecord,
   type PageRead,
@@ -61,7 +36,7 @@ import {
 } from "./record";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
-import { note, recheckEachProcess, remaining, type Settling, settle } from "./settle";
+import { note, remaining, type Settling, settle } from "./settle";
 import {
   applyAndRead,
   containsUpdate,
@@ -74,7 +49,12 @@ import {
   storedForRecord,
   treeOf,
 } from "./shadow";
-import { holdDocumentLock, type StoreGate } from "./store-gate";
+import {
+  holdDocumentLock,
+  receivedWhileHeld,
+  roomAppendsWaiting,
+  type StoreGate,
+} from "./store-gate";
 import {
   admissionOf,
   appendParked,
@@ -97,8 +77,6 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-/** A run that met an error: an unexercised producer or order, a malformed frame, a surface it
- *  could not read, a timeout. Its record is written and attached; it is no loss and no no-loss. */
 export class WitnessError extends Error {
   constructor(readonly record: WitnessRecord) {
     super(
@@ -108,17 +86,12 @@ export class WitnessError extends Error {
   }
 }
 
-/** The session the harness seeds the case as. */
 const witnessActor: Actor = { id: "e2e-witness", kind: "session" };
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** The commit the checkout this run builds from is at: `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` where a
- *  Job names it, otherwise `git rev-parse HEAD` of the repository. It is this run's checkout, not
- *  the run that later reads the record: a result Bazel serves from its cache brings this record
- *  back unchanged, from a commit that declared the same inputs. */
 async function sourceCommit(): Promise<string | null> {
   const named = process.env.DISPATCH_E2E_WITNESS_SOURCE_COMMIT;
   if (named) return named;
@@ -131,24 +104,19 @@ async function sourceCommit(): Promise<string | null> {
   }
 }
 
-/** What a run holds while it drives: what settling reads (`Settling`), and the rest. */
 interface Driving extends Settling {
   readonly browser: Browser;
   readonly run: WitnessRun;
   readonly contexts: BrowserContext[];
   readonly readers: DocumentPage[];
-  /** Each page writer's intended content updates, as its hold queued them. */
   readonly held: Map<"A" | "B", Uint8Array[]>;
   artifactId: string;
   issueKey: string;
   gate: StoreGate | undefined;
   seed: (StoredState & { doc: Y.Doc }) | undefined;
-  /** When the seed was stored, in epoch milliseconds. */
   seededAt: number;
 }
 
-/** Why `tree` does not show `step`, read from its words: a word it deletes still there, a word it
- *  adds not there. A step that deletes and adds no word cannot be read so, and says so. */
 function wordsShow(step: WitnessStep, tree: DocumentJSON): string | undefined {
   const { words } = expectationOf(tree);
   if (step.deletes.words.length === 0 && step.adds.length === 0) {
@@ -161,8 +129,6 @@ function wordsShow(step: WitnessStep, tree: DocumentJSON): string | undefined {
   return undefined;
 }
 
-/** Waits until the store holds every one of `updates`, or until the server closed `wire`'s
- *  current connection, and answers which, with the stored head, for the order's events. */
 async function appended(
   driving: Driving,
   updates: readonly Uint8Array[],
@@ -190,7 +156,6 @@ async function appended(
   return { head, stored, ...(closed === undefined ? {} : { closed }) };
 }
 
-/** Releases `direction` of page writer `writer`'s wire, noting how many frames it sent. */
 function release(driving: Driving, writer: "A" | "B", direction: "out" | "in"): void {
   const page = driving.pages.get(writer);
   if (page === undefined) throw new Error(`no page stands for ${writer}`);
@@ -217,7 +182,6 @@ function probeOf(driving: Driving, writer: Writer): RoomProbe {
   return probe;
 }
 
-/** Releases a page writer's outgoing frames, waits for its process's append, and notes it. */
 async function releaseAndAppend(driving: Driving, writer: "A" | "B"): Promise<void> {
   release(driving, writer, "out");
   const updates = driving.held.get(writer) ?? [];
@@ -225,7 +189,6 @@ async function releaseAndAppend(driving: Driving, writer: "A" | "B"): Promise<vo
   note(driving, `${writer}'s append`, await appended(driving, updates, wire, writer));
 }
 
-/** Runs the API's step on its process and notes its answer. */
 async function apiStep(driving: Driving): Promise<void> {
   const at = processOf(driving, "api");
   await stepOf(driving, "api").run({
@@ -236,12 +199,6 @@ async function apiStep(driving: Driving): Promise<void> {
   note(driving, "the API write answered", { process: at });
 }
 
-/** Whether `probe`'s room holds every one of `updates`. */
-function holdsAll(probe: RoomProbe, updates: readonly Uint8Array[]): boolean {
-  return updates.every((update) => probe.holds(update));
-}
-
-/** Releases the frames in the run's order. */
 async function releaseInOrder(driving: Driving): Promise<void> {
   const { order } = driving.run;
   switch (order) {
@@ -278,8 +235,6 @@ async function releaseInOrder(driving: Driving): Promise<void> {
   }
 }
 
-/** `both-local`: under the document's lock, both outgoing queues released, each room must hold
- *  its own writer's updates and not all of the other's while storage stays at the seed. */
 async function bothLocal(driving: Driving): Promise<void> {
   const seed = driving.seed;
   if (seed === undefined) throw new Error("no seed was stored before the lock");
@@ -300,32 +255,41 @@ async function bothLocal(driving: Driving): Promise<void> {
   release(driving, "B", "out");
   const roomA = probeOf(driving, "A");
   const roomB = probeOf(driving, "B");
-  await expect
-    .poll(() => holdsAll(roomA, a) && holdsAll(roomB, b), {
+  const holdsAny = (probe: RoomProbe, updates: readonly Uint8Array[]) =>
+    updates.some((update) => probe.holds(update));
+  const received = await receivedWhileHeld(
+    driving.artifactId,
+    2,
+    {
       intervals: [50, 100, 250, 500],
-      message: "each room held its own writer's updates while the lock held storage",
+      message: "each process's room took its writer's updates while the lock held storage",
       timeout: remaining(driving, 30_000),
+    },
+    () => ({
+      aHoldsA: holdsAny(roomA, a),
+      aHoldsB: holdsAny(roomA, b),
+      bHoldsA: holdsAny(roomB, a),
+      bHoldsB: holdsAny(roomB, b),
     })
-    .toBe(true);
-  const observed = {
-    aHoldsB: holdsAll(roomA, b),
-    aHoldsOwn: holdsAll(roomA, a),
-    bHoldsA: holdsAll(roomB, a),
-    bHoldsOwn: holdsAll(roomB, b),
-  };
+  );
   const locked = await readStored(driving.artifactId);
   const storedAtSeed = sameStored(seed, locked);
   note(driving, "observed both rooms under the lock", {
-    ...observed,
+    ...received,
+    appendsWaiting: await roomAppendsWaiting(driving.artifactId),
     lockedHead: locked.head,
     lockedRows: locked.rows.length,
     seedHead: seed.head,
     seedRows: seed.rows.length,
     storedAtSeed,
   });
-  if (observed.aHoldsB || observed.bHoldsA || !storedAtSeed) {
-    const why = JSON.stringify({ ...observed, storedAtSeed });
-    throw new Error(`the both-local schedule was not exercised: ${why}`);
+  if (Object.values(received).some(Boolean)) {
+    throw new Error(
+      `an observer received a writer's update while the lock held its store: ${JSON.stringify(received)}`
+    );
+  }
+  if (!storedAtSeed) {
+    throw new Error("the both-local schedule was not exercised: the store moved past the seed");
   }
   await gate.commit();
   note(driving, "committed the lock holder's transaction", { gate: gate.events });
@@ -337,9 +301,6 @@ async function bothLocal(driving: Driving): Promise<void> {
   release(driving, "B", "in");
 }
 
-/** What the page's room shows of the API's step while its write is parked: `present` where a word
- *  the step deletes is gone or a word it adds is there, `absent` where neither, and `no word`
- *  for a step of no word, whose parked write alone holds it back. */
 function apiEffect(step: WitnessStep, tree: DocumentJSON): "present" | "absent" | "no word" {
   if (step.deletes.words.length === 0 && step.adds.length === 0) return "no word";
   const { words } = expectationOf(tree);
@@ -349,56 +310,78 @@ function apiEffect(step: WitnessStep, tree: DocumentJSON): "present" | "absent" 
   return shown ? "present" : "absent";
 }
 
-/** `page-before-api`: with the API's write parked after its first append on its process, the
- *  page's outgoing frames must reach its room, which must not show the API's step yet. */
 async function pageBeforeApi(driving: Driving): Promise<void> {
   const api = processOf(driving, "api");
   const prepared = stepOf(driving, "api");
   await armAppendPause(driving.artifactId, api);
   note(driving, "armed the API process's after-first-append pause", { process: api });
-  const write = prepared
-    .run({ artifactId: driving.artifactId, issueKey: driving.issueKey, process: api })
-    .then(
-      () => undefined,
-      (error: unknown) => error
+  let paused = true;
+  try {
+    const write = prepared
+      .run({ artifactId: driving.artifactId, issueKey: driving.issueKey, process: api })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    const parked = await appendParked(driving.artifactId, api, "30s");
+    note(driving, "the API write parked", { parked });
+    if (!parked) {
+      throw new Error(
+        `the page-before-api schedule was not exercised: no API write parked on ${api}`
+      );
+    }
+    release(driving, "B", "out");
+    const room = probeOf(driving, "B");
+    const updates = driving.held.get("B") ?? [];
+    const received = await receivedWhileHeld(
+      driving.artifactId,
+      1,
+      {
+        intervals: [50, 100, 250, 500],
+        message: "the page's room took its updates while the API write was parked",
+        timeout: remaining(driving, 30_000),
+      },
+      () => updates.filter((update) => room.holds(update)).length
     );
-  const parked = await appendParked(driving.artifactId, api, "30s");
-  note(driving, "the API write parked", { parked });
-  if (!parked) {
-    await releaseAppendPause(driving.artifactId, api);
-    const why = `no API write parked on ${api}`;
-    throw new Error(`the page-before-api schedule was not exercised: ${why}`);
-  }
-  release(driving, "B", "out");
-  const room = probeOf(driving, "B");
-  const updates = driving.held.get("B") ?? [];
-  await expect
-    .poll(() => holdsAll(room, updates), {
-      intervals: [50, 100, 250, 500],
-      message: "the page's room held its updates while the API write was parked",
-      timeout: remaining(driving, 30_000),
-    })
-    .toBe(true);
-  const effect = apiEffect(prepared.step, room.tree());
-  note(driving, "observed the page's room before the API write", { apiStep: effect });
-  note(driving, "released the API process's pause", {
-    parked: await releaseAppendPause(driving.artifactId, api),
-  });
-  const failed = await write;
-  if (failed !== undefined) throw failed;
-  note(driving, "the API write answered", { process: api });
-  if (effect === "present") {
-    throw new Error(
-      "the page-before-api schedule was not exercised: the page's room showed the API's step " +
-        "while its write was parked"
+    const effect = apiEffect(prepared.step, room.tree());
+    note(driving, "observed the page's room before the API write", {
+      apiStep: effect,
+      appendsWaiting: await roomAppendsWaiting(driving.artifactId),
+      received,
+    });
+    if (received > 0) {
+      throw new Error(
+        `the observer on the page's process received ${received} of the page's ${updates.length} ` +
+          "updates while the parked API write held their store"
+      );
+    }
+    paused = false;
+    note(driving, "released the API process's pause", {
+      parked: await releaseAppendPause(driving.artifactId, api),
+    });
+    const failed = await write;
+    if (failed !== undefined) throw failed;
+    note(driving, "the API write answered", { process: api });
+    if (effect === "present") {
+      throw new Error(
+        "the page-before-api schedule was not exercised: the page's room showed the API's step " +
+          "while its write was parked"
+      );
+    }
+    note(
+      driving,
+      "B's append",
+      await appended(driving, updates, driving.pages.get("B")?.wire, "B")
     );
+    release(driving, "B", "in");
+  } finally {
+    if (paused) {
+      const parked = await releaseAppendPause(driving.artifactId, api).catch(describe);
+      note(driving, "released the API process's pause after the order failed", { parked });
+    }
   }
-  release(driving, "B", "in");
 }
 
-/** A page's admission on its current connection, its access and its tree, where it has one.
- *  After a reload, `replaced` is the connection the page held before it, which is never read as
- *  the reloaded page's (`awaitAdmission`). */
 async function readPage(
   driving: Driving,
   page: DocumentPage,
@@ -415,8 +398,6 @@ async function readPage(
   }
 }
 
-/** Opens a fresh reader of the document on `target`, in a context of its own, which holds no
- *  IndexedDB, and answers its admission, access and tree. */
 async function freshReader(driving: Driving, target: DispatchProcess): Promise<PageRead> {
   const reader = await openDocumentPage(driving.browser, {
     issueKey: driving.issueKey,
@@ -429,7 +410,6 @@ async function freshReader(driving: Driving, target: DispatchProcess): Promise<P
   return readPage(driving, reader);
 }
 
-/** The room's verdict on each process now, with each writer page's access. */
 async function verdictNow(driving: Driving): Promise<VerdictRead> {
   const processes: Partial<Record<DispatchProcess, ProcessVerdict>> = {};
   for (const target of driving.processes) {
@@ -443,7 +423,6 @@ async function verdictNow(driving: Driving): Promise<VerdictRead> {
   return { at: Date.now(), pages, processes };
 }
 
-/** A surface the judge reads from a page read: its tree, or why it has none. */
 function pageSurface(name: string, read: PageRead): SurfaceRead {
   if (read.tree !== null) return { name, process: read.process, tree: read.tree };
   const closed = read.admission?.closed;
@@ -454,8 +433,6 @@ function pageSurface(name: string, read: PageRead): SurfaceRead {
   return { name, process: read.process, refused };
 }
 
-/** A surface the judge reads from Markdown a process served, parsed as a page parses it, or the
- *  refusal it answered instead. */
 async function markdownSurface(
   driving: Driving,
   name: string,
@@ -467,7 +444,6 @@ async function markdownSurface(
   return { name, process: target, tree: await markdownTree(markdown, remaining(driving, 60_000)) };
 }
 
-/** Checks the run names a case, topology, order and steps that fit, and records them. */
 async function prepare(driving: Driving): Promise<void> {
   const { record, run } = driving;
   if (run.topology.processes !== harnessProcessCount) {
@@ -521,9 +497,6 @@ async function prepare(driving: Driving): Promise<void> {
   }
 }
 
-/** Seeds the case's fixture as an agent, opens an observer on each process and each writer's
- *  page, waits for every observer's state and every writer's writable admission, and stores the
- *  settled seed. */
 async function seedAndOpen(driving: Driving): Promise<void> {
   const { browser, record, run } = driving;
   await createProject({ key: "WIT", name: "Witness" });
@@ -590,8 +563,6 @@ async function seedAndOpen(driving: Driving): Promise<void> {
   note(driving, "stored the seed", { head: seed.head, rows: seed.rows.length });
 }
 
-/** Holds every writer page's frames both ways and makes each page writer's step, which its own
- *  tree must show and its hold must have queued as content. */
 async function makeSteps(driving: Driving, baseline: Uint8Array): Promise<void> {
   const { record, run } = driving;
   for (const page of driving.pages.values()) {
@@ -638,9 +609,6 @@ async function makeSteps(driving: Driving, baseline: Uint8Array): Promise<void> 
   }
 }
 
-/** Records the held frames, the merged tree before any cleanup, and each frame each page sent
- *  after the release with what it inserted and deleted. A run with no page merges the updates
- *  the rooms took after the seed: the API's alone. */
 function recordMerge(driving: Driving, baseline: Uint8Array): void {
   const { record } = driving;
   const wires = [...driving.pages.values()].map((page) => page.wire);
@@ -675,15 +643,19 @@ function recordMerge(driving: Driving, baseline: Uint8Array): void {
   );
 }
 
-/** Reads every surface after the run, before any quiesce or reset: the verdict once settled and
- *  after a re-check, the stored state, each process's Markdown, each page reloaded and a fresh
- *  reader on each process; and judges them. */
 async function observe(driving: Driving): Promise<void> {
   const { record, run } = driving;
   record.verdict.settled = await verdictNow(driving);
-  // The claim is a span: the room's verdict once one schema-admission re-check has run on each
-  // process.
-  await recheckEachProcess(driving);
+  const recheck = await awaitRecheck({
+    others: [
+      ...driving.readers.map((reader) => reader.wire.closes),
+      ...[...driving.probes.values()].map((probe) => probe.closes),
+    ],
+    processes: driving.processes,
+    remaining: (cap) => remaining(driving, cap),
+    writers: [...driving.pages.values()].map((page) => page.wire),
+  });
+  note(driving, "a schema-admission re-check ran on every process", recheck);
   record.verdict.rechecked = await verdictNow(driving);
 
   const final = await readStored(driving.artifactId);
@@ -754,9 +726,6 @@ async function observe(driving: Driving): Promise<void> {
     surfaces,
   });
 
-  // A tree surface is held to the fixture as Dispatch stored its seed, and a surface parsed from
-  // Markdown to the fixture's Markdown parsed by the same engine, so a reader's own reading of a
-  // block is never taken for a block gone.
   const seeded = driving.seed?.tree;
   if (seeded === undefined) throw new Error("no seed was stored");
   const parsed = await markdownTree(record.fixture.markdown, remaining(driving, 60_000));
@@ -770,7 +739,6 @@ async function observe(driving: Driving): Promise<void> {
   );
 }
 
-/** Drives the run, filling `driving.record` as it observes. */
 async function drive(driving: Driving): Promise<void> {
   await prepare(driving);
   await seedAndOpen(driving);
@@ -805,8 +773,6 @@ async function drive(driving: Driving): Promise<void> {
   await observe(driving);
 }
 
-/** Everything the run's wires, readers and observers logged, into the record, with each malformed
- *  frame, each failed observer and each failed read as an error of the run. */
 async function collectLogs(driving: Driving): Promise<void> {
   const { record } = driving;
   const wires = [...driving.pages.values(), ...driving.readers].map((page) => page.wire);
@@ -851,9 +817,6 @@ async function collectLogs(driving: Driving): Promise<void> {
   }
 }
 
-/** Runs `run` in `testInfo`'s row and answers its record, written and attached; throws
- *  `WitnessError`, after the record is attached, where the run met an error. `rowStartedAt` lets a
- *  row that first tries its producers keep the record's deadline inside its own. */
 export async function runWitness(
   {
     browser,
@@ -874,7 +837,6 @@ export async function runWitness(
     artifactId: "",
     browser,
     contexts: [],
-    // The record is written and attached in the time the row keeps after this deadline.
     deadline: (rowStartedAt ?? startedAt) + budget - 20_000,
     gate: undefined,
     held: new Map(),
@@ -908,7 +870,6 @@ export async function runWitness(
     if (written.record.errors.length > 0) throw new WitnessError(written.record);
     return written.record;
   } finally {
-    // Every page, reader and probe the run opened, whether or not its record was written.
     await Promise.allSettled([
       ...driving.contexts.map((context) => context.close()),
       ...[...driving.probes.values()].map((probe) => probe.close()),

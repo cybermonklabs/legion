@@ -11,26 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Observe is the periodic sweep: every watched process probed at once, then again every probe
-// interval, each verdict sent on the returned channel, which closes when ctx ends. A sweep blocks
-// on its consumer rather than dropping a fact.
-//
-// Gone and NotRecordedProcess are final for an incarnation — a pid and its start ticks never come
-// back — so once one is delivered the process leaves the watch. Alive and Uncertain stay. A probe
-// the runtime itself cannot answer (a /proc read failing for a reason other than the process being
-// gone) is reported Uncertain with the failure as its detail, and logged: the process's state is
-// exactly what nobody knows.
-//
-// Beside the sweep, and on the same lifetime, the GitHub credential refresher
-// (refreshGitHubCredentials) rewrites every watched pane's gh files as the daemon's leases turn
-// over, so a pane is refreshed exactly while it is watched.
 func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)
 	go r.refreshGitHubCredentialsEvery(ctx, gitHubRefreshInterval)
 	go func() {
 		defer close(out)
-		// The period's timer is armed again as it fires, before the sweep it starts, so a sweep
-		// that outlasts the period is followed by the next at once, as a ticker's would be.
 		period := r.clock.NewTimer(r.probeInterval)
 		defer period.Stop()
 		for r.sweep(ctx, out) {
@@ -45,9 +30,6 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 	return out, nil
 }
 
-// sweep reports every displaced locator (displacedObservation) and every pane replaced for the
-// pane user whose process has ended (endedReplacements), and lets each go, then probes every
-// watched process once, reporting false once ctx has ended.
 func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) bool {
 	for _, loc := range r.displacedLocators() {
 		select {
@@ -88,37 +70,9 @@ func (r *Runtime) sweep(ctx context.Context, out chan<- runtime.Observation) boo
 	return ctx.Err() == nil
 }
 
-// ReconcileOrphans ends the Legion processes on the private server that neither known nor the
-// runtime's own watch accounts for, once idle past grace — what a crash between opening a pane and
-// persisting its locator leaves behind (runtime-tmux.ts:963-1011). Two passes: every window marked
-// as this daemon's that holds no known pane is killed; then every unknown pane whose start command
-// runs `legion worker-shim`, in a window marked as this daemon's, is killed — the pane a crash left
-// in a window a live process still shares. Boot calls this with grace 0.
-//
-// A known claim with no locator holds no pane, so it protects nothing here. The located ones also
-// join the watch: they are the processes the daemon recorded before it restarted, and the sweep
-// reports on them from now on. Under runtime.tmux.take_over, a located claim whose locator the
-// runtime it takes over recorded (foreign: a Sandbox role process of a daemon that ran the project
-// under kubernetes before this one) names no pane, protects nothing and joins no watch: it becomes
-// displaced, and the next sweep reports it Gone and Displaced, so the claim relaunches here,
-// charged nothing. Without the key such a locator is an error naming its claim and the key, and
-// nothing is reaped (paneOf).
-//
-// Under runtime.tmux.pane_user, before any located claim joins the watch, the Unix user of each
-// retained pane's worker shim is read, and a pane whose shim runs as another user is stopped and
-// later reported Gone and Displaced (reconcilePaneUsers). A pane whose user cannot be read is
-// watched unconfirmed, and that read's failure is joined into this call's error after the
-// reaping has run.
-//
-// An orphan's age is its window's last activity, which tmux gives floored to the whole second,
-// measured against the runtime's clock read after the listing that gave it. A moment read before
-// the listing can fall in an earlier second than the activity listed — output the pane wrote
-// while the listing ran — and then an orphan of any age reads as younger than a grace of 0; read
-// after, it is never earlier than the activity, so grace 0 reaps every orphan a listing shows.
-//
-// A listing with nothing behind it (no server, no session) reaps nothing; a listing that failed
-// otherwise is an error, as is a kill that failed for a reason other than its target being gone,
-// after every other candidate has been tried.
+// reports on them from now on. Under dispatch_token_broker the runtime takes up each such pane's
+// registration at the secrets broker from the record its launch left (keepAdoptedPaneSessions).
+// Under runtime.tmux.take_over, a located claim whose locator the
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	var located, foreigners []runtime.Locator
 	var retained []retainedPane
@@ -150,6 +104,9 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		located, identity = r.reconcilePaneUsers(ctx, retained)
 	}
 	r.adoptExactly(located)
+	if r.paneBroker != nil {
+		r.keepAdoptedPaneSessions(located)
+	}
 	r.displaceExactly(foreigners)
 	knownWindows, knownPanes := map[string]bool{}, map[string]bool{}
 	for _, entry := range r.trackedProcesses() {
@@ -203,7 +160,6 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	return errors.Join(failures...)
 }
 
-// kill runs a kill-window or kill-pane, treating a target already gone as killed.
 func (r *Runtime) kill(ctx context.Context, argv []string, target string) error {
 	res, err := r.run(ctx, argv)
 	if err != nil {
@@ -215,14 +171,11 @@ func (r *Runtime) kill(ctx context.Context, argv []string, target string) error 
 	return nil
 }
 
-// ownedWindow is a window marked as this daemon's, with its last activity.
 type ownedWindow struct {
 	id       string
 	activity time.Time
 }
 
-// readUnknownWindows is every window in a list-windows listing marked with owner and not known
-// (tmux.ts:455-489). A row that cannot be timed is never a candidate.
 func readUnknownWindows(stdout, owner string, known map[string]bool) []ownedWindow {
 	var out []ownedWindow
 	for _, line := range strings.Split(stdout, "\n") {
@@ -239,16 +192,11 @@ func readUnknownWindows(stdout, owner string, known map[string]bool) []ownedWind
 	return out
 }
 
-// ownedPane is an unknown worker-shim pane in a window marked as this daemon's.
 type ownedPane struct {
 	id, window string
 	activity   time.Time
 }
 
-// readUnknownPanes is every pane in a list-panes -a listing whose window is marked with owner,
-// whose id is not known, and whose start command names `worker-shim` — every Legion process runs
-// inside one (tmux.ts:491-545). The start command is the one free-text column, so it is whatever
-// lies between the owner and the last column. A row that cannot be timed is never a candidate.
 func readUnknownPanes(stdout, owner string, known map[string]bool) []ownedPane {
 	var out []ownedPane
 	for _, line := range strings.Split(stdout, "\n") {

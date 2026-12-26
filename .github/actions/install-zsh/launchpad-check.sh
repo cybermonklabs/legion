@@ -4,7 +4,6 @@
 # tool-fallback.yaml's tool-fallback-arm-zsh job runs this daily: an install reads Launchpad only
 # when the cache entry is missing and ports.ubuntu.com fails, so nothing else would notice it stop
 # serving the pinned packages.
-# why: .github/ci-notes/ci-job-tool-fallback.md#the-zsh-packages-second-source
 set -euo pipefail
 shopt -s inherit_errexit
 

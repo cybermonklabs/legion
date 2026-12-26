@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 )
 
-// The model is the pinned implementation's timings/deal, not a Go translation. The checks
-// around it refuse missing timings and retain the source-parity witness before comparing.
 const raceProgram = `import sys, pathlib, json, math
 import go_legs, go_legs_groups as g
 names = [l for l in pathlib.Path(sys.argv[1]).read_text().splitlines() if go_legs.TEST_NAME.match(l)]
@@ -110,7 +108,11 @@ func runRaceReader(ctx context.Context, m *proofManifest, files *sourceFiles, re
 	}
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = work, out, stderr
-	cmd.Env = childEnv("PYTHONPATH="+dir, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1")
+	pythonPath := dir
+	if caller := os.Getenv("PYTHONPATH"); caller != "" {
+		pythonPath += string(os.PathListSeparator) + caller
+	}
+	cmd.Env = childEnv("PYTHONPATH="+pythonPath, "PYTHONDONTWRITEBYTECODE=1", "PYTHONNOUSERSITE=1")
 	err = cmd.Run()
 	status := -1
 	var exit *exec.ExitError

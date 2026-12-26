@@ -9,6 +9,10 @@
   },
   "admission": {
     "cap": 4,
+    "flow": {
+      "repositories": [],
+      "runs": []
+    },
     "p0Holders": 0,
     "p0Bound": {
       "bound": null,
@@ -77,7 +81,28 @@
         "updateState": "none",
         "launchProfile": "legacy"
       },
-      "workers": {}
+      "workers": {},
+      "claims": {
+        "legion-ac91849371-ac91849371-900-architect": {
+          "role": "architect",
+          "claim": {
+            "session": "01a0d71d-aace-7448-a0d4-e401d736438f",
+            "state": "idle",
+            "locator": {
+              "runtime": "tmux",
+              "claim": "legion-ac91849371-ac91849371-900-architect",
+              "incarnation": "1618075:268131172",
+              "tmux": {
+                "window": "@1",
+                "pane": "%1"
+              }
+            },
+            "pluginContract": 0,
+            "updateState": "none",
+            "launchProfile": "legacy"
+          }
+        }
+      }
     }
   },
   "pendingStatusWrites": [],
@@ -234,7 +259,7 @@
     "launch_failure_limit": 3,
     "prompt_failure_limit": 3,
     "prompt_retire_limit": 2,
-    "worker_wakes_per_minute": 8,
+    "worker_wakes_per_minute": 0,
     "worker_wake_burst": 1,
     "envoy_url": "http://127.0.0.1:9020",
     "nats_urls": [],
@@ -252,10 +277,10 @@
     "worker_background_hours": 4,
     "pod_update_max_open_rounds": null,
     "pod_update_rounds_per_minute": null,
-    "review_round_cap": 3,
     "controller": "operator",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {}
     },

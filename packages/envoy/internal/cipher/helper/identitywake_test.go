@@ -1,16 +1,4 @@
-// packages/envoy/internal/cipher/helper/identitywake_test.go
 //go:build linux
-
-// What a 401 LAUNCHER_INVALID leaves a helper that proves an identity of its own.
-//
-// In machine-login mode a dropped credential is handed to the refresh loop, which settles it at
-// once. In identity mode there is no refresh loop: the trade loop (cipherclient.Client.Run)
-// holds the credential and sleeps until the token in hand is nearly spent. A drop that does not
-// wake it leaves the helper answering NO_CREDENTIAL to every register and sign for the rest of
-// that sleep — ten minutes at a 900 s token, fifty-five at an hour's.
-//
-// Like enrolauthority_test.go's, these drive Broker's launcher calls against an httptest server
-// directly: no unix socket and no pidfd.
 
 package helper
 
@@ -30,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serveTokenExchange adds the broker's token endpoint to f, minting a launcher credential of
-// its own for each trade, for the machine key the helper proves. The credential of an earlier
-// trade stays in f.credentials, so a proof signed with it still verifies and only the broker's
-// scripted refusal refuses it. Each credential expires an hour after now, the clock the helper
-// reads its expiry on. It answers how many trades have been made.
 func serveTokenExchange(t *testing.T, f *enrolBroker, mux *http.ServeMux, thumbprint string, now func() time.Time) func() int {
 	t.Helper()
 	var mu sync.Mutex
@@ -76,7 +59,6 @@ func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	trades := serveTokenExchange(t, f, mux, thumbprint, time.Now)
-	// The enrolment routes stay f's own; this mux only adds the token endpoint in front of them.
 	mux.Handle("/", f.srv.Config.Handler)
 	f.srv.Config.Handler = mux
 
@@ -84,8 +66,6 @@ func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte("projected.service.account.token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// machine, not identity: identity is the type one reading of a session's broker identity
-	// has (Session.identity), which this test's enrol below names.
 	machine, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(f.srv.URL), Key: key, HTTP: f.srv.Client(),
 		Subject: cipherclient.NewProjectedToken(tokenFile),
@@ -111,8 +91,6 @@ func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	f.mu.Lock()
 	f.enrolRefusals, f.enrolStatus, f.enrolCode = 1, http.StatusUnauthorized, "LAUNCHER_INVALID"
 	f.mu.Unlock()
-	// A Session's identity fields are its own to replace (Session.rename), so a caller that
-	// holds no session enrols one reading of an identity instead (Broker.EnrollIdentity).
 	if _, _, err := b.EnrollIdentity(ctx, identity{RuntimeID: "this-box", Thumbprint: sessionThumbprint(t)}); err == nil {
 		t.Fatal("the refused enrolment answered no error")
 	}
@@ -125,7 +103,6 @@ func TestADroppedCredentialInIdentityModeIsTradedAgainAtOnce(t *testing.T) {
 	}
 }
 
-// sessionThumbprint is the thumbprint of a key a session would hold, which an enrolment names.
 func sessionThumbprint(t *testing.T) string {
 	t.Helper()
 	key, err := proof.NewKey()

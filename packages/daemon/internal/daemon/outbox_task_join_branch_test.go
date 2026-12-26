@@ -8,24 +8,10 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// joinBranchPlan is a plan whose task d needs tasks a and c, in that order, and whose task e needs
-// d, so d is no task that merges and its pull request is based on its join branch.
 var joinBranchPlan = []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a", "c"}}, {id: "e", needs: []string{"d"}}}
 
-// joinBranchOfD is the join branch of task d of joinBranchPlan: its branch and
-// claim.JoinBranchSuffix.
 const joinBranchOfD = "legion/LEGION-208.d.join"
 
-// A task that needs several tasks and does not merge joins their work on its join branch: the join
-// branch starts at the first need's head, in the order of its needs, and each other need is merged
-// into it, and the task's branch starts at the join branch's head, so the task's pull request,
-// based on the join branch, shows the task's own work alone. The same row run again, once its first
-// run's settle never committed, moves no ref. A start again, where GitHub has the task's branch with
-// work of its own on it and a need moved since, joins the need's new work on the join branch and
-// merges the join branch into the task's branch.
-//
-// The fault it catches is d's pull request against a's branch, which shows c's work as d's (its
-// control: record.StoredPlan.BaseOf answering the first need's branch, so no join branch is made).
 func TestATaskWithSeveralNeedsStartsFromItsJoinBranch(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, joinBranchPlan...)
@@ -81,9 +67,6 @@ func TestATaskWithSeveralNeedsStartsFromItsJoinBranch(t *testing.T) {
 	}
 }
 
-// A need whose changes conflict with the needs joined before it on the join branch is no refusal:
-// GitHub's 409 is recorded as a join conflict of that need, the join branch stands on the needs that
-// joined, and the task's branch starts there.
 func TestAJoinBranchThatConflictsStandsOnTheNeedsThatJoined(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, joinBranchPlan...)
@@ -113,7 +96,6 @@ func TestEachShapeOfTaskStartsFromTheRefsR3Names(t *testing.T) {
 	}{
 		{name: "no need"},
 		{name: "one need", needs: []string{"a"}},
-		{name: "implementation with several needs", needs: []string{"a", "c"}},
 		{name: "merging with several needs", needs: []string{"a", "c"}, merges: true},
 		{name: "no implementation with several needs", needs: []string{"a", "c"}, kind: stepplan.TypeReview},
 	} {

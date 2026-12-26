@@ -12,25 +12,14 @@ import { basename, delimiter, isAbsolute, join } from "node:path";
 import { captureCommand } from "./commands.ts";
 import { asObject, field, isStrings, listField, stringField } from "./json.ts";
 
-/**
- * Every judge runs under this profile, in a home of its own that holds the operator's models file,
- * the judge's own settings overlay and the marker that keeps an operator's launcher from mirroring
- * its shared setup into the profile. The judge has no tools: its packet is in its message. An
- * operator's launcher that adds a settings overlay of its own can turn on an advisor (a second model
- * with tools of its own) and MCP servers, so the judge runs the omp binary itself, never a launcher
- * script, and each run's stream must show an empty tool list and no advisor.
- */
 export const JUDGE_PROFILE = "owner-proxy-judge";
 
-/** The judge's settings overlay: it wins over the profile's own settings. */
 export const JUDGE_SETTINGS = "advisor:\n  enabled: false\nmemory:\n  backend: off\n";
 
 export interface JudgeRequest {
   omp: string;
-  /** The packet directory, the judge's working directory. */
   dir: string;
   home: string;
-  /** The judge's settings overlay, which `prepareJudgeHome` writes. */
   settings: string;
   model: string;
 }
@@ -80,26 +69,14 @@ export function judgeCommand(request: JudgeRequest): JudgeCommand {
   };
 }
 
-/** The judge's home, under the runner's state directory. */
 export function judgeHomeOf(state: string): string {
   return join(state, "judge-home");
 }
 
-/**
- * Where each judgement's packet directory is made, and where the settings check runs: under the
- * judge's home. omp's upward walk for a project's SYSTEM.md, RULES.md and .omp/AGENTS.md stops at
- * the nearest non-empty `.omp`, which above a packet here is the home's own, never the operator's
- * `~/.omp`. The packets still stay in the state directory, the one place a reader of the runner
- * needs, and `report`, which reads only that directory, still runs with no omp on PATH.
- */
 export function packetsRootOf(state: string): string {
   return join(judgeHomeOf(state), "packets");
 }
 
-/**
- * Writes the judge's home: the profile's directory with the operator's models file and the marker
- * a launcher reads as "no shared setup here", and the settings overlay. Returns the overlay's path.
- */
 export async function prepareJudgeHome(home: string, modelsFile: string | null): Promise<string> {
   const profile = join(home, ".omp", "profiles", JUDGE_PROFILE);
   await mkdir(join(profile, "agent"), { recursive: true });
@@ -110,7 +87,6 @@ export async function prepareJudgeHome(home: string, modelsFile: string | null):
   return settings;
 }
 
-/** The models file of the operator's own profile, which a judge's home gets a copy of; null when none. */
 export async function modelsFileOf(omp: string): Promise<string | null> {
   const printed = await captureCommand([omp, "config", "path"], { timeoutMs: 60_000 });
   if (printed.timedOut || printed.code !== 0) return null;
@@ -120,7 +96,6 @@ export async function modelsFileOf(omp: string): Promise<string | null> {
 
 export class JudgeBinaryError extends Error {}
 
-/** A launcher script starts `#!`; the omp release is a compiled binary. */
 function isScript(path: string): boolean {
   const fd = openSync(path, "r");
   try {
@@ -140,12 +115,6 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
-/**
- * The real file behind `path` when it is the omp release itself: an executable file named `omp`
- * that is not a script. A launcher script, or a version manager's shim (a link to the manager's
- * own binary, which starts whatever launcher it finds), is null: either adds settings and setup
- * the judge must not have.
- */
 function ompBinary(path: string): string | null {
   let real: string;
   try {
@@ -157,10 +126,6 @@ function ompBinary(path: string): string | null {
   return real;
 }
 
-/**
- * The omp the judge runs: `explicit` when given, else the first `omp` on `pathEnv` whose real file
- * is the omp release itself (`ompBinary`).
- */
 export function resolveJudgeOmp(explicit: string | undefined, pathEnv: string): string {
   if (explicit !== undefined) {
     const path = isAbsolute(explicit) ? explicit : join(process.cwd(), explicit);
@@ -182,12 +147,6 @@ export function resolveJudgeOmp(explicit: string | undefined, pathEnv: string): 
   throw new JudgeBinaryError("no omp on PATH is the binary itself; give it with --omp");
 }
 
-/**
- * The judge's effective settings, read through the judge's own binary, home, profile and overlay,
- * in `dir`: omp reads project settings from the working directory, so the check runs where the
- * judges do. Returns why the judge is not isolated, or null when the advisor is off and memory is
- * off.
- */
 export async function checkJudge(request: Omit<JudgeRequest, "model">): Promise<string | null> {
   const values: Record<string, unknown> = {};
   for (const key of ["advisor.enabled", "memory.backend"]) {
@@ -213,26 +172,15 @@ export async function checkJudge(request: Omit<JudgeRequest, "model">): Promise<
 
 interface JudgeStream {
   session: string | null;
-  /** Each tool the judge called, in order. */
   tools: string[];
-  /**
-   * Every tool any of the judge's model calls was offered, from the stream's request controls;
-   * null when no model call showed its tool list, so the list cannot be read.
-   */
   declared: string[] | null;
-  /** Events of an advisor: a second model the judge should not have. */
   advisor: number;
-  /** Each model that answered. */
   models: string[];
-  /** The text of the judge's last message. */
   text: string;
-  /** The priced cost of the judge's model calls. */
   cost: number;
-  /** Model calls that carried no price, so `cost` leaves them out. */
   unpriced: number;
 }
 
-/** What one `omp --mode json` run printed, read event by event. */
 export function readJudgeStream(stdout: string): JudgeStream {
   const stream: JudgeStream = {
     session: null,
@@ -278,7 +226,6 @@ export function readJudgeStream(stdout: string): JudgeStream {
   return stream;
 }
 
-/** Why the run's answer cannot be used as a read-only judgement, or null when it can. */
 export function isolationFault(stream: JudgeStream): string | null {
   if (stream.tools.length > 0) {
     return `the judge called ${[...new Set(stream.tools)].join(", ")}; a judge has no tools, so its answer is not used`;
@@ -293,7 +240,6 @@ export function isolationFault(stream: JudgeStream): string | null {
   return null;
 }
 
-/** The judge's answer: the last fenced JSON object of its text, or the whole text as JSON. */
 export function answerOf(text: string): Record<string, unknown> | null {
   const blocks = [...text.matchAll(/```json\s*\n([\s\S]*?)\n```/g)].map((m) => m[1] as string);
   for (const candidate of [...blocks.reverse(), text.trim()]) {
@@ -309,7 +255,6 @@ export interface JudgeRun extends JudgeStream {
   failure: string | null;
 }
 
-/** The judge's message goes on standard input: a packet can be longer than an argument may be. */
 export async function runJudge(
   request: JudgeRequest,
   prompt: string,
@@ -331,19 +276,12 @@ export async function runJudge(
 }
 
 interface JudgeIsolation {
-  /** Why the effective settings are not isolated, or null. */
   settings: string | null;
-  /** Why a probe run's stream is not isolated, or null. */
   run: string | null;
-  /** The tools the probe's model calls were offered; null when the stream shows no list. */
   offered: string[] | null;
   advisor: number;
 }
 
-/**
- * Reads the judge's effective settings and runs one probe through the same command a judgement
- * uses, so the tool list and advisor a judge gets are read, not assumed.
- */
 export async function judgeIsolation(
   request: JudgeRequest,
   timeoutMs: number

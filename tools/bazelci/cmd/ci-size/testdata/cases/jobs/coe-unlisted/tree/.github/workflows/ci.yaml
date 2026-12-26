@@ -1,0 +1,14 @@
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Build this leg's part of the targets the change reaches
+        continue-on-error: true
+        run: bazel build --config=ci --keep_going //...
+  ci-ok:
+    needs: [build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo judge

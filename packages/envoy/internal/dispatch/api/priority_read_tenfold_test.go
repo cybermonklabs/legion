@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestThePrioritiesReadAtTenTimesTheMembers measures unloaded request time at ten times the
-// members of the corpus of production's counts (priorities_read_corpus.multiple=10), over the
-// stored membership with its three fills done. The build Job on c4d-standard-16 sets the heavy
-// flag to run the measurement and its latency gate: a p90 of at most 60 ms for the full form and
-// 30 ms for the summary. The test measures both forms under both plans, 200 reads of each after
-// 10 warm reads, and prints each one's p50, p90 and the shared buffers its statements read.
 func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 	// Not parallel: the wall-clock gate measures unloaded request latency.
 	requireHeavyPrioritiesFixture(t, "the corpus of production's counts at ten times its members")
@@ -46,13 +40,10 @@ func TestThePrioritiesReadAtTenTimesTheMembers(t *testing.T) {
 			for _, form := range prioritiesReadForms {
 				t.Run(form.name, func(t *testing.T) {
 					target := form.target(nil)
-					answer, statements, trips := served.warm(t, target)
-					wantStatements := priorityBodyStatements
-					if form.summary {
-						wantStatements = prioritySummaryStatements
-					}
-					if len(statements) != wantStatements || trips != priorityReadRoundTrips {
-						t.Fatalf("%s sends %d statements in %d trips, want %d in %d", form.called, len(statements), trips, wantStatements, priorityReadRoundTrips)
+					answer, request := served.warm(t, target)
+					statements := request.own
+					if len(statements) != 2 || request.roundTrips != 3 {
+						t.Fatalf("%s sends %d own statements in %d trips, want 2 and one sight-gate resolve in 3 trips", form.called, len(statements), request.roundTrips)
 					}
 					if stored := fieldsFillText(form.summary, true); statements[len(statements)-1].sql != stored {
 						t.Fatalf("%s sends %s last, not the statement over the stored membership and its fields", form.called, statements[len(statements)-1].name)

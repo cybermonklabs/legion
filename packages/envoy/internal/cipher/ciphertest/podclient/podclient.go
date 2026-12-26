@@ -1,10 +1,3 @@
-// Package podclient speaks HTTP to a running broker binary as a service and its pods do (Pods),
-// for cmd/cipherd's tests and for internal/cipher/ciphertest/requestseed, the command Dispatch's
-// browser suite seeds its pending requests with.
-//
-// It stays separate from internal/cipher/ciphertest so command consumers need not link the
-// broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's test-arm64 job
-// refuses commands that link testcontainers (//.github/scripts:testcontainers_links).
 package podclient
 
 import (
@@ -21,35 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TB is the part of testing.TB a Pods calls, so a command drives a running broker with the same
-// code a test does: Dispatch's browser suite seeds its pending requests through
-// internal/cipher/ciphertest/requestseed.
 type TB interface {
 	Helper()
 	Fatalf(format string, args ...any)
 	Logf(format string, args ...any)
 }
 
-// Pods speaks HTTP to a running broker binary at Base as a service and its pods do: a service
-// logs in with its token, its launcher credential enrolls pods that prove their accounts with
-// projected tokens, and a pod asks for a secret, reads its request's state and a grant's values,
-// and cancels a request. Each step logs its request and response, and fails T when the broker
-// answers outside the protocol.
 type Pods struct {
-	T    TB
-	Base string
-	// Token is account's projected ServiceAccount token for an audience the broker takes pod
-	// tokens for (one BROKER_K8S_OIDC_AUDIENCE lists), bound to the pod podUID, or to no pod when
-	// podUID is empty: IssuerTokens for an issuer in the test's own process.
-	Token func(account, podUID string) string
-	// Context bounds each request, including its response body. Nil uses context.Background()
-	// for program consumers; tests supply testwait.Context.
+	T       TB
+	Base    string
+	Token   func(account, podUID string) string
 	Context context.Context
-	// HTTP sends each request. Nil uses http.DefaultClient.
-	HTTP *http.Client
+	HTTP    *http.Client
 }
 
-// IssuerTokens is a Pods' Token, minted by issuer with key for audience.
 func IssuerTokens(t oidctest.TB, issuer *oidctest.Issuer, key *oidctest.Key, audience string) func(account, podUID string) string {
 	return func(account, podUID string) string {
 		claims := issuer.Claims(account, audience)
@@ -60,13 +38,11 @@ func IssuerTokens(t oidctest.TB, issuer *oidctest.Issuer, key *oidctest.Key, aud
 	}
 }
 
-// Launcher is a service's launcher credential and the key that proves it.
 type Launcher struct {
 	Key          *ecdsa.PrivateKey
 	CredentialID string
 }
 
-// Pod is an enrolled pod's runtime ID, enrollment and the key that proves it.
 type Pod struct {
 	RuntimeID    string
 	Key          *ecdsa.PrivateKey
@@ -86,7 +62,6 @@ type RequestReply struct {
 	Detail string `json:"detail"`
 }
 
-// LogIn logs service in with a token for account and returns its launcher credential.
 func (b Pods) LogIn(service, account string) Launcher {
 	b.T.Helper()
 	key := b.newKey()
@@ -110,8 +85,6 @@ func (b Pods) LogIn(service, account string) Launcher {
 	return Launcher{Key: key, CredentialID: login.CredentialID}
 }
 
-// Enroll has by's credential enroll the pod runtimeID, proving with its projected token that it
-// runs as account.
 func (b Pods) Enroll(by Launcher, runtimeID, account string) Pod {
 	b.T.Helper()
 	key := b.newKey()
@@ -136,8 +109,6 @@ func (b Pods) Enroll(by Launcher, runtimeID, account string) Pod {
 	return Pod{RuntimeID: runtimeID, Key: key, EnrollmentID: enrolled.EnrollmentID}
 }
 
-// EnrollRefused is Enroll for an enrollment the broker is expected to refuse: it answers the
-// status and the refusal's code, and fails only when the broker created the enrollment instead.
 func (b Pods) EnrollRefused(by Launcher, runtimeID, account string) (int, string) {
 	b.T.Helper()
 	key := b.newKey()
@@ -162,15 +133,11 @@ func (b Pods) EnrollRefused(by Launcher, runtimeID, account string) (int, string
 	return status, refusal.Code
 }
 
-// Ask has p request the agent secret secretName, naming the reason a pod names, and returns the
-// broker's reply.
 func (b Pods) Ask(p Pod, secretName string) RequestReply {
 	b.T.Helper()
 	return b.AskWithReason(p, secretName, p.RuntimeID+" needs "+secretName)
 }
 
-// AskWithReason has p request the agent secret secretName for reason, which is "" for a request
-// that names none, and returns the broker's reply.
 func (b Pods) AskWithReason(p Pod, secretName, reason string) RequestReply {
 	b.T.Helper()
 	request, err := record.Sign(p.Key, b.Base, []record.AuthorizationDetail{
@@ -188,11 +155,6 @@ func (b Pods) AskWithReason(p Pod, secretName, reason string) RequestReply {
 	return reply
 }
 
-// Request is one POST /v1/requests a pod sends (Send): the agent secrets its signed request
-// object names, the lifetime it signs (nil for none, which takes the broker's default), the one
-// location it signs as its target ("" for none), the body's github_app field, an earlier client's
-// narrowing (nil for none), and, for a successor request, Replaces, the id of the grant it
-// replaces ("" for an ordinary request).
 type Request struct {
 	Names           []string
 	LifetimeSeconds *int
@@ -201,8 +163,6 @@ type Request struct {
 	Replaces        string
 }
 
-// Body is the POST /v1/requests body p sends for req: a request object p signs for the broker at
-// Base, naming why it asks, and req's github_app field and replaces where it names them.
 func (b Pods) Body(p Pod, req Request) map[string]any {
 	b.T.Helper()
 	var locations []string
@@ -227,14 +187,11 @@ func (b Pods) Body(p Pod, req Request) map[string]any {
 	return body
 }
 
-// Send has p send req and answers the broker's status and answer as they came, a refusal's
-// among them, so a caller reads what the broker answered whatever it was.
 func (b Pods) Send(p Pod, req Request) (int, []byte) {
 	b.T.Helper()
 	return b.Signed(p, http.MethodPost, "/v1/requests", b.Body(p, req))
 }
 
-// State reads request id's state as p, the pod that made it.
 func (b Pods) State(p Pod, id string) RequestReply {
 	b.T.Helper()
 	path := "/v1/requests/" + id
@@ -247,7 +204,6 @@ func (b Pods) State(p Pod, id string) RequestReply {
 	return reply
 }
 
-// Cancel has p, the pod that made request id, withdraw it while it is pending.
 func (b Pods) Cancel(p Pod, id string) {
 	b.T.Helper()
 	path := "/v1/requests/" + id + "/cancel"
@@ -256,7 +212,6 @@ func (b Pods) Cancel(p Pod, id string) {
 	}
 }
 
-// Values has p read the values of its grant grantID.
 func (b Pods) Values(p Pod, grantID string) map[string]string {
 	b.T.Helper()
 	status, answer := b.Signed(p, http.MethodPost, "/v1/grants/"+grantID+"/values", nil)
@@ -270,7 +225,6 @@ func (b Pods) Values(p Pod, grantID string) map[string]string {
 	return values.Values
 }
 
-// newKey is a fresh key for a launcher credential or a pod to prove itself with.
 func (b Pods) newKey() *ecdsa.PrivateKey {
 	b.T.Helper()
 	key, err := proof.NewKey()
@@ -280,8 +234,6 @@ func (b Pods) newKey() *ecdsa.PrivateKey {
 	return key
 }
 
-// Signed sends body to path with p's proof of its enrollment and answers the status and the
-// answer as they came.
 func (b Pods) Signed(p Pod, method, path string, body any) (int, []byte) {
 	b.T.Helper()
 	proofHeader, err := proof.Sign(p.Key, p.EnrollmentID, method, b.Base+path, time.Now())
@@ -291,9 +243,6 @@ func (b Pods) Signed(p Pod, method, path string, body any) (int, []byte) {
 	return b.send(method, path, map[string]string{"Proof": proofHeader}, body)
 }
 
-// send sends body as JSON to path with the auth headers under b.Context, and returns the status
-// and response body. Its log omits request headers and the request body, which can carry
-// credentials; it includes the response body.
 func (b Pods) send(method, path string, auth map[string]string, body any) (int, []byte) {
 	b.T.Helper()
 	var payload []byte
@@ -332,7 +281,6 @@ func (b Pods) send(method, path string, auth map[string]string, body any) (int, 
 	return response.StatusCode, answer
 }
 
-// decode unmarshals the JSON answer into into, failing T if it is not.
 func (b Pods) decode(answer []byte, into any) {
 	b.T.Helper()
 	if err := json.Unmarshal(answer, into); err != nil {

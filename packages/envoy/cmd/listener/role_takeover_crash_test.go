@@ -21,22 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A takeover's copy of the previous holder's unread role messages keeps Envoy's at-least-once
-// contract when a listener stops between two of its steps, when a pass runs again or beside
-// another, and when a forward to the previous holder is stored late: in every row each role
-// message of the takeover reaches the session the row names, and the kept lane holds one copy of
-// it. Each row is a listener of its own over a stream of its own (crashRig), and forces its fault
-// through the takeover copy's test seams (setTakeoverFaults) or the listener's clock.
-//
-// Rows 6 and 13 are the controls. A build with no takeover copy never moves a message off the
-// previous holder's own consumer, so in row 6 the first holder reads its messages there when it
-// takes the role back; and it writes no takeover record, so in row 13 the lane's readers read the
-// kept lane alone. Every other row is a case: such a build gives the role's next holder none of the
-// messages, and it has no seam to force a row's fault, so a row that waits for its seam fails there.
 func TestATakeoverCopyThatStopsOrRunsAgainLosesNothing(t *testing.T) {
 	t.Parallel()
-	// Each row builds a crash rig of its own (newCrashRig: its own account through testnats.URL,
-	// its own listener, clocks and takeover seams), so the rows run beside each other.
 	for _, row := range []struct {
 		name string
 		run  func(*testing.T)
@@ -75,10 +61,6 @@ func TestATakeoverCopyThatStopsOrRunsAgainLosesNothing(t *testing.T) {
 	}
 }
 
-// (1) The listener stops after the claim write and before the claim's handover runs a pass
-// (skipClaimHandover): nothing is copied, so the new holder receives nothing before a marker on
-// its own subject once no handover runs (throughHandover), and the sweep's next pass copies the
-// three from the takeover record the claim wrote before its write.
 func crashStoppedAfterTheClaimWrite(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr1_a", "ses_cr1_b", "cr1"
@@ -98,10 +80,6 @@ func crashStoppedAfterTheClaimWrite(t *testing.T) {
 	crashAwaitEvents(t, next, sent, nil, "the new holder, from the sweep's pass of the takeover record")
 }
 
-// (1b) The listener stops after a try's takeover record and before its claim write
-// (beforeClaimTry): the claim writes nothing and the previous holder keeps the role. The record's
-// passes copy nothing while the claim names that holder, which receives each of its role messages
-// from its own consumer (crashKeptByItsHolder).
 func crashRecordWhoseClaimNeverLanded(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr1b_a", "ses_cr1b_b", "cr1b"
@@ -128,11 +106,6 @@ func crashRecordWhoseClaimNeverLanded(t *testing.T) {
 	crashKeptByItsHolder(t, rig, keeper, a, role, sent)
 }
 
-// crashKeptByItsHolder is the end of rows 1b and 12c, whose takeover records' claims never landed
-// and whose previous holder holds the role. Three sweeps run the records' passes, and after each
-// the role's kept lane holds no copy and the holder's own subject holds its three role messages
-// and nothing more. The holder's process then stops and comes back - a registration at a new
-// epoch restarts its relay at its floor - and it receives each of the three from its own consumer.
 func crashKeptByItsHolder(t *testing.T, rig *crashRig, standIn *sessionStandIn, holder, role string, sent []string) {
 	t.Helper()
 	agent := contracts.LegacyAgentSubject(holder)
@@ -147,24 +120,14 @@ func crashKeptByItsHolder(t *testing.T, rig *crashRig, standIn *sessionStandIn, 
 	}
 	standIn.close()
 	awaitNoRelaySubscriber(t, rig.url, holder)
-	// The new epoch restarts the relay at the holder's floor, which deletes the consumer holding
-	// its three frames and creates it again (awaitSessionConsumerStored).
 	awaitSessionConsumerStored(t, rig.lane, holder)
 	back := startSessionStandIn(t, rig.url, holder, answerDone)
 	rig.register(rig.mux, holder, "epoch-2")
 	crashAwaitEvents(t, back, sent, nil, holder+", back and holding the role, from its own consumer")
 }
 
-// crashOlderClaimAge is how far back the claim of row 1c's older takeover is: past the record's
-// life (takeoverRecordLife), so the pass that runs now reads to the end and marks the record
-// finished, and the last write it pauses before is that mark.
 const crashOlderClaimAge = 72 * time.Hour
 
-// (1c) An older takeover's pass of A pauses before its last write (beforeRecordWrite), the one
-// that marks its record finished. Meanwhile A takes the role back, is sent three more, and C takes
-// the role from A. The older write then lands on the older record's own subject and leaves the
-// newer record open, and the newer record's passes copy the three A was sent after the older pass
-// stopped.
 func crashOlderPassPausedBeforeItsLastWrite(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, c, role = "ses_cr1c_a", "ses_cr1c_b", "ses_cr1c_c", "cr1c"
@@ -223,9 +186,6 @@ func crashOlderPassPausedBeforeItsLastWrite(t *testing.T) {
 	crashAwaitEvents(t, next, after, nil, "the newer holder, from the newer record's passes")
 }
 
-// (2) The claim's pass stops after its first copy (beforeCopy fails the second): the walk hands
-// the new holder that copy, the sweep's next pass copies the other two from where the record says
-// the first stopped, and the kept lane holds one copy of each.
 func crashPassStoppedAfterItsFirstCopy(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr2_a", "ses_cr2_b", "cr2"
@@ -254,10 +214,6 @@ func crashPassStoppedAfterItsFirstCopy(t *testing.T) {
 	crashRequireOneEach(t, "role "+role+"'s kept lane", rig.kept(role), sent)
 }
 
-// (3) Two listeners run the passes of one takeover at the same moment: each pass holds at the
-// first copy until the other's reaches it too (beforeCopy), and once both have written the record
-// the kept lane holds one copy of each message. The row ends the two sweeps once the new holder has
-// the three: the walk that finds the other's claim on the lane would wait that claim out.
 func crashTwoListenersCopyAtOnce(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr3_a", "ses_cr3_b", "cr3"
@@ -267,7 +223,6 @@ func crashTwoListenersCopyAtOnce(t *testing.T) {
 	first := rig.seqOn(contracts.LegacyAgentSubject(a), sent[0])
 	next := rig.relayed(b, answerDone)
 	var arrived, written atomic.Int32
-	// The sweeps' context: each pass waits at the first copy for the other's, or for the row's end.
 	ctx, cancel := context.WithCancel(rig.ctx)
 	t.Cleanup(cancel)
 	both := make(chan struct{})
@@ -310,9 +265,6 @@ func crashTwoListenersCopyAtOnce(t *testing.T) {
 	crashAwaitEvents(t, next, sent, nil, "the new holder")
 }
 
-// crashEndedBeforeAnyPass is rows 4: B takes the role from A with its claim's handover stopped
-// (skipClaimHandover), end ends B's claim before any pass ran, the sweep's next pass copies A's
-// three from the takeover record, and the role's next holder, C, receives them.
 func crashEndedBeforeAnyPass(t *testing.T, row, instance string, end func(rig *crashRig, standIn *sessionStandIn, holder, role string)) {
 	rig := newCrashRig(t)
 	a, b, c, role := "ses_cr"+row+"_a", "ses_cr"+row+"_b", "ses_cr"+row+"_c", "cr"+row
@@ -345,8 +297,6 @@ func crashReleasedBeforeAnyPass(t *testing.T) {
 	})
 }
 
-// The reaper deletes a claim whose holder's session is gone and whose renewal is past the live
-// window: the holder stops and deregisters, and its claim is aged past the window.
 func crashReapedBeforeAnyPass(t *testing.T) {
 	crashEndedBeforeAnyPass(t, "4p", "", func(rig *crashRig, standIn *sessionStandIn, holder, role string) {
 		standIn.close()
@@ -361,8 +311,6 @@ func crashReapedBeforeAnyPass(t *testing.T) {
 			rig.t.Fatalf("role %s's claim names %q after %s deregistered; want %s, for the reaper to delete", role, claimed, holder, holder)
 		}
 		ageRoleClaim(rig.t, rig.deps, role, 2*session.LiveWindow)
-		// The reaper's read of the holder's record is bounded on the rig's held clock, as
-		// main's reaper bounds it on the real one, so a loaded machine does not end it.
 		isAlive := func(sessionID string) bool {
 			return roleHolderMayBeLive(rig.harness.config.logger, rig.harness.config.clk(), rig.harness.sessions, sessionID)
 		}
@@ -372,10 +320,6 @@ func crashReapedBeforeAnyPass(t *testing.T) {
 	})
 }
 
-// (5) A message kept on the role's kept lane while nobody held the role is forwarded to A when A
-// claims, and A does not read it. When B takes the role, the copy of that forward is stored
-// beside the earlier kept copy of the same message - its id names the frame it was copied from -
-// and reaches B.
 func crashKeptCopyForwardedAndNotRead(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr5_a", "ses_cr5_b", "cr5"
@@ -395,14 +339,6 @@ func crashKeptCopyForwardedAndNotRead(t *testing.T) {
 	crashAwaitEvents(t, next, []string{kept.EventID}, nil, "the new holder, handed the kept message the previous holder was forwarded and did not read")
 }
 
-// (6, control) A takes the role, reads none of three role-lane forwards, and stops. B takes the
-// role and reads none of what it is handed. A comes back - its relay restarts at its floor - and
-// takes the role back: it receives each of the three, and over five sweeps after that its own
-// subject gains no message, so no pass copies to A what A already holds. A build that copies at a
-// takeover has its relay take A's own three off A's consumer while B holds the role, so A receives
-// them through the copies, whose forward to A must not be dropped as the role lane's earlier
-// forward of the same message to A. A build that copies nothing leaves them on A's consumer, where
-// A reads them on its return, so this row passes there too.
 func crashRoleTakenBack(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr6_a", "ses_cr6_b", "cr6"
@@ -420,13 +356,8 @@ func crashRoleTakenBack(t *testing.T) {
 	awaitNoRelaySubscriber(t, rig.url, a)
 	rig.gone(b)
 	rig.claim(rig.away, b, role)
-	// Where the build copies at a takeover, the claim's handover forwards the copies to B, which
-	// reads none of them: once no handover of the role runs, the row goes on with what B's own
-	// subject then holds, the three copies at such a build and nothing at a build that makes none.
 	rig.idle(rig.cfg(), role)
 	t.Logf("%s's own subject holds %v", b, rig.events(contracts.LegacyAgentSubject(b)))
-	// A's new epoch restarts its relay at its floor, which deletes the consumer holding the three
-	// frames A received and creates it again (awaitSessionConsumerStored).
 	awaitSessionConsumerStored(t, rig.lane, a)
 	back := startSessionStandIn(t, rig.url, a, answerDone)
 	rig.register(rig.mux, a, "epoch-2")
@@ -443,10 +374,6 @@ func crashRoleTakenBack(t *testing.T) {
 	}
 }
 
-// (7) B and C claim the role outright at once, and both read A as its holder. C's try holds after
-// its record (beforeClaimTry) while B's write lands and B is sent a role message it never reads;
-// C's write then meets the conflict, reads again, writes a takeover record for B and lands, so A's
-// message and B's both reach C.
 func crashConcurrentClaims(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, c, role = "ses_cr7_a", "ses_cr7_b", "ses_cr7_c", "cr7"
@@ -489,10 +416,6 @@ func crashConcurrentClaims(t *testing.T) {
 	crashAwaitEvents(t, next, append(fromA, fromB...), nil, c+", handed what "+a+" and "+b+" were sent")
 }
 
-// (7b) A renewal of the claim is written before every try of B's claim (beforeClaimTry), so each
-// try's write meets a conflict until the request's deadline, which the row ends by moving the
-// routes' clock past the claim's budget (claimPastItsBudget): the claim answers 503 with
-// Retry-After: 1, the claim still names A, and B's record carries no topic of the role.
 func crashConflictAtEveryTry(t *testing.T) {
 	routeClock := clocktest.New(time.Now())
 	rig := newCrashRig(t, crashRouteClock(routeClock))
@@ -524,9 +447,6 @@ func crashConflictAtEveryTry(t *testing.T) {
 	}
 }
 
-// (8) The message on A's subject is the publish route's forward, its key under the forward mark:
-// the copy reaches B under one forward mark, not two, on the copy's own minted key
-// (takenFrameDedupeKey), which keeps the publish route's marker and is not the message's key.
 func crashCopiedForwardHasOnePrefix(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr8_a", "ses_cr8_b", "cr8"
@@ -552,11 +472,6 @@ func crashCopiedForwardHasOnePrefix(t *testing.T) {
 	}
 }
 
-// (9) A's subject holds more than two passes' worth (the scan bound, set to a few on every listener
-// of the row: crashKeptScanMax) of messages to A itself, and three role messages behind them. The
-// claim's handover writes its record after the first pass and stops before its second pass's write
-// (beforeRecordWrite), as a listener that stops there; the listener started again goes on from the
-// sequence in the record, and the three reach B.
 func crashPassesAcrossARestart(t *testing.T) {
 	const scanMax = 5
 	rig := newCrashRig(t, crashKeptScanMax(scanMax))
@@ -570,7 +485,6 @@ func crashPassesAcrossARestart(t *testing.T) {
 	if len(held) != toSession+len(sent) {
 		t.Fatalf("%s's own subject holds %d messages; want %d", a, len(held), toSession+len(sent))
 	}
-	// A read none of them, so the first pass reads from the first, scanMax of them.
 	wantNext := held[scanMax-1].seq + 1
 	next := rig.relayed(b, answerDone)
 	var writes atomic.Int32
@@ -612,9 +526,6 @@ func crashPassesAcrossARestart(t *testing.T) {
 	crashAwaitEvents(t, next, sent, nil, "the new holder, from the restarted listener's passes")
 }
 
-// (10) The claim's pass cannot read A's floor (floorRead), so the record is unfinished when B
-// releases the role; a forward to A is then stored late, inside the hour of the claim. The sweep's
-// pass copies all four, and the role's next holder, C, receives each.
 func crashReleaseWhileUnfinished(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, c, role = "ses_cr10_a", "ses_cr10_b", "ses_cr10_c", "cr10"
@@ -648,9 +559,6 @@ func crashReleaseWhileUnfinished(t *testing.T) {
 	crashAwaitEvents(t, next, all, nil, "the role's next holder")
 }
 
-// (10b) A role-lane forward to A waits in A's queue behind another (holdForward) while the clock
-// moves past the fence (roleKeepWindow less one roleWakeInterval) and B takes the role: when its
-// publish starts it resolves the holder again and is stored for B, and A's subject never holds it.
 func crashForwardPastTheFence(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr10b_a", "ses_cr10b_b", "cr10b"
@@ -675,8 +583,6 @@ func crashForwardPastTheFence(t *testing.T) {
 	}
 }
 
-// (11) A role-lane forward to A waits in A's queue (holdForward) past B's claim and the claim's
-// first pass, and is stored on A's subject after it: the next pass copies it, and B receives it.
 func crashForwardStoredAfterTheFirstPass(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr11_a", "ses_cr11_b", "cr11"
@@ -696,10 +602,6 @@ func crashForwardStoredAfterTheFirstPass(t *testing.T) {
 	crashAwaitEvents(t, next, []string{target.EventID}, nil, "the new holder, from the next pass")
 }
 
-// (12) The claim is written with the listener's clock two hours back, so the takeover is more than
-// roleKeepWindow old when anything runs a pass, and no listener runs one meanwhile
-// (skipClaimHandover). A listener started then sweeps, finds the takeover record and copies A's
-// three, and B receives them.
 func crashListenersDownPastTheHour(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr12_a", "ses_cr12_b", "cr12"
@@ -722,11 +624,6 @@ func crashListenersDownPastTheHour(t *testing.T) {
 	crashAwaitEvents(t, next, sent, nil, "the new holder, from the sweep of the listener that is up again")
 }
 
-// (12b) After the claim's own pass, a forward to A is stored 55 minutes after the takeover on the
-// listener's clock, as a forward that resolved A before the claim is stored inside the fence
-// (roles.ForwardFenceAge): the next pass copies it. A pass that starts past the record's hour
-// (takeoverRecordLife, the keep window) and reads to the end ends the record, and no pass after it
-// runs it again.
 func crashForwardInsideTheHour(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, role = "ses_cr12b_a", "ses_cr12b_b", "cr12b"
@@ -757,21 +654,11 @@ func crashForwardInsideTheHour(t *testing.T) {
 	}
 }
 
-// crashRecordWrite is one write of a takeover record as the beforeRecordWrite seam reports it.
 type crashRecordWrite struct {
 	next     uint64
 	finished bool
 }
 
-// (12d) The claim is written with the listener's clock 10 minutes back, and the sweep is run pass
-// after pass (its interval shortened). A pass that finds nothing new writes nothing while the
-// record's last write is younger than takeoverRecordRefresh, and writes the record again,
-// unfinished, once that write is older; a forward stored 55 minutes after the takeover, inside the
-// fence, is copied; and only once the clock is past the record's hour (takeoverRecordLife, the keep
-// window) does a pass mark the record finished, and only the pass that reads to the end: with more
-// than one pass's worth of messages behind the floor (the scan bound, set to a few:
-// crashKeptScanMax), the pass before it writes the record unfinished. So a copy that stops and runs
-// again copies every forward stored within the hour.
 func crashRecordHeldToItsLastHour(t *testing.T) {
 	const scanMax = 5
 	rig := newCrashRig(t, crashKeptScanMax(scanMax))
@@ -851,11 +738,6 @@ func crashRecordHeldToItsLastHour(t *testing.T) {
 	}
 }
 
-// (12c) A renewal of A's claim is written before every try of B's claim (beforeClaimTry), until
-// the row moves the routes' clock past the claim's budget (claimPastItsBudget): the claim answers
-// 503, A keeps the role, each try has written a takeover record of A, and the records' passes copy
-// nothing while the claim names A, which receives each of its role messages from its own consumer
-// (crashKeptByItsHolder).
 func crashRenewalAtEveryTry(t *testing.T) {
 	routeClock := clocktest.New(time.Now())
 	rig := newCrashRig(t, crashRouteClock(routeClock))
@@ -884,12 +766,6 @@ func crashRenewalAtEveryTry(t *testing.T) {
 	crashKeptByItsHolder(t, rig, keeper, a, role, sent)
 }
 
-// (13, control) B takes the role from A with its handover stopped (skipClaimHandover), so the
-// takeover record is on the stream with no pass run, and releases it; a publish to the role is
-// then kept behind that record. The wake scan reads no copy while the kept lane holds none and
-// one once it holds the kept copy, the read Dispatch's outbox handover makes past the drain cursor
-// is that copy, and the walk of the role's next holder, C, hands it the kept copy and nothing that
-// is not a role message.
 func crashRecordAheadOfAKeptCopy(t *testing.T) {
 	rig := newCrashRig(t)
 	const a, b, c, role = "ses_cr13_a", "ses_cr13_b", "ses_cr13_c", "cr13"

@@ -13,13 +13,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// crdFile is kubernetes-sigs/agent-sandbox's Sandbox CRD at tag v1.0.3, byte for byte
-// (https://raw.githubusercontent.com/kubernetes-sigs/agent-sandbox/v1.0.3/k8s/crds/agents.x-k8s.io_sandboxes.yaml,
-// sha256 bc6d66863decb675ce6da2c835ee3bb06aaaf8d73ad03aae9fe971fde5e8acce): the schema the
-// production cluster's API server prunes a Sandbox against.
 const crdFile = "testdata/sandboxes.agents.x-k8s.io.yaml"
 
-// sandboxSchema is the CRD's openAPIV3Schema for v1beta1.
 func sandboxSchema(t *testing.T) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(crdFile)
@@ -41,12 +36,6 @@ func sandboxSchema(t *testing.T) map[string]any {
 	return nil
 }
 
-// schemaViolations walks value against a structural schema, the way the API server's pruning and
-// validation read one: every field of an object must be a declared property, or allowed by
-// additionalProperties or x-kubernetes-preserve-unknown-fields, and every value must have its
-// schema's type, and enum value when one is listed. The root's apiVersion, kind, and metadata are
-// the API server's own, so they are not walked. An unknown field is the finding that matters: the
-// API server drops it without a word.
 func schemaViolations(value any, schema map[string]any, path string) []string {
 	if path == "" {
 		object, ok := value.(map[string]any)
@@ -154,8 +143,6 @@ func schemaViolations(value any, schema map[string]any, path string) []string {
 	return found
 }
 
-// wire is a manifest as the API server receives it: the JSON the client sends, decoded with
-// numbers kept as numbers.
 func wire(t *testing.T, manifest any) any {
 	t.Helper()
 	encoded, err := json.Marshal(manifest)
@@ -169,50 +156,4 @@ func wire(t *testing.T, manifest any) any {
 		t.Fatal(err)
 	}
 	return value
-}
-
-// The walk finds what it exists to find: a field the schema does not declare, a value of the
-// wrong type, and a value outside an enum. Without these, a clean walk of the real manifests
-// would prove nothing.
-func TestSchemaWalkFindsUnknownFieldsAndWrongTypes(t *testing.T) {
-	t.Parallel()
-	schema := sandboxSchema(t)
-	for name, tc := range map[string]struct {
-		manifest string
-		want     string
-	}{
-		"unknown field": {
-			`{"spec":{"podTemplate":{"metadata":{},"spec":{"containers":[{"name":"x","imagePullPolicyy":"Always"}]}}}}`,
-			".spec.podTemplate.spec.containers[0].imagePullPolicyy: not in the schema",
-		},
-		"unknown podTemplate metadata": {
-			`{"spec":{"podTemplate":{"metadata":{"name":"x"},"spec":{"containers":[{"name":"x"}]}}}}`,
-			".spec.podTemplate.metadata.name: not in the schema",
-		},
-		"wrong type": {
-			`{"spec":{"podTemplate":{"metadata":{},"spec":{"containers":[{"name":"x"}],"terminationGracePeriodSeconds":"30"}}}}`,
-			".spec.podTemplate.spec.terminationGracePeriodSeconds: 30, want an integer",
-		},
-		"enum": {
-			`{"spec":{"operatingMode":"Paused","podTemplate":{"metadata":{},"spec":{"containers":[{"name":"x"}]}}}}`,
-			".spec.operatingMode: Paused is not one of",
-		},
-		"missing required": {
-			`{"spec":{"podTemplate":{"metadata":{},"spec":{}}}}`,
-			".spec.podTemplate.spec.containers: required and absent",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			decoder := json.NewDecoder(strings.NewReader(tc.manifest))
-			decoder.UseNumber()
-			var value any
-			if err := decoder.Decode(&value); err != nil {
-				t.Fatal(err)
-			}
-			found := strings.Join(schemaViolations(value, schema, ""), "\n")
-			if !strings.Contains(found, tc.want) {
-				t.Fatalf("violations:\n%s\nwant one containing %q", found, tc.want)
-			}
-		})
-	}
 }

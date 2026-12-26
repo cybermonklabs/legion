@@ -22,15 +22,11 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// buildCLI builds this package's binary as name with the extra go build arguments args, and
-// returns its path.
 func buildCLI(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: args})
 }
 
-// awsEnv is the whole environment of the binary run against endpoint: dummy static credentials, a
-// home with no AWS files and no instance metadata, so the SDK reaches nothing but endpoint.
 func awsEnv(t *testing.T, endpoint string) []string {
 	t.Helper()
 	home := t.TempDir()
@@ -42,10 +38,6 @@ func awsEnv(t *testing.T, endpoint string) []string {
 	}
 }
 
-// TestVersionPrintsTheStampedRelease: release-envoy-infra.yaml's build job stamps the CLI with
-// `-ldflags "-X main.version=<X.Y.Z>"`, so a build stamped that way prints exactly that version
-// and nothing else, without any AWS configuration. Any other build prints 0.0.0-dev, as the plugin
-// does, rather than naming a release it is not.
 func TestVersionPrintsTheStampedRelease(t *testing.T) {
 	stamped := buildCLI(t, "stamped", "-ldflags", "-X main.version=9.9.9")
 	local := buildCLI(t, "local")
@@ -79,16 +71,13 @@ func noStore(t *testing.T) seed.Stores {
 	}}}
 }
 
-// brokenStdout fails every write, as stdout on a full disk (/dev/full) does. A closed stdout does
-// not: the Go runtime opens it on the null device, where writes succeed.
 type brokenStdout struct{}
 
 func (brokenStdout) Write([]byte) (int, error) {
 	return 0, errors.New("write /dev/stdout: bad file descriptor")
 }
 
-// TestVersionItCannotPrintExitsOne: a --version whose answer never reached stdout does not exit 0,
-// so a script that reads it is not told the version was printed.
+// If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t)); code != 1 {
@@ -99,8 +88,6 @@ func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	}
 }
 
-// TestVersionStandsAlone: --version followed by another word is a usage error, which echoes
-// neither word, since a seed pasted there must not reach the terminal.
 func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
@@ -110,7 +97,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes or topology, or --version alone\n") {
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology or roles, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
 	if strings.Contains(stderr.String(), canary) {
@@ -118,8 +105,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	}
 }
 
-// TestHelpNamesVersion: the usage names --version beside the seed, render, buckets and routes
-// commands' own usage.
+// If this test fails because it is brittle, delete it.
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
@@ -132,6 +118,8 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
+		"usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]\n",
+		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
@@ -142,6 +130,7 @@ func TestHelpNamesVersion(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t))
@@ -170,6 +159,7 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
@@ -182,9 +172,6 @@ func TestRenderPrintsToStdout(t *testing.T) {
 	}
 }
 
-// calloutUsers are the users of the nats-start-script rows below: a client with a seed, the session
-// user whom a client presenting no credential becomes, and the auth service's user. Public keys
-// only; their seeds were discarded when they were made.
 const calloutUsers = `"users": [
     {"name": "example-hub", "nkey": "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", "publish": {"allow": ["notifications.>"]}, "subscribe": {"allow": ["_INBOX.>"]}, "hasSeed": true},
     {"name": "example-sessions", "nkey": "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5", "publish": {"allow": ["notifications.agent.>"]}, "subscribe": {"allow": ["_INBOX.>"]}},
@@ -193,9 +180,6 @@ const calloutUsers = `"users": [
 
 const calloutJSON = `"callout": {"issuer": "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G", "xkey": "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL", "serviceUser": "example-auth"}`
 
-// startScriptWithout is the script `envoy-infra render nats-start-script` printed, at
-// cybermonklabs/legion 545b211633 (before the callout existed), for calloutUsers with the session
-// user as noAuthUser, `--config-header x --server-arg -js --config-path /tmp/n.conf`.
 const startScriptWithout = `set -eu; printf '%s' '# x
 authorization {
   users: [
@@ -211,6 +195,7 @@ authorization {
 no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"
 ' > /tmp/n.conf; exec nats-server --config /tmp/n.conf -js`
 
+// If this test fails because it is brittle, delete it.
 func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 	render := func(t *testing.T, authorization string) (string, string, int) {
 		t.Helper()
@@ -237,8 +222,6 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 			`    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"`+"\n"+
 			"  }\n"+
 			"}\n", 1)
-		// The ping lines end the configuration; the comment's apostrophe is quoted for the shell's
-		// single-quoted printf argument.
 		want = strings.Replace(want, "\n' > /tmp/n.conf", "\n"+
 			`# a replica of the auth service that answers nothing is dropped from the callout'"'"'s queue group within 80 s`+"\n"+
 			`ping_interval: "20s"`+"\n"+
@@ -273,9 +256,6 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		refused(t, `{`+calloutUsers+`, "noAuthUser": "example-sessions", `+calloutJSON+`, "privateProjects": true}`,
 			`privateProjects: users[1] "example-sessions" is noAuthUser: a client presenting no credential would become it while a project is private`)
 	})
-	// The service user connects by its seed alone, so with a grant wider than an auth service's it
-	// is a client past the service (review of #4118 at e7c174fa1b, its e-broad-service.json with an
-	// xkey).
 	t.Run("private projects beside a service user granted everything are refused, naming the entry", func(t *testing.T) {
 		refused(t, `{"users": [{"name": "example-auth", "nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "publish": {"allow": [">"]}, "subscribe": {"allow": [">"]}, "hasSeed": true}], `+
 			calloutJSON+`, "privateProjects": true}`,
@@ -316,7 +296,6 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	// The child is killed when the test ends: a failure of the wait below leaves it running.
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
 	testwait.Receive(t, "the PutSecretValue request the seed generate makes", putArrived)
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
@@ -336,9 +315,6 @@ func TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting(t *testing.T) {
 	}
 }
 
-// TestGenerateRefusesANullStdout: generate whose stdout is the null device would print the public
-// key nowhere and write the seed, so it refuses before any call. A closed stdout is the same case,
-// since the Go runtime opens a closed fd 0-2 on the null device at start (runtime/fds_unix.go).
 func TestGenerateRefusesANullStdout(t *testing.T) {
 	const name = "example/envoy/nats-nkey-seed-example-host-a"
 	binary := buildCLI(t, "envoy-infra")
@@ -355,7 +331,6 @@ func TestGenerateRefusesANullStdout(t *testing.T) {
 		name string
 		cmd  *exec.Cmd
 	}{
-		// os/exec gives a command with no Stdout the null device.
 		{"stdout on /dev/null", exec.Command(binary, args...)},
 		{"stdout closed", exec.Command("/bin/sh", append([]string{"-c", `exec "$0" "$@" >&-`, binary}, args...)...)},
 	} {

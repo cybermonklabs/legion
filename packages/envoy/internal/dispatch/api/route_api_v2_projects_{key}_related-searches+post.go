@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/projects/{key}/related-searches", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: fmt.Sprintf("Run the related-item check an issue create runs over a title and a text as long "+
 			"as an issue's spec (checked as the title, a "+
 			"newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or "+
@@ -34,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "related-searches", Kind: kindComputation,
 		Query: relatedSearchV2Query{},
 		Body:  requestBody{Kind: bodyJSON, Type: relatedRequest{}},
-		Shape: routeShape{Status: http.StatusOK, Response: model.Suggestions{}},
+		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, valuePastBoundRefusal, excludeIssueInvalidRefusal},
 	}

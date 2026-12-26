@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/enroll_restricted_member_test.go
 //go:build linux
 
 package helper
@@ -56,14 +55,11 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No peer: this drives the enrollment loop alone, which needs the session's identity and
-	// nothing of the process behind it.
 	sess, err := newSession(os.Getpid(), 1, "testhost:1:1", "", key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.Registry.Add(sess)
-	// The wake a retrying loop would read after its first failure, at once.
 	sess.wakeEnroll()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -113,8 +109,6 @@ func TestARestrictedMembersEnrollmentIsAskedOnce(t *testing.T) {
 		t.Fatalf("register --wait of the refused session: %+v; want state refused naming RESTRICTED_MEMBER_ENROLLS_NOTHING", reg)
 	}
 
-	// The credential the refusal came under goes (the broker refuses it, say). The session stays
-	// refused, so both answers still name the refusal rather than the login it lacks.
 	if !srv.Broker.drop(srv.Broker.cred.Load(), dropRefused, "code", "LAUNCHER_INVALID") {
 		t.Fatal("drop the helper's launcher credential")
 	}

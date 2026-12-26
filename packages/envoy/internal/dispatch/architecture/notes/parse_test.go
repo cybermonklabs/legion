@@ -26,9 +26,6 @@ func TestParseValidTree(t *testing.T) {
 	}
 }
 
-// The front-matter closer is a line that is exactly `---`: an empty block is
-// defaults, CRLF files close, a horizontal rule in the body is body, and a
-// `---` inside a YAML block scalar stays inside the block.
 func TestParseFrontMatterDelimiters(t *testing.T) {
 	t.Parallel()
 	model, err := Parse(map[string][]byte{
@@ -51,11 +48,6 @@ func TestParseFrontMatterDelimiters(t *testing.T) {
 	}
 }
 
-// A note that starts with a byte order mark reads its front matter as the
-// note without the mark would, LF or CRLF, and its prose is what follows the
-// front matter. A note with no front matter is all prose, its mark included,
-// and so is one whose opener stands behind two marks, the second being the
-// first line's text.
 func TestParseFrontMatterBehindAByteOrderMark(t *testing.T) {
 	t.Parallel()
 	model, err := Parse(map[string][]byte{

@@ -7,59 +7,32 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// subjectIndex indexes the cached interests' topic patterns by subject token, one tree per machine
-// id and, beside them, one tree of every machine's keys, so a subject is matched against a
-// machine's interests, or against every machine's, in time that follows the subject's tokens and
-// the patterns that share them rather than every cached interest or the number of machines. Its
-// wildcard rules are routing.Match's: a "*" token matches any one token, a ">" token matches one or
-// more remaining tokens (and ends the pattern, whatever follows it), and tokens split on every ".",
-// an empty token included. Registry holds it under its mu and keeps it in step with its cache.
-//
-// Each topic is indexed under every form a reader takes it in (contracts.TopicForms), so an
-// interest stored in the old form of an issue's or an agent's name matches a publish in the new
-// form, and one stored in the new form matches a publish in the old, while every reader takes
-// both; a topic of a family the rename leaves alone is its one pattern.
 type subjectIndex struct {
-	roots map[string]*subjectNode
-	// all holds every key under the patterns its machine's tree holds it under, whatever its
-	// machine, so a match for every machine (matchAllMachines) is one walk rather than one for each
-	// machine's tree. The trees hold keys alone, and entries each key's patterns once. It is nil in
-	// an index whose caller never matches across machines (newPerMachineSubjectIndex).
-	all *subjectNode
-	// entries is what each cache key is indexed under, so a change replaces it and an eviction
-	// removes it.
+	roots   map[string]*subjectNode
+	all     *subjectNode
 	entries map[string]indexedInterest
 }
 
-// indexedInterest is one cache key's machine id and its distinct topic patterns.
 type indexedInterest struct {
 	machineID string
 	patterns  []string
 }
 
-// subjectNode is one token position of a tree.
 type subjectNode struct {
 	literal map[string]*subjectNode
 	star    *subjectNode
-	// full holds the keys whose pattern has ">" at this position; ends those whose pattern ends here.
-	full map[string]struct{}
-	ends map[string]struct{}
+	full    map[string]struct{}
+	ends    map[string]struct{}
 }
 
 func newSubjectIndex() *subjectIndex {
 	return &subjectIndex{roots: map[string]*subjectNode{}, all: &subjectNode{}, entries: map[string]indexedInterest{}}
 }
 
-// newPerMachineSubjectIndex is a subjectIndex with each machine's tree and no tree of every
-// machine's keys, for a caller that never matches across machines: TopicMatcher, whose keys all
-// lie under one machine id, so that tree would hold each of them a second time. Its
-// matchAllMachines matches nothing.
 func newPerMachineSubjectIndex() *subjectIndex {
 	return &subjectIndex{roots: map[string]*subjectNode{}, entries: map[string]indexedInterest{}}
 }
 
-// set indexes key under item's machine id and every form of its topics, in its machine's tree and
-// in the tree of every machine's keys, replacing what key was indexed under.
 func (x *subjectIndex) set(key string, item Interest) {
 	patterns := make([]string, 0, len(item.Topics))
 	for _, topic := range item.Topics {
@@ -87,8 +60,6 @@ func (x *subjectIndex) set(key string, item Interest) {
 	x.entries[key] = indexedInterest{machineID: item.MachineID, patterns: patterns}
 }
 
-// remove drops key from its machine's tree and from the tree of every machine's keys, and every
-// node it alone kept.
 func (x *subjectIndex) remove(key string) {
 	current, ok := x.entries[key]
 	if !ok {
@@ -109,30 +80,20 @@ func (x *subjectIndex) remove(key string) {
 	}
 }
 
-// match calls visit with each key of machineID whose patterns match subject; a key with several
-// matching patterns is visited once per pattern. It returns how many nodes the walk entered
-// (subjectNode.match).
 func (x *subjectIndex) match(machineID, subject string, visit func(key string)) (nodes int) {
 	if root := x.roots[machineID]; root != nil {
-		return root.match(subject, false, visit)
+		return root.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), visit)
 	}
 	return 0
 }
 
-// matchAllMachines calls visit with each key, on whatever machine, whose patterns match subject,
-// in one walk of the tree of every machine's keys; a key with several matching patterns is visited
-// once per pattern. It returns how many nodes the walk entered (subjectNode.match), as many
-// whatever the machines the keys lie on.
 func (x *subjectIndex) matchAllMachines(subject string, visit func(key string)) (nodes int) {
 	if x.all == nil {
 		return 0
 	}
-	return x.all.match(subject, false, visit)
+	return x.all.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), visit)
 }
 
-// oncePerKey wraps visit so that each key reaches it once, however many times the index visits
-// that key: match and matchAllMachines visit a key once per matching pattern. The set of keys
-// seen is made on the first visit, so a walk that matches nothing allocates nothing.
 func oncePerKey(visit func(key string)) func(key string) {
 	var seen map[string]struct{}
 	return func(key string) {
@@ -180,7 +141,6 @@ func (n *subjectNode) insert(key, pattern string) {
 	node.ends[key] = struct{}{}
 }
 
-// delete drops key's pattern from the subtree at n, pruning the nodes left empty.
 func (n *subjectNode) delete(key, pattern string) {
 	token, rest, more := strings.Cut(pattern, ".")
 	switch {
@@ -207,8 +167,6 @@ func (n *subjectNode) delete(key, pattern string) {
 	}
 }
 
-// deleteRest drops key's pattern from n, which its tokens before rest led to; more reports whether
-// rest holds any.
 func (n *subjectNode) deleteRest(key, rest string, more bool) {
 	if !more {
 		delete(n.ends, key)
@@ -221,10 +179,12 @@ func (n *subjectNode) empty() bool {
 	return len(n.literal) == 0 && n.star == nil && len(n.full) == 0 && len(n.ends) == 0
 }
 
-// match visits the keys of n's subtree that the subject's remaining tokens match: rest holds them,
-// and exhausted reports that none remain. It returns how many nodes it entered, n among them: the
-// walk's work, which a test reads and every other caller drops.
-func (n *subjectNode) match(rest string, exhausted bool, visit func(string)) (nodes int) {
+const (
+	githubLaneDepth = 1
+	githubKindDepth = 4
+)
+
+func (n *subjectNode) match(rest string, exhausted bool, depth int, namedOnly bool, visit func(string)) (nodes int) {
 	nodes = 1
 	if exhausted {
 		for key := range n.ends {
@@ -232,15 +192,17 @@ func (n *subjectNode) match(rest string, exhausted bool, visit func(string)) (no
 		}
 		return nodes
 	}
-	for key := range n.full {
-		visit(key)
+	if !namedOnly || depth > githubKindDepth {
+		for key := range n.full {
+			visit(key)
+		}
 	}
 	token, next, more := strings.Cut(rest, ".")
 	if child := n.literal[token]; child != nil {
-		nodes += child.match(next, !more, visit)
+		nodes += child.match(next, !more, depth+1, namedOnly, visit)
 	}
-	if n.star != nil {
-		nodes += n.star.match(next, !more, visit)
+	if n.star != nil && (!namedOnly || depth > githubLaneDepth && depth != githubKindDepth) {
+		nodes += n.star.match(next, !more, depth+1, namedOnly, visit)
 	}
 	return nodes
 }

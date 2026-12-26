@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A notice that does not name its event's copy is passed over, and only the cursor moves past it,
-// so nothing is kept again and nothing is recorded undelivered: one whose sequence is where the
-// role's kept lane holds another event's copy; one whose sequence is where it holds a message no
-// read can decode; one whose sequence is where the stream holds a message of another subject - the
-// issue topic the scan published the event to; one whose sequence no message stands at, past the
-// first message the stream holds; and one that names a copy of its own event stored after it,
-// which no listener stores, since a copy's notice follows the copy. The real notice of the other
-// event's copy, read in the same pass, is recorded and kept again, so the check takes a copy that
-// is the notice's. With any one of noticedCopy's checks taken away - the sequence below the
-// notice's own, the lane's copy, the sequence below the stream's first message - its notices are
-// recorded for the first event.
 func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -49,9 +38,6 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 		t.Fatalf("remove the message at %d: %v", removed.Sequence, err)
 	}
 
-	// Each forged notice is stored under an id of its own: one under the id of the copy it names
-	// (bus.KeptExpiryMsgID) would take the place of that copy's real notice in the stream's
-	// duplicate window.
 	for _, forged := range []struct {
 		what     string
 		sequence uint64
@@ -71,7 +57,6 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 			t.Fatalf("store the notice naming %s: %v", forged.what, err)
 		}
 	}
-	// A copy of the first event, stored on the lane right after a notice that names it.
 	info, err := rig.client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the stream's last sequence: %v", err)
@@ -110,12 +95,6 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 	}
 }
 
-// A notice of a copy the stream's retention has removed - its sequence lies below the first
-// message the stream still holds - is recorded, and the expiry pass ends the event as gone: one
-// role.undelivered record with the reason copy_gone. The stream here is purged up to the notice,
-// as its age would remove the copy and keep the notice stored an hour after it. With every
-// sequence the lane holds nothing at passed over (noticedCopy), the notice records nothing and the
-// event is never ended.
 func TestANoticeOfACopyTheStreamNoLongerHoldsEndsItsEventAsGone(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -145,12 +124,6 @@ func TestANoticeOfACopyTheStreamNoLongerHoldsEndsItsEventAsGone(t *testing.T) {
 	}
 }
 
-// An expired copy whose sequence holds another copy when the expiry pass reads it back - a stream
-// created again between the notice's record and the read, whose copy stands at the old sequence -
-// is gone: the pair ends recorded undelivered with the reason copy_gone, and the other copy is
-// neither kept again nor forwarded under this event. The row is planted as the first copy's notice
-// recorded it, with the second copy's sequence in place of its own. With the read's check taken
-// away (readExpiredCopy), the second event's copy is kept again under the first one's row.
 func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -185,11 +158,6 @@ func TestAnExpiredCopyWhoseSequenceHoldsAnotherCopyIsGone(t *testing.T) {
 	}
 }
 
-// A cursor that names another stream than the one the notices are read from - one created again
-// since, which numbers its notices from its own first message - is set back to this stream's
-// start: the notice this stream holds below the old cursor is recorded and kept again, and the
-// cursor then stands at that notice and names this stream. With the identity check taken away
-// (keptExpiryStart), the read starts past the old cursor and the notice is never recorded.
 func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -228,18 +196,10 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	}
 }
 
-// noIdentity reads the lane and the cursor as its reader does, and answers that the stream carries
-// no identity (bus.ErrNoStreamID).
 type noIdentity struct{ KeptLaneReader }
 
 func (noIdentity) StreamID(context.Context) (string, error) { return "", bus.ErrNoStreamID }
 
-// A stream with no identity cannot be told from one created again, so the outbox reads no notice
-// from it (keptExpiryStart): the pass fails, the notice records nothing and the cursor is not
-// written. A pass whose reader answers the stream's identity then records the same notice and
-// keeps the event again, which is the control that the notice is one a pass records. With the
-// missing identity taken as "" - the answer bus.Client.StreamID gave before - the first pass
-// records the notice.
 func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)

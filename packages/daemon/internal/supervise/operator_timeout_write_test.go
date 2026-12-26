@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The forced stop takes the confirmed task back before it stops the process, as a death does. When
-// that write fails, nothing is stopped and the stop is tried again; the task is never left
-// confirmed on a suspended claim, where settle would retire it as a finished turn. A daemon
-// restarted after the stop still holds the interrupted task for the operator's resume.
 func TestAForcedStopWhoseTaskWriteFailsKeepsTheTaskForTheResume(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

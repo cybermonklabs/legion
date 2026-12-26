@@ -8,12 +8,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// slotBindingVersion is the version of the migration this file tests.
 const slotBindingVersion = 20261201135504
 
-// TestTheSlotBindingMigrationAndItsWayBack checks that upgrading confers no approval on old
-// work, that a binding must be complete, and that this migration's way-back block lets one
-// project's queued starts run without altering another project's starts or approvals.
 func TestTheSlotBindingMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -67,8 +63,6 @@ func TestTheSlotBindingMigrationAndItsWayBack(t *testing.T) {
 		and slot_binding_at is not null and not slot_binding_owed from issues where key = 'OTHER-208'`) {
 		t.Fatal("the way back changed the other project's binding")
 	}
-	// Row 16 is leased by the stopped daemon: the way back unmarks it too, since that daemon finishes
-	// no lease and a marked start would never run under the earlier release. The lease itself stays.
 	if !read(`select array_agg(id order by id) = array[11,12,13,14,15,16,17]::bigint[] and bool_and(
 		attempts = id - 10 and next_at = '2026-12-02 12:00:00+00' and last_error = 'retry'
 		and payload->>'task' = 'do the work' and (payload ? 'needsSlot') = (id in (14, 15, 17))

@@ -58,7 +58,7 @@ var priorityFills = []*store.CursorFill{&store.PriorityMembersFill, &store.Prior
 // of every project (the shared agent bearer), and answer alike. One database under both builds
 // could not show the check's negative control, since the base build reads the rows this build's
 // triggers write (twobuild_priority_members_test.go); so each build serves a database of its own,
-// both made from one fixture, each with a pair of its own (newTwoBuildsOn). The previous build, the
+// both made from one fixture, each with a pair of its own (twoBuildsOn). The previous build, the
 // merge base DISPATCH_PREVIOUS_BUILD names (packages/envoy/scripts/build-dispatch-build.sh --commit
 // <merge base>), migrates the first database alone and serves it (soloDatabase); this build serves
 // the second, which the previous build migrated first and this build forward, as a rollout does
@@ -111,7 +111,10 @@ func TestTwoBuildsAnswerThePrioritiesReadAlike(t *testing.T) {
 	t.Parallel()
 	build := openBuild(t, previousBuildVariable, "--commit <the pull request's merge base>")
 	baseDatabase, headDatabase := priorityAnswerDatabases(t, fixture, build)
-	base, head := newTwoBuildsOn(t, build, baseDatabase), newTwoBuildsOn(t, build, headDatabase)
+	requireEarlierBuildAlone(t, baseDatabase, build.commit)
+	requireEarlierBuildFirst(t, headDatabase, build.commit)
+	current := twoBuildCurrentBeside(t, build)
+	base, head := twoBuildsOn(t, build, current, baseDatabase), twoBuildsOn(t, build, current, headDatabase)
 	dispatchSlots.reserve(t, 2)
 	sides := answerSides{
 		{name: base.previousName(), process: base.startPrevious(t, nil), database: baseDatabase},
@@ -225,7 +228,7 @@ func priorityAnswerDatabases(t *testing.T, fixture string, build previousBuild) 
 	t.Helper()
 	previous, migrationOrder := build.executable(), unstampedTwoBuildExecutable(t, "migration-order")
 	if fixture != "existing" {
-		return soloDatabase(t, "solo previous "+build.dir, previous),
+		return soloDatabase(t, previous),
 			storetest.OpenFrom(t, "the priorities read after "+build.dir, func(url string) error {
 				return migrateForTheRead(t, url, previous, migrationOrder)
 			})
@@ -248,12 +251,20 @@ func priorityAnswerDatabases(t *testing.T, fixture string, build previousBuild) 
 	return copiedDatabase(t, admin, template, previous), copiedDatabase(t, admin, template, previous, migrationOrder)
 }
 
-// migrateForTheRead boots each of binaries in turn on the database url names (migrateInOrder),
+// migrateForTheRead boots the first binary and migrates with each later one (migrateInOrder),
 // with no row of its own written between them, and clears the arrival mark of an earlier build as
 // laneDatabase clears it.
 func migrateForTheRead(t *testing.T, url string, binaries ...twoBuildExecutable) error {
 	t.Helper()
-	migrateInOrder(t, url, binaries...)
+	steps := make([]laneStep, len(binaries))
+	for i, binary := range binaries {
+		step := "boot"
+		if i > 0 {
+			step = "migrate"
+		}
+		steps[i] = laneStep{binary: binary, step: step}
+	}
+	migrateInOrder(t, url, steps...)
 	ctx := context.Background()
 	config, err := store.ConnConfig(url)
 	if err != nil {

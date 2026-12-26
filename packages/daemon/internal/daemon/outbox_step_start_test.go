@@ -14,18 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// stepStartKey is the issue of the tests of a start or a task of one step of the phase step.
 const stepStartKey = "LEGION-208"
 
-// stepStartLinter is the role of step 3 of stepStartKey's plan `implementer checker linter`.
 const stepStartLinter claim.Role = "linter"
 
-// seedStepStartPlan records the linter's first run and, at step 2, the checker's replacement run.
-// Their entries belong to those runs, so the stale linter start cannot borrow the checker's entry.
 func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at int) {
 	t.Helper()
 	ctx := context.Background()
@@ -92,23 +90,12 @@ func seedStepStartPlan(t *testing.T, pool *store.Pool, records record.Store, at 
 			}
 		}
 		seeded.OwnState = record.IssueStateNone
-		return workflow.New(records, workflow.Config{Project: seeded.Project}, quietLogger()).WriteIssue(ctx, tx, seeded)
+		return workflow.New(records, workflow.Config{Project: seeded.Project}, quietLogger(), workflowtest.Core).WriteIssue(ctx, tx, seeded)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s at step %d: %v", stepStartKey, at, err)
 	}
 }
 
-// Every role the deployment defines runs as the phase step, so a start that names the phase alone
-// does not say which step it is of. The linter's start of step 3 of `implementer checker linter`
-// was queued, under the transition's lock, while the task stood at step 3. It waited on its row's
-// backoff (an operator's suspension of the claim, or a pod built before the role); meanwhile a
-// move back sent the work to the checker's step 2, and the task now stands there, still at the phase
-// step, with the checker's run open and the linter's ended, each holding its own entry, so the
-// start's generation, phase and entry all pass. The outbox's fence reads the claim's open stored
-// run (record.Store.StepStands) and finishes
-// the stale start without acting: no linter claim is created and no task
-// reaches it. The control is the same row with the task at the linter's own step 3, which starts
-// the linter.
 func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	const lintTask = "Lint it. Issue: LEGION-208. Phase: step."
@@ -138,6 +125,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			read, err := runner.issue(ctx, stepStartKey)
 			if err != nil {
@@ -154,7 +142,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			machine, found := sup.Machine(mustClaimToken(t, stepStartKey, stepStartLinter))
 			var pending string
 			if found {
-				machine.Wait()
+				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 				if p := machine.Claim().Pending; p != nil {
 					pending = p.Task
 				}
@@ -167,17 +155,6 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 	}
 }
 
-// The outbox judges a start on its own read of the claim's run (record.Store.StepStands), and the
-// workflow's move of the task does not wait on that read: the move can commit after it and before
-// the start brings the claim back. Here the linter's start of step 3 passed the read with the task
-// at step 3, and the task went back to the checker's step 2 while the start provisioned the
-// workspace, before its spawn. The start judges its work again under the machine's lock, before it
-// spawns (supervise.StartWork, the spawn's own judge): the linter's claim starts no process, holds
-// no task, and the row finishes without an error. Without that judge the runtime started the
-// linter's process, the task it was handed was dropped under the machine's lock once the agent was
-// ready (StepStands), and the process stood ready with nothing to do for as long as its issue ran,
-// as every role whose step has ended does. The control is the same start with the task left at
-// step 3, which starts the linter and hands it its task.
 func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 	t.Parallel()
 	const lintTask = "Lint it. Issue: LEGION-208. Phase: step."
@@ -203,8 +180,6 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			sup.deps.Conns.(*fake.Conns).Register(token, conn)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-				// The workspace is provisioned after the outbox's read of the issue and before the
-				// spawn: the move of the task lands here.
 				acts: outboxActs{
 					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 						if tc.moves {
@@ -240,6 +215,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
 				},
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 			}
 			start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: stepStartLinter, Generation: 2, Phase: phase.Step,
 				Task: lintTask, Entry: 1}, time.Now())
@@ -249,10 +225,8 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			if !found {
 				t.Fatalf("the linter's start (execute = %v) created no claim, want the claim it creates before its spawn", execErr)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 			spawned := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
-			// What the started process then does: its agent comes up, and the task it was handed is
-			// sent or dropped under the machine's lock (StepStands).
 			if spawned > 0 {
 				generation := machine.Claim().Generation
 				for _, ev := range []supervise.Event{
@@ -264,7 +238,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 						t.Fatalf("bring the linter's agent up: handle %T: %v", ev, err)
 					}
 				}
-				machine.Wait()
+				testwait.Returns(t, "the linter's machine's decisions in flight to end", machine.Wait)
 			}
 			after := machine.Claim()
 			var pending string
@@ -280,7 +254,6 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 	}
 }
 
-// promotionRig restores a claim that ran on an earlier admission while another claim works.
 type promotionRig struct {
 	pool    *store.Pool
 	records record.Store
@@ -307,15 +280,11 @@ func newPromotionRig(t *testing.T, at phase.Phase) *promotionRig {
 	return r
 }
 
-// start runs, as the outbox row id, the row the promotion writes for the implementer, a role that
-// has run and is not the phase's own, on the implementer's claim suspended by the daemon on run 1.
-// It answers that claim's machine once the machine has acted on the row, the processes the runtime
-// started, and execute's error.
 func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*supervise.Machine, int, error) {
 	t.Helper()
 	ctx := context.Background()
 	token := mustClaimToken(t, stepStartKey, claim.RoleImplementer)
-	machine, _, err := r.sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: stepStartKey, Issue: stepStartKey,
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: stepStartKey, Issue: stepStartKey,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
 	if err != nil {
@@ -328,17 +297,16 @@ func (r *promotionRig) start(t *testing.T, id int64, generation uint64) (*superv
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 			},
 		},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	start := mustOutboxRow(t, stepStartKey, record.SuperviseRequest{Op: "start", Tree: stepStartKey, Role: claim.RoleImplementer,
 		Generation: generation}, time.Now())
 	start.ID = id
 	execErr := runner.execute(ctx, start)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	return machine, len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")), execErr
 }
 
-// Promotion restores inactive claims without naming another claim's phase or task.
-// The generation still refuses a row from an admission that is over.
 func TestAPromotionsStartOfARoleThatRanComesBackAtAnotherRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -363,7 +331,6 @@ func TestAPromotionsStartOfARoleThatRanComesBackAtAnotherRolesStep(t *testing.T)
 	}
 }
 
-// A queued custom-step task follows its claim's run, not another custom role at the same phase.
 func TestStepStandsAnswersFromTheClaimsCustomStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

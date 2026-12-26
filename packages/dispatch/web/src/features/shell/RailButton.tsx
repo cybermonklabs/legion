@@ -2,9 +2,6 @@ import type { ReactNode } from "react";
 
 import { kbdHint, railHoverBg, railHoverText, railSecondaryText } from "../../theme/shell-classes";
 
-/** A rail control that stands for a keyboard binding: its label, then the keys that also run it,
- *  so a person who has not learned the binding can still reach what it opens. `className` carries
- *  the control's place in the rail (its top margin), which differs per call site. */
 export function RailButton({
   ariaKeyshortcuts,
   className,

@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/me/github-account", Auth: authAny,
+		Sight: sightOwn,
 		Description: "Disconnect the GitHub account of the caller's verified browser principal. " +
 			"Ends that connection generation, clears its sealed tokens and deletes its reader proofs. " +
 			"Another principal's connection is unchanged. An already unlinked account stays unchanged. " +

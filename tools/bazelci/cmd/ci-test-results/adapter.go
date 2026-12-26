@@ -5,27 +5,25 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-)
 
-// The private adapter runs in the issue pod, never in Actions. train-lines reduces the train's
-// Dispatch comments to the public file a version 23 reading reads; reading-report turns a public
-// reading summary into the full report, its markers and ACME keys mapped back, with the
-// consumer's concurrent CI changes, and posts it to the consumer's issue when asked.
+	"github.com/sjawhar/envoy/dispatchbody"
+)
 
 //go:embed train-classify.py
 var trainClassify []byte
 
-// trainResult is what the pinned version 23 copy's own train_lines reads in one comment, as
-// train-classify.py reports it.
 type trainResult struct {
 	ID     string  `json:"id"`
 	Result string  `json:"result"`
@@ -36,10 +34,6 @@ type trainResult struct {
 	Error  string  `json:"error"`
 }
 
-// classifyTrainComments reads each comment with the pinned version 23 copy's own classification:
-// train-classify.py imports the copy, checked against its pin first, and runs its train_lines over
-// one comment at a time with the pod's Python, so v23's own patterns, stripping and integer
-// conversion decide, and none of them is mirrored here.
 func classifyTrainComments(ctx context.Context, raw []byte) ([]trainResult, error) {
 	pin, source := readingPins["ci-reading-v23"], readingSources["ci-reading-v23"]
 	if digest := fmt.Sprintf("%x", sha256.Sum256(source)); digest != pin.SHA256 {
@@ -69,10 +63,6 @@ func classifyTrainComments(ctx context.Context, raw []byte) ([]trainResult, erro
 	return results, nil
 }
 
-// publicLine is the one public line that stands for what version 23 read in a comment: its entry
-// or withdraw line, or the SHA-less form of a pull request with no full head SHA, which v23 counts
-// as such. reason names why no public line can stand for a train comment; neither is set for a
-// comment that is no train comment.
 func (r trainResult) publicLine() (line, reason string) {
 	switch r.Result {
 	case "none":
@@ -98,12 +88,6 @@ func (r trainResult) publicLine() (line, reason string) {
 	return "", fmt.Sprintf("train-classify.py gave the result %q", r.Result)
 }
 
-// reduceTrainComments writes, in the comments' order, the public line that stands for each train
-// comment as version 23 reads it. A train comment no public line can stand for refuses the whole
-// file, named with its link: a comment that begins READY, STACKED or WITHDRAW and names no pull
-// request (v23 counts those on its report's line 10 over every comment of the issue), one whose
-// pull request or time no public form can write, and one v23 cannot read. So the reduced reading
-// prints every number the full read prints.
 func reduceTrainComments(ctx context.Context, raw []byte, issue string) ([]byte, error) {
 	results, err := classifyTrainComments(ctx, raw)
 	if err != nil {
@@ -132,7 +116,6 @@ func reduceTrainComments(ctx context.Context, raw []byte, issue string) ([]byte,
 	return content, nil
 }
 
-// writeNew writes a file that must not exist yet.
 func writeNew(name string, data []byte) error {
 	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -168,12 +151,8 @@ func trainLinesCommand(ctx context.Context, args []string) (int, error) {
 	return 0, nil
 }
 
-// concurrentChange is one line of the consumer's list: `#<pull request> <issue key>`.
 var concurrentChange = regexp.MustCompile(`^#([1-9][0-9]*) ([A-Z][A-Z0-9]*-[1-9][0-9]*)$`)
 
-// readingReport is the full private report of a public reading summary: the copy's printed lines
-// with its markers and ACME keys mapped back, then the consumer's concurrent CI changes, each
-// checked to have merged into main inside the window.
 func readingReport(summary readingSummary, concurrent []byte, back map[string]string) ([]string, error) {
 	pin, ok := readingPins[summary.Profile]
 	if !ok || pin != summary.Reader {
@@ -225,9 +204,6 @@ func readingReport(summary readingSummary, concurrent []byte, back map[string]st
 	return lines, nil
 }
 
-// qualificationLabel names a summary that diagnose or record wrote in the issue pod, from the
-// summary's own fields, so its report is not read as a proof's: only those modes set the frozen
-// clock, and only diagnose the recording it replayed. A proof summary sets neither.
 func qualificationLabel(s readingSummary) string {
 	switch {
 	case s.Recording != nil:
@@ -244,18 +220,207 @@ func qualificationLabel(s readingSummary) string {
 	return ""
 }
 
+const commentRows = 100
+
+var postIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+
+var itemLine = regexp.MustCompile(`^ *(- |\* |[0-9]+\. )`)
+
+func runEnd(lines []string, start int) (end int, table bool) {
+	table = strings.HasPrefix(lines[start], "|")
+	for end = start; end < len(lines); end++ {
+		if table && !strings.HasPrefix(lines[end], "|") || !table && !itemLine.MatchString(lines[end]) {
+			break
+		}
+	}
+	return end, table
+}
+
+func buildComment(report []string, ref string) string {
+	lines := strings.Split(strings.Join(report, "\n"), "\n")
+	most := strconv.Itoa(commentRows)
+	comment := []string{"The whole report, as `ci-test-results reading-report` wrote it: " + ref + ". A table run of more than " + most +
+		" row lines keeps its first two lines and " + most + " row lines, and a list run of more than " + most + " item lines keeps its first " + most +
+		"; the line under a cut run says how many the report holds. A table run is consecutive lines that start with `|` at column 0, " +
+		"its row lines those after its first two; a list run is consecutive item lines, lines that start, after spaces, with `- `, `* ` or digits and `. `.", ""}
+	for start := 0; start < len(lines); {
+		end, table := runEnd(lines, start)
+		if end == start {
+			comment = append(comment, lines[start])
+			start++
+			continue
+		}
+		keep, note := end-start, ""
+		if rows := end - start - 2; table && rows > commentRows {
+			keep, note = 2+commentRows, fmt.Sprintf("This table run shows the first %d of its %d row lines; the report holds them all: %s.", commentRows, rows, ref)
+		} else if items := end - start; !table && items > commentRows {
+			keep, note = commentRows, fmt.Sprintf("This list run shows the first %d of its %d item lines; the report holds them all: %s.", commentRows, items, ref)
+		}
+		comment = append(comment, lines[start:start+keep]...)
+		if note != "" {
+			comment = append(comment, "", note)
+			if end < len(lines) && lines[end] != "" {
+				comment = append(comment, "")
+			}
+		}
+		start = end
+	}
+	return strings.Join(comment, "\n") + "\n"
+}
+
+func acceptComment(body string) error {
+	if err := dispatchbody.Check(body); err != nil {
+		return fmt.Errorf("Dispatch refuses the comment: %w; nothing is posted", err)
+	}
+	return nil
+}
+
+func readingComment(report []string, ref string) (string, error) {
+	body := buildComment(report, ref)
+	if err := acceptComment(body); err != nil {
+		return "", err
+	}
+	return body, nil
+}
+
+func readingArtifactName(invocationRaw, summaryRaw []byte) (string, error) {
+	var inv struct {
+		RunID string         `json:"run_id"`
+		Files []fileIdentity `json:"files"`
+	}
+	if err := json.Unmarshal(invocationRaw, &inv); err != nil {
+		return "", fmt.Errorf("invocation: %w", err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(summaryRaw))
+	if !slices.Contains(inv.Files, fileIdentity{Kind: "reading-summary", Member: "reading.json", SHA256: digest, Bytes: int64(len(summaryRaw))}) {
+		return "", fmt.Errorf("the invocation inventories no reading.json of the summary's sha256 %s and %d bytes", digest, len(summaryRaw))
+	}
+	if inv.RunID == "" {
+		return "ci-reading-pod-" + digest[:12] + ".txt", nil
+	}
+	run, err := strconv.ParseUint(inv.RunID, 10, 64)
+	if err != nil || run == 0 {
+		return "", fmt.Errorf("the invocation's run_id %q is no Actions run", inv.RunID)
+	}
+	return fmt.Sprintf("ci-reading-%d.txt", run), nil
+}
+
+func heldReport(ctx context.Context, issue, name string) (slug, digest string, found bool, err error) {
+	list := exec.CommandContext(ctx, "dispatch", "api", "--path", "/api/v1/issues/"+issue+"/artifacts")
+	list.Stderr = os.Stderr
+	out, err := list.Output()
+	if err != nil {
+		return "", "", false, fmt.Errorf("dispatch api --path /api/v1/issues/%s/artifacts: %w; nothing is posted", issue, err)
+	}
+	var artifacts []struct {
+		Name     string `json:"name"`
+		Slug     string `json:"slug"`
+		Versions []struct {
+			Number int    `json:"number"`
+			SHA256 string `json:"sha256"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal(out, &artifacts); err != nil {
+		return "", "", false, fmt.Errorf("the artifacts of %s: %w; nothing is posted", issue, err)
+	}
+	for _, a := range artifacts {
+		if a.Name != name {
+			continue
+		}
+		latest := 0
+		for _, v := range a.Versions {
+			if v.Number > latest {
+				latest, digest = v.Number, v.SHA256
+			}
+		}
+		return a.Slug, digest, true, nil
+	}
+	return "", "", false, nil
+}
+
+func writeReport(output string, report []byte) error {
+	err := writeNew(output, report)
+	if !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	if held, readErr := os.ReadFile(output); readErr == nil && bytes.Equal(held, report) {
+		return nil
+	}
+	return err
+}
+
+func postReading(ctx context.Context, issue, name, output string, lines []string, report []byte) error {
+	ref := "dispatch://" + issue + "/artifact/" + strings.ReplaceAll(name, ".", "-")
+	body, err := readingComment(lines, ref)
+	if err != nil {
+		return err
+	}
+	relink := func(named string) (err error) {
+		if named != ref {
+			ref = named
+			body, err = readingComment(lines, named)
+		}
+		return err
+	}
+	slug, held, found, err := heldReport(ctx, issue, name)
+	if err != nil {
+		return err
+	}
+	if found {
+		if digest := fmt.Sprintf("%x", sha256.Sum256(report)); held != digest {
+			return fmt.Errorf("%s already holds %s with sha256 %s, not the report's %s; nothing is posted", issue, name, held, digest)
+		}
+		if err := relink("dispatch://" + issue + "/artifact/" + slug); err != nil {
+			return err
+		}
+		fmt.Printf("%s already holds %s with the report's text: %s\n", issue, name, ref)
+	}
+	if err := writeReport(output, report); err != nil {
+		return err
+	}
+	if !found {
+		var answer bytes.Buffer
+		upload := exec.CommandContext(ctx, "dispatch", "artifact", "--issue", issue, "--name", name, "--path", output)
+		upload.Stdout, upload.Stderr = io.MultiWriter(os.Stdout, &answer), os.Stderr
+		if err := upload.Run(); err != nil {
+			return fmt.Errorf("dispatch artifact --issue %s --name %s: %w; no comment is posted", issue, name, err)
+		}
+		named := regexp.MustCompile(`dispatch://` + regexp.QuoteMeta(issue) + `/artifact/[a-z0-9]+(-[a-z0-9]+)*`).FindString(answer.String())
+		if named == "" {
+			return fmt.Errorf("dispatch artifact's answer names no dispatch://%s/artifact/ reference for %s; no comment is posted", issue, name)
+		}
+		if err := relink(named); err != nil {
+			return err
+		}
+	}
+	comment := exec.CommandContext(ctx, "dispatch", "comment", "--issue", issue, "--body-file", "-")
+	comment.Stdin = strings.NewReader(body)
+	comment.Stdout, comment.Stderr = os.Stdout, os.Stderr
+	if err := comment.Run(); err != nil {
+		return fmt.Errorf("dispatch comment --issue %s: %w; the report is attached as %s", issue, err, ref)
+	}
+	return nil
+}
+
 func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("reading-report", flag.ContinueOnError)
 	summaryPath := flags.String("summary", "", "the public reading.json of the reading")
 	keysPath := flags.String("keys", "", "the keys.json a recording of the reader wrote: each citation marker and ACME key, and what it stands for")
 	concurrentPath := flags.String("concurrent", "", "the consumer's concurrent CI changes, one `#<pull request> <issue key>` a line")
-	output := flags.String("output", "", "new file for the full private report")
-	post := flags.String("post-issue", "", "the consumer's issue key: post the report there as a comment")
+	output := flags.String("output", "", "new file for the full private report; with --post-issue, one that holds that report already is taken as it is")
+	post := flags.String("post-issue", "", "the consumer's issue key: attach the report there as a .txt file, then post a comment that links it")
+	invocationPath := flags.String("invocation", "", "with --post-issue, the invocation.json of the run that wrote the summary, whose run names the attached file")
 	if err := flags.Parse(args); err != nil {
 		return 2, err
 	}
 	if flags.NArg() != 0 || *summaryPath == "" || *keysPath == "" || *concurrentPath == "" || *output == "" {
 		return 2, fmt.Errorf("reading-report needs --summary, --keys, --concurrent and --output")
+	}
+	if (*post == "") != (*invocationPath == "") {
+		return 2, fmt.Errorf("reading-report takes --post-issue and --invocation together")
+	}
+	if *post != "" && !postIssueKey.MatchString(*post) {
+		return 2, fmt.Errorf("--post-issue %q is no issue key", *post)
 	}
 	raw, err := os.ReadFile(*summaryPath)
 	if err != nil {
@@ -277,16 +442,23 @@ func readingReportCommand(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if err := writeNew(*output, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
-		return 1, err
-	}
+	report := []byte(strings.Join(lines, "\n") + "\n")
 	if *post == "" {
+		if err := writeNew(*output, report); err != nil {
+			return 1, err
+		}
 		return 0, nil
 	}
-	cmd := exec.CommandContext(ctx, "dispatch", "comment", "--issue", *post, "--body-file", *output)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return 1, fmt.Errorf("dispatch comment --issue %s: %w", *post, err)
+	invocationRaw, err := os.ReadFile(*invocationPath)
+	if err != nil {
+		return 1, err
+	}
+	name, err := readingArtifactName(invocationRaw, raw)
+	if err != nil {
+		return 1, err
+	}
+	if err := postReading(ctx, *post, name, *output, lines, report); err != nil {
+		return 1, err
 	}
 	return 0, nil
 }

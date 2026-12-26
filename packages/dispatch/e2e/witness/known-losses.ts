@@ -1,7 +1,3 @@
-/** The cases whose one-process record on `main` is a measured loss, each with the link to the
- *  record document and the heading of its record there (`report.ts`): at ecd20586, and for
- *  `T-repair-promote-type`, at 47db6179. A row of such a case is
- *  `test.fixme` outside witness mode; the fix that keeps a case's content takes its entry out. */
 export const knownLoss: ReadonlyMap<string, string> = new Map([
   [
     "A-checked-delete-p2",

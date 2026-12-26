@@ -38,11 +38,13 @@
 -- which holds every merged row. And an index decides a plan, never an answer: that release would
 -- answer the same rows from a sequential scan if the planner chose one.
 --
--- `drop index` takes ACCESS EXCLUSIVE on pull_request_heads for the instant it unlinks the index,
--- and `create index` SHARE while it builds, both inside the runner's one transaction: the table
--- holds a row per pull request Dispatch has seen an event for, so each build reads thousands of
--- rows, not millions. This migration refuses and rewrites no row.
+-- `drop index` takes ACCESS EXCLUSIVE on pull_request_heads, and the runner's one transaction
+-- holds it until the commit, so every read and write of the table waits through the `drop index`
+-- and both index builds: the table holds a row per pull request Dispatch has learned of, from an
+-- event or a GitHub read, so each build reads thousands of rows, not millions. This migration
+-- refuses and rewrites no row.
 -- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:27bccd1f94e4a292755582165e50add74714b5bb9adc249b87af767337eafdfb
+-- replaces: 20261111060005_pull_request_heads_merged_rule.up.sql sha256:9ce75f69bad91b5357145192244f2b90f5502e6d9e11b4e79f42eae90425d7a0
 drop index pull_request_heads_merged_unread;
 create index pull_request_heads_merged_unread on pull_request_heads (repo, number)
   where state = 'merged' and issue_key is null and checked_at is null;

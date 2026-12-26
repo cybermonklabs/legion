@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
-// impl-b), while the implementer's phases row now names a's impl-a, outbox.pausedCancel's
-// OpenWorkers rule returns each open step's own worker (workflow.StepWorker over OpenRuns) and
-// never reads the role's phases row:
-//   - when both tasks run, both impl-a and impl-b are answered;
-//   - when task a is held so only task b is open, impl-b alone is answered and a's impl-a is not.
-//
-// The fault it catches is pausedCancel selecting one worker per role. Its control is replacing
-// workflow.StepWorker(r.project, key, step, runs) with workflow.RoleWorker(r.project, key, step.Role, runs):
-// subtest 1 returns impl-a alone after token deduplication and subtest 2 returns impl-a instead of impl-b.
 func TestPausedCancelReadsEachTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const key = pauseIssue
@@ -87,7 +77,7 @@ func TestPausedCancelReadsEachTasksStepsAgent(t *testing.T) {
 			}
 
 			runner := &outbox{pool: pool, records: projectRecords{Store: records, project: "LEGION"}, project: "legion",
-				backstop: time.Hour, now: func() time.Time { return givenAt }, log: quietLogger()}
+				backstop: time.Hour, now: func() time.Time { return givenAt }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return givenAt }}
 			openWorkers := runner.pausedCancel().OpenWorkers
 			var got []claim.Token
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

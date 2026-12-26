@@ -32,14 +32,14 @@
 #     failed, and this is what makes that safe
 #     (.github/ci-notes/ci-job-targets.md#the-comparison-base). Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
-#   * a push of the merge bot's refs/heads/automation/merge-bot/ branch (a staging): the merge
-#     base of HEAD with main, as for a merge_group event. A staging is built on main or on the
-#     staged commit of the group chained ahead of it, so from main it checks that group's entries
-#     too, as a merge group checks every entry ahead of it.
+#   * a push of the merge bot's refs/heads/automation/merge-bot/ branch (a staging), or of its
+#     refs/heads/automation/merge-bot-run/ branch (a staging its runner tests): the merge base of
+#     HEAD with main, as for a merge_group event. A staging is built on main or on the staged
+#     commit of the group chained ahead of it, so from main it checks that group's entries too, as
+#     a merge group checks every entry ahead of it.
 #   * another workflow_dispatch that names migration-base: that commit. The bypass check
-#     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
-#     tested, which can carry several commits, and passes the commit main pointed at before
-#     that push.
+#     (main-bypass-check.yaml) dispatches ci.yaml at main's tip and sets this input far enough
+#     back to include the range of any waiting bypass run the new run replaces.
 #   * a workflow_dispatch on main that names none: no base. The tip's first parent would judge
 #     the push's last commit alone, so the script exits 2, a check that could not be taken.
 #   * a workflow_dispatch on any other ref that names none: the merge base of HEAD with main,
@@ -48,8 +48,9 @@
 #   For either merge base, two histories that share no commit exit 2, and so does a git merge-base
 #   that fails rather than answers.
 #   * a run outside GitHub Actions (GITHUB_ACTIONS is not true) that names no event: no base.
-#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha; this is the
-#     one place that writes it, and ci-leg.sh exports it in place of LEGION_BASE_SHA. The checks
+#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha, and ci-leg.sh
+#     exports it in place of LEGION_BASE_SHA. The off-box Go Job sets the same fact for its
+#     migration fixture build when the tested commit is already on main. The checks
 #     that compare a change with its base (check-daemon-api-contract.sh, dispatch-modules-mode.sh,
 #     clone-gate.ts, pmdoc/gen's differential.sh and edited-migrations) then run their head-only
 #     rules. A run with a base writes no CI_COMPARISON_KIND, and a run of ci.yaml, which always
@@ -117,7 +118,8 @@ is_ancestor() {
 }
 
 staging_push=false
-if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ]]; then
+if [ "$event" = push ] && [[ ${GITHUB_REF:-} == refs/heads/automation/merge-bot/* ||
+  ${GITHUB_REF:-} == refs/heads/automation/merge-bot-run/* ]]; then
   staging_push=true
 fi
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ] && [ "$staging_push" = false ]; then
@@ -161,7 +163,7 @@ if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
   exit 0
 fi
 if [ "$event" = workflow_dispatch ] && [ "$ref" = refs/heads/main ]; then
-  echo "::error::this workflow_dispatch run names no migration-base, so the check cannot tell which commits it lands; main-bypass-check.yaml passes the commit main pointed at before the push" >&2
+  echo "::error::this workflow_dispatch run names no migration-base, so the check cannot tell which commits it lands; main-bypass-check.yaml sets this input for bypass runs" >&2
   exit 2
 fi
 

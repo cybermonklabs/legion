@@ -25,9 +25,7 @@ import { endOfParagraph, withTwoEditors } from "./two-editors";
 
 interface Block {
   label: string;
-  /** What a person types at the start of an empty line to make the block. */
   typed: string;
-  /** Whether the caret is in the new block's text. */
   caretIn($head: ResolvedPos): boolean;
 }
 
@@ -88,8 +86,6 @@ function readyLine(view: EditorView, handle: ProofEditorHandle): void {
   handle.setInsertHost(HOST);
 }
 
-/** Opens the menu by `opening`, which offers `offered`: every item where the editor may make
- *  every block. */
 function open(view: EditorView, opening: Opening, offered: string[] = INSERT_ITEMS): void {
   if (opening === "button") {
     const button = control(view, "Insert");
@@ -103,13 +99,11 @@ function open(view: EditorView, opening: Opening, offered: string[] = INSERT_ITE
   expect(labels(view)).toEqual(offered);
 }
 
-/** Types `label`'s name into the open menu, which filters it to that item alone. */
 function filter(view: EditorView, label: string): void {
   for (const character of label.toLowerCase()) typeText(view, character);
   expect(labels(view)).toEqual([label]);
 }
 
-/** Picks `label` with the pointer, or with Enter once `filter` has left it alone. */
 function choose(view: EditorView, label: string, how: Pick): void {
   if (how === "pointer") {
     const item = items(view).find((button) => button.textContent === label);
@@ -127,7 +121,6 @@ function pick(view: EditorView, label: string, how: Pick): void {
   choose(view, label, how);
 }
 
-/** The document without its block ids, which each editor mints for itself. */
 function tree(doc: ProseMirrorNode): unknown {
   return JSON.parse(
     JSON.stringify(doc.toJSON(), (name, value) => (name === "blockId" ? undefined : value))
@@ -147,10 +140,6 @@ interface Typed {
 
 const typedCache = new Map<string, Typed>();
 
-/**
- * What typing `typed` at the start of the empty line of `seed` stores, through the editor's own
- * input rules, in an editor of `blockSchema` where one is given.
- */
 async function typedAt(seed: string, typed: string, blockSchema?: BlockSchema): Promise<Typed> {
   const cacheKey = `${seed}\u0000${typed}`;
   const cached = blockSchema ? undefined : typedCache.get(cacheKey);
@@ -188,7 +177,6 @@ for (const block of BLOCKS) {
             const before = view.state.doc;
             const depth = depths().yjs;
             choose(view, block.label, how);
-            // The empty line became the block, with the caret in its text, as typing leaves both.
             expect(block.caretIn(view.state.selection.$head)).toBe(true);
             expect(view.state.selection.toJSON()).toEqual(typed.selection);
             expect(view.hasFocus()).toBe(true);
@@ -248,8 +236,6 @@ for (const block of BLOCKS) {
   });
 }
 
-// Typing a list's or a quote's Markdown on the line right after one joins it, as the preset's input
-// rule does; a numbered list joins only where 1 is its next number.
 for (const [label, seed] of [
   ["Bullet list", "- One\n\nBlank\n\nAfter"],
   ["Task list", "- [ ] One\n\nBlank\n\nAfter"],
@@ -361,10 +347,6 @@ const INSERT_BLOCKS: readonly InsertBlock[] = [
   "divider",
 ];
 
-/**
- * A context whose command manager holds the commonmark preset's own commands for `schema`, as an
- * editor's does: each command plugin runs against it once, and keeps the `run` an editor gave it.
- */
 async function presetCommands(schema: Schema): Promise<Ctx> {
   const ctx = new Ctx(new Container(), new Clock());
   const manager = new CommandManager();
@@ -378,8 +360,6 @@ async function presetCommands(schema: Schema): Promise<Ctx> {
     createCodeBlockCommand,
   ];
   const runs = commands.map(({ run }) => run);
-  // Each plugin waits for the timer before it registers its command, and the timer's `done`
-  // reaches only a wait that has started, so every plugin starts before it.
   const registered = commands.map((command) => command(ctx)());
   ctx.done(CommandsReady);
   await Promise.all(registered);
@@ -412,8 +392,6 @@ for (const [where, markdown] of [
           if (state === empty && fit) fits.push(block);
         }
       }
-      // The four places tell the answers apart: a line of the document or a quote takes every
-      // block, and a cell or a list item's first line takes none.
       const everyBlock = where === "a paragraph" || where === "a quote";
       expect(fits).toEqual(everyBlock ? [...INSERT_BLOCKS] : []);
     });
@@ -449,7 +427,6 @@ for (const opening of OPENINGS) {
           expect(form.getAttribute("aria-label")).toBe("Link address");
           expect(document.activeElement).toBe(input);
           expect(input.value).toBe("");
-          // The menu's query is gone: the box writes on the empty line.
           expect(view.state.doc.child(1).childCount).toBe(0);
           const before = view.state.doc;
           const depth = depths().yjs;
@@ -461,7 +438,6 @@ for (const opening of OPENINGS) {
           expect(line.type.name).toBe("paragraph");
           expect(line.textContent).toBe(ADDRESS);
           expect(line.childCount).toBe(1);
-          // The address is the typist's, as typed text is.
           const marks = line.child(0).marks;
           expect(marks.map((mark) => [mark.type.name, mark.attrs.href ?? mark.attrs.by])).toEqual([
             ["link", ADDRESS],
@@ -540,7 +516,6 @@ test("R8: the menu's link reaches another reader", async () => {
   );
 });
 
-/** The text of each run that links to `ADDRESS`. */
 function linkedRuns(doc: ProseMirrorNode): string[] {
   const runs: string[] = [];
   doc.descendants((node) => {
@@ -554,8 +529,6 @@ function linkedRuns(doc: ProseMirrorNode): string[] {
 
 type PeerEdit = "before" | "after" | "both sides" | "range";
 
-/** Another reader's change while the box is open: words before the box's line, words after it,
- *  both in one transaction, or the range's own text (for a caret, its empty line). */
 function peerEdit(bob: EditorView, edit: PeerEdit): void {
   const { doc } = bob.state;
   const tr = bob.state.tr;
@@ -620,8 +593,6 @@ for (const path of ["selected text", "empty line"] as const) {
   }
 }
 
-/** The text of the document's block `index` in runs, each with the author its `proofAuthored`
- *  mark names, or null where no authorship mark covers it. */
 function authorship(doc: ProseMirrorNode, index: number): [string, string | null][] {
   const runs: [string, string | null][] = [];
   doc.child(index).forEach((child) => {
@@ -645,7 +616,6 @@ for (const proofMarks of [true, false]) {
         const { form, input } = linkBox();
         input.value = ADDRESS;
         submit(form);
-        // The shared Yjs document is where Dispatch stores authorship.
         const fragment = ydoc.getXmlFragment("prosemirror");
         const stored = yXmlFragmentToProseMirrorRootNode(fragment, view.state.schema);
         for (const doc of [view.state.doc, stored]) {
@@ -696,8 +666,6 @@ test("R7: an editor whose schema may not create a link yet offers no Link", asyn
   );
 });
 
-/** A manifest under which the editor reads a list item but may not make one yet, so it may make
- *  no task: typing a task's box makes none (`taskFromBox`). */
 const STAGED_LIST_ITEMS: BlockSchema = {
   ...structuredClone(serverBlockSchema),
   nodes: [
@@ -718,7 +686,6 @@ test("R8: an editor whose schema stages list items offers no Task list, and a fo
       const doc = view.state.doc;
       const before = Y.encodeStateAsUpdate(ydoc);
       expect(insertBlockFits(ctx, view.state, "task-list")).toBe(false);
-      // What the menu's pick of Task list runs.
       expect(run(view, insertBlockTransaction(ctx, view.state, "task-list"))).toBe(false);
       expect(view.state.doc).toBe(doc);
       expect(Y.encodeStateAsUpdate(ydoc)).toEqual(before);

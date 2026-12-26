@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The band comes from Dispatch's decision. The reason distinguishes priority inherited
-// through a parent chain from a higher band inherited as a start prerequisite.
 func TestWaitingLineReasonSaysThePriorityThatPlacedTheMember(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

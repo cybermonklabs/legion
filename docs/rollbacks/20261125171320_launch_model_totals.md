@@ -13,7 +13,7 @@ The release before cannot run on what this release leaves:
 - Its start of a step leaves `start_totals` as the run before kept it, since it names the column in no statement.
   After a roll forward, the end of such a run would count from the read of an earlier run.
 
-Run the way back in the header of `20261125171320_launch_model_totals.up.sql` with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+Run the way back in the header of `20261125171320_launch_model_totals.up.sql` with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 The `update` takes the two keys off each queued step record, so the end of that step lands with no counts.
 The `alter` and the `drop` take the column and the table.

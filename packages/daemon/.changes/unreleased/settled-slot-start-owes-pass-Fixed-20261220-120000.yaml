@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A parent back from its children takes a free admission slot within one rest of the pass that
+  brought it back. The workflow core writes the parent's returned start at the fact's settle, after
+  that pass judged the waiting line, so the line held no such start and the parent waited for the
+  next pass of any kind, which with no controller tick never came. A fact whose settle writes a
+  start that waits for a slot of an issue holding none now owes the next pass.
+time: 2026-12-20T12:00:00Z
+custom:
+  Issue: INFRA-9238

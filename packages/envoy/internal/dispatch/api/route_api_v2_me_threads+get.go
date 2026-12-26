@@ -9,13 +9,14 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/threads", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/me/replies"),
+		Sight: sightUntilPrivate,
+		Read:  declaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
-			"default) lists the threads they wrote in - an ask, a comment thread, an issue message thread - that somebody " +
-			"else has written in (under state=dismissed, also a thread they dismissed that nobody else has written in), " +
+			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
+			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +
 			"less an open ask on an open issue or a project document that waits on them, which GET /api/v2/asks?waiting_on=me " +
-			"lists; agent lists their one-off messages to an agent session (a BTW, a broadcast's copy, or a Send or Aside the " +
-			"session did not take as a turn of its live conversation) holding a reply from that session; reply,agent lists " +
+			"lists; agent lists their direct messages to an agent session holding a reply, including those taken as a turn " +
+			"except / or ! commands taken as a turn; reply,agent lists " +
 			"both in one order. state is unread (the default), the rows somebody else has written in since they read them, " +
 			"newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or " +
 			"dismissed, what they have dismissed out of it, newest dismissal first. Position, of state=dismissed alone: " +

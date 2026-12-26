@@ -1,0 +1,85 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "intake-receiver_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/intake-receiver",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/intake/stores",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/serviceboot",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "intake-receiver",
+    embed = [":intake-receiver_lib"],
+    visibility = ["//visibility:public"],
+)
+
+_SHORT_BOUNDS = [
+    ("main.drainLimitBuild", "1s"),
+    ("main.storeCheckBoundBuild", "2s"),
+    ("main.githubBoundBuild", "1s"),
+]
+
+# keep
+go_binary(
+    name = "intake-receiver_test_short_bounds",
+    embed = [":intake-receiver_lib"],
+    x_defs = {key: value for key, value in _SHORT_BOUNDS},
+)
+
+go_test(
+    name = "intake-receiver_test",
+    size = "small",
+    srcs = [
+        "cli_test.go",
+        "cloudrun_test.go",
+        "contract_test.go",
+        "drain_test.go",
+        "settings_test.go",
+    ],
+    data = [
+        ":intake-receiver",
+        ":intake-receiver_test_short_bounds",
+    ],  # keep
+    embed = [":intake-receiver_lib"],
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-intake-receiver",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :intake-receiver)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % (key, value) for key, value in _SHORT_BOUNDS]),
+                ],
+                "path": "$(rlocationpath :intake-receiver_test_short_bounds)",
+            },
+        ],
+    })},  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/intaketest",
+        "//packages/envoy/internal/intake/receiver",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)

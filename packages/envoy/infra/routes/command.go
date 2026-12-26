@@ -42,9 +42,6 @@ const usageText = `usage: envoy-infra routes record --namespace <ns> --statefuls
     pod uid is not a UUID, or whose CA entry is not a 64-hex SHA-256, naming the field.
 `
 
-// timeout bounds a command's reads of the hub: each kubectl call, each wait for a port-forward to
-// listen, and each read through one. A port-forward's own process runs under no deadline; Close
-// stops it when the command ends.
 const timeout = 5 * time.Minute
 
 // Command runs `envoy-infra routes` on args, the words after "routes", reading the hub through
@@ -56,14 +53,12 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 	}
 	switch sub {
 	case "-h", "-help", "--help":
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s", usageText)
 		return 0
 	case "record", "check":
 	default:
-		// The word given is not echoed, as the rest of the command echoes none: a seed pasted there
-		// must not reach the terminal.
-		fmt.Fprintln(stderr, "envoy-infra routes: the subcommand is record or check")
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "envoy-infra routes: the subcommand is record or check\n")
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	fs := flag.NewFlagSet("envoy-infra routes "+sub, flag.ContinueOnError)
@@ -82,16 +77,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 		fs.IntVar(&target.MonitorPort, "monitor-port", 8222, "the pods' monitoring port")
 	}
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "envoy-infra routes %s: %s\n", sub, problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "envoy-infra routes %s: %s\n", sub, problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stderr, usageText)
+			stderrf(stderr, "%s", usageText)
 			return 0
 		}
-		// The flag package's message quotes the word or value it refused; this one does not.
 		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if fs.NArg() > 0 {
@@ -130,91 +124,106 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, open 
 func record(ctx context.Context, target Target, out string, stdout, stderr io.Writer, open Opener) int {
 	src, err := open(target)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes record: %v\n", err)
+		stderrf(stderr, "envoy-infra routes record: %v\n", err)
 		return 2
 	}
-	defer src.Close()
-	// The cluster first: its read refuses a server kubectl's errors could print, before any call
-	// that reads an object of the cluster, and kubectl's Source learns there the kubeconfig text its
-	// later errors must not show; that Source refuses any other read before it (ErrClusterNotRead).
+	defer closeSource(src, stderr, "envoy-infra routes record")
 	cluster, err := src.Cluster(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes record: not recorded: which cluster it reads is not known: %v\n", err)
+		stderrf(stderr, "envoy-infra routes record: not recorded: which cluster it reads is not known: %v\n", err)
 		return 2
 	}
 	rec, err := Take(ctx, src, target.Namespace, target.StatefulSet, time.Now())
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes record: not recorded: %v\n", err)
+		stderrf(stderr, "envoy-infra routes record: not recorded: %v\n", err)
 		return 2
 	}
 	rec.Cluster = cluster
 	body, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes record: %v\n", err)
+		stderrf(stderr, "envoy-infra routes record: %v\n", err)
 		return 2
 	}
 	if err := os.WriteFile(out, append(body, '\n'), 0o644); err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes record: not recorded: %v\n", err)
+		stderrf(stderr, "envoy-infra routes record: not recorded: %v\n", err)
 		return 2
 	}
-	fmt.Fprintf(stdout, "recorded the %d pods of %s/%s through context %q of the cluster at %q at %s in %s\n", len(rec.Pods), rec.Namespace,
+	_, err = fmt.Fprintf(stdout, "recorded the %d pods of %s/%s through context %q of the cluster at %q at %s in %s\n", len(rec.Pods), rec.Namespace,
 		rec.StatefulSet, rec.Cluster.Context, rec.Cluster.Server, rec.RecordedAt.Format(time.RFC3339), out)
-	fmt.Fprintln(stdout, "the record is valid only for a secretKey that has never been under authorization: after a rollback below authorization, "+
-		"or any exit 1 of routes check, rotate to a new secretKey and record at its env stage (docs/nats-hub.md, Route authorization)")
+	if err == nil {
+		_, err = fmt.Fprintln(stdout, "the record is valid only for a secretKey that has never been under authorization: after a rollback below authorization, "+
+			"or any exit 1 of routes check, rotate to a new secretKey and record at its env stage (docs/nats-hub.md, Route authorization)")
+	}
+	if err != nil {
+		stderrf(stderr, "envoy-infra routes record: recorded in %s, but could not print its summary and the record's limits: %v\n", out, err)
+	}
 	return 0
 }
 
 func check(ctx context.Context, target Target, recordPath string, stdout, stderr io.Writer, open Opener) int {
 	rec, err := readRecord(recordPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes check: %v\n", err)
+		stderrf(stderr, "envoy-infra routes check: %v\n", err)
 		return 2
 	}
 	if rec.Namespace != target.Namespace || rec.StatefulSet != target.StatefulSet {
-		fmt.Fprintf(stderr, "envoy-infra routes check: %s is the record of %s/%s, not of %s/%s\n", recordPath,
+		stderrf(stderr, "envoy-infra routes check: %s is the record of %s/%s, not of %s/%s\n", recordPath,
 			rec.Namespace, rec.StatefulSet, target.Namespace, target.StatefulSet)
 		return 2
 	}
 	src, err := open(target)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes check: %v\n", err)
+		stderrf(stderr, "envoy-infra routes check: %v\n", err)
 		return 2
 	}
-	defer src.Close()
-	// The cluster first, as record reads it: its read refuses a server kubectl's errors could print,
-	// and kubectl's Source learns there the kubeconfig text its later errors must not show; that
-	// Source refuses any other read before it (ErrClusterNotRead).
+	defer closeSource(src, stderr, "envoy-infra routes check")
 	cluster, err := src.Cluster(ctx)
 	if err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes check: which cluster it reads is not known: %v\n", err)
+		stderrf(stderr, "envoy-infra routes check: which cluster it reads is not known: %v\n", err)
 		return 2
 	}
 	if err := sameCluster(rec.Cluster, cluster); err != nil {
-		fmt.Fprintf(stderr, "envoy-infra routes check: %s %v\n", recordPath, err)
+		stderrf(stderr, "envoy-infra routes check: %s %v\n", recordPath, err)
 		return 2
 	}
 	report := Check(ctx, src, rec)
-	for _, f := range report.Findings {
-		fmt.Fprintln(stdout, f)
-	}
 	verdict := report.Verdict()
-	switch verdict {
-	case Clean:
-		fmt.Fprintf(stdout, "clean: authorization is in force on the %d pods of %s/%s, every route joins two of the hub's servers, and their logs "+
-			"since the record of %s name no failed reload and, since authorization loaded, no other peer\n",
-			len(rec.Pods), rec.Namespace, rec.StatefulSet, rec.RecordedAt.Format(time.RFC3339))
-	case PasswordRead:
-		fmt.Fprintln(stdout, "password read: treat the route password as read; cut the reach of each process named above, rotate the password "+
-			"(docs/nats-hub.md, Route authorization), and end the rotation with routes record and routes check again")
-	default:
-		fmt.Fprintln(stdout, "unknown: the check could not read all it needs, or the hub is not yet fit to judge, or it can neither condemn nor clear "+
-			"a process named above, so it concludes nothing; fix or find what is named above and run it again")
+	var printErr error
+	for _, f := range report.Findings {
+		if _, printErr = fmt.Fprintln(stdout, f); printErr != nil {
+			break
+		}
+	}
+	if printErr == nil {
+		switch verdict {
+		case Clean:
+			_, printErr = fmt.Fprintf(stdout, "clean: authorization is in force on the %d pods of %s/%s, every route joins two of the hub's servers, and their logs "+
+				"since the record of %s name no failed reload and, since authorization loaded, no other peer\n",
+				len(rec.Pods), rec.Namespace, rec.StatefulSet, rec.RecordedAt.Format(time.RFC3339))
+		case PasswordRead:
+			_, printErr = fmt.Fprintln(stdout, "password read: treat the route password as read; cut the reach of each process named above, rotate the password "+
+				"(docs/nats-hub.md, Route authorization), and end the rotation with routes record and routes check again")
+		default:
+			_, printErr = fmt.Fprintln(stdout, "unknown: the check could not read all it needs, or the hub is not yet fit to judge, or it can neither condemn nor clear "+
+				"a process named above, so it concludes nothing; fix or find what is named above and run it again")
+		}
+	}
+	if printErr != nil {
+		stderrf(stderr, "envoy-infra routes check: the verdict is %s, exit %d, but its findings and its line could not be printed: %v\n", verdict, verdict, printErr)
 	}
 	return int(verdict)
 }
 
-// readRecord decodes the record at path, refusing a field it does not know, a record that names no
-// pod, and a field of another form than routes record writes (recordFieldsForm).
+func closeSource(src Source, stderr io.Writer, program string) {
+	if err := src.Close(); err != nil {
+		stderrf(stderr, "%s: %v\n", program, err)
+	}
+}
+
+func stderrf(stderr io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(stderr, format, args...)
+}
+
 func readRecord(path string) (Record, error) {
 	body, err := os.ReadFile(path)
 	if err != nil {
@@ -235,9 +244,6 @@ func readRecord(path string) (Record, error) {
 	return rec, nil
 }
 
-// The forms of a record's fields that check prints unquoted: a namespace, StatefulSet or pod name
-// is a DNS label, as Kubernetes holds each; a pod's uid is a UUID, as Kubernetes gives each pod;
-// and a CA entry is a SHA-256 in hex, as caCertificates writes it.
 var (
 	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 	podUID       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -245,10 +251,6 @@ var (
 	recordFields = "a record file is text a person or a process can edit, and check prints this field to the terminal"
 )
 
-// recordFieldsForm refuses a record whose namespace, StatefulSet or pod name is no DNS label,
-// whose pod uid is no UUID, or whose CA entry is no SHA-256 in hex, naming the field and not its
-// value, which could hold an escape sequence for the operator's terminal. The context and the
-// server are printed quoted, so any value of theirs is safe to print.
 func recordFieldsForm(rec Record) error {
 	if !dnsLabel.MatchString(rec.Namespace) {
 		return fmt.Errorf("its namespace is no DNS label (%s)", recordFields)

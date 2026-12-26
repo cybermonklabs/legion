@@ -1,76 +1,290 @@
 {
   "repo": "acme/widgets",
-  "day": "2026-12-09",
-  "events": [
-    {
-      "number": 1,
-      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "action": "add",
-      "reason": "",
-      "at": "2026-12-09T01:00:00Z"
-    },
-    {
-      "number": 1,
-      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "action": "remove",
-      "reason": "MANUAL",
-      "at": "2026-12-09T01:01:00Z"
-    }
-  ],
+  "day": "2026-12-22",
+  "read_at": "2026-12-23T00:10:00Z",
+  "main_ref": "origin/main",
   "journal": [
     {
-      "number": 1,
-      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "action": "enqueue",
-      "reason": "",
-      "at": "2026-12-09T00:59:00Z",
-      "confirmed_at": "2026-12-09T01:00:01Z"
+      "id": 1,
+      "staging": "019b4a00-0000-7000-8000-000000000001",
+      "action": "success_posted",
+      "main_before": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "layers": [
+        {
+          "number": 102,
+          "head": "a102a102a102a102a102a102a102a102a102a102",
+          "commit": "c102c102c102c102c102c102c102c102c102c102"
+        },
+        {
+          "number": 103,
+          "head": "a103a103a103a103a103a103a103a103a103a103",
+          "commit": "c103c103c103c103c103c103c103c103c103c103"
+        }
+      ],
+      "refused_kind": "",
+      "refused_reason": "",
+      "intended_at": "2026-12-22T02:00:00.25Z",
+      "posted_at": "2026-12-22T02:00:01.5Z",
+      "confirmed_at": "2026-12-22T02:00:09.1Z",
+      "refused_at": null,
+      "failure_posted_at": null
     },
     {
-      "number": 1,
-      "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "action": "dequeue",
-      "reason": "",
-      "at": "2026-12-09T01:00:00Z",
-      "confirmed_at": "2026-12-09T01:01:01Z"
+      "id": 2,
+      "staging": "019b4a00-0000-7000-8000-000000000001",
+      "action": "found_done",
+      "main_before": "c103c103c103c103c103c103c103c103c103c103",
+      "layers": [
+        {
+          "number": 104,
+          "head": "a104a104a104a104a104a104a104a104a104a104",
+          "commit": "c104c104c104c104c104c104c104c104c104c104"
+        }
+      ],
+      "refused_kind": "",
+      "refused_reason": "",
+      "intended_at": "2026-12-22T03:00:00.4Z",
+      "posted_at": "2026-12-22T03:00:00.9Z",
+      "confirmed_at": "2026-12-22T03:00:07Z",
+      "refused_at": null,
+      "failure_posted_at": null
+    },
+    {
+      "id": 3,
+      "staging": "019b4a00-0000-7000-8000-000000000002",
+      "action": "failure_posted",
+      "main_before": "c104c104c104c104c104c104c104c104c104c104",
+      "layers": [
+        {
+          "number": 105,
+          "head": "a105a105a105a105a105a105a105a105a105a105",
+          "commit": ""
+        }
+      ],
+      "refused_kind": "github_refused",
+      "refused_reason": "Pull Request is not mergeable",
+      "intended_at": "2026-12-22T04:00:00.3Z",
+      "posted_at": "2026-12-22T04:00:00.8Z",
+      "confirmed_at": null,
+      "refused_at": "2026-12-22T04:00:01.4Z",
+      "failure_posted_at": "2026-12-22T04:00:02.6Z"
     }
   ],
+  "main": [
+    {
+      "sha": "c107c107c107c107c107c107c107c107c107c107",
+      "parents": ["c104c104c104c104c104c104c104c104c104c104"],
+      "committed_at": "2026-12-23T00:05:00Z"
+    },
+    {
+      "sha": "c104c104c104c104c104c104c104c104c104c104",
+      "parents": ["c103c103c103c103c103c103c103c103c103c103"],
+      "committed_at": "2026-12-22T03:00:03Z"
+    },
+    {
+      "sha": "c103c103c103c103c103c103c103c103c103c103",
+      "parents": ["c102c102c102c102c102c102c102c102c102c102"],
+      "committed_at": "2026-12-22T02:00:06Z"
+    },
+    {
+      "sha": "c102c102c102c102c102c102c102c102c102c102",
+      "parents": ["0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"],
+      "committed_at": "2026-12-22T02:00:05Z"
+    },
+    {
+      "sha": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "parents": ["0909090909090909090909090909090909090909"],
+      "committed_at": "2026-12-21T23:40:00Z"
+    }
+  ],
+  "github_main": "c107c107c107c107c107c107c107c107c107c107",
+  "merges": {
+    "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a": [
+      {
+        "number": 101,
+        "head": { "sha": "a101a101a101a101a101a101a101a101a101a101" },
+        "merged_at": "2026-12-21T23:40:00Z",
+        "merge_commit_sha": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "merged_by": { "login": "legion-implementer[bot]", "id": 343353655 }
+      }
+    ],
+    "c102c102c102c102c102c102c102c102c102c102": [
+      {
+        "number": 102,
+        "head": { "sha": "a102a102a102a102a102a102a102a102a102a102" },
+        "merged_at": "2026-12-22T02:00:05Z",
+        "merge_commit_sha": "c102c102c102c102c102c102c102c102c102c102",
+        "merged_by": { "login": "legion-implementer[bot]", "id": 343353655 }
+      }
+    ],
+    "c103c103c103c103c103c103c103c103c103c103": [
+      {
+        "number": 103,
+        "head": { "sha": "a103a103a103a103a103a103a103a103a103a103" },
+        "merged_at": "2026-12-22T02:00:06Z",
+        "merge_commit_sha": "c103c103c103c103c103c103c103c103c103c103",
+        "merged_by": { "login": "legion-implementer[bot]", "id": 343353655 }
+      }
+    ],
+    "c104c104c104c104c104c104c104c104c104c104": [
+      {
+        "number": 104,
+        "head": { "sha": "a104a104a104a104a104a104a104a104a104a104" },
+        "merged_at": "2026-12-22T03:00:03Z",
+        "merge_commit_sha": "c104c104c104c104c104c104c104c104c104c104",
+        "merged_by": { "login": "legion-implementer[bot]", "id": 343353655 }
+      }
+    ],
+    "c107c107c107c107c107c107c107c107c107c107": [
+      {
+        "number": 107,
+        "head": { "sha": "a107a107a107a107a107a107a107a107a107a107" },
+        "merged_at": "2026-12-23T00:05:00Z",
+        "merge_commit_sha": "c107c107c107c107c107c107c107c107c107c107",
+        "merged_by": { "login": "legion-implementer[bot]", "id": 343353655 }
+      }
+    ]
+  },
+  "main_activity": [
+    {
+      "id": 507,
+      "before": "c104c104c104c104c104c104c104c104c104c104",
+      "after": "c107c107c107c107c107c107c107c107c107c107",
+      "timestamp": "2026-12-23T00:05:00Z",
+      "activity_type": "pr_merge",
+      "actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+    },
+    {
+      "id": 504,
+      "before": "c103c103c103c103c103c103c103c103c103c103",
+      "after": "c104c104c104c104c104c104c104c104c104c104",
+      "timestamp": "2026-12-22T03:00:03Z",
+      "activity_type": "pr_merge",
+      "actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+    },
+    {
+      "id": 503,
+      "before": "c102c102c102c102c102c102c102c102c102c102",
+      "after": "c103c103c103c103c103c103c103c103c103c103",
+      "timestamp": "2026-12-22T02:00:06Z",
+      "activity_type": "pr_merge",
+      "actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+    },
+    {
+      "id": 502,
+      "before": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "after": "c102c102c102c102c102c102c102c102c102c102",
+      "timestamp": "2026-12-22T02:00:05Z",
+      "activity_type": "pr_merge",
+      "actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+    },
+    {
+      "id": 501,
+      "before": "0909090909090909090909090909090909090909",
+      "after": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+      "timestamp": "2026-12-21T23:40:00Z",
+      "activity_type": "pr_merge",
+      "actor": { "login": "legion-implementer[bot]", "id": 343353655 }
+    }
+  ],
+  "open_pulls": [
+    {
+      "number": 105,
+      "head": { "sha": "a105a105a105a105a105a105a105a105a105a105" }
+    },
+    {
+      "number": 106,
+      "head": { "sha": "a106a106a106a106a106a106a106a106a106a106" }
+    }
+  ],
+  "checks": {
+    "a102a102a102a102a102a102a102a102a102a102": [
+      {
+        "id": 9102,
+        "name": "merge-bot",
+        "head_sha": "a102a102a102a102a102a102a102a102a102a102",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-22T02:00:01Z",
+        "app": { "id": 5341240 }
+      }
+    ],
+    "a103a103a103a103a103a103a103a103a103a103": [
+      {
+        "id": 9103,
+        "name": "merge-bot",
+        "head_sha": "a103a103a103a103a103a103a103a103a103a103",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-22T02:00:01Z",
+        "app": { "id": 5341240 }
+      }
+    ],
+    "a104a104a104a104a104a104a104a104a104a104": [
+      {
+        "id": 9104,
+        "name": "merge-bot",
+        "head_sha": "a104a104a104a104a104a104a104a104a104a104",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-22T03:00:00Z",
+        "app": { "id": 5341240 }
+      }
+    ],
+    "a105a105a105a105a105a105a105a105a105a105": [
+      {
+        "id": 9106,
+        "name": "merge-bot",
+        "head_sha": "a105a105a105a105a105a105a105a105a105a105",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2026-12-22T04:00:02Z",
+        "app": { "id": 5341240 }
+      },
+      {
+        "id": 9105,
+        "name": "merge-bot",
+        "head_sha": "a105a105a105a105a105a105a105a105a105a105",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-22T04:00:00Z",
+        "app": { "id": 5341240 }
+      }
+    ],
+    "a106a106a106a106a106a106a106a106a106a106": [
+      {
+        "id": 9107,
+        "name": "merge-bot",
+        "head_sha": "a106a106a106a106a106a106a106a106a106a106",
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-12-22T05:00:00Z",
+        "app": { "id": 15368 }
+      }
+    ]
+  },
   "ruleset": {
     "id": 12331919,
-    "bypass_actors": [],
+    "enforcement": "active",
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "pull_request"
+      }
+    ],
     "rules": [
       {
         "type": "required_status_checks",
         "parameters": {
           "required_status_checks": [
-            {
-              "context": "pr-title"
-            },
-            {
-              "context": "legion-verdict"
-            },
-            {
-              "context": "merge-bot"
-            }
-          ]
+            { "context": "ci-ok", "integration_id": 15368 },
+            { "context": "pr-title", "integration_id": 15368 },
+            { "context": "merge-bot", "integration_id": 5341240 }
+          ],
+          "strict_required_status_checks_policy": false
         }
       }
     ]
-  },
-  "queue_reads": [
-    {
-      "read_at": "2026-12-09T01:00:30Z",
-      "groups": [
-        {
-          "group_sha": "9a37e1f1d8f7749a98577071132b136c59617362",
-          "entries": [
-            {
-              "number": 1,
-              "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            }
-          ]
-        }
-      ]
-    }
-  ]
+  }
 }

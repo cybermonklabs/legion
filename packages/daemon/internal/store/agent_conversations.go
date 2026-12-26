@@ -11,22 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// ConversationSource is how the daemon learned of a conversation (agent_conversations.source).
 type ConversationSource string
 
 const (
-	// ConversationRegistered is a conversation a claim's registration recorded.
 	ConversationRegistered ConversationSource = "register"
-	// ConversationScanned is a conversation the backfill found by its title.
-	ConversationScanned ConversationSource = "scan"
+	ConversationScanned    ConversationSource = "scan"
 )
 
-// AgentConversation is one conversation an agent of this daemon has had (agent_conversations):
-// the session, the Legion project token, issue, role and role token it ran for, the harness it ran
-// on, where its conversation lives (Location: the session file's path, Oh My Pi's session table's
-// key under a database store, or the Claude Code transcript's path), when it started (a
-// registration's time, or a scanned session header's), how the daemon learned of it, and when the
-// row was last written.
 type AgentConversation struct {
 	Session    string
 	Project    string
@@ -42,11 +33,6 @@ type AgentConversation struct {
 
 const conversationColumns = `session, project, issue, role, token, harness, location, started_at, source, recorded_at`
 
-// RegisterConversation records c as a registration's (its Source is ignored) and returns the row as
-// written: a session recorded before by a scan becomes a registered one, with the registration's
-// started_at, and one already registered keeps its first registration's started_at while
-// everything else is rewritten, so a re-registration that moved the session file records where it
-// is now.
 func (s *Store) RegisterConversation(ctx context.Context, c AgentConversation) (AgentConversation, error) {
 	var written []AgentConversation
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -73,9 +59,6 @@ func (s *Store) RegisterConversation(ctx context.Context, c AgentConversation) (
 	return written[0], nil
 }
 
-// ScanConversation records c as one the backfill found (its Source is ignored), unless its session
-// is recorded already: a scan never rewrites a row, a registration's least of all. recorded is
-// whether it wrote one.
 func (s *Store) ScanConversation(ctx context.Context, c AgentConversation) (recorded bool, err error) {
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `insert into agent_conversations (`+conversationColumns+`)
@@ -90,7 +73,6 @@ func (s *Store) ScanConversation(ctx context.Context, c AgentConversation) (reco
 	return recorded, nil
 }
 
-// AgentConversation is the recorded conversation of session, and false when there is none.
 func (s *Store) AgentConversation(ctx context.Context, session string) (AgentConversation, bool, error) {
 	var found []AgentConversation
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -110,9 +92,6 @@ func (s *Store) AgentConversation(ctx context.Context, session string) (AgentCon
 	return found[0], true, nil
 }
 
-// RoleConversations is every recorded conversation of the role token, newest first, with every
-// registered one before every scanned one: a conversation found by its title never outranks one a
-// registration recorded as the role's newest. Equal times are ordered by session.
 func (s *Store) RoleConversations(ctx context.Context, token claim.Token) ([]AgentConversation, error) {
 	var found []AgentConversation
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -130,8 +109,6 @@ func (s *Store) RoleConversations(ctx context.Context, token claim.Token) ([]Age
 	return found, nil
 }
 
-// AgentConversations is every recorded conversation of the Legion project token, oldest first,
-// equal times ordered by session.
 func (s *Store) AgentConversations(ctx context.Context, project string) ([]AgentConversation, error) {
 	var found []AgentConversation
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

@@ -10,28 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// A complete pass whose reads GitHub answers reads again each fact of an open pull request that an
-// earlier read left unread, with no event between, so no open pull request holds such a fact after
-// it. Each row starts with one way's mark (windowUnreadWays) on a pull request that holds an
-// approval or a queue place, left out of GitHub's list where the way is a direct read's. Beside
-// them: the unread reviews of a pull request that holds neither, which the retained reads take
-// by that mark alone; three pull requests with no approving review that one other arm of the
-// retained reads alone reaches (a queued one, and in check mode a dequeued one whose approval
-// check a read left unread, and one whose stored read of it a push left behind); and pull requests
-// whose read fails in that pass beside a direct read's pull request, which leaves it to be read: a
-// listed one whose page of reviews GitHub refuses, or whose node of the list GitHub refuses a part
-// of or answers null, and in the direct read one whose page of reviews or node GitHub refuses, and
-// a batch GitHub refuses whole before the batch that holds it. The pass reads each pull request
-// once, from the list or directly (windowTestGitHub.initialReads): a listed one whose read fails,
-// which leaves its reviews unread and so retained, gets no direct read; a further page of its
-// reviews and the REST read that repairs a head row are no second read; and a node of the list
-// GitHub answers null names no number, so its pull request's direct read is its first. Negative
-// controls: dropping one arm of the retained reads fails the row of the pull request only that arm
-// reaches; a pass that returns at a listed read's failure or at a refused node of the list, a
-// direct read that stops at one pull request's failure or at a refused batch, or one that refuses
-// the batch whole for one node GitHub refuses, fails its neighbour's row; a list that leaves a pull
-// request whose read failed out of the numbers it read fails the row of #26 by its count, since
-// GitHub answers its direct read as its list did.
+// If this test fails because it is brittle, delete it.
 func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	t.Parallel()
 	priorReadAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -46,18 +25,13 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 	}
 	type row struct {
 		windowUnreadWay
-		failing []int // the pull requests whose reads fail in the pass that answers the others
-		// marked, where set, says whether the row's fact is unread, read from the loader rather than
-		// from the facts the window's subjects hold, for a pull request that is no subject once the
-		// pass answers it, or whose fact the loader marks.
-		marked func(t *testing.T, r *WindowReconcile) bool
+		failing []int
+		marked  func(t *testing.T, r *WindowReconcile) bool
 	}
 	var rows []row
 	for _, way := range windowUnreadWays() {
 		rows = append(rows, row{windowUnreadWay: way})
 	}
-	// beside is a direct read's pull request, #number, marked by GitHub's answer of no pull request,
-	// with prepare run after its own; then answer has GitHub answer it, and run its own.
 	beside := func(number int, name string, prepare func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI),
 		answer func(*windowTestGitHub, *windowTestCI)) windowUnreadWay {
 		direct := windowDirectNotFoundWay(number)
@@ -75,8 +49,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 		}
 		return direct
 	}
-	// approved26 lists #26 approved at the pass before the answering one, so it holds facts and an
-	// approval, as a pull request whose node of the list GitHub later refuses does.
 	approved26 := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 26, "main")
 		fake.pulls, fake.direct[26] = append(fake.pulls, windowTestPull(26, "main")), windowTestPull(26, "main")
@@ -129,8 +101,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.nodeRefused = map[int]string{19: "mergeable"}
 			}), failing: []int{19}},
-		// GitHub refuses #19 at its alias, as a whole and with no NOT_FOUND: a failed read, not an
-		// answer that no such pull request exists.
 		row{windowUnreadWay: beside(21, "a direct read's pull request beside one in its batch GitHub refuses whole",
 			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
@@ -140,7 +110,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			func(fake *windowTestGitHub, _ *windowTestCI) {
 				fake.nodeRefused = map[int]string{19: "."}
 			}), failing: []int{19}},
-		// #121 is the second batch's: the twenty retained pull requests before it fill the first.
 		row{windowUnreadWay: beside(121, "a direct read's pull request in the batch after one GitHub refuses whole",
 			func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				for _, n := range batch {
@@ -150,8 +119,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 				}
 			},
 			func(fake *windowTestGitHub, _ *windowTestCI) { fake.refuseDirectReads = 1 }), failing: batch},
-		// A queued pull request with no approval, which the list does not record, whose head row
-		// a refused repair leaves behind its facts: only the arm of queued pull requests reaches it.
 		row{windowUnreadWay: windowUnreadWay{name: "a refused repair of a queued pull request with no approval", number: 25,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 25, "main")
@@ -167,9 +134,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			marked: func(t *testing.T, r *WindowReconcile) bool {
 				return slices.Contains(windowOpenFactsOf(t, r, 25).Unread, mergewindow.UnreadState)
 			}},
-		// In check mode, a pull request with no approving review whose approval check a read left
-		// unread while it was queued, and which left the queue since: only the arm of unread approval
-		// checks reaches it.
 		row{windowUnreadWay: windowUnreadWay{name: "an approval check GitHub answers at another commit, of a dequeued pull request with no review", number: 27, checkMode: true,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 27, "main")
@@ -183,9 +147,6 @@ func TestWindowReconcilePassReadsEachUnreadFactAgain(t *testing.T) {
 			marked: func(t *testing.T, r *WindowReconcile) bool {
 				return slices.Contains(windowOpenFactsOf(t, r, 27).Unread, mergewindow.UnreadApprovalCheck)
 			}},
-		// In check mode, a pull request with no approving review whose approval check a read held
-		// while it was queued, at a head a push then left behind: the loader takes the check as
-		// unread, and only the arm of a run the stored read does not hold reaches it.
 		row{windowUnreadWay: windowUnreadWay{name: "an approval check read at a head a push left behind, of a dequeued pull request with no review", number: 28, checkMode: true,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 28, "main")

@@ -28,12 +28,12 @@ go_binary(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
-        "//packages/envoy:__pkg__",
     ],
 )
 
 go_test(
     name = "dev-oidc-issuer_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":dev-oidc-issuer_lib"],
     deps = [

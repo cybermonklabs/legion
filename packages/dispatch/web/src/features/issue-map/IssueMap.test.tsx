@@ -23,11 +23,6 @@ import * as arrowRouter from "./issue-map-arrows";
 
 afterEach(cleanup);
 
-// Every card says when its subtree last changed, and a bright card changed since 00:00 carries a
-// mark of work today, so each row runs at one fixed midday of the reader's own day: a row started
-// just after midnight would read yesterday's card as today's. `setSystemTime` holds `Date` alone,
-// so React Query's timers and `waitFor`'s run on the real clock. The day is the reader's, built
-// from local parts, so no row depends on the machine's time zone.
 const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const TODAY = NOON.toISOString();
@@ -45,7 +40,6 @@ afterEach(() => {
   setSystemTime();
 });
 
-/** A lane head has the shared facts, with no dependency column of its own. */
 function head(over: Partial<IssueMapHead> & { key: string }): IssueMapHead {
   return {
     active_at: YESTERDAY,
@@ -64,11 +58,6 @@ function card(over: Partial<IssueMapCard> & { key: string }): IssueMapCard {
   return { ...head(over), column: 0, ...over };
 }
 
-/**
- * The verification seed, as the route answers it for R: A
- * with no children of its own in the first lane, B's lane with B1 before B2, C's lane with C1,
- * the two lifted arrows, and X, the issue outside the tree that A waits on.
- */
 function seed(): IssueMapResponse {
   return {
     arrows: [
@@ -93,7 +82,6 @@ function seed(): IssueMapResponse {
   };
 }
 
-/** The loop seed: L's lane holds P, Q and S in one column, each naming the other two. */
 function loopSeed(): IssueMapResponse {
   const member = (key: string, group: string[]): IssueMapCard =>
     card({ column: 0, group, key, status: "in_progress" });
@@ -114,7 +102,6 @@ function loopSeed(): IssueMapResponse {
   };
 }
 
-/** The map of R, drawn over the answer the route gives for it. */
 async function drawMap(answer: IssueMapResponse): Promise<void> {
   getIssueMap.mockResolvedValue(answer);
   render(
@@ -131,14 +118,12 @@ function cardOf(key: string): HTMLElement {
   return drawn;
 }
 
-/** Each lane in the order the map drew it, by the key of its head, `-` for the lane with none. */
 function laneHeads(): string[] {
   return [...document.querySelectorAll("[data-map-lane]")].map(
     (lane) => lane.querySelector("[data-map-head]")?.getAttribute("data-map-card") ?? "-"
   );
 }
 
-/** The keys the map marked, in the order it drew them. */
 function markedCards(): string[] {
   return [...document.querySelectorAll("[data-map-card][data-map-marked]")].map(
     (marked) => marked.getAttribute("data-map-card") ?? ""
@@ -153,7 +138,6 @@ test("the map draws the seed's lanes in order, with each card in its own column"
   expect(cardOf("B1").getAttribute("data-map-column")).toBe("0");
   expect(cardOf("B2").getAttribute("data-map-column")).toBe("1");
   expect(cardOf("C1").getAttribute("data-map-column")).toBe("0");
-  // A lane's head stands before the first column and takes none.
   expect(cardOf("B").hasAttribute("data-map-column")).toBe(false);
 });
 
@@ -298,12 +282,12 @@ test("a bright card changed today is marked, a card changed yesterday and a dim 
   }));
   await drawMap(answer);
 
-  // B2 is bright and changed today; B is bright and changed yesterday; A changed today and is dim.
   expect(cardOf("B2").hasAttribute("data-map-today")).toBe(true);
   expect(cardOf("B").hasAttribute("data-map-today")).toBe(false);
   expect(cardOf("A").hasAttribute("data-map-today")).toBe(false);
 });
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["in_progress", "bright", true, false],
   ["testing", "bright", true, false],
@@ -444,7 +428,6 @@ test("a new card and arrow wait for their measurement without reporting a routin
   Object.defineProperty(media, "matches", { value: true });
   const matchMedia = spyOn(window, "matchMedia").mockReturnValue(media);
   let newCardLaidOut = false;
-  // happy-dom has no layout. Supply only the browser boxes, not a router or an arrow layer.
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
