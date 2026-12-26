@@ -341,7 +341,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			continue
 		}
 		if outsideTask || isOutsideTaskLaunch(other) {
-			if other.ProcessGeneration != 0 && other.EndedAt == nil {
+			if other.ProcessGeneration == 0 || other.EndedAt != nil {
+				continue
+			}
+			// A held process keeps its claim unless this is the exact process we will end for a move.
+			if !outsideTask || !exists || other.Issue != snapshot.Issue || other.Task != slot.Key {
+				return nil
+			}
+			c := m.View().Claim
+			if !taskProcessReady(c) || taskProcessIsArchitect(c, name, launch) ||
+				!outsideTaskSessionOwnsLaunch(c, other, attempt.TeamRun) {
+				return nil
+			}
+			if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); !elsewhere || live.TaskLaunch != other.TaskLaunch {
 				return nil
 			}
 			continue
@@ -439,12 +451,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			break
 		}
 	}
-	readyProcess := c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
+	readyProcess := taskProcessReady(c)
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	outside := issue != snapshot.Issue
-	architectInIssue := readyProcess && c.Session != "" && name == string(claim.RoleArchitect) &&
-		cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
-		(launch.ProcessGeneration != c.Generation || launch.Session != "")
+	architectInIssue := readyProcess && taskProcessIsArchitect(c, name, launch)
 	if readyProcess && !architectInIssue {
 		if live, elsewhere := liveLaunchElsewhere(snapshot, held, c, launch, attempt); elsewhere &&
 			(!outside || live.Issue == launch.Issue && live.Task == launch.Task && outsideTaskSessionOwnsLaunch(c, live, attempt.TeamRun)) {
@@ -761,6 +771,16 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 	}
 	return b
+}
+
+func taskProcessReady(c supervise.Claim) bool {
+	return c.Locator != nil && c.ProcessEndedAt().IsZero() && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
+}
+
+func taskProcessIsArchitect(c supervise.Claim, name string, launch store.SavedTaskLaunch) bool {
+	return c.Session != "" && name == string(claim.RoleArchitect) &&
+		cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect &&
+		(launch.ProcessGeneration != c.Generation || launch.Session != "")
 }
 
 // liveLaunchElsewhere names the launch whose binding placed the claim's live process, when that
