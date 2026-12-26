@@ -64,7 +64,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			peerSeed, peerKey := testnats.User(t)
 			noRateSeed, noRateKey := testnats.User(t)
 			wideSeed, wideKey := testnats.User(t)
-			scoped, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, account)
+			scoped, _, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, account)
 			require.NoError(t, err)
 			const privateDispatch = "legion-go-ACME-private-dispatch"
 			wide := scoped

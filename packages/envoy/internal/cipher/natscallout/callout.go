@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -470,6 +471,11 @@ func admit(account string, req Request, anchor time.Time, decision Decision, ref
 	}
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
+	}
+	if decision.daemon {
+		if err := natsgrant.CheckDaemonDeletes(decision.Grant, decision.fixedDaemonProjects, decision.fixedWakeRetirementProject, decision.scopedDaemonDeletes); err != nil {
+			return nil, refuse(labelHeldToProjects, "invalid daemon consumer DELETE grant").because(err)
+		}
 	}
 	expires := anchor.Add(userLife)
 	if decision.Expires.Before(expires) {

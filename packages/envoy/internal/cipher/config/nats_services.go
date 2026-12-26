@@ -18,6 +18,39 @@ import (
 
 const NATSServicesVariable = "BROKER_NATS_SERVICES"
 
+const NATSFixedWakeRetireVariable = "BROKER_NATS_FIXED_WAKE_RETIRE"
+
+// FixedWakeRetirement names the fixed daemon and issuer selected by the deployment.
+// The verified exchange list still has to name this project at connection time.
+type FixedWakeRetirement struct{ Project, Issuer string }
+
+func attachFixedWakeRetirements(raw string, services []NATSService) error {
+	projects := make(map[string]bool)
+	for i, row := range strings.Fields(raw) {
+		fields := strings.Split(row, "=")
+		bad := func(reason string) error {
+			return fmt.Errorf("%s entry %d: %s", NATSFixedWakeRetireVariable, i+1, reason)
+		}
+		if len(fields) != 4 || fields[2] == "" || fields[3] != "fixed" || oauthwire.ValidProjects(fields[:1]) != nil {
+			return bad("expected project=ServiceAccount=issuer=fixed")
+		}
+		project, account, issuer := fields[0], fields[1], fields[2]
+		index := slices.IndexFunc(services, func(s NATSService) bool {
+			return s.Kind == NATSDaemon && !s.AllProjects && boot.IsPodKind(s.Account.Kind) &&
+				s.Account.Address == account && slices.Contains(s.Issuers, issuer)
+		})
+		if index < 0 {
+			return bad("account and issuer need a matching scoped Kubernetes daemon in BROKER_NATS_SERVICES")
+		}
+		if projects[project] || services[index].WakeRetirement.Project != "" {
+			return bad("project or daemon account appears twice")
+		}
+		projects[project] = true
+		services[index].WakeRetirement = FixedWakeRetirement{Project: project, Issuer: issuer}
+	}
+	return nil
+}
+
 type NATSServiceKind string
 
 const (
@@ -60,13 +93,14 @@ func onlyOne(kind NATSServiceKind) bool {
 }
 
 type NATSService struct {
-	Kind        NATSServiceKind
-	MachineID   string
-	Account     identity.Account
-	Issuers     []string
-	AllProjects bool
-	Projects    []string
-	Text        string
+	Kind           NATSServiceKind
+	MachineID      string
+	Account        identity.Account
+	Issuers        []string
+	AllProjects    bool
+	Projects       []string
+	WakeRetirement FixedWakeRetirement
+	Text           string
 }
 
 func (s NATSService) Name() string {
