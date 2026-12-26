@@ -16,6 +16,5 @@ go_binary(
 go_test(
     name = "subtestnames_test",
     srcs = ["main_test.go"],
-    data = glob(["testdata/**"]),
     embed = [":subtestnames_lib"],
 )
