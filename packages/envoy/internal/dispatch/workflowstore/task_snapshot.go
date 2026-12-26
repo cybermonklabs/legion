@@ -154,6 +154,8 @@ type TaskPull struct {
 	OriginalAuthor  string `json:"original_author,omitempty"`
 	OriginalBranch  string `json:"original_branch,omitempty"`
 	carriedReceipts []string
+	joinedReceipts  []string
+	landedReceipts  []string
 }
 
 type TaskDefect struct {
@@ -663,7 +665,8 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = slot.selects(a) && slot.ClosedAt == nil
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.Protected && pull.holdsReport(a.Report)
+		a.Delivered = !generated && a.Definition.ProducesWork() && pull != nil && pull.Protected &&
+			pull.holdsReport(a.Report) && !pull.JoinedDeliveryOwed(a.Report)
 	}
 	for i := range w.Attempts {
 		a := &w.Attempts[i]

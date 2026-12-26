@@ -949,6 +949,10 @@ func validateTaskMergeReport(ctx context.Context, q store.Queryer, workflow *wor
 	if !pull.Protected || pull.Head != facts.Commit || pull.Merge != submitted.MergeCommit {
 		return errorf(apicode.RunReportInput, "the merger report must match the assigned pull request's protected merge")
 	}
+	source := workflow.TaskResultAttempt(workflow.Slot(*slot.Serves))
+	if source != nil && pull.JoinedDeliveryOwed(source.Report) {
+		return errorf(apicode.RunReportConflict, "Dispatch has not verified the reviewed component content in the assigned protected merge")
+	}
 	if !slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool {
 		source := workflow.Attempt(input.Attempt)
 		return source != nil && source.TaskKey == *slot.Serves && source.Delivered && workflow.ReportedPull(source) == pull

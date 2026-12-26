@@ -238,16 +238,30 @@ func (c *Client) ProtectedMergeCandidate(ctx context.Context, token, owner, repo
 }
 
 func (c *Client) JoinedComponentPreserved(ctx context.Context, token, owner, repo, base, input, head string) (bool, error) {
-	if c == nil {
-		return false, ErrNoAppKey
-	}
-	for _, sha := range []string{base, input, head} {
-		if !commitid.Valid(sha) || commitid.Zero(sha) {
-			return false, errors.New("joined component requires whole commit SHAs")
-		}
+	if err := joinedCommitInputs(base, input, head); err != nil {
+		return false, err
 	}
 	contained, err := c.commitOnBranch(ctx, token, owner, repo, head, input, true)
 	if err != nil || !contained {
+		return false, err
+	}
+	return c.JoinedComponentContentPreserved(ctx, token, owner, repo, base, input, head)
+}
+
+func joinedCommitInputs(shas ...string) error {
+	for _, sha := range shas {
+		if !commitid.Valid(sha) || commitid.Zero(sha) {
+			return errors.New("joined component requires whole commit SHAs")
+		}
+	}
+	return nil
+}
+
+func (c *Client) JoinedComponentContentPreserved(ctx context.Context, token, owner, repo, base, input, head string) (bool, error) {
+	if c == nil {
+		return false, ErrNoAppKey
+	}
+	if err := joinedCommitInputs(base, input, head); err != nil {
 		return false, err
 	}
 	mergeBase, err := c.mergeBase(ctx, token, owner, repo, base, input, true)

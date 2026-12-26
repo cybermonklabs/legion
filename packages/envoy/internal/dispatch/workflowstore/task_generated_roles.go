@@ -266,6 +266,9 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 }
 
 func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
+	if source.Report != nil && pull.HasJoinedApproval(source.Report.ID) && !slices.Contains(pull.carriedReceipts, source.Report.ID) {
+		return true
+	}
 	for _, input := range w.MergeContributors(source) {
 		if input != source && (!input.PassStands || !pull.holdsReport(input.Report)) {
 			return true

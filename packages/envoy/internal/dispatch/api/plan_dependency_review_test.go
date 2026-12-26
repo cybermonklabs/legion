@@ -83,7 +83,7 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 					t.Fatal(err)
 				}
 				evidence := taskGateResult{snapshot: snapshot.TaskWorkflow, sourceTask: "deliver", carried: []string{receipt.ID}, deciding: []string{receipt.ID}}
-				if err := gate.recordTaskCarry(ctx, source.issue.Key, repo, 42, base, actual, evidence); err != nil {
+				if err := gate.recordTaskCarry(ctx, source.issue.Key, repo, 42, base, actual, evidence, true); err != nil {
 					t.Fatalf("record the original report's checked head at the protected base: %v", err)
 				}
 			}

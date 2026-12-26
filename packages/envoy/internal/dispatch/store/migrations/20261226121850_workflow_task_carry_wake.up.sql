@@ -1,4 +1,8 @@
 alter table workflow_run_launches add column review_base text;
+alter table workflow_task_carried_heads
+  add column joined_scopes jsonb,
+  add column joined_withdrawn boolean not null default false,
+  add column landed_sha text;
 
 create function check_states_owe_merge_basis() returns trigger language plpgsql as $$
 declare
