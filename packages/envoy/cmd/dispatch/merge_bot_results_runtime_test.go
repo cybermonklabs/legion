@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -151,6 +152,7 @@ func runtimeResultsReads(t *testing.T) {
 	var creates *runtimeConsumerCreates
 	scenario.BeforePublish = func(h *mergeBotRuntime) {
 		storeRuntimeCIChecksMap(h)
+		runtimeSeedResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
 		holdRuntimeLease(h, fmt.Sprintf("check-states:ACME-%d", gateIssue))
 		holdRuntimeLease(h, cireconcile.Lease)
 		creates = watchRuntimeConsumerCreates(h)
@@ -320,6 +322,7 @@ func runtimeResultsReads(t *testing.T) {
 		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
 	h.expect("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watchesSeen)
 	h.expect("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one gate read selected: %d", most))
+	runtimeCheckResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
 }
 
 func runtimeResultsWarmRecord(t *testing.T) {
@@ -517,6 +520,7 @@ func runtimeResultsEventReads(t *testing.T) {
 	}
 	scenario.BeforePublish = func(h *mergeBotRuntime) {
 		storeRuntimeCIChecksMap(h)
+		runtimeSeedResultsFallbacks(h, gateGap, gateBranchGap)
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
 	records := mergebotstore.New(h.database.Pool)
@@ -717,6 +721,85 @@ func runtimeResultsEventReads(t *testing.T) {
 	h.assert("undecided-logged", check, []string{"results-no-undecided-line-event"}, len(unlogged) == 0, unlogged)
 	h.assert("earlier-attempts-logged", check, []string{"results-no-attempts-line-event"}, attemptsLogged,
 		fmt.Sprintf("no INFO line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
+	runtimeCheckResultsFallbacks(h, gateGap, gateBranchGap)
+}
+
+func runtimeSeedResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
+	t := h.t
+	t.Helper()
+	for _, number := range numbers {
+		issue, _ := h.issueOf(number)
+		key := fmt.Sprintf("ACME-%d", issue)
+		var documents []struct{ ID, Name string }
+		body := h.process.call(t, "GET", "/api/v1/issues/"+key+"/artifacts", "", 200)
+		if err := json.Unmarshal(body, &documents); err != nil {
+			t.Fatalf("read %s's uploaded verification document: %v", key, err)
+		}
+		var artifact string
+		for _, document := range documents {
+			if document.Name == "verification.md" {
+				if artifact != "" {
+					t.Fatalf("%s has more than one verification.md", key)
+				}
+				artifact = document.ID
+			}
+		}
+		blocks := []string{"c1"}
+		if issue == gateBranchIssue {
+			blocks = []string{fmt.Sprintf("b%d", gateBranchGap), fmt.Sprintf("b%d", gateBranchOverflow)}
+		}
+		for _, block := range blocks {
+			negativeControl := "A head whose Go checks fail."
+			if issue == gateBranchIssue {
+				negativeControl = fmt.Sprintf("A head of feature-%s whose Go checks fail.", strings.TrimPrefix(block, "b"))
+			}
+			if tag, err := h.database.Pool.Exec(t.Context(), `
+				insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+					check_sha256, role, commit_sha, commit_repo, verdict, failed, actor, ci_absent, run, observed, negative_control)
+				select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2, $3, 'pass', 0,
+					'{"kind":"user","id":"alice"}'::jsonb, true, 'fixture absent-job test',
+					'The fixture pass precedes the missing listener facts.', $6
+				from document_blocks where artifact_id = $4::uuid and block_id = $5`,
+				key, h.pulls[number-1].Head, runtimeRepo, artifact, block, negativeControl); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("seed %s/%s's fallback at #%d: %d rows, %v", key, block, number, tag.RowsAffected(), err)
+			}
+		}
+	}
+}
+
+func runtimeCheckResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
+	t := h.t
+	t.Helper()
+	for _, number := range numbers {
+		issue, _ := h.issueOf(number)
+		negativeControl := "A head whose Go checks fail."
+		block := "c1"
+		if issue == gateBranchIssue {
+			block = fmt.Sprintf("b%d", number)
+			negativeControl = fmt.Sprintf("A head of feature-%d whose Go checks fail.", number)
+		}
+		head := h.pulls[number-1].Head
+		report := h.cli("results", "--issue", fmt.Sprintf("ACME-%d", issue), "--at", head, "--json")
+		var result struct {
+			Checks []displaymodel.CheckBlock `json:"checks"`
+		}
+		if err := json.Unmarshal([]byte(report), &result); err != nil {
+			t.Fatalf("decode #%d's fallback: %v\n%s", number, err, report)
+		}
+		held := false
+		for _, check := range result.Checks {
+			if check.BlockID != block || check.CI == nil || check.CI.State != model.CIStateUnread {
+				continue
+			}
+			held = slices.ContainsFunc(check.Results, func(row displaymodel.CheckResult) bool {
+				return row.CommitSHA == head && row.CheckVersion == check.Version && row.CheckSHA256 == check.SHA256 &&
+					row.Role == "tester" && row.NotCounted == check.CI.Detail && row.Run == "fixture absent-job test" &&
+					row.Observed == "The fixture pass precedes the missing listener facts." &&
+					row.NegativeControl == negativeControl
+			})
+		}
+		h.expect(fmt.Sprintf("matching-fallback-held-%d", number), "c-gate-surface", nil, held, report)
+	}
 }
 
 func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {

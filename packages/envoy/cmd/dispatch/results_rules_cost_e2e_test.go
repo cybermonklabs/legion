@@ -50,6 +50,7 @@ var (
 	costProvedHeads  = []costHead{{701, "success"}, {702, "success"}, {703, "success"}, {704, "failure"}}
 	costFifth        = costHead{705, "success"}
 	costSixth        = costHead{706, "success"}
+	costFallback     = costHead{709, "skipped"}
 	costSettingHeads = []costHead{{707, "success"}, {708, "success"}}
 
 	costReadAt = costProvedHeads[0]
@@ -74,6 +75,10 @@ func (h costHead) verdict() (answered, stored string) {
 }
 
 func (h costHead) workflowRuns() []rulesWorkflowRun {
+	if h == costFallback {
+		return []rulesWorkflowRun{{ID: h.namedRunID(), CheckSuiteID: h.namedSuite(), Path: costNamedWorkflow,
+			Event: "pull_request", RunAttempt: 1, RunStartedAt: costStarted, Conclusion: "success"}}
+	}
 	return []rulesWorkflowRun{
 		{ID: h.namedRunID(), CheckSuiteID: h.namedSuite(), Path: costNamedWorkflow, Event: "pull_request", RunAttempt: 1,
 			RunStartedAt: costStarted, Conclusion: h.named},
@@ -83,6 +88,12 @@ func (h costHead) workflowRuns() []rulesWorkflowRun {
 }
 
 func (h costHead) checkRuns() []map[string]any {
+	if h == costFallback {
+		return []map[string]any{
+			rulesSuiteRun(h.namedBuild(), costBuildJob, "skipped", h.namedSuite(), costJobStarted),
+			rulesSuiteRun(h.lint(), costLintJob, "success", h.namedSuite(), costJobStarted),
+		}
+	}
 	return []map[string]any{
 		rulesSuiteRun(h.otherBuild(), costBuildJob, "success", h.otherSuite(), costJobStarted),
 		rulesSuiteRun(h.namedBuild(), costBuildJob, h.named, h.namedSuite(), costJobStarted),
@@ -103,6 +114,7 @@ const (
 	costStepSettle          = "the listener's webhooks and the settles they cause"
 	costStepProved          = "the marked read of the issue whose checks CI proves at four heads"
 	costStepNone            = "the marked read of the issue whose check CI proves nothing"
+	costStepFallback        = "the marked read with a loaded matching fallback supersession marker"
 	costStepProvedAt        = "the marked read at one of its heads of the issue whose checks CI proves"
 	costStepNoneAt          = "the marked read at the commit of its recorded pass of the issue whose check CI proves nothing"
 	costStepSetting         = "the marked writer's read of the issue of the two setting heads"
@@ -253,6 +265,7 @@ type costBuild struct {
 	steps              *costSteps
 
 	proved, fifth, sixth, setting, none string
+	fallback, fallbackResult            string
 	reads                               map[string]costRead
 
 	settingAsked []string
@@ -273,6 +286,12 @@ func (b *costBuild) run(t *testing.T) {
 	b.read(t, costStepNone, b.none, "")
 	b.read(t, costStepProvedAt, b.proved, costReadAt.commit())
 	b.read(t, costStepNoneAt, b.none, costRecordedCommit)
+	b.read(t, costStepFallback, b.fallback, "")
+	if !b.base {
+		if asked := b.wholeRead(t, costFallback); asked != "" {
+			t.Errorf("the loaded-marker read requested a whole read of %s, want none", asked)
+		}
+	}
 	b.stampSetting(t)
 	b.read(t, costStepSetting, b.setting, "")
 	if !b.base {
@@ -302,7 +321,7 @@ func (b *costBuild) fixture(t *testing.T) {
 	t.Helper()
 	s := b.server
 	s.github.setMain(costCommitBefore, costChecksFile)
-	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costSixth}, costSettingHeads) {
+	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costSixth, costFallback}, costSettingHeads) {
 		s.github.setRuns(rulesRepo, head.commit(), head.checkRuns()...)
 		s.github.setWorkflowRuns(rulesRepo, head.commit(), head.workflowRuns()...)
 	}
@@ -316,6 +335,21 @@ func (b *costBuild) fixture(t *testing.T) {
 	b.none = s.issue(t, costProject, "A check CI proves nothing of", "", rulesCheckBlock("c-docs", "", "The guide states the rule."))
 	b.setting = s.issue(t, costProject, "A check at two heads whose records hold one of the suites GitHub lists", rulesRepo,
 		costCheckBlock("c-build", costBuildJob))
+	b.fallback = s.issue(t, costProject, "A skipped job whose fallback has a loaded supersession marker", rulesRepo,
+		costCheckBlock("c-build", costBuildJob))
+	s.openPullRequest(t, b.fallback, rulesRepo, costFallback.number, costFallback.commit())
+	if err := s.database.Pool.QueryRow(testwait.Context(t), `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+			check_sha256, role, commit_sha, commit_repo, verdict, negative_control, actor,
+			ci_absent, ci_superseded, ci_superseding_run_id)
+		select $1, $1, d.artifact_id, d.block_id, d.changed_version, d.text_sha256, 'tester', $2, $3,
+			'pass', $4, '{"kind":"user","id":"alice"}'::jsonb, true, 2, $5
+		from document_blocks d join artifacts a on a.id = d.artifact_id
+		where a.issue_key = $1 and a.name = 'verification.md' and d.block_id = 'c-build'
+		returning id::text`, b.fallback, costFallback.commit(), rulesRepo, rulesNegativeControl,
+		costFallback.namedBuild()+1000000).Scan(&b.fallbackResult); err != nil {
+		t.Fatalf("seed the matching fallback and loaded failure marker: %v", err)
+	}
 	for _, head := range costProvedHeads {
 		s.openPullRequest(t, b.proved, rulesRepo, head.number, head.commit())
 	}
@@ -367,7 +401,7 @@ func (b *costBuild) restart(t *testing.T) {
 func (b *costBuild) deliver(t *testing.T) {
 	t.Helper()
 	listener := b.server.listener
-	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth}, costSettingHeads) {
+	for _, head := range slices.Concat(costProvedHeads, []costHead{costFifth, costFallback}, costSettingHeads) {
 		setting := slices.Contains(costSettingHeads, head)
 		for _, run := range head.workflowRuns() {
 			if head == costFifth && run.CheckSuiteID == head.namedSuite() || setting && run.CheckSuiteID == head.otherSuite() {
@@ -382,6 +416,13 @@ func (b *costBuild) deliver(t *testing.T) {
 			listener.postCheckRun(t, rulesRepo, head.commit(), head.number, "completed", run)
 		}
 	}
+	listener.postCheckSuites(t, rulesRepo, costFallback.commit(), costFallback.number, costFallback.checkRuns()...)
+	records := ciStateBucket(t, b.server.natsURL)
+	testwait.Until(t, "the skipped job's listener record to be complete and settled", func() (string, bool) {
+		state, found := attemptsRecord(t, records, costFallback.number, costFallback.commit())
+		whole := found && state.RunsWhole && state.SettledHash != "" && state.SettledHash == state.Hash()
+		return fmt.Sprintf("found=%t whole=%t settled=%t", found, state.RunsWhole, state.SettledEmitted), whole
+	})
 	for _, head := range costProvedHeads {
 		_, stored := head.verdict()
 		buildCase, lintCase := head.named, "success"
@@ -515,7 +556,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		for _, bound := range []struct {
 			step string
 			more int
-		}{{costStepProved, 1}, {costStepProvedAt, 1}, {costStepNone, 0}, {costStepNoneAt, 0}} {
+		}{{costStepProved, 1}, {costStepProvedAt, 1}, {costStepNone, 0}, {costStepNoneAt, 0}, {costStepFallback, 1}} {
 			if baseCalls, headCalls := base.reads[bound.step].calls, head.reads[bound.step].calls; headCalls > baseCalls+bound.more {
 				t.Errorf("%s: the head's db_calls are %d, want at most the base's %d plus %d", bound.step, headCalls, baseCalls, bound.more)
 			}
@@ -566,9 +607,29 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 		}
 	})
 
+	t.Run("both builds load the matching fixture result and the head's loaded marker vetoes fallback without a verdict", func(t *testing.T) {
+		requireRan(t, builds...)
+		for _, b := range builds {
+			check := rulesChecks(t, b.reads[costStepFallback].body, "checks", "c-build")
+			if !slices.ContainsFunc(check.Results, func(result rulesResult) bool {
+				return result.ID == b.fallbackResult && result.Verdict == "pass" && result.NegativeControl == rulesNegativeControl
+			}) {
+				t.Errorf("the %s did not load its matching fallback result %s: %+v", b.name, b.fallbackResult, check.Results)
+			}
+			if !b.base {
+				if check.CI == nil || check.CI.State != "unread" || check.CI.Commit != costFallback.commit() || check.CI.Result != "" {
+					t.Errorf("the loaded marker created a verdict or failed to veto fallback: %+v", check.CI)
+				}
+				if state, found := rulesSubjectState(check, costFallback.commit()); !found || state.Answer != "unknown" {
+					t.Errorf("the loaded marker's subject reads %+v (found %t), want unknown", state, found)
+				}
+			}
+		}
+	})
+
 	t.Run("during each marked read the loopback GitHub records the same requests at the head as at the base: one check-run listing for each head and none for the issue with none", func(t *testing.T) {
 		requireRan(t, builds...)
-		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback} {
 			if baseCalls, headCalls := costCalls(base.steps.of(step)), costCalls(head.steps.of(step)); !slices.Equal(baseCalls, headCalls) {
 				t.Errorf("%s: the head's loopback GitHub answered %q, the base's %q", step, headCalls, baseCalls)
 			}
@@ -603,7 +664,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Run("no marked read lists the workflow runs of any head", func(t *testing.T) {
 		requireRan(t, builds...)
 		for _, b := range builds {
-			for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
+			for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback, costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {
 				if heads := costWorkflowRunListings(b.steps.of(step)); len(heads) != 0 {
 					t.Errorf("%s: the %s listed the workflow runs of %q", step, b.name, heads)
 				}
@@ -688,7 +749,7 @@ func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	})
 
 	t.Run("the test logs the db_calls counts and each loopback GitHub's record", func(t *testing.T) {
-		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting} {
+		for _, step := range []string{costStepProved, costStepNone, costStepProvedAt, costStepNoneAt, costStepSetting, costStepFallback} {
 			t.Logf("%s: db_calls %d at the base, %d at the head", step, base.reads[step].calls, head.reads[step].calls)
 		}
 		for _, step := range []string{costStepFifthFirst, costStepSixthFirst, costStepFifthSecond, costStepSixthSecond} {

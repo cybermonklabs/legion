@@ -265,6 +265,7 @@ type State struct {
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
+	HeadRecords      []State                      `json:"-"`
 }
 
 const recordSchema = 1
