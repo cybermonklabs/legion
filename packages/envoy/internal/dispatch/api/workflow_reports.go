@@ -561,6 +561,11 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	if input.Body != "" {
+		for field, prose := range handoffTexts(input.Body) {
+			if refused := blockBoundError(itemblocks.Check("body"+field, prose)); refused != nil {
+				return nil, refused
+			}
+		}
 		handoff, err := insertHandoff(ctx, write.tx, write.issue, report.HandoffPhase(role), input.Body, author, &launch.Session)
 		if err != nil {
 			return nil, err
