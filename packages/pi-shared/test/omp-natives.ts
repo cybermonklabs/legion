@@ -16,6 +16,8 @@ import {
 } from "node:fs/promises";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
+import { timeLeft } from "@legion/test-fixtures/wait";
 
 const caches = new Map<string, Promise<string>>();
 
@@ -33,6 +35,7 @@ export function nativesCache(binary: string): Promise<string> {
         ? fillNativesCache(root, binary)
         : takeBuiltCache(built, path.join(root, "built"), binary);
     caches.set(binary, cache);
+    cache.catch(() => caches.delete(binary));
   }
   return cache;
 }
@@ -49,7 +52,7 @@ function nativesCacheRoot(): string {
   return path.join(home, ".cache", "legion", "test-omp-natives");
 }
 
-export async function fillNativesCache(root: string, binary: string): Promise<string> {
+async function fillNativesCache(root: string, binary: string): Promise<string> {
   const { digest, embedded } = await readBinary(binary);
   const cache = path.join(root, digest);
   const release = await lockCache(root, digest);
@@ -58,62 +61,79 @@ export async function fillNativesCache(root: string, binary: string): Promise<st
     for (const name of await readdir(root)) {
       if (name.startsWith(`${digest}.fill-`)) await rm(path.join(root, name), { recursive: true });
     }
-    const staging = await mkdtemp(path.join(root, `${digest}.fill-`));
-    try {
-      const home = path.join(staging, "home");
-      const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
-        cwd: staging,
-        env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [out, err, code] = await Promise.all([
-        new Response(extract.stdout).text(),
-        new Response(extract.stderr).text(),
-        extract.exited,
-      ]);
-      if (code !== 0) {
-        throw new Error(
-          `${binary} config get under the fresh HOME ${home} exited ${code}\n${out}${err}`
-        );
-      }
-      const natives = path.join(home, ".omp", "natives");
-      const extracted = new Map<string, number>();
-      for (const relative of await readdir(natives, { recursive: true })) {
-        const file = path.join(natives, relative);
-        const info = await lstat(file);
-        if (info.isDirectory()) continue;
-        if (!info.isFile()) {
-          throw new Error(`${file} is not a regular file, so nothing is cached`);
-        }
-        extracted.set(path.basename(file), info.size);
-        await chmod(file, 0o500);
-      }
-      if (extracted.size === 0) {
-        throw new Error(
-          `${binary} extracted no native under ${natives} (its write failed), so nothing is cached`
-        );
-      }
-      for (const name of [...extracted.keys()].sort()) {
-        const size = embedded.get(name);
-        if (size === undefined) {
-          throw new Error(
-            `${binary} extracted ${name} under ${natives}, which it embeds no native of that name for, so nothing is cached`
-          );
-        }
-        if (size !== extracted.get(name)) {
-          throw new Error(
-            `${binary} embeds ${name} at ${size} bytes, but extracted it at ${extracted.get(name)} under ${natives}, so nothing is cached`
-          );
-        }
-      }
-      await rename(natives, cache);
-      return cache;
-    } finally {
-      await rm(staging, { recursive: true, force: true });
-    }
+    return await populateNatives(cache, binary, embedded);
   } finally {
     await release();
+  }
+}
+
+/** Populates one Bazel action's exclusively owned output, not a shared runtime cache. */
+export async function populatePrivateBuildNatives(root: string, binary: string): Promise<string> {
+  const { digest, embedded } = await readBinary(binary);
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const cache = path.join(root, digest);
+  if (await exists(cache)) return cache;
+  return populateNatives(cache, binary, embedded);
+}
+
+async function populateNatives(
+  cache: string,
+  binary: string,
+  embedded: ReadonlyMap<string, number>
+): Promise<string> {
+  const staging = await mkdtemp(`${cache}.fill-`);
+  try {
+    const home = path.join(staging, "home");
+    const extract = Bun.spawn([binary, "config", "get", "compaction.remoteEndpoint", "--json"], {
+      cwd: staging,
+      env: { ...bunCacheOff, HOME: home, PATH: "/usr/bin:/bin" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([
+      new Response(extract.stdout).text(),
+      new Response(extract.stderr).text(),
+      extract.exited,
+    ]);
+    if (code !== 0) {
+      throw new Error(
+        `${binary} config get under the fresh HOME ${home} exited ${code}\n${out}${err}`
+      );
+    }
+    const natives = path.join(home, ".omp", "natives");
+    const extracted = new Map<string, number>();
+    for (const relative of await readdir(natives, { recursive: true })) {
+      const file = path.join(natives, relative);
+      const info = await lstat(file);
+      if (info.isDirectory()) continue;
+      if (!info.isFile()) {
+        throw new Error(`${file} is not a regular file, so nothing is cached`);
+      }
+      extracted.set(path.basename(file), info.size);
+      await chmod(file, 0o500);
+    }
+    if (extracted.size === 0) {
+      throw new Error(
+        `${binary} extracted no native under ${natives} (its write failed), so nothing is cached`
+      );
+    }
+    for (const name of [...extracted.keys()].sort()) {
+      const size = embedded.get(name);
+      if (size === undefined) {
+        throw new Error(
+          `${binary} extracted ${name} under ${natives}, which it embeds no native of that name for, so nothing is cached`
+        );
+      }
+      if (size !== extracted.get(name)) {
+        throw new Error(
+          `${binary} embeds ${name} at ${size} bytes, but extracted it at ${extracted.get(name)} under ${natives}, so nothing is cached`
+        );
+      }
+    }
+    await rename(natives, cache);
+    return cache;
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
 }
 
@@ -253,14 +273,17 @@ async function resolveBinary(binary: string): Promise<string> {
 }
 
 export async function holdLock(lockFile: string): Promise<() => Promise<void>> {
-  const holder = Bun.spawn(["flock", "--exclusive", lockFile, "sh", "-c", "echo && read _"], {
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "inherit",
-  });
+  const { source } = deadlineFor(performance.now(), "holdLock");
+  const seconds = (timeLeft() / 1_000).toFixed(3);
+  const holder = Bun.spawn(
+    ["flock", "--exclusive", "--timeout", seconds, lockFile, "sh", "-c", "echo && read _"],
+    { stdin: "pipe", stdout: "pipe", stderr: "inherit" }
+  );
   const { done } = await holder.stdout.getReader().read();
   if (done)
-    throw new Error(`flock --exclusive ${lockFile} exited ${await holder.exited} without the lock`);
+    throw new Error(
+      `flock --exclusive ${lockFile} exited ${await holder.exited} without the lock; its wait ends ${source}`
+    );
   return async () => {
     holder.stdin.end();
     await holder.exited;

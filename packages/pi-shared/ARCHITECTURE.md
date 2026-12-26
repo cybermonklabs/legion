@@ -73,6 +73,10 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   The daemon keeps the record of each step and its task and sends no task because an agent is silent.
   No task is read while a declared wait stands.
 
+- Shared real-host test caches publish under locks bounded by the test or proof's deadline.
+  The private cache output of one Bazel action has one owner under Bazel's declared-output contract, so its native population and parse snapshot take no shared-cache lock and require no action deadline.
+  Runtime consumers leave that built output immutable and serialize updates to their writable shared cache.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

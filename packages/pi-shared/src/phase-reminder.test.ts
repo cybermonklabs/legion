@@ -7,6 +7,7 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   createLegionDaemonClient,
   type OwedInput,
@@ -1054,7 +1055,7 @@ test("a notice accepted after its run ended acknowledges nothing of the next run
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await reached.promise;
+  await settled("the architect notice to reach its publisher", reached.promise);
   const firstKey = published[0]?.idempotencyKey;
   expect(firstKey).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -1094,7 +1095,7 @@ test("a notice whose publisher was still being built when the run ended tells no
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await building.promise;
+  await settled("the architect notice to start building its publisher", building.promise);
 
   reminder.apply({ kind: "tool-call" });
   built.resolve();
@@ -1348,7 +1349,7 @@ test("a failed delivery arms nothing once a turn has started meanwhile", async (
   expect(await reminder.settle(said("Pushed."))).toBeString();
   expect(await reminder.settle(said("Still here."))).toBeUndefined();
   const delivered = fireLast(timers);
-  await writing.promise;
+  await settled("the reminder's delivery to reach sendReminder", writing.promise);
   reminder.turnStarted();
   write.reject(new Error("the bridge closed the socket"));
   await delivered;

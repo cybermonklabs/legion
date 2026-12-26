@@ -3,12 +3,12 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  fillNativesCache,
   linkTree,
   parseCachePath,
+  populatePrivateBuildNatives,
   writeBuiltSize,
 } from "@legion/pi-shared/test/omp-natives";
-import { keepParseCache } from "@legion/pi-shared/test/omp-parse-cache";
+import { snapshotPrivateBuildParseCache } from "@legion/pi-shared/test/omp-parse-cache";
 
 const [output] = process.argv.slice(2);
 if (!output)
@@ -19,7 +19,7 @@ if (!binary) throw new Error("Oh My Pi cache setup finds no omp on PATH");
 const home = await mkdtemp(path.join(tmpdir(), "pi-legion-warm-"));
 try {
   await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
-  const cache = await fillNativesCache(path.resolve(output), binary);
+  const cache = await populatePrivateBuildNatives(path.resolve(output), binary);
   await linkTree(cache, path.join(home, ".omp", "natives"));
   const probe = Bun.spawn(
     [
@@ -54,7 +54,7 @@ try {
   const [code, stderr] = await Promise.all([probe.exited, new Response(probe.stderr).text()]);
   if (code !== 0) throw new Error(`Oh My Pi cache setup exited ${code}: ${stderr}`);
   const kept = parseCachePath(cache);
-  await keepParseCache(kept, home);
+  await snapshotPrivateBuildParseCache(kept, home);
   if (!(await Bun.file(kept).exists())) {
     throw new Error(
       `Oh My Pi's start kept no parse of the plugins, so the built cache would hold no ${path.basename(kept)}`
