@@ -857,7 +857,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	payload.P0Role = p0Role
 	payload.StatusRights = statusAuthority.marked
-	if statusAuthority.controller {
+	if statusAuthority.controller || labelController {
 		payload.StatusRole = "controller"
 	}
 	payload.WriteID = call.writeID

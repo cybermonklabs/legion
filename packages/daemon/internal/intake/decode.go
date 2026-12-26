@@ -480,6 +480,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
 			WriteID          string                     `json:"write_id"`
+			StatusRole       string                     `json:"status_role"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -507,6 +508,11 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			actorSession = event.Actor.ID
 		}
 		personActor := personOf(dispatch.Actor(event.Actor))
+		labelSetter := ""
+		if actorSession != "" && issue.StatusRole == string(claim.RoleController) &&
+			slices.Contains(issue.Changed, "labels") && !dispatch.CarriesLegionLabel(issue.Labels) {
+			labelSetter = issue.StatusRole
+		}
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		var writeSeq int64
@@ -518,7 +524,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed), LabelSetter: labelSetter}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":

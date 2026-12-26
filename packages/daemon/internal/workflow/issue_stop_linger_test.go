@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -235,6 +236,39 @@ func TestALabelRemovalNamesNoStatusThePersonDidNotSet(t *testing.T) {
 		if strings.Contains(words, stopChild+" is ") {
 			t.Errorf("the label removal said %q, want it to name no status the person did not set", words)
 		}
+	}
+}
+
+func TestOnlyAnAttributedControllerLabelRemovalStopsTheTree(t *testing.T) {
+	t.Parallel()
+	for _, attributed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("attributed=%t", attributed), func(t *testing.T) {
+			rig := newStopRig(t, phase.Implementing, "in_progress", false)
+			role := ""
+			if attributed {
+				role = "controller"
+			}
+			raw := fmt.Appendf(nil, `{"id":1,"seq":2,"issue_key":%q,"type":"issue.updated","notify":true,
+				"actor":{"kind":"session","id":"ses-controller"},
+				"payload":{"key":%q,"title":"root","status":"in_progress","rank":"U","changed":["labels"],
+				"labels":[],"resolved_repo":"sjawhar/legion","status_role":%q}}`, stopRoot, stopRoot, role)
+			fact, _, err := intake.DecodeDispatchEvent("LEGION", stopRoot, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gotFact := fact.(intake.DispatchIssue)
+			if gotFact.ActorSession != "ses-controller" || gotFact.DaemonActor || gotFact.StatusChanged {
+				t.Fatalf("label-only patch decoded with status authority or lost the writer: %+v", gotFact)
+			}
+			rig.apply("patch", fact)
+			want := ""
+			if attributed {
+				want = stopRoot
+			}
+			if got := issueRecord(t, rig.pool, stopChild); got.StoppedBy != want {
+				t.Fatalf("after controller label PATCH, child stopped by %q, want %q", got.StoppedBy, want)
+			}
+		})
 	}
 }
 

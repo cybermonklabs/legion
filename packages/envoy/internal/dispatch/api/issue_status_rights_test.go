@@ -437,7 +437,7 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	controller := rig.provenSession(t, childStatusController)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			issue := rig.issue(t, []string{"Legion", "keep"}, "", "todo")
+			issue := rig.issue(t, []string{"Legion", "keep"}, "", "in_progress")
 			rig.publishRoles(t, issue, architectOf(childStatusArchitect))
 			path := "/api/" + version + "/issues/" + issue
 			replace := map[string]any{"labels": []string{"keep"}, "title": "Also change this"}
@@ -451,13 +451,40 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 			}
 			requireTaken(t, "an architect can add a label", architect.send(t, http.MethodPatch, path,
 				map[string]any{"labels_add": []string{"more"}}), http.StatusOK)
-			for _, as := range []legionCredential{controller, rig.credential(t, "a personal token holding person")} {
-				requireTaken(t, "an authorized writer removes Legion", as.send(t, http.MethodPatch, path, replace), http.StatusOK)
+			for _, tc := range []struct {
+				as         legionCredential
+				controller bool
+			}{
+				{as: controller, controller: true},
+				{as: rig.credential(t, "a personal token holding person")},
+			} {
+				requireTaken(t, "an authorized writer removes Legion", tc.as.send(t, http.MethodPatch, path, replace), http.StatusOK)
 				if labels := issueLabels(t, rig.database, issue); !reflect.DeepEqual(labels, []string{"keep"}) {
 					t.Errorf("labels = %v, want [keep]", labels)
 				}
+				var actor, role string
+				var statusChanged bool
+				if err := rig.database.Pool.QueryRow(t.Context(), `select actor->>'id', coalesce(payload->>'status_role', ''),
+					coalesce(payload->'changed' ? 'status', false)
+					from events where issue_key = $1 and type = 'issue.updated' order by seq desc limit 1`, issue).
+					Scan(&actor, &role, &statusChanged); err != nil {
+					t.Fatal(err)
+				}
+				wantRole := ""
+				if tc.controller {
+					wantRole = "controller"
+				}
+				if role != wantRole || statusChanged || (actor == childStatusController) != tc.controller {
+					t.Errorf("label-only PATCH event: actor=%q role=%q changed status=%t; want role=%q and no status change",
+						actor, role, statusChanged, wantRole)
+				}
 				requireTaken(t, "restore Legion", rig.asPerson(t, http.MethodPatch, path, map[string]any{"labels_add": []string{"LEGION"}}), http.StatusOK)
 			}
+			openChild := rig.issue(t, nil, issue, "todo")
+			before = childStatusSnapshotOf(t, rig, issue, openChild)
+			requireParentStatusConflict(t, "controller label removal plus parent close",
+				controller.send(t, http.MethodPatch, path, map[string]any{"labels": []string{"keep"}, "status": "done"}), openChild)
+			requireChildStatusUnchanged(t, rig, before, issue, openChild)
 		})
 	}
 }
