@@ -60,6 +60,9 @@ func (r *artifactMultipartStickyReader) Read(p []byte) (n int, err error) {
 		return 0, r.err
 	}
 	n, r.err = r.reader.Read(p)
+	if n > 0 && r.err == io.EOF {
+		return n, nil
+	}
 	return n, r.err
 }
 

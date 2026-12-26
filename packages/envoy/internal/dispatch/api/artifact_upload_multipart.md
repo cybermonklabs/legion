@@ -22,6 +22,8 @@ Each inspection drives one real `multipart.Reader.ReadForm(math.MaxInt64)` over 
 That standard parser applies the process's effective part-count and header-count settings directly without parsing or mutating `GODEBUG`, importing runtime internals or substituting fixed defaults; call-stack-conditioned bisect settings keep standard Go behavior.
 Earlier ordinary syntax, decoding or byte failures stop and join the count parser before returning; retained metadata stays bounded by ordinary eligibility and the existing wire and deadline limits.
 The count parser receives its final delimiter only after the scanner recognizes the original final boundary; input that ends inside a part's headers ends the form as the standard parser ends it, with the earlier complete parts kept.
+Unlike Go's `stickyErrorReader`, this reader defers an exact `io.EOF` returned with positive data until the next read, without reading the source again.
+This matches fresh keyed parsing through `bytes.Reader` or a file reader at exact-buffer unterminated headers; non-EOF errors keep their original timing.
 
 The retained subset preserves the standard boundary scanner, LF compatibility, final-boundary handling, MIME-header syntax and unfolding, first duplicate values, public MIME canonicalization, filename normalization and quoted-printable decoding.
 The header subset omits the standard library's string interning cache and delegates count policy to the real standard parser.
