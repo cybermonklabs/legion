@@ -77,7 +77,12 @@ The three share one module, which pins their dependency versions, and one image;
   Forward children, their counts and branch authorization share qualified placement through current graph edges and relational document or item ownership.
   An owner identity alone grants no branch access: each reached owner must satisfy the reader's visibility, access and lifecycle rules.
   Direct container branches and their descendants can be authorized through visible stored block ancestry even when the default typed-block projection omits them.
-  Plan-view pages enrich their selected rows through the same API-layer display-tree path before serialized byte admission, keeping block text and rendering context on the same indexed document revision.
+  Ordinary, Plan-view and child-issue pages prepare one candidate's complete display fields only when admission reaches it, within the remaining serialized allowance.
+  The allowance charges every tree occurrence, nested titles and cursors; a rejected candidate stops later display preparation.
+  Uncached trees are size-checked before full JSON-shape expansion, and cached trees are length-checked before assignment.
+  These bounded reads construct cold display trees within the transaction instead of acquiring another pooled connection for stored trees.
+  Footnote stand-ins use checked exact escaped input length before construction, separately from the final emitted tree's allowance.
+  That temporary bound includes the indexed revision's actual labels, including legacy readable documents, rather than the current write-growth limit.
 
 - A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
   Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.

@@ -286,7 +286,7 @@ func treeKeys(value any, path string) []string {
 			if path != "" {
 				at = path + "." + key
 			}
-			if strings.HasSuffix(key, "_tree") {
+			if key == "trees" || strings.HasSuffix(key, "_tree") || strings.HasSuffix(key, "_trees") {
 				found = append(found, at)
 			}
 			found = append(found, treeKeys(child, at)...)

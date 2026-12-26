@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -20,147 +20,138 @@ import (
 
 type issueTreeTextSource struct {
 	issuetree.Source
-	server *server
-	query  store.Queryer
-	trees  bool
+	query store.Queryer
+	trees bool
 }
 
-func (s *issueTreeTextSource) Children(ctx context.Context, positions []issuetree.Position, limit int) ([]issuetree.Children, error) {
-	children, err := s.Source.Children(ctx, positions, limit)
+func (s *issueTreeTextSource) Prepare(ctx context.Context, node *displaymodel.IssueTreeNode, allowance int) error {
+	if node.Kind == "comment" {
+		for _, author := range node.Author {
+			node.Text = projectStatusComment(ctx, author, node.Text)
+		}
+	}
+	if !s.trees {
+		return nil
+	}
+	plain, err := issuetree.EncodeWithin(node, allowance)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.enrich(ctx, func(yield func(*displaymodel.IssueTreeNode) bool) {
-		for i := range children {
-			for j := range children[i].Rows {
-				if !yield(&children[i].Rows[j].Node) {
-					return
-				}
-			}
-		}
-	}); err != nil {
-		return nil, err
-	}
-	return children, nil
-}
-
-func (s *issueTreeTextSource) enrich(ctx context.Context, nodes iter.Seq[*displaymodel.IssueTreeNode]) error {
-	reader := s.server.readDisplayTrees(ctx, s.trees)
-	var blocks []*displaymodel.IssueTreeNode
-	for node := range nodes {
-		if node.Kind == "comment" {
-			for _, author := range node.Author {
-				node.Text = projectStatusComment(ctx, author, node.Text)
-			}
-		}
-		if reader == nil {
-			continue
-		}
-		registerIssueTreeAttributes(reader, node)
-		if node.Text == "" {
-			continue
-		}
-		if node.Document != nil {
-			blocks = append(blocks, node)
-			continue
-		}
-		reader.textIn(texttrees.ModeOfKind(node.Kind), &node.TextTree, node.Text)
-	}
-	if err := s.blockTrees(ctx, reader, blocks); err != nil {
 		return err
 	}
-	reader.resolve()
+	left := allowance - len(plain)
+	assign := func(field *displaymodel.DisplayTree, markdown string, mode pmdoc.DisplayMode, overhead int, block bool) error {
+		if markdown == "" {
+			return nil
+		}
+		if overhead > left {
+			return issuetree.ErrNodeTooLarge
+		}
+		var tree json.RawMessage
+		var fits bool
+		if block {
+			tree, fits, err = s.blockTree(ctx, node, left-overhead)
+			if err != nil {
+				return err
+			}
+		} else {
+			tree, fits = pmdoc.DisplayJSONBounded(markdown, mode, left-overhead)
+		}
+		if !fits {
+			return issuetree.ErrNodeTooLarge
+		}
+		left -= overhead + len(tree)
+		*field = displaymodel.DisplayTree(tree)
+		return nil
+	}
+	if err := assign(&node.TextTree, node.Text, texttrees.ModeOfKind(node.Kind), len(`,"text_tree":`), node.Document != nil); err != nil {
+		return err
+	}
+	fields := issueTreeProseFields(node.Kind)
+	for _, field := range fields {
+		markdown := node.Attributes[field]
+		if markdown == "" {
+			continue
+		}
+		overhead := len(field) + len(`"":`)
+		if len(node.AttributeTrees) == 0 {
+			overhead += len(`,"attribute_trees":{}`)
+		} else {
+			overhead++
+		}
+		var tree displaymodel.DisplayTree
+		if err := assign(&tree, markdown, pmdoc.DisplayLatest, overhead, false); err != nil {
+			return err
+		}
+		if node.AttributeTrees == nil {
+			node.AttributeTrees = make(map[string]displaymodel.DisplayTree)
+		}
+		node.AttributeTrees[field] = tree
+	}
+	if node.Parent != nil {
+		if err := assign(&node.Parent.FirstLineTree, node.Parent.FirstLine, texttrees.ModeOfKind(node.Parent.Kind), len(`,"first_line_tree":`), false); err != nil {
+			return err
+		}
+	}
+	if node.Child != nil {
+		if err := assign(&node.Child.TitleTree, node.Child.Title, texttrees.ModeOfKind("issue"), len(`,"title_tree":`), false); err != nil {
+			return err
+		}
+		for i := range node.Child.Blockers {
+			blocker := &node.Child.Blockers[i]
+			if err := assign(&blocker.TitleTree, blocker.Title, texttrees.ModeOfKind("issue"), len(`,"title_tree":`), false); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
-func registerIssueTreeAttributes(reader *displayTreeReader, node *displaymodel.IssueTreeNode) {
-	var fields []string
-	switch node.Kind {
+func issueTreeProseFields(kind string) []string {
+	switch kind {
 	case "constraint":
-		fields = []string{"standard", "reference", "measurement", "value", "taken_where"}
+		return []string{"standard", "reference", "measurement", "value", "taken_where"}
 	case "risk":
-		fields = []string{"heading", "early_warning", "prevention"}
+		return []string{"heading", "early_warning", "prevention"}
 	case "lens":
-		fields = []string{"verdict"}
+		return []string{"verdict"}
 	case "lens_kind", "interaction":
-		fields = []string{"words"}
-	}
-	for _, field := range fields {
-		reader.textInto(func(tree json.RawMessage) {
-			if node.AttributeTrees == nil {
-				node.AttributeTrees = make(map[string]displaymodel.DisplayTree)
-			}
-			node.AttributeTrees[field] = displaymodel.DisplayTree(tree)
-		}, node.Attributes[field])
+		return []string{"words"}
+	default:
+		return nil
 	}
 }
 
-func (s *issueTreeTextSource) blockTrees(ctx context.Context, reader *displayTreeReader, nodes []*displaymodel.IssueTreeNode) error {
-	if len(nodes) == 0 {
-		return nil
-	}
-	blocks := make([]refs.DocumentBlock, len(nodes))
-	texts := make([]string, len(nodes))
+func (s *issueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.IssueTreeNode, allowance int) (json.RawMessage, bool, error) {
+	block := refs.DocumentBlock{ArtifactID: node.Document.ArtifactID, BlockID: node.BlockID}
 	var nested []refs.DocumentBlock
-	for index, node := range nodes {
-		blocks[index] = refs.DocumentBlock{ArtifactID: node.Document.ArtifactID, BlockID: node.BlockID}
-		texts[index] = node.Text
-		if strings.Contains(node.Text, "\n") {
-			nested = append(nested, blocks[index])
-		}
+	if strings.Contains(node.Text, "\n") {
+		nested = []refs.DocumentBlock{block}
 	}
 	outermost, err := refs.IndexedOutermostContainers(ctx, s.query, nested)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	left := placementWorkMax
-	placements := containerPlacements(outermost, blocks, texts, &left)
-	var documents []string
-	var drawn map[string]map[int]drawnText
-	for index, node := range nodes {
-		placement := placements[index]
-		if !placement.ambiguous && !placement.unplaced && !strings.Contains(node.Text, "[^") {
-			continue
-		}
-		if drawn == nil {
-			drawn = map[string]map[int]drawnText{}
-		}
-		artifactID := node.Document.ArtifactID
-		if _, held := drawn[artifactID]; !held {
-			documents = append(documents, artifactID)
-			drawn[artifactID] = map[int]drawnText{}
-		}
-		drawn[artifactID][index] = drawnText{
-			block: blocks[index], text: node.Text, ambiguous: placement.ambiguous, unplaced: placement.unplaced,
-		}
-	}
-	var called map[int]blockTreeSource
-	for _, artifactID := range documents {
-		stored, err := s.indexedDocument(ctx, artifactID)
+	placement := containerPlacements(outermost, []refs.DocumentBlock{block}, []string{node.Text}, &left)[0]
+	var source blockTreeSource
+	if placement.ambiguous || placement.unplaced || strings.Contains(node.Text, "[^") {
+		stored, err := s.indexedDocument(ctx, node.Document.ArtifactID)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
-		sources, placed, err := documentFootnoteContext(stored, drawn[artifactID], true)
+		called, placed, err := documentFootnoteContext(stored, map[int]drawnText{
+			0: {block: block, text: node.Text, ambiguous: placement.ambiguous, unplaced: placement.unplaced},
+		}, true)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
-		if called == nil {
-			called = map[int]blockTreeSource{}
-		}
-		for index, source := range sources {
-			called[index] = source
-		}
-		for index, prefix := range placed {
-			placements[index].prefix = prefix
+		source = called[0]
+		if prefix, found := placed[0]; found {
+			placement.prefix = prefix
 		}
 	}
-	for index, node := range nodes {
-		source := called[index]
-		source.piece = true
-		registerBlockTree(reader, texttrees.ModeOfKind(node.Kind), &node.TextTree,
-			withoutPrefix(node.Text, placements[index].prefix), source)
-	}
-	return nil
+	source.piece = true
+	tree, fits := boundedBlockTree(texttrees.ModeOfKind(node.Kind), withoutPrefix(node.Text, placement.prefix), source, allowance)
+	return tree, fits, nil
 }
 
 func (s *issueTreeTextSource) indexedDocument(ctx context.Context, artifactID string) (versions.Stored, error) {

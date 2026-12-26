@@ -282,8 +282,10 @@ func TestTreePlanRendersStoredTextBeforePageAdmission(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "TPLT")
-	root := createAtCutIssue(t, handler, "TPLT", "The **root** plan", nil)
-	child := createAtCutIssue(t, handler, "TPLT", "The **child** plan", map[string]any{"parent": root})
+	const rootTitle = "The **root** plan's distinct parent title"
+	const childTitle = "The **child** plan's distinct parent title"
+	root := createAtCutIssue(t, handler, "TPLT", rootTitle, nil)
+	child := createAtCutIssue(t, handler, "TPLT", childTitle, map[string]any{"parent": root})
 	createIssueDocument(t, handler, child, "plan.md", ":::plan_task{#child-task}\nA **child** task.\n:::\n")
 	var markdown strings.Builder
 	markdown.WriteString("> :::plan_task{#quoted}\n> Read the note[^plan].\n> :::\n\n" +
@@ -303,6 +305,7 @@ func TestTreePlanRendersStoredTextBeforePageAdmission(t *testing.T) {
 		var ids []string
 		var pointers []displaymodel.IssueTreeTuple
 		pages := 0
+		firstPageParent, continuationParent := false, false
 		for ; ; pages++ {
 			if pages >= 20 {
 				t.Fatal("the rendered Plan continuation did not end")
@@ -319,8 +322,32 @@ func TestTreePlanRendersStoredTextBeforePageAdmission(t *testing.T) {
 			if !trees {
 				requireNoTrees(t, "the raw Plan", response)
 			}
+			pageIDs := make(map[string]bool, len(answer.Nodes))
 			for _, node := range answer.Nodes {
+				pageIDs[node.ID] = true
+			}
+			for index, node := range answer.Nodes {
 				ids = append(ids, node.ID)
+				if node.Parent != nil {
+					var title string
+					switch node.Parent.ID {
+					case root:
+						title = rootTitle
+					case child:
+						title = childTitle
+					default:
+						t.Fatalf("Plan node %s has unexpected parent %+v", node.ID, node.Parent)
+					}
+					if node.Parent.FirstLine != title {
+						t.Errorf("Plan node %s parent first line = %q, want %q", node.ID, node.Parent.FirstLine, title)
+					}
+					if trees {
+						requireTextTrees(t, node.ID, response, fmt.Sprintf("nodes.%d.parent.", index),
+							[]writtenText{{"first_line", title}}, nil)
+						firstPageParent = firstPageParent || pages == 0
+						continuationParent = continuationParent || pages > 0 && !pageIDs[node.Parent.ID]
+					}
+				}
 				if !trees {
 					continue
 				}
@@ -351,6 +378,9 @@ func TestTreePlanRendersStoredTextBeforePageAdmission(t *testing.T) {
 		}
 		if len(ids) != 21 {
 			t.Fatalf("Plan returned %d nodes, want two issues, a child task, a quoted task, a role and 16 large tasks", len(ids))
+		}
+		if trees && (!firstPageParent || !continuationParent) {
+			t.Fatalf("Plan parent-title witnesses: first page=%v, continuation whose parent is absent=%v", firstPageParent, continuationParent)
 		}
 		for _, id := range []string{root, child, planRef + "#quoted", planRef + "#prober", planRef + "#large-15"} {
 			if !slices.Contains(ids, id) {

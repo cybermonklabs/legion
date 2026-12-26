@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -133,40 +133,56 @@ func (s *server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		}
 	}
 	result := displaymodel.IssueTreeRead{Issue: key, Nodes: make([]displaymodel.IssueTreeNode, 0, len(children)), DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}}
+	frame, err := issuetree.EncodeWithin(result, issuetree.MaxBytes-1)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	used := len(frame) + 1
+	preparer := issueTreeTextSource{query: tx, trees: wantsDisplayTrees(r)}
 	for i := range children {
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })
 		child.Blockers = slices.DeleteFunc(child.Blockers, func(b model.IssueBlocker) bool { return !allowed[b.Key] })
-		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: child, ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}}
+		shown := issueChildReads([]model.IssueChild{*child}, nil)
+		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: &shown[0], ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}}
 		if node.ChildCount > 0 {
 			node.ChildrenCursor = (treeCursor{Issue: key, Branch: child.Key, Kind: asked.kind, Reader: asked.reader}).encode(nil)
 		}
-		result.Nodes = append(result.Nodes, node)
-	}
-	if wantsDisplayTrees(r) {
-		trees := s.readDisplayTrees(ctx, true)
-		for index := range result.Nodes {
-			node := &result.Nodes[index]
-			trees.text(&node.TextTree, node.Text)
+		next := i + 1
+		remaining := total - next
+		var cursor *string
+		overhead := 0
+		if len(result.Nodes) > 0 {
+			overhead++
 		}
-		trees.resolve()
-	}
-	for {
-		if n := len(result.Nodes); n != 0 && n < total {
-			remaining := total - n
-			result.Remaining = &remaining
-			result.Cursor = (treeCursor{Issue: key, Branch: branch, Kind: asked.kind, Reader: asked.reader, Source: result.Nodes[n-1].ID}).encode(nil)
+		if remaining > 0 {
+			cursor = (treeCursor{Issue: key, Branch: branch, Kind: asked.kind, Reader: asked.reader, Source: child.Key}).encode(nil)
+			overhead += len(*cursor) + len(`""`) - len("null") + len(fmt.Sprint(remaining)) - len("null")
 		}
-		encoded, err := json.Marshal(result)
+		allowance := issuetree.MaxBytes - used - overhead
+		err := preparer.Prepare(ctx, &node, allowance)
+		var encoded []byte
+		if err == nil {
+			encoded, err = issuetree.EncodeWithin(node, allowance)
+		}
 		if err != nil {
+			if errors.Is(err, issuetree.ErrNodeTooLarge) {
+				if len(result.Nodes) == 0 {
+					return displaymodel.IssueTreeRead{}, errorf(apicode.TreeNodeTooLarge, "a child issue cannot fit on a tree page")
+				}
+				break
+			}
 			return displaymodel.IssueTreeRead{}, err
 		}
-		if len(encoded)+1 <= issuetree.MaxBytes {
-			return result, nil
+		used += len(encoded)
+		if len(result.Nodes) > 0 {
+			used++
 		}
-		if len(result.Nodes) <= 1 {
-			return displaymodel.IssueTreeRead{}, errorf(apicode.TreeNodeTooLarge, "a child issue cannot fit on a tree page")
+		result.Nodes = append(result.Nodes, node)
+		result.Cursor, result.Remaining = cursor, nil
+		if remaining > 0 {
+			result.Remaining = &remaining
 		}
-		result.Nodes = result.Nodes[:len(result.Nodes)-1]
 	}
+	return result, nil
 }

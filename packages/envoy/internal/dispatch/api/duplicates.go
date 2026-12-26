@@ -49,7 +49,7 @@ const (
 
 var duplicateIssueKeyLexeme = regexp.MustCompile(`^` + strings.ToLower(keyshape.IssueKeyShape) + `$`)
 
-var duplicateTitleKeyPattern = `\m` + keyshape.IssueKeyShape + `\M`
+const duplicateTitleKeyPattern = `\m` + keyshape.IssueKeyShape + `\M`
 
 func duplicateNamesAnotherIssue(newTitle string) string {
 	return `exists (select 1 from regexp_matches(` + newTitle + `, '` + duplicateTitleKeyPattern + `', 'g'))

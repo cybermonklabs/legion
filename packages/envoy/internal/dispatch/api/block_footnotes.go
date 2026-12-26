@@ -47,6 +47,31 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
 }
 
+func boundedBlockTree(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, allowance int) (json.RawMessage, bool) {
+	if source.piece {
+		markdown = pmdoc.PieceMarkdown(markdown)
+	}
+	if len(source.labels) == 0 {
+		return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
+	}
+	parsed := pmdoc.ReadForDisplay(pmdoc.WithStandInDefinitions(markdown, source.labels), mode)
+	kept := len(parsed.Children) - len(source.labels)
+	if kept > 0 {
+		definitions := true
+		for _, child := range parsed.Children[kept:] {
+			if child.Type != "footnote_definition" {
+				definitions = false
+				break
+			}
+		}
+		if definitions {
+			parsed.Children = parsed.Children[:kept]
+			return parsed.DisplayJSONBounded(allowance)
+		}
+	}
+	return pmdoc.DisplayJSONBounded(markdown, mode, allowance)
+}
+
 func withoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage, bool) {
 	decoder := json.NewDecoder(bytes.NewReader(tree))
 	if opening, err := decoder.Token(); err != nil || opening != json.Delim('{') {

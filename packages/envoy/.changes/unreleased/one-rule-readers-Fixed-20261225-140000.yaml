@@ -7,12 +7,15 @@ body: |-
   Role visibility SQL derives its lowercase project segment from the shared project-key rule.
   Pull-request attribution and Dispatch's text readers share generated key shapes without a
   dependency cycle through webhook normalization; the intake receiver includes that shared leaf.
-  Issue-tree reads, including `view=plan`, include each node's display tree and known prose attribute
-  trees only with `Dispatch-Trees: 1`, using one indexed document revision for block text and
-  rendering context.
+  Issue-tree reads, including `view=plan`, include each node's display tree, known prose attribute
+  trees and nested parent, child and blocker title trees only with `Dispatch-Trees: 1`, using one
+  indexed document revision for block text and rendering context.
+  Ordinary issue detail also returns child and blocker title trees under that header.
   A check appears under one reachable parent, permanently unprojectable block addresses do not
   cause endless index retries, and generated status comments conceal private-child details.
-  All serialized trees and continuation cursors count inside each page's byte limit.
+  Every serialized tree occurrence and continuation cursor counts inside each page's byte limit.
+  Pages prepare candidates only as they reach admission, stop after the first nonfit and refuse
+  oversized display output before constructing its full expanded JSON.
   Long document names no longer make the server return an unusable continuation.
   Current reference reads retain their container context while a rebuild is pending.
   Document-owned reasoning branches resume their emitted cursors through the same visible-owner

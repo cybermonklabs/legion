@@ -45,6 +45,19 @@ type Source interface {
 
 type Cursor func(Position) *string
 
+type candidatePreparer interface {
+	Prepare(context.Context, *displaymodel.IssueTreeNode, int) error
+}
+
+func prepareCandidate(ctx context.Context, source Source, node *displaymodel.IssueTreeNode, allowance int) ([]byte, error) {
+	if preparer, ok := source.(candidatePreparer); ok {
+		if err := preparer.Prepare(ctx, node, allowance); err != nil {
+			return nil, err
+		}
+	}
+	return EncodeWithin(node, allowance)
+}
+
 type pending struct {
 	position Position
 	row      int
@@ -53,23 +66,27 @@ type pending struct {
 // Page extends an envelope with one branch of the reader's visible tree. A
 // root row is supplied only for the first, unqualified issue read.
 func Page(ctx context.Context, source Source, branch Position, root *displaymodel.IssueTreeNode, answer displaymodel.IssueTreeRead, cursor Cursor, limit int) (displaymodel.IssueTreeRead, error) {
+	return page(ctx, source, branch, root, answer, cursor, limit, MaxBytes)
+}
+
+func page(ctx context.Context, source Source, branch Position, root *displaymodel.IssueTreeNode, answer displaymodel.IssueTreeRead, cursor Cursor, limit, maxBytes int) (displaymodel.IssueTreeRead, error) {
 	if limit < 1 || limit > MaxChildren {
 		return displaymodel.IssueTreeRead{}, fmt.Errorf("invalid tree page width %d", limit)
 	}
 	answer.Nodes = []displaymodel.IssueTreeNode{}
-	frame, err := json.Marshal(answer)
+	frame, err := EncodeWithin(answer, maxBytes-1)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
 	used := len(frame) + 1
 	row := -1
 	if root != nil {
-		encoded, err := json.Marshal(root)
+		encoded, err := prepareCandidate(ctx, source, root, maxBytes-used)
 		if err != nil {
 			return displaymodel.IssueTreeRead{}, err
 		}
 		used += len(encoded)
-		if used > MaxBytes {
+		if used > maxBytes {
 			return displaymodel.IssueTreeRead{}, ErrNodeTooLarge
 		}
 		row = 0
@@ -130,10 +147,6 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 					if node.ChildCount > 0 {
 						node.ChildrenCursor = cursor(child)
 					}
-					encoded, err := json.Marshal(node)
-					if err != nil {
-						return displaymodel.IssueTreeRead{}, err
-					}
 					checkpoint := p.position
 					checkpoint.After = item.Order
 					var after *string
@@ -141,14 +154,24 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 						after = cursor(checkpoint)
 					}
 					afterSize := continuationSize(after, remaining-1, p.row >= 0, first)
-					candidate := used + len(encoded) + afterSize - currentSize
+					comma := 0
 					if len(answer.Nodes) > 0 {
-						candidate++
+						comma = 1
 					}
-					if candidate > MaxBytes || len(answer.Nodes) == MaxNodes {
+					allowance := maxBytes - used - afterSize + currentSize - comma
+					if len(answer.Nodes) == MaxNodes || allowance < 0 {
 						exhausted = true
 						break
 					}
+					encoded, err := prepareCandidate(ctx, source, &node, allowance)
+					if errors.Is(err, ErrNodeTooLarge) {
+						exhausted = true
+						break
+					}
+					if err != nil {
+						return displaymodel.IssueTreeRead{}, err
+					}
+					candidate := used + len(encoded) + afterSize - currentSize + comma
 					used, next, currentSize = candidate, after, afterSize
 					seen[key] = true
 					if node.ChildCount > 0 {
@@ -170,15 +193,18 @@ func Page(ctx context.Context, source Source, branch Position, root *displaymode
 						answer.Remaining = &remaining
 					}
 				}
-				if used > MaxBytes {
+				if used > maxBytes {
 					return displaymodel.IssueTreeRead{}, ErrNodeTooLarge
+				}
+				if exhausted {
+					break
 				}
 			}
 			if exhausted {
 				break
 			}
 		}
-		if exhausted || len(answer.Nodes) == MaxNodes || used >= MaxBytes {
+		if exhausted || len(answer.Nodes) == MaxNodes || used >= maxBytes {
 			break
 		}
 		layer, queue = queue, layer

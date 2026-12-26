@@ -110,7 +110,7 @@ type IssueTreeDocumentNode struct {
 type IssueTreeNode struct {
 	ChildCount     int                    `json:"child_count"`
 	ChildrenCursor *string                `json:"children_cursor,omitempty"`
-	Child          *model.IssueChild      `json:"child,omitempty"`
+	Child          *IssueChild            `json:"child,omitempty"`
 	Kind           string                 `json:"kind"`
 	ID             string                 `json:"id"`
 	BlockID        string                 `json:"block_id,omitempty"`
@@ -142,12 +142,14 @@ type IssueTreeNode struct {
 }
 
 // IssueTreeParent is the node a node of a tree read stands under, named so a page can draw it in
-// one line without a second read.
+// one line without a second read. FirstLineTree uses that node's source display mode and is
+// present only for a reader that sent Dispatch-Trees: 1.
 type IssueTreeParent struct {
-	Kind      string `json:"kind"`
-	ID        string `json:"id"`
-	Supertag  string `json:"supertag"`
-	FirstLine string `json:"first_line"`
+	Kind          string      `json:"kind"`
+	ID            string      `json:"id"`
+	Supertag      string      `json:"supertag"`
+	FirstLine     string      `json:"first_line"`
+	FirstLineTree DisplayTree `json:"first_line_tree,omitempty"`
 }
 
 // IssueTreeEnd names a node by its store kind and id: an end of a tuple.

@@ -62,7 +62,7 @@ const (
 	OneSourceAskOpener      = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
 )
 
-var (
+const (
 	OneSourceBareToken     = "'(^|[^A-Za-z0-9])(" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-])'"
 	OneSourceJSONBareToken = "'" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-]'"
 )
@@ -78,7 +78,7 @@ const oneSourceAskJSON = "(coalesce(options::text, '') || coalesce(answer::text,
 
 // OneSourceAskOwed is the seed's test of an ask: held by a document block, or holding a code
 // marker in its question or in its options and answer and a bare candidate anywhere in them.
-var OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
+const OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCodeMarker + " or " +
 	oneSourceAskJSON + " ~ " + OneSourceJSONCodeMarker + ") and (question || " + oneSourceAskJSON +
 	") ~ " + OneSourceJSONBareToken + ")"
 

@@ -166,6 +166,9 @@ var storedTextRegistry = []storedTextField{
 	{displaymodel.CheckBlock{}, "Text", treeSibling, nil, "the results reads", nil},
 	{displaymodel.CheckResult{}, "Observed", treeSibling, nil, "the results reads", nil},
 	{displaymodel.IssueTreeNode{}, "Text", treeSibling, kindMode, "GET /api/v2/issues/{key}/tree", nil},
+	{displaymodel.IssueTreeParent{}, "FirstLine", treeSibling, kindMode, "GET /api/v2/issues/{key}/tree, including Plan continuation parents", nil},
+	{displaymodel.IssueChild{}, "Title", treeSibling, nil, "ordinary issue details and issue-tree child rows", nil},
+	{displaymodel.IssueBlocker{}, "Title", treeSibling, nil, "the blockers of ordinary issue-detail children and authorized issue-tree child rows", nil},
 	{displaymodel.IssueTreeNode{}, "Attributes", treeAttributeFields, nil, "GET /api/v2/issues/{key}/tree", nil},
 	{model.GraphNode{}, "Text", treeSibling, ownNodeMode, "the references reads", nil},
 	{model.BlockPin{}, "Text", treeSibling, pinnedNodeMode, "the references reads", nil},
@@ -614,6 +617,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 			if bare.Code != http.StatusOK {
 				t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant.name, bare.Code, cutBody(bare.Body.String()))
 				continue
+			}
+			if name == "GET /api/v1/issues/{key}" || name == "GET /api/v2/issues/{key}" || name == "GET /api/v2/issues/{key}/tree" {
+				requireNoTrees(t, name+" "+at+" ("+variant.name+")", bare)
 			}
 			carried := w.storedTextAnswer(t, route, at, body, true)
 			if carried.Code != http.StatusOK {

@@ -91,6 +91,11 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		return response
 	}
 
+	blocker := decodeBody[model.Issue](t, write("the child's distinct formatted blocker", http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": driveProject, "title": "The *separate* blocker title", "force": true}, http.StatusCreated))
+	write("the child's formatted title and blocker", http.MethodPatch, "/api/v1/issues/"+w.values["child"],
+		map[string]any{"title": "The **nested** child title", "blocked_by": []string{blocker.Key}}, http.StatusOK)
+
 	uploadDocument(t, w.rig.handler, "/api/v1/issues/"+issue, "plan.md",
 		":::plan_task{#tree-task}\nRead the **stored** plan.\n:::\n\n"+
 			":::plan_role{#tree-role type=\"testing\" model=\"test-model\"}\nProbe the **stored** plan.\n:::\n")

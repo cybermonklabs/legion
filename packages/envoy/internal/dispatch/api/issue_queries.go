@@ -1616,7 +1616,7 @@ type issueDetail struct {
 	Artifacts            []artifactRead                  `json:"artifacts"`
 	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []issueOpenAsk                  `json:"open_asks"`
-	Children             []model.IssueChild              `json:"children"`
+	Children             []displaymodel.IssueChild       `json:"children"`
 	DesignGates          []issueDesignGate               `json:"design_gates"`
 	ReferencedByCount    *int                            `json:"referenced_by_count"`
 	ComponentsReasonTree displaymodel.DisplayTree        `json:"components_reason_tree,omitempty"`
@@ -1677,7 +1677,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
-		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
+		CommentCount: parts.commentCount, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	if requested.referencedByCount {
@@ -1687,6 +1687,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		read.ArtifactCount = &parts.artifactCount
 	}
 	reader := s.readDisplayTrees(ctx, trees)
+	read.Children = issueChildReads(parts.children, reader)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)

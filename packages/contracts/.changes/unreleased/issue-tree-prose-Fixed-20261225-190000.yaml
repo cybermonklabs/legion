@@ -3,4 +3,6 @@ body: |-
   The v2 issue-tree response declares optional `attribute_trees` beside known stored prose in a
   node's `attributes`. The map is present only with `Dispatch-Trees: 1`; its values use the same
   display-tree shape as `text_tree`, including nodes selected by `view=plan`.
+  Parent first lines expose optional `first_line_tree`; child and blocker titles expose optional
+  `title_tree` in both issue-detail API versions and the v2 issue tree.
 time: 2026-12-25T19:00:00Z
