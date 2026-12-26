@@ -4,6 +4,7 @@ export {
   type CardHeaderAction,
   type CardHeaderIssue,
   CardHeaderIssueName,
+  CardHeaderIssueTitle,
   type CardHeaderKind,
   type CardHeaderPlace,
   type CardHeaderPriorityWrite,

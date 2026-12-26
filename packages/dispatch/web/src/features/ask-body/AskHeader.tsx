@@ -21,7 +21,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
-import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
+import { CardReferenceInHead, ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -128,20 +128,23 @@ interface AskHeaderFacts {
 
 function askHeaderFacts(
   { ask, block, carded = false, inBlock = false, marks, owner }: AskHeaderProps,
-  asker: AskHeaderAsker | undefined
+  asker: AskHeaderAsker | undefined,
+  copyInHead: string | undefined
 ): AskHeaderFacts {
   const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
   const urgency = block?.urgency ?? ask?.urgency;
   const state = block?.state ?? ask?.state;
   const provenance = ask !== undefined && !carded;
-  const copied = provenance ? reference : undefined;
+  const copied = provenance && ask?.id !== copyInHead ? reference : undefined;
 
   const attributes: Record<string, string> = { "data-ask-header": "" };
   if (urgency !== undefined) attributes["data-ask-urgency"] = urgency;
   if (state !== undefined) attributes["data-ask-state"] = state;
   if (provenance && ask !== undefined) attributes["data-ask-at"] = ask.created_at;
   if (asker !== undefined) attributes["data-ask-asker"] = asker.label;
-  if (copied !== undefined) attributes["data-ask-copy"] = buildDispatchReference(copied);
+  if (provenance && reference !== undefined) {
+    attributes["data-ask-copy"] = buildDispatchReference(reference);
+  }
 
   const urgencyPill =
     block === undefined ? null : block.malformed ? (
@@ -192,7 +195,8 @@ type PlaceProps = AskHeaderProps & {
 
 function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefined }): ReactNode {
   const tooltips = useTooltips();
-  const facts = askHeaderFacts(props, props.asker);
+  const copyInHead = useContext(CardReferenceInHead);
+  const facts = askHeaderFacts(props, props.asker, copyInHead);
   if (props.place === "block") {
     return <BlockAskHeader {...props} facts={facts} tooltips={tooltips} />;
   }
