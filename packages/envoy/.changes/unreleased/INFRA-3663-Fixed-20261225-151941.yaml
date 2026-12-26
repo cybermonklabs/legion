@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  At a head several pull requests share, the merge window no longer gives a pull request the verdict of the top pull request when its own stack is not up to date, or when its queue place at that head is unread under strict head checks. That pull request keeps its own verdict, whatever the top's: Not judged on that fact, or held where a holder of its own run holds it. The shared `merge-window` check then fails, and the admission list leaves that pull request out, so the merge bot no longer admits one whose own run was not established. The queue cap reads the verdict the head's top pull requests give, so no other pull request at that head loses its place or its admission.
+custom:
+  Issue: INFRA-3663

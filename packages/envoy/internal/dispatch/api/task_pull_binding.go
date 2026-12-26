@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,31 +26,45 @@ type taskPullReads struct {
 	callerProject string
 }
 
-func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask) (taskPullReads, error) {
-	reads := taskPullReads{callerProject: callerProject}
-	pool := s.deps.Store.Pool
+func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
 	for i := range tasks {
 		task := &tasks[i]
 		if task.PullRequest == 0 {
 			continue
 		}
 		if task.Repository == "" {
-			if reads.inherited == "" {
-				effective, err := refs.IssueRepository(ctx, pool, issue)
+			if inherited == "" {
+				effective, err := refs.IssueRepository(ctx, q, issue)
 				if err != nil {
-					return reads, err
+					return inherited, i, err
 				}
 				if effective != nil {
-					reads.inherited = refs.RepoKey(*effective)
+					inherited = refs.RepoKey(*effective)
 				}
 			}
-			task.Repository = reads.inherited
+			task.Repository = inherited
 		}
 		owner, repo, err := refs.ParseGitHubRepo(task.Repository)
 		if err != nil || task.PullRequest < 1 || task.PullRequest > math.MaxInt32 {
-			return reads, errorf(apicode.PlanInput, "task %s needs a positive pull request number and its source repository", task.ID)
+			return inherited, i, errorf(apicode.PlanInput, "task %s needs a positive pull request number and its source repository", task.ID)
 		}
 		task.Repository = refs.ExternalRepo(owner, repo)
+	}
+	return inherited, len(tasks), nil
+}
+
+func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
+	prepareSlots func([]workflowstore.PlanTask),
+) (taskPullReads, error) {
+	pool := s.deps.Store.Pool
+	inherited, until, normalizeErr := normalizeTaskPullRequests(ctx, pool, issue, tasks)
+	reads := taskPullReads{inherited: inherited, callerProject: callerProject}
+	preview := slices.Clone(tasks)
+	prepareSlots(preview)
+	for _, task := range preview[:until] {
+		if task.PullRequest == 0 {
+			continue
+		}
 		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
 		if _, duplicate := reads.observed[ref]; duplicate {
 			return reads, errorf(apicode.PlanInput, "task %s duplicates the binding of pull request %s#%d", task.ID, ref.Repository, ref.Number)
@@ -59,10 +74,10 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		}
 		reads.observed[ref] = nil
 		var boundIssue, boundTask string
-		err = pool.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
+		err := pool.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
 			ref.Repository, ref.Number).Scan(&boundIssue, &boundTask)
 		if err == nil {
-			if err := reads.checkTaskPullBinding(ctx, pool, issue, *task, boundIssue, boundTask); err != nil {
+			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
 				return reads, err
 			}
 			continue
@@ -82,17 +97,17 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 		}
 		pull, err := s.deps.Attributor.ReadOriginalTaskPull(ctx, pool, s.deps.GitHub, ref.Repository, ref.Number, s.clock().Now())
 		if err != nil || pull.VerifiedHeadRepository == "" {
-			return reads, unknownTaskPull(*task, ref.Repository)
+			return reads, unknownTaskPull(task, ref.Repository)
 		}
 		if !strings.EqualFold(ref.Repository, pull.VerifiedHeadRepository) {
-			return reads, outsideTaskPull(*task, ref.Repository)
+			return reads, outsideTaskPull(task, ref.Repository)
 		}
 		if pull.IssueKey != nil && *pull.IssueKey != issue {
 			return reads, anotherIssuesTaskPull(ref.Repository, ref.Number)
 		}
 		reads.observed[ref] = &pull
 	}
-	return reads, nil
+	return reads, normalizeErr
 }
 
 func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {

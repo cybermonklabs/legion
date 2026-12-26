@@ -237,7 +237,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 		for _, id := range r.Failed {
 			a := w.Attempt(id)
 			slot := w.Slot(a.TaskKey)
-			task := w.PlanTask(a.Task)
+			task := w.PlanTask(slot.ID)
 			if w.Open && slot.Attempt == id && !slot.Cancelled && slot.ClosedAt == nil && task != nil && !a.Delivered {
 				attempt, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, "")
 				if err != nil {
