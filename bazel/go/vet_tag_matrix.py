@@ -10,21 +10,30 @@ it, every file some choice of those tags builds there. `<name>_tag_sets` then ch
 printed against what `go list` compiles (go_build_tags.py --covers), so a set this misses is
 named by a test rather than left to a vet that never reads the file.
 
-Each name is read as the go command reads it for that build: a declared tag is on only in a set
-that holds it; a platform name (a GOOS, a GOARCH, `unix`) is decided by the platform; `gc` is on
-and the sanitizer tags off; `cgo` is on where a C toolchain is registered, which the darwin_arm64
-variants have none of; a `go1.<n>` is on for the release go.work pins and older; an architecture
-feature tag (`amd64.v1`, `arm64.v8.0`) takes the toolchain's default, since nothing here sets
-GOAMD64 or GOARM64; and a tag no package declares is off, so a file under one asks for no set and
-`go_build_tags.py --covers` is what names it. A file's own name suffix (`_linux`, `_amd64`,
-`_linux_amd64`) is read too. A name the go command settles that this does not model, such as a
-`goexperiment.<name>`, stops the read (Unmodelled): it fails the branch that adds the file,
-rather than passing for a set that does not build it and failing a later merge.
+One rule holds the reading: it decides the tags the build settles, and refuses any constraint
+that names a built-in it cannot decide, by the words of the constraint.
+
+So each name is read as the go command reads it for that build: a declared tag is on only in a
+set that holds it; a platform name (a GOOS, a GOARCH, `unix`) is decided by the platform; `gc` is
+on and the sanitizer tags off; `cgo` is on where a C toolchain is registered, which the
+darwin_arm64 variants have none of; a `go1.<n>` is on for go1.1 up to the release go.work pins,
+so `go1.0` and a later release are off; an architecture feature tag (`amd64.v1`, `arm64.v8.0`)
+takes the toolchain's default, since nothing here sets GOAMD64 or GOARM64; and a tag no package
+declares is off, so a file under one asks for no set and `go_build_tags.py --covers` is what
+names it. A file's own name suffix (`_linux`, `_amd64`, `_linux_amd64`) is read too.
+
+Anything else the go command supplies itself, such as a `goexperiment.<name>` or an architecture
+feature this does not model, stops the read (Unmodelled, refuse_undecidable). The refusal reads
+the whole expression, not the part an evaluation would reach: `linux || goexperiment.<name>` is
+true on Linux by its first term, and a reading that stopped there would pass on the branch that
+writes it and refuse only once another change made the second term matter. So such a file fails
+the branch that adds it, never a later merge.
 
 Usage: vet_tag_matrix.py <input.json>, whose object maps a module's directory to
 {"tags": [declared tag], "files": [path of a Go file, relative to the workspace],
-"platforms": [[goos, goarch], ...]}. It prints {"<module>": ["<tag>,<tag>", ...]} on standard
-output.
+"platforms": [[goos, goarch], ...], "release": <the go1.<n> go.work pins>}. It prints
+{"<module>": ["<tag>,<tag>", ...]} on standard output. bazel/go/vet-tag-matrix.test.sh holds its
+cases.
 """
 
 import itertools
@@ -166,6 +175,38 @@ ARCHITECTURE_FEATURES = {
 class Unmodelled(Exception):
     """A build constraint names something this reading cannot decide."""
 
+
+def decidable(name: str, tags: set) -> bool:
+    """Whether this reading can give `name` a value for a build.
+
+    A name the module's packages declare, a platform name, a name the build settles and a
+    `go1.<n>` or architecture feature this models are decidable; anything else the go command
+    supplies itself, such as a `goexperiment.<name>` or a feature this does not model, is not. A
+    plain name no package declares is decidable: it is a tag the vet does not pass, so it is off.
+    """
+    if name in tags or name in GOOS or name in GOARCH:
+        return True
+    if name in ("unix", "gc", "cgo") or name in NOT_SET_BY_THE_BUILD:
+        return True
+    if name.startswith("go1."):
+        return name[len("go1."):].isdigit()
+    if "." not in name:
+        return True
+    architecture, _, feature = name.partition(".")
+    return feature in ARCHITECTURE_FEATURES.get(architecture, {})
+
+
+def refuse_undecidable(tree, tags: set) -> None:
+    """Raise Unmodelled where the constraint names anything this reading cannot decide.
+
+    The whole expression is read, not the part an evaluation would reach: `linux || <undecidable>`
+    is true on Linux by its first term alone, and a reading that stopped there would pass on the
+    branch that writes it and refuse only once another change made the second term matter.
+    """
+    for name in sorted(_names(tree)):
+        if not decidable(name, tags):
+            raise Unmodelled(name)
+
 def _name_value(name: str, on: set, goos: str, goarch: str, release: int):
     """Whether a build with the tags `on`, for goos/goarch, makes `name` true.
 
@@ -190,7 +231,9 @@ def _name_value(name: str, on: set, goos: str, goarch: str, release: int):
         rest = name[len("go1."):]
         if not rest.isdigit():
             raise Unmodelled(name)
-        return int(rest) <= release
+        # The go command's release tags run go1.1 .. go1.<release>, so go1.0 is no release and a
+        # build satisfies none above the one go.work pins.
+        return 1 <= int(rest) <= release
     if "." in name:
         architecture, _, feature = name.partition(".")
         features = ARCHITECTURE_FEATURES.get(architecture)
@@ -294,6 +337,7 @@ def matrix(tags: list, files: list, platforms: list, release: int) -> list:
     sets, held = [], []
     for path in files:
         tree = constraint(Path(path))
+        refuse_undecidable(tree, first)
         names = sorted(name for name in _names(tree) if name in first)
         for goos, goarch in wanted(Path(path), tree, first, platforms, release):
             if evaluate(tree, first, goos, goarch, release):

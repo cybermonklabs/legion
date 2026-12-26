@@ -40,6 +40,14 @@ exports_files(
 )
 
 # keep
+harness_test(
+    name = "vet_tag_matrix_test",
+    size = "small",
+    src = "vet-tag-matrix.test.sh",
+    data = ["vet_tag_matrix.py"],
+)
+
+# keep
 tool_harness_test(
     name = "go_name_lists_test",
     size = "small",
