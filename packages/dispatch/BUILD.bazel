@@ -1297,6 +1297,29 @@ test_suite(
 )
 
 bun_script_test(
+    name = "e2e_multiprocess_dashboard_case",
+    size = "small",
+    command = _BUILT + [
+        "e2e/multiprocess-run.sh",
+        "dashboard-case",
+    ],
+    data = _MULTIPROCESS_DATA + [
+        "e2e/multiprocess-run.sh",
+        "e2e/multiprocess-shard-weights.json",
+    ] + _MULTIPROCESS_DASHBOARD_SPECS,
+    directory = "packages/dispatch",
+    env = _BUILT_RUNFILES,
+    env_inherit = _SEALED_BROWSER_ENV,
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:2",
+        "manual",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS + ["cc"],
+)
+
+bun_script_test(
     name = "e2e_verified_github",
     before = _HOST_BROWSER_BEFORE,
     command = [

@@ -28,6 +28,16 @@ case "${1:-}" in
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" "$2"
     ;;
+  dashboard-case)
+    if [[ $# != 2 || -z $2 ]]; then
+      echo 'multiprocess-run.sh: dashboard-case requires one non-empty title pattern' >&2
+      exit 2
+    fi
+    export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
+    export DISPATCH_E2E_DASHBOARD_SHARD=1
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" --grep="$2"
+    ;;
   define-recovery|define-repeated-recovery)
     [[ $# == 1 ]] || exit 2
     filter=--grep-invert
@@ -56,7 +66,7 @@ case "${1:-}" in
       --project=chromium --output "$output" "$2" e2e/two-builds.multiprocess.e2e.ts
     ;;
   *)
-    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|define-repeated-recovery|sign-in|two-builds --shard=N/M>' >&2
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|dashboard-case TITLE_PATTERN|define-recovery|define-repeated-recovery|sign-in|two-builds --shard=N/M>' >&2
     exit 2
     ;;
 esac
