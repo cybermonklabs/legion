@@ -1,77 +1,4 @@
 #!/usr/bin/env bash
-# The release workflows keep every credential away from the code the releases are built from. Each
-# release is built by a build job, which runs the dependencies' code (install, pack, build, test,
-# smoke) and holds no write scope and no secret, and published by a publish job, which holds the
-# credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
-# npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
-# key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its four build jobs, one after another.)
-# This check pins that shape, so a later edit cannot undo it quietly:
-#
-# 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
-#    actions or packages: write (the workflow's `permissions` when the job declares none, as GitHub
-#    gives it; actions: write can start, re-run and cancel runs, and packages: write pushes to
-#    every package the repository may write), or whose text anywhere, the workflow's
-#    `env:` included, names the deploy key, `secrets.DEPLOY_KEY` or by index
-#    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
-#    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
-#    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin`.
-#    A workflow or job `env:` would expose the key to other steps.
-# 2. A build job — one that runs dependency code — holds none of those five write scopes and no
-#    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
-#    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
-#    `permissions` of its own when the workflow declares none (a job with neither runs under
-#    whatever the repository grants, which this check cannot read), carries no
-#    `continue-on-error:` (GitHub reports such a job as a success to the jobs that need it, failed
-#    tripwire and all), and its last step is exactly `run: .github/scripts/release-push.sh
-#    no-credential`, with no `if:` and no `continue-on-error:`, under bash or sh (its `shell:`,
-#    else the job's `defaults.run.shell`, else the workflow's; a `cat {0}` there would print the
-#    tripwire instead of running it): no condition or error tolerance, on the step or on the job,
-#    can gate the tripwire away or let its failure pass, and a shell is what runs it. (A build
-#    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.)
-# 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
-#    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
-#    a later step.
-# 4. Native pushes to main alone use the production queue; the newest waiting run takes its slot.
-#    The packages workflow calls the signers with exactly their permissions and named release
-#    secrets. The Listener call includes artifact read because GitHub validates the skipped
-#    workflow_run job's permissions too; the production job's own scope does not include it.
-# 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
-#    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
-#    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
-#    own. GitHub gives an `if:` that calls no status function an implicit `success()`, false
-#    whenever any job upstream through `needs`, at any distance, was skipped (actions/runner#491),
-#    so with a skippable ancestor that implicit `success()` decides, whatever the condition says
-#    (an explicit `success()` is the implicit one); `always()` turns that gating off, and then a
-#    failed or skipped X is read through its empty outputs (`'' != 'true'` is true) unless its
-#    result is tested. A job with no `if:` is not checked: skipped with its upstream is then
-#    GitHub's plain, visible behaviour. The job-level `if:` only: a step's implicit `success()` is
-#    over the job's own earlier steps, not over `needs`. A string literal is text (`'always()'`
-#    calls nothing), the context and functions are case-insensitive, and `needs['x'].outputs` is
-#    `needs.x.outputs`. This is what skipped legion_publish, a job release.yaml had then, in run
-#    38822866387, the first on the build/publish split: its `if:` read legion_build's outputs
-#    behind an implicit `success()` that envoy_plugin_publish, four jobs upstream, had already
-#    made false.
-# 6. A job with a step whose `run:` calls `release-push.sh`, at any path or none, has an
-#    `actions/checkout` before that step. The script is in the checkout and nowhere else, so
-#    without one the step exits 127 and the job carries on: that is what left every legion
-#    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
-#    a job that checked nothing out, got its checkout.
-# 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
-#    In any other job, a step whose `if:` tests `needs.<build>.result ==
-#    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
-#    chain, since every later step of it reads the step before it: that `if:` also tests
-#    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
-#    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
-#    publish, is no step of one package and is not read. A names job also brings in, through its
-#    steps and the local composite actions they use at any depth (read as the paragraph below
-#    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
-#    term list; a local action this check cannot read is refused.
-# 9. The test image publisher only consumes the archives of a successful manual release build
-#    from another ref in this repository. It cannot check out code or read release secrets.
-#
 # "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
 # step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
 # `run:` runs under — its `shell:`, else the job's `defaults.run.shell`, else the workflow's, else
@@ -118,11 +45,6 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: release.yaml, its publishers, the Dispatch grant backfill and the Dispatch CI inputs.
-#
-# Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it as //.github/scripts:check_release_credentials, and its tests as
-# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -139,33 +61,81 @@ from pathlib import Path
 import yaml
 
 from shell_commands import commands_of
-from workflow_conditions import ConditionError, top_level_conjuncts
+from workflow_conditions import ConditionError, expression_of, top_level_conjuncts
+
+
+class PolicyInputError(yaml.YAMLError):
+    def __init__(self, category, mark):
+        self.category = category
+        self.problem_mark = mark
+
+
+ALLOWED_YAML_TAGS = {
+    "tag:yaml.org,2002:str",
+    "tag:yaml.org,2002:int",
+    "tag:yaml.org,2002:float",
+    "tag:yaml.org,2002:bool",
+    "tag:yaml.org,2002:null",
+    "tag:yaml.org,2002:timestamp",
+    "tag:yaml.org,2002:map",
+    "tag:yaml.org,2002:seq",
+}
 
 
 class LineLoader(yaml.SafeLoader):
-    """SafeLoader that records each mapping's line, so a problem names where to edit."""
+    def construct_object(self, node, deep=False):
+        active = getattr(self, "_active_nodes", None)
+        if active is None:
+            active = self._active_nodes = set()
+        if node in active:
+            raise PolicyInputError("recursive YAML alias", node.start_mark)
+        if node.tag not in ALLOWED_YAML_TAGS:
+            raise PolicyInputError("unsupported YAML tag", node.start_mark)
+        active.add(node)
+        try:
+            return super().construct_object(node, deep=True)
+        except (KeyError, ValueError, TypeError, AttributeError) as error:
+            raise PolicyInputError("invalid YAML input", node.start_mark) from error
+        finally:
+            active.remove(node)
 
 
 class Mapping(dict):
-    """A YAML mapping that remembers where each key was written."""
-
     lines: dict[str, int]
 
 
 def _mapping_with_line(loader, node):
-    mapping = Mapping(loader.construct_mapping(node, deep=False))
-    mapping.lines = {
-        key.value: key.start_mark.line + 1 for key, _ in node.value if hasattr(key, "value")
-    }
+    if not isinstance(node, yaml.MappingNode):
+        raise PolicyInputError("invalid YAML input", node.start_mark)
+    mapping = Mapping()
+    mapping.lines = {}
+    for key, value in node.value:
+        if key.tag == "tag:yaml.org,2002:merge":
+            raise PolicyInputError("unsupported YAML merge key", key.start_mark)
+        if not isinstance(key, yaml.ScalarNode) or key.tag != "tag:yaml.org,2002:str":
+            raise PolicyInputError("unsupported YAML mapping key", key.start_mark)
+        name = loader.construct_object(key)
+        if name in mapping:
+            raise PolicyInputError("duplicate YAML mapping key", key.start_mark)
+        mapping.lines[name] = key.start_mark.line + 1
+        mapping[name] = loader.construct_object(value)
     return mapping
 
 
+LineLoader.yaml_implicit_resolvers = {
+    char: [(tag, pattern) for tag, pattern in resolvers if tag != "tag:yaml.org,2002:bool"]
+    for char, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+LineLoader.add_implicit_resolver(
+    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapping_with_line)
 
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
 WORKER = Path(".github/workflows/worker-image.yaml")
+AWS = Path(".github/workflows/aws-provider.yaml")
 TEST_IMAGES = "publish_test_images"
 PRODUCTION = "github.event_name == 'push'"
 RELEASE_CONCURRENCY = "${{ " + PRODUCTION + " && 'release-production' || format('release-test-{0}', github.run_id) }}"
@@ -203,9 +173,30 @@ NOT_DEPENDENCY_SCRIPTS = (
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-KEY_STEP = "only the checkout's release-push.sh push-pin"
-# The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, BACKFILL, DISPATCH_INPUTS]
+PROVIDER_INVOCATION = (
+    '"$GITHUB_WORKSPACE/.github/scripts/verify-aws-provider.sh" --work-dir "$RUNNER_TEMP/work" '
+    '--source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" '
+    '--archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"'
+)
+PROVIDER_DATA_ENV = {"GOPROXY", "NAME", "VERSION"}
+KEY_STEP = "only the checkout's release-push.sh push-pin or reserve-tag"
+KEY_TAG_NAMES = ("VERSION", "AWS_VERSION", "PI_ENVOY", "PI_LEGION", "CLAUDE", "LEGION", "TAG")
+KEY_TAG_NAME = "(?:" + "|".join(KEY_TAG_NAMES) + ")"
+KEY_TAG = rf"(?:[A-Za-z0-9_.-]|\$(?:{KEY_TAG_NAME}(?![A-Za-z0-9_])|\{{{KEY_TAG_NAME}\}}))+"
+KEYED_INVOCATION = re.compile(
+    r'[ \t\n]*"(?:'
+    + "|".join(re.escape(anchor + RELEASE_PUSH) for anchor in WORKSPACE_ANCHORS)
+    + r')"[ \t]+(?:push-pin|reserve-tag)[ \t]+'
+    + f"(?:\"{KEY_TAG}\"|'[A-Za-z0-9_.-]+'|[A-Za-z0-9_.-]+)[ \t\n]*"
+)
+KEYED_DATA_ENV = {
+    "TAG", "VERSION", "DIGEST", "IMAGE", "RELEASE_SHA", "PI_ENVOY", "PI_LEGION", "CLAUDE",
+    "LEGION", "WORKER_IMAGE", "WORKER_DIGEST", "ACCEPTED_PI_ENVOY", "ACCEPTED_PI_LEGION",
+    "AWS_VERSION", "AWS_IDENTITY", "NATS_IMAGE", "NATS_DIGEST", "GOPROXY",
+    "PI_ENVOY_VERSION_ARGS", "PI_LEGION_VERSION_ARGS", "CLAUDE_ENVOY_VERSION_ARGS",
+    "LEGION_VERSION_ARGS", "LEGION_ENVOY_VERSION_ARGS",
+}
+WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, AWS, BACKFILL, DISPATCH_INPUTS]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -277,7 +268,7 @@ def is_release_push(command: str) -> bool:
     """Whether the command word names release-push.sh, at any path: what it is left with after a
     path relative to the checkout sheds its prefix, so a bare `release-push.sh`, the relative
     `./release-push.sh` and `.github/scripts/release-push.sh` all read as the one script.
-    Rule 6 uses this to require a checkout before a release support step."""
+    The caller requires a checkout before a release support step."""
     return PATH_PREFIX.sub("", command).rsplit("/", 1)[-1] == "release-push.sh"
 
 
@@ -318,6 +309,10 @@ def dependency_command(words: list[str]) -> str | None:
             return f"'docker {rest[0]} {rest[1]}'"
         return None
     path = PATH_PREFIX.sub("", command)
+    if path.rsplit("/", 1)[-1] == "verify-aws-provider.sh":
+        return f"'{command}'"
+    if path == "packages/envoy/infra/aws-provider/build.sh":
+        return f"'{command}'"
     if path.rsplit("/", 1)[-1] == "release-plan.sh":
         return f"'{command}' (it runs changie)"
     # The exemptions are the checkout's own scripts, run from the checkout (from_checkout), not a
@@ -327,6 +322,48 @@ def dependency_command(words: list[str]) -> str | None:
     if DEPENDENCY_PATH.search(path) and not from_checkout(command):
         return f"'{command}'"
     return None
+
+
+def full_shell_of(step: Mapping, job: Mapping, workflow: Mapping):
+    scopes = [step]
+    for scope in (job, workflow):
+        defaults = scope.get("defaults")
+        run = defaults.get("run") if isinstance(defaults, Mapping) else None
+        if isinstance(run, Mapping):
+            scopes.append(run)
+    for scope in scopes:
+        if "shell" in scope:
+            return scope["shell"]
+    runner = job.get("runs-on")
+    if isinstance(runner, str) and re.fullmatch(r"ubuntu-(?:latest|22\.04|24\.04)(?:-arm)?", runner):
+        return "bash"
+    return None
+
+
+def keyed_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
+    shell = full_shell_of(step, job, workflow)
+    if shell != "bash":
+        return False
+    if "container" in job:
+        return False
+    for scope in (workflow, job, step):
+        if "env" not in scope:
+            continue
+        authored = scope["env"]
+        if not isinstance(authored, Mapping):
+            return False
+        for name, value in authored.items():
+            if not isinstance(name, str):
+                return False
+            if name in KEYED_DATA_ENV:
+                if any_credential_read(value):
+                    return False
+            elif not (
+                name == "DEPLOY_KEY" and isinstance(value, str)
+                and DEPLOY_KEY_VALUE.fullmatch(value.strip()) is not None
+            ):
+                return False
+    return True
 
 
 def shell_of(step: Mapping, job: Mapping, workflow: Mapping) -> tuple[str, int | None]:
@@ -344,6 +381,37 @@ def shell_of(step: Mapping, job: Mapping, workflow: Mapping) -> tuple[str, int |
         if isinstance(shell, str):
             return (shell.split() or [""])[0], scope.lines.get("shell")
     return "bash", None
+
+
+def provider_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
+    run = step.get("run")
+    if ("uses" in step or not isinstance(run, str)
+            or re.sub(r"[ \t\n]+", " ", run.replace("\\\n", "")).strip() != PROVIDER_INVOCATION
+            or "working-directory" in step or "container" in job):
+        return False
+    shell_scopes = [step]
+    for scope in (step, job, workflow):
+        defaults = scope.get("defaults")
+        run_defaults = defaults.get("run") if isinstance(defaults, Mapping) else None
+        if isinstance(run_defaults, Mapping) and "working-directory" in run_defaults:
+            return False
+        if isinstance(run_defaults, Mapping):
+            shell_scopes.append(run_defaults)
+    shell = full_shell_of(step, job, workflow)
+    if shell is None:
+        if job.get("runs-on") not in ("${{ matrix.runner }}", "macos-15", "macos-15-intel"):
+            return False
+        if any("shell" in scope for scope in shell_scopes):
+            return False
+    elif shell != "bash":
+        return False
+    for scope in (workflow, job, step):
+        if "env" not in scope:
+            continue
+        env = scope["env"]
+        if not isinstance(env, Mapping) or any(name not in PROVIDER_DATA_ENV for name in env):
+            return False
+    return True
 
 
 # The job and the workflow a composite action's step is read under: none of either's defaults
@@ -399,15 +467,21 @@ def composite_steps(uses: str, seen: set[Path]) -> tuple[list, str | None]:
         return [], "has no action.yml in the checkout for this check to read"
     if not action_file.is_relative_to(CHECKOUT):
         return [], f"has an {files[0].name} outside the repository's checkout"
-    try:
-        action = yaml.load(action_file.read_text(), Loader=LineLoader)
-    except yaml.YAMLError:
-        return [], f"has a {files[0].name} that is not valid YAML"
-    runs = action.get("runs") if isinstance(action, Mapping) else None
+    policy_path = action_file.relative_to(CHECKOUT)
+    action = read_policy(policy_path)
+    if action is None:
+        return [], "has an invalid action policy"
+    if not isinstance(action, Mapping) or not isinstance(action.get("runs"), Mapping):
+        problem(policy_path, 1, "invalid action runs mapping")
+        return [], "has an invalid action policy"
+    runs = action["runs"]
     using = runs.get("using") if isinstance(runs, Mapping) else None
     if using != "composite":
-        return [], f"runs '{using}', a program this check cannot read"
-    return list(runs.get("steps") or []), None
+        return [], "runs a program this check cannot read"
+    steps = runs.get("steps")
+    if not valid_steps(policy_path, runs, 1):
+        return [], "has an invalid composite step structure"
+    return steps, None
 
 
 def action_uses(uses: str, seen: set[Path]) -> list[str]:
@@ -491,25 +565,105 @@ def texts_of(node, path=(), line=0) -> list[tuple[tuple, int, str]]:
     return texts
 
 
-def deploy_key_step(run: str) -> bool:
-    commands = commands_of(run)
-    if len(commands) != 1:
-        return False
-    command, *args = commands[0]
+def secret_expressions(text: str, condition: bool = False) -> list[str]:
+    expressions = []
+    position = 0
+    while (start := text.find("${{", position)) >= 0:
+        end, quote = start + 3, None
+        while end < len(text):
+            char = text[end]
+            if quote:
+                if char == quote:
+                    if text[end:end + 2] == quote * 2:
+                        end += 2
+                        continue
+                    quote = None
+            elif char in "'\"":
+                quote = char
+            elif text[end:end + 2] == "}}":
+                break
+            end += 1
+        try:
+            expressions.append(expression_of(text[start:end + 2]))
+        except ConditionError:
+            expressions.append(text[start + 3:end])
+        position = end + 2
+    if condition and not expressions:
+        expressions.append(text)
+    return expressions
+
+
+def unresolved_secrets(text: str, condition: bool = False) -> bool:
+    expressions = secret_expressions(text, condition)
+    for expression in expressions:
+        tokens = re.findall(r"""'(?:[^']|'')*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*|[^\s]""", expression)
+        for index, token in enumerate(tokens):
+            if token.lower() != "secrets" or (index and tokens[index - 1] == "."):
+                continue
+            rest = tokens[index + 1:]
+            if len(rest) >= 2 and rest[0] == "." and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", rest[1]):
+                consumed = 2
+            elif (len(rest) >= 3 and rest[0] == "[" and rest[2] == "]"
+                  and rest[1][:1] in ("'", '"') and rest[1][-1:] == rest[1][:1]
+                  and re.fullmatch(r"[\w-]+", rest[1][1:-1])):
+                consumed = 3
+            else:
+                return True
+            if len(rest) > consumed and rest[consumed] in (".", "[", "("):
+                return True
+    return False
+
+
+def any_credential_read(value) -> bool:
+    for _, _, text in texts_of(value):
+        for expression in secret_expressions(text):
+            tokens = re.findall(r"""'(?:[^']|'')*'|"[^"]*"|[A-Za-z_][A-Za-z0-9_-]*|[^\s]""", expression)
+            for index, token in enumerate(tokens):
+                if index and tokens[index - 1] == ".":
+                    continue
+                if token.lower() == "secrets":
+                    return True
+                if token.lower() != "github":
+                    continue
+                cursor = index + 1
+                first = None
+                while cursor < len(tokens) and tokens[cursor] in (".", "["):
+                    if (tokens[cursor] == "." and cursor + 1 < len(tokens)
+                            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", tokens[cursor + 1])):
+                        field = tokens[cursor + 1]
+                        cursor += 2
+                    elif (tokens[cursor] == "[" and cursor + 2 < len(tokens)
+                          and tokens[cursor + 2] == "]"
+                          and tokens[cursor + 1][:1] in ("'", '"')
+                          and tokens[cursor + 1][-1:] == tokens[cursor + 1][:1]
+                          and re.fullmatch(r"[\w-]+", tokens[cursor + 1][1:-1])):
+                        field = tokens[cursor + 1][1:-1]
+                        cursor += 3
+                    else:
+                        return True
+                    if first is None:
+                        first = field.lower()
+                if first is None or first == "token" or (
+                        cursor < len(tokens) and tokens[cursor] == "("):
+                    return True
+    return False
+
+
+def deploy_key_step(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
+    run = step.get("run")
     return (
-        any(command == anchor + RELEASE_PUSH for anchor in WORKSPACE_ANCHORS)
-        and args[:1] == ["push-pin"]
+        "uses" not in step and isinstance(run, str)
+        and KEYED_INVOCATION.fullmatch(run) is not None
+        and keyed_execution(step, job, workflow)
     )
 
 
-def deploy_key_allowed(steps: list, path: tuple, text: str) -> bool:
-    """Allow the key only in the env of the step that advances the release pin."""
+def deploy_key_allowed(steps: list, path: tuple, text: str, job: Mapping, workflow: Mapping) -> bool:
     if len(path) != 4 or path[0] != "steps" or path[2:] != ("env", "DEPLOY_KEY"):
         return False
     if not DEPLOY_KEY_VALUE.fullmatch(text.strip()):
         return False
-    run = steps[path[1]].get("run")
-    return isinstance(run, str) and deploy_key_step(run)
+    return deploy_key_step(steps[path[1]], job, workflow)
 
 
 def describe(step: Mapping, index: int) -> str:
@@ -537,7 +691,7 @@ def line_of(step: Mapping, fallback: int) -> int:
 
 def is_checkout(step: Mapping) -> bool:
     """Whether the step checks the repository out: its `uses:` names actions/checkout, owner and
-    repository compared lower-cased, as GitHub resolves them. Rules 3 and 6 ask it."""
+    repository compared lower-cased, as GitHub resolves them."""
     uses = step.get("uses")
     return isinstance(uses, str) and uses.lower().startswith("actions/checkout@")
 
@@ -551,15 +705,91 @@ def problem(path: Path, line: int, message: str) -> None:
     problems.append(f"{path}:{line}: {message}")
 
 
+def read_policy(path: Path):
+    try:
+        doc = yaml.load(path.read_text(), Loader=LineLoader)
+        if doc is None:
+            problem(path, 1, "invalid YAML document")
+        return doc
+    except (OSError, UnicodeError):
+        problem(path, 1, "YAML input could not be read")
+    except yaml.YAMLError as error:
+        mark = getattr(error, "problem_mark", None)
+        category = error.category if isinstance(error, PolicyInputError) else "invalid YAML input"
+        problem(path, mark.line + 1 if mark is not None else 1, category)
+    return None
+
+
+def valid_environment(path: Path, scope: Mapping, line: int) -> bool:
+    if "env" not in scope:
+        return True
+    env = scope["env"]
+    if not isinstance(env, Mapping) or any(
+            not isinstance(value, (str, int, float, bool)) for value in env.values()):
+        problem(path, scope.lines.get("env", line), "invalid environment mapping")
+        return False
+    return True
+
+
+def valid_steps(path: Path, scope: Mapping, line: int) -> bool:
+    steps = scope.get("steps")
+    if not isinstance(steps, list):
+        problem(path, scope.lines.get("steps", line), "invalid steps sequence")
+        return False
+    valid = True
+    for step in steps:
+        if not isinstance(step, Mapping):
+            problem(path, scope.lines.get("steps", line), "invalid step mapping")
+            valid = False
+        elif not valid_environment(path, step, line_of(step, line)):
+            valid = False
+        elif ("run" in step and not isinstance(step["run"], str)) or (
+                "uses" in step and not isinstance(step["uses"], str)):
+            problem(path, line_of(step, line), "invalid step command")
+            valid = False
+    return valid
+
+
+def workflow_policy(path: Path):
+    doc = read_policy(path)
+    if doc is None:
+        return None
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("jobs"), Mapping):
+        problem(path, 1, "invalid workflow jobs mapping")
+        return None
+    jobs = doc["jobs"]
+    valid = valid_environment(path, doc, 1)
+    for name, job in jobs.items():
+        line = jobs.lines.get(name, 1)
+        if not isinstance(job, Mapping):
+            problem(path, line, "invalid job mapping")
+            valid = False
+            continue
+        if not valid_environment(path, job, line):
+            valid = False
+        if "steps" in job and not valid_steps(path, job, line):
+            valid = False
+        if ("steps" not in job and "uses" not in job) or (
+                "uses" in job and not isinstance(job["uses"], str)):
+            problem(path, line, "invalid job execution structure")
+            valid = False
+    return (doc, jobs) if valid else None
+
+
+def check_secret_contexts(path: Path, name: str, texts: list, steps: list) -> None:
+    for site, line, text in texts:
+        if unresolved_secrets(text, bool(site and site[-1] == "if")):
+            problem(
+                path, line,
+                f"job '{name}' has an unresolved secrets context at {describe_site(steps, site)}; "
+                "only literal named secret references are supported",
+            )
+
+
 def check_job(
     path: Path, name: str, job: Mapping, job_line: int, steps: list, workflow: Mapping
 ) -> None:
     global credentialed_jobs, build_jobs
-    if not all(isinstance(step, Mapping) for step in steps):
-        problem(
-            path, job.lines.get("steps", job_line), f"job '{name}' has a step that is not a mapping"
-        )
-        return
     scopes = write_scopes(job, workflow)
     texts = texts_of(job, line=job_line) + texts_of(
         workflow.get("env"), WORKFLOW_ENV, workflow.lines.get("env", 1)
@@ -570,6 +800,17 @@ def check_job(
         for index, step in enumerate(steps)
         if (found := dependency_code(step, job, workflow, set()))
     ]
+    check_secret_contexts(path, name, texts, steps)
+    provider_job = path == AWS and name == "verify"
+    if provider_job and (
+        not steps or not provider_execution(steps[-1], job, workflow)
+        or any(key in steps[-1] for key in ("if", "continue-on-error"))
+    ):
+        problem(
+            path, line_of(steps[-1], job_line) if steps else job_line,
+            "job 'verify' must end with the exact mandatory AWS provider wrapper under ordinary "
+            "Bash, with only provider data environment names and no condition or error tolerance",
+        )
 
     # 3. Every checkout leaves no token behind, whatever the job holds.
     for index, step in enumerate(steps):
@@ -652,12 +893,13 @@ def check_job(
             )
         # 1d. The deploy key reaches only the steps that run a push command and nothing else.
         for key_path, line, text in key_sites:
-            if not deploy_key_allowed(steps, key_path, text):
+            if not deploy_key_allowed(steps, key_path, text, job, workflow):
                 problem(
                     path, line,
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
-                    f"in the env of a step whose run calls {KEY_STEP}",
+                    f"in the env of a step whose run calls {KEY_STEP}, with a supported literal "
+                    "Bash shell and only the closed release-data environment",
                 )
 
     # A names job holds the deployment's term list: only the allow-listed actions run beside it, so
@@ -715,7 +957,10 @@ def check_job(
             )
         last = steps[-1]
         run = last.get("run")
-        if not (isinstance(run, str) and run.strip() == TRIPWIRE and "uses" not in last):
+        terminal_provider = provider_job and provider_execution(last, job, workflow)
+        if not (terminal_provider or (
+            not provider_job and isinstance(run, str) and run.strip() == TRIPWIRE and "uses" not in last
+        )):
             problem(
                 path, line_of(last, job_line),
                 f"job '{name}' runs dependency code ({what}), so its last step must be the "
@@ -861,9 +1106,7 @@ def check_names_gates(path: Path, jobs: Mapping) -> None:
 
 
 def triggers_of(doc: Mapping) -> list[str]:
-    """The events a workflow's `on:` names, as a word, a list or a mapping. YAML 1.1, which this
-    loader reads, takes the key `on` for the boolean true."""
-    on = doc.get("on", doc.get(True))
+    on = doc.get("on")
     if isinstance(on, str):
         return [on]
     if isinstance(on, (list, dict)):
@@ -872,7 +1115,7 @@ def triggers_of(doc: Mapping) -> list[str]:
 
 
 def check_test_publisher(doc: Mapping, jobs: Mapping) -> None:
-    on = doc.get("on", doc.get(True))
+    on = doc.get("on")
     trigger = on.get("workflow_run") if isinstance(on, Mapping) else None
     if trigger != {"workflows": ["Release Packages"], "types": ["completed"], "branches-ignore": ["main"]}:
         problem(LISTENER, doc.lines.get("on", 1), "the test image publisher must receive completed Release Packages runs outside main")
@@ -917,25 +1160,16 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 loaded: dict[Path, tuple[Mapping, Mapping]] = {}
 for path in WORKFLOWS:
-    try:
-        text = path.read_text()
-    except FileNotFoundError:
-        problems.append(f"{path} is missing")
+    policy = workflow_policy(path)
+    if policy is None:
         continue
-    try:
-        doc = yaml.load(text, Loader=LineLoader)
-    except yaml.YAMLError as error:
-        problems.append(f"{path} is not valid YAML: {error}")
-        continue
-    jobs = doc.get("jobs") if isinstance(doc, Mapping) else None
-    if not isinstance(jobs, Mapping):
-        problems.append(f"{path}:1: has no jobs mapping")
-        continue
-    loaded[path] = (doc, jobs)
+    doc, jobs = loaded[path] = policy
     for name, job in jobs.items():
-        if not isinstance(job, Mapping):
-            continue
         if not isinstance(job.get("steps"), list):
+            texts = texts_of(job, line=jobs.lines.get(name, 1)) + texts_of(
+                doc.get("env"), WORKFLOW_ENV, doc.lines.get("env", 1)
+            )
+            check_secret_contexts(path, str(name), texts, [])
             continue
         check_job(path, str(name), job, jobs.lines.get(name, 1), job["steps"], doc)
 
@@ -953,11 +1187,18 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
 def check_production() -> None:
     signer_secrets = {
         LISTENER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
-        INFRA: (),
-        WORKER: ("PRIVATE_NAME_TERMS",),
+        INFRA: ("DEPLOY_KEY",),
+        WORKER: ("PRIVATE_NAME_TERMS", "DEPLOY_KEY"),
     }
+    signer_callers = {
+        signer: {RELEASE} | ({AWS} if signer == INFRA else set()) for signer in signer_secrets
+    }
+    NAMED_SECRET = re.compile(
+        r"""\$\{\{\s*secrets\s*(?:\.\s*([A-Za-z_][A-Za-z0-9_]*)|\[\s*'([A-Za-z_][A-Za-z0-9_]*)'\s*\]|\[\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\])\s*\}\}""",
+        re.IGNORECASE,
+    )
     publishing_scopes = {"contents": "write", "packages": "write", "attestations": "write", "id-token": "write"}
-    signer_label = {LISTENER: "Listener", WORKER: "worker"}
+    signer_label = {LISTENER: "Listener", INFRA: "infrastructure", WORKER: "worker"}
     for path, events in {
         RELEASE: {"push", "workflow_dispatch"},
         LISTENER: {"workflow_call", "workflow_run"},
@@ -972,17 +1213,22 @@ def check_production() -> None:
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
         if path in signer_secrets and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
-        if signer_secrets.get(path):
-            on = doc.get("on", doc.get(True))
+        if path in signer_secrets:
+            on = doc.get("on")
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
             declared = call.get("secrets") if isinstance(call, Mapping) else None
             if declared != {name: {"required": True} for name in signer_secrets[path]}:
                 problem(path, doc.lines.get("on", 1),
                         f"the {signer_label[path]} must require its named release secrets")
 
+
+    if AWS in loaded:
+        target = required_job(AWS, "verify", "prepares and verifies each native provider")
+        if target is not None and not isinstance(target[0].get("steps"), list):
+            problem(AWS, target[1], "job 'verify' must execute the fixed provider wrapper, not a reusable workflow")
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
-        on = doc.get("on", doc.get(True))
+        on = doc.get("on")
         if not isinstance(on, Mapping) or on.get("push") != {"branches": ["main"]}:
             problem(RELEASE, doc.lines.get("on", 1), "production must start with a native push filter for main alone")
         concurrency = doc.get("concurrency")
@@ -992,30 +1238,48 @@ def check_production() -> None:
 
     for path in Path(".github/workflows").glob("*.y*ml"):
         if path in WORKFLOWS and path not in loaded:
-            continue  # The first pass already reported the refusal.
-        try:
-            doc = loaded[path][0] if path in loaded else yaml.load(path.read_text(), Loader=LineLoader)
-        except yaml.YAMLError as error:
-            problems.append(f"{path} is not valid YAML: {error}")
             continue
-        if not isinstance(doc, Mapping):
+        policy = loaded[path] if path in loaded else workflow_policy(path)
+        if policy is None:
             continue
-        for name, job in (doc.get("jobs") or {}).items():
-            if not isinstance(job, Mapping):
+        doc, jobs = policy
+        for name, job in jobs.items():
+            if "uses" not in job:
                 continue
+            forwarded = job.get("secrets")
+            authorized = {
+                signer for signer in signer_secrets
+                if job["uses"] == f"./{signer}"
+                and path in signer_callers[signer]
+            }
+            if "secrets" in job:
+                if not isinstance(forwarded, Mapping):
+                    problem(path, job.lines.get("secrets", 1),
+                            f"job '{name}' must forward literal named secrets in a mapping")
+                else:
+                    for secret_name, value in forwarded.items():
+                        match = NAMED_SECRET.fullmatch(value.strip()) if isinstance(value, str) else None
+                        if match is None:
+                            problem(path, forwarded.lines.get(secret_name, job.lines.get("secrets", 1)),
+                                    f"job '{name}' must forward one literal named secret per value")
+                            continue
+                        source_name = next(group for group in match.groups() if group is not None)
+                        if source_name.upper() == "DEPLOY_KEY" and (
+                                secret_name != "DEPLOY_KEY" or not authorized):
+                            problem(path, forwarded.lines.get(secret_name, 1),
+                                    f"job '{name}' may forward the deploy key only under its own name "
+                                    "on an authorized signer edge")
             uses = str(job.get("uses", "")).split("@", 1)[0]
             for signer, names in signer_secrets.items():
                 if not uses.endswith(f"/{signer}"):
                     continue
-                callers = {RELEASE}
-                if signer == INFRA:
-                    callers.add(Path(".github/workflows/aws-provider.yaml"))
+                callers = signer_callers[signer]
                 expected = {name: f"${{{{ secrets.{name} }}}}" for name in names}
-                if names and job.get("secrets") != expected:
+                if job.get("secrets") != expected:
                     problem(path, job.lines.get("secrets", job.lines.get("uses", 1)),
                             f"job '{name}' must pass exactly the {signer_label[signer]} release secrets by name")
                 scopes = publishing_scopes | ({"actions": "read"} if signer == LISTENER else {})
-                if (path not in callers or uses != f"./{signer}" or (not names and "secrets" in job)
+                if (path not in callers or uses != f"./{signer}"
                         or "concurrency" in job or job.get("permissions") != scopes):
                     problem(path, job.lines.get("uses", 1),
                             f"job '{name}' must call the signer from its production workflow with only its allowed scopes")

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset OMP_SESSION_ID PI_SESSION_FILE
+mode=${1:-all}
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/package"
+if [ "$mode" != reservation-gates ]; then
 printf '{"name":"example","version":"1.2.3"}\n' > "$work/package/package.json"
 tar -czf "$work/example.tgz" -C "$work" package
 printf 'Both unreleased fragments\n' > "$work/notes"
@@ -24,24 +28,11 @@ cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 case "$1 $2" in
-  'api repos/example/project/git/refs')
-    case $STATE in
-      reserve-missing) tag=legion-v1.2.3 ;;
-      missing) tag=widget-v1.2.3 ;;
-      provider-missing) tag=$PROVIDER ;;
-      tag-race) echo 'gh: Reference already exists (HTTP 422)' >&2; exit 1 ;;
-      *) exit 2 ;;
-    esac
-    [ "$*" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/$tag -f sha=$GITHUB_SHA" ] ;;
   'api repos/example/project/releases/tags/widget-v1.2.3')
-    if [ "${3:-}" = --jq ] && [[ "$STATE" =~ ^(published|incomplete)$ ]]; then
-      echo false
-      exit
-    fi
     case "$STATE" in
       published) printf '{"draft":false,"assets":[{"name":"example.tgz"}]}\n' ;;
       incomplete) printf '{"draft":false,"assets":[]}\n' ;;
-      missing|tag-race) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      missing) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
       offline) echo 'gh: Service Unavailable (HTTP 503)' >&2; exit 1 ;;
     esac ;;
   "api repos/example/project/releases/tags/$PROVIDER")
@@ -65,18 +56,6 @@ case "$1 $2" in
       done
     fi ;;
   *) exit 2 ;;
-esac
-SH
-cat > "$work/bin/git" <<'SH'
-#!/usr/bin/env bash
-[ "$1" = ls-remote ] || exit 2
-case $STATE in published|incomplete) printf '%s\trefs/tags/widget-v1.2.3\n' "$GITHUB_SHA" ;; esac
-case $STATE in
-  reserve-same) printf '%s\trefs/tags/legion-v1.2.3\n' "$GITHUB_SHA" ;;
-  reserve-other) printf '%040d\trefs/tags/legion-v1.2.3\n' 1 ;;
-esac
-case $STATE in provider-*)
-  [ "$STATE" = provider-missing ] || printf '%s\trefs/tags/%s\n' "$GITHUB_SHA" "$PROVIDER"
 esac
 SH
 cat > "$work/bin/npm" <<'SH'
@@ -104,16 +83,32 @@ cat > "$work/bin/leak-check" <<'SH'
 cat >/dev/null
 SH
 chmod +x "$work/bin/"*
-sha=8888888888888888888888888888888888888888
+git init -q -b main "$work/repo"
+git -C "$work/repo" config user.name "publication fixture"
+git -C "$work/repo" config user.email "publication-fixture@example.invalid"
+git -C "$work/repo" commit -q --allow-empty -m "release source"
+sha=$(git -C "$work/repo" rev-parse HEAD)
+git -C "$work/repo" commit -q --allow-empty -m "another source"
+other_sha=$(git -C "$work/repo" rev-parse HEAD)
+git clone -q --bare "$work/repo" "$work/origin.git"
+git -C "$work/repo" remote add origin "$work/origin.git"
+git -C "$work/origin.git" config user.name "publication fixture"
+git -C "$work/origin.git" config user.email "publication-fixture@example.invalid"
+for tag in widget-v1.2.3 "$provider"; do
+  git -C "$work/origin.git" update-ref "refs/tags/$tag" "$sha"
+  git -C "$work/repo" tag "$tag" "$sha"
+done
 integrity="sha512-$(openssl dgst -sha512 -binary "$work/example.tgz" | openssl base64 -A)"
-run() {
+run() (
   local script=$1
   shift
-  env PATH="$work/bin:$PATH" GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" \
+  cd "$work/repo"
+  env -u DEPLOY_KEY -u GIT_SSH_COMMAND PATH="$work/bin:$PATH" \
+    GITHUB_REPOSITORY=example/project GITHUB_SHA="$sha" \
     RELEASE_PUSH_LEAK_ENGINE="$work/bin/leak-check" STATE="$state" CALLS="$work/calls" INTEGRITY="$integrity" \
     PROVIDER="$provider" HELD="$work/held" COPIED_SUMS="$work/copied-sums" \
     bash "$script_dir/$script" "$@"
-}
+)
 for state in missing published offline; do
   : > "$work/calls"
   case $state in
@@ -126,19 +121,82 @@ for state in missing published offline; do
   esac
   if [ "$state" = missing ]; then
     grep -Fx "publish --ignore-scripts --access public --provenance $work/example.tgz" "$work/calls"
-    mapfile -t writes < <(grep -E '^(api repos/example/project/git/refs |release create )' "$work/calls")
-    [ "${#writes[@]}" -eq 2 ]
-    [ "${writes[0]}" = "api repos/example/project/git/refs --method POST -f ref=refs/tags/widget-v1.2.3 -f sha=$sha" ]
-    [ "${writes[1]}" = "release create widget-v1.2.3 --repo example/project --verify-tag --target $sha --title widget-v1.2.3 --notes-file $work/notes $work/example.tgz" ]
+    mapfile -t writes < <(grep '^release create ' "$work/calls")
+    [ "${#writes[@]}" -eq 1 ]
+    [ "${writes[0]}" = "release create widget-v1.2.3 --repo example/project --verify-tag --target $sha --title widget-v1.2.3 --notes-file $work/notes $work/example.tgz" ]
   else
     ! grep -qE '^(release create|publish) ' "$work/calls" || exit 1
   fi
 done
-state=tag-race
+for tag in widget-v1.2.3 "$provider"; do
+  if [ "$tag" = "$provider" ]; then
+    args=(--provider "$tag" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz")
+    states=(provider-missing provider-partial)
+  else
+    args=("$tag" "$work/notes" "$work/example.tgz")
+    states=(missing published)
+  fi
+  branch="refs/heads/decoy/refs/tags/$tag"
+  decoy="zz-decoy/refs/tags/$tag"
+  git -C "$work/origin.git" update-ref "$branch" "$other_sha"
+  for kind in lightweight annotated; do
+    git -C "$work/origin.git" update-ref -d "refs/tags/$tag"
+    case $kind in
+      lightweight) git -C "$work/origin.git" update-ref "refs/tags/$tag" "$sha" ;;
+      annotated) git -C "$work/origin.git" tag -a "$tag" "$sha" -m "reserved source" ;;
+    esac
+    for decoy_kind in lightweight annotated; do
+      git -C "$work/origin.git" update-ref -d "refs/tags/$decoy"
+      case $decoy_kind in
+        lightweight) git -C "$work/origin.git" update-ref "refs/tags/$decoy" "$other_sha" ;;
+        annotated) git -C "$work/origin.git" tag -a "$decoy" "$other_sha" -m "unrelated source" ;;
+      esac
+      held=$(git -C "$work/origin.git" for-each-ref --format='%(objectname) %(refname)')
+      state=${states[0]}
+      : > "$work/calls"
+      run release-create.sh "${args[@]}"
+      grep -Fx "api repos/example/project/releases/tags/$tag" "$work/calls"
+      grep -qF "release create $tag --repo example/project --verify-tag --target $sha" "$work/calls"
+      [ "$(git -C "$work/origin.git" for-each-ref --format='%(objectname) %(refname)')" = "$held" ]
+    done
+  done
+  git -C "$work/origin.git" update-ref "$branch" "$sha"
+  git -C "$work/origin.git" update-ref -d "refs/tags/$decoy"
+  git -C "$work/origin.git" tag -a "$decoy" "$sha" -m "source-matching decoy"
+  for kind in missing lightweight annotated; do
+    git -C "$work/origin.git" update-ref -d "refs/tags/$tag"
+    case $kind in
+      lightweight) git -C "$work/origin.git" update-ref "refs/tags/$tag" "$other_sha" ;;
+      annotated) git -C "$work/origin.git" tag -a "$tag" "$other_sha" -m "wrong source" ;;
+    esac
+    held=$(git -C "$work/origin.git" for-each-ref --format='%(objectname) %(refname)')
+    for state in "${states[@]}"; do
+      : > "$work/calls"
+      if run release-create.sh "${args[@]}"; then
+        printf 'FAIL: %s remote tag allowed %s publication of %s\n' "$kind" "$state" "$tag" >&2
+        exit 1
+      fi
+      [ ! -s "$work/calls" ]
+      [ "$(git -C "$work/origin.git" for-each-ref --format='%(objectname) %(refname)')" = "$held" ]
+    done
+  done
+  git -C "$work/origin.git" update-ref -d "$branch"
+  git -C "$work/origin.git" update-ref -d "refs/tags/$decoy"
+  git -C "$work/origin.git" update-ref -d "refs/tags/$tag"
+  git -C "$work/origin.git" tag -a "$tag" "$sha" -m "reserved source"
+done
+printf '%s\n' 'PASS: ordinary and provider publication use only exact direct and peeled remote tag refs'
+state=published
+: > "$work/calls"
+annotated=$(git -C "$work/origin.git" rev-parse refs/tags/widget-v1.2.3)
+run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz"
+! grep -q '^release ' "$work/calls" || exit 1
+[ "$(git -C "$work/origin.git" rev-parse refs/tags/widget-v1.2.3)" = "$annotated" ]
+git -C "$work/repo" remote set-url origin "$work/unreachable.git"
 : > "$work/calls"
 if run release-create.sh widget-v1.2.3 "$work/notes" "$work/example.tgz"; then exit 1; fi
-grep -F "api repos/example/project/git/refs --method POST -f ref=refs/tags/widget-v1.2.3 -f sha=$sha" "$work/calls"
-! grep -q '^release create ' "$work/calls" || exit 1
+[ ! -s "$work/calls" ]
+git -C "$work/repo" remote set-url origin "$work/origin.git"
 state=different
 : > "$work/calls"
 ! run release-publish-npm.sh example 1.2.3 "$work/example.tgz" || exit 1
@@ -164,7 +222,6 @@ state='provider-no-sums'
 : > "$work/calls"
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
 cmp "$work/held/SHA256SUMS" "$work/copied-sums"
-# A failed archive upload must leave no public checksum for an archive that never arrived.
 mapfile -t uploads < <(grep '^release upload ' "$work/calls")
 [ "${#uploads[@]}" -eq 2 ]
 [ "${uploads[0]}" = "release upload --repo example/project $provider $work/new.tar.gz" ]
@@ -175,58 +232,51 @@ state='provider-missing'
 run release-create.sh --provider "$provider" "$work/notes" "$work/old.tar.gz" "$work/new.tar.gz"
 grep -qF "release create $provider --repo example/project --verify-tag --target $sha" "$work/calls"
 (cd "$work" && sha256sum -- old.tar.gz new.tar.gz) | cmp - "$work/copied-sums"
-for state in reserve-missing reserve-same reserve-other; do
-  : > "$work/calls"
-  case "$state" in
-    reserve-missing)
-      run release-create.sh --reserve legion-v1.2.3
-      grep -Fx "api repos/example/project/git/refs --method POST -f ref=refs/tags/legion-v1.2.3 -f sha=$sha" "$work/calls"
-      [ "$(wc -l < "$work/calls")" -eq 1 ] ;;
-    reserve-same)
-      run release-create.sh --reserve legion-v1.2.3
-      [ ! -s "$work/calls" ] ;;
-    reserve-other)
-      if run release-create.sh --reserve legion-v1.2.3; then exit 1; fi
-      [ ! -s "$work/calls" ] ;;
-  esac
-done
-echo 'PASS: image version reservation creates only a missing Git tag and never moves it'
 printf '%s\n' 'PASS: publishing uses standard commands and only adds missing provider assets'
+fi
 
-python3 - "$script_dir/../workflows" "$work" <<'PY'
+python3 - "$script_dir/../workflows" "$work" "$mode" <<'PY'
 from pathlib import Path
+from collections import Counter
 import fnmatch
 import hashlib
+import io
 import subprocess
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
+import zipfile
 
 import yaml
 
-workflows, work = map(Path, sys.argv[1:])
-for filename, step_name, directory, assets in (
-    ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-    ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
-     "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
-    ("release-envoy-infra.yaml", "Publish the Pulumi component",
-     "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
-):
-    root = work / filename
-    target = root / directory
-    target.mkdir(parents=True)
-    for asset in assets:
-        (target / asset).write_text(asset)
-    steps = yaml.safe_load((workflows / filename).read_text())["jobs"]["publish"]["steps"]
-    [publish] = [step["run"] for step in steps if step.get("name") == step_name]
-    [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
-    subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
-    names = [row.split(maxsplit=1)[1] for row in (target / "SHA256SUMS").read_text().splitlines()]
-    assert len(names) == len(assets) and set(names) == assets, (filename, names)
-    subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
-print("PASS: every publisher checksums the assets by bare name")
+workflows, work = map(Path, sys.argv[1:3])
+mode = sys.argv[3]
+
+
+def asset_checksums():
+    for filename, step_name, directory, assets in (
+        ("worker-image.yaml", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
+        ("release-envoy-listener.yaml", "Publish the Listener archives and Dispatch grant",
+         "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+        ("release-envoy-infra.yaml", "Publish the Pulumi component",
+         "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
+    ):
+        root = work / filename
+        target = root / directory
+        target.mkdir(parents=True)
+        for asset in assets:
+            (target / asset).write_text(asset)
+        steps = yaml.safe_load((workflows / filename).read_text())["jobs"]["publish"]["steps"]
+        [publish] = [step["run"] for step in steps if step.get("name") == step_name]
+        [checksum] = [line for line in publish.splitlines() if "sha256sum" in line and "SHA256SUMS" in line]
+        subprocess.run(["bash", "-e", "-c", checksum], cwd=root, check=True)
+        names = [row.split(maxsplit=1)[1] for row in (target / "SHA256SUMS").read_text().splitlines()]
+        assert len(names) == len(assets) and set(names) == assets, (filename, names)
+        subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=target, check=True)
+    print("PASS: every publisher checksums the assets by bare name")
 
 
 def test_image_tags():
@@ -292,11 +342,335 @@ fi
     assert wrong.returncode != 0 and f"{worker}:test-{sha} holds digest" in wrong.stderr, wrong
 
 
-test_image_tags()
-print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
-
 def publish_steps(name):
     return yaml.safe_load((workflows / name).read_text())["jobs"]["publish"]["steps"]
+
+
+def reservation_gates():
+    root = work / "gates"
+    scripts = root / ".github/scripts"
+    scripts.mkdir(parents=True)
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    for path, event in (
+        (scripts / "release-push.sh", 'reserve "$2"'),
+        (scripts / "release-create.sh", '[ "$1" != --provider ] || shift; effect release "$GITHUB_REPOSITORY/$1" "$1"'),
+        (scripts / "release-publish-npm.sh", 'npm "$1" "$2"'),
+        (scripts / "release-registry-image.sh", ""),
+        (bin_dir / "docker", '[ "$3" != create ] || for a; do [ "$p" != --tag ] || image "$a"; p=$a; done'),
+        (bin_dir / "skopeo", '[ "$5" != "docker://$WORKER_IMAGE:$LEGION" ] || image "${5#docker://}"'),
+    ):
+        path.write_text(
+            '#!/usr/bin/env bash\n'
+            'reserve() {\n'
+            '  if [ "$1" = "${REFUSED:-}" ]; then printf "reserve\\trefused\\t%s\\n" "$1" >> "$EVENTS"; return 1; fi\n'
+            '  printf "reserve\\tsuccess\\t%s\\n" "$1" >> "$EVENTS"\n'
+            '}\n'
+            'effect() {\n'
+            '  [ "$1 $2 $3" != "${OMIT_EFFECT:-}" ] || return 0\n'
+            '  printf "effect\\t%s\\t%s\\t%s\\n" "$1" "$2" "$3" >> "$EVENTS"\n'
+            '}\n'
+            'npm() {\n'
+            '  local tag\n'
+            '  case $1 in\n'
+            '    @sjawhar/pi-envoy) tag=pi-envoy-v$2 ;;\n'
+            '    @sjawhar/pi-legion) tag=pi-legion-v$2 ;;\n'
+            '    @sjawhar/claude-envoy|@sjawhar/codex-envoy) tag=claude-envoy-v$2 ;;\n'
+            '    *) return 2 ;;\n'
+            '  esac\n'
+            '  effect npm "$1@$2" "$tag"\n'
+            '}\n'
+            'image() {\n'
+            '  local tag\n'
+            '  case $1 in\n'
+            '    "$IMAGE:$VERSION") tag=legion-envoy-v$VERSION ;;\n'
+            '    "$WORKER_IMAGE:$LEGION") tag=legion-v$LEGION ;;\n'
+            '    *) return 2 ;;\n'
+            '  esac\n'
+            '  effect image "$1" "$tag"\n'
+            '}\n'
+            'p=\n'
+            f'{event}\n'
+        )
+        path.chmod(0o755)
+    (root / "assets").mkdir()
+    (root / "assets/legion-linux-amd64.tar.gz").write_text("legion")
+    (root / "assets/dispatch-grant.json").write_text("grant")
+    (root / "infra-assets").mkdir()
+    (root / "infra-assets/envoy-infra-linux-amd64.tar.gz").write_text("infra")
+    events = root / "events"
+    versions = {"PI_ENVOY": "1.0.1", "PI_LEGION": "2.0.1", "CLAUDE": "3.0.1", "LEGION": "4.0.1",
+                "VERSION": "5.0.1", "AWS_VERSION": "7.36.0-infra8591.1", "ACCEPTED_PI_ENVOY": "1.0.1", "ACCEPTED_PI_LEGION": "2.0.1"}
+    env = dict(os.environ, **versions, PATH=f"{bin_dir}:{os.environ['PATH']}", EVENTS=str(events),
+               GITHUB_WORKSPACE=str(root), RUNNER_TEMP=str(root), GITHUB_REPOSITORY="example/project",
+               GITHUB_SHA="8" * 40, GITHUB_OUTPUT=str(root / "output"), DIGEST="sha256:" + "8" * 64,
+               WORKER_IMAGE="example.invalid/worker", WORKER_DIGEST="sha256:" + "8" * 64, PRESENT="true",
+               IMAGE="example.invalid/listener")
+    publishes = re.compile(r"release-create\.sh|release-publish-npm\.sh|release-push\.sh\" reserve-tag|:\$(LEGION|VERSION)\b")
+
+    def holds(condition, outcomes, inputs):
+        text = str(condition).strip().removeprefix("${{").removesuffix("}}")
+        status = "cancelled()" in text or "always()" in text
+
+        def value(match):
+            path = match.group(0)
+            if path.startswith("steps.") and path.endswith(".outcome"):
+                return repr(outcomes.get(path.split(".")[1], "skipped"))
+            if path.startswith("env."):
+                return repr(versions.get(path[4:], ""))
+            if path.endswith(".result"):
+                return "'success'"
+            return repr(inputs.get(path, ""))
+
+        text = re.sub(r"(fromJSON\(inputs\.builds\)|steps|env|inputs)(\.[\w-]+)+", value, text)
+        text = text.replace("!cancelled()", "True").replace("&&", " and ").replace("||", " or ")
+        return status, bool(eval(text, {}, {}))
+
+    def infrastructure_inputs(caller):
+        jobs = yaml.safe_load((workflows / caller).read_text())["jobs"]
+        [call] = [job for job in jobs.values()
+                  if job.get("uses") == "./.github/workflows/release-envoy-infra.yaml"]
+        values = {"infra_version": "5.0.1", "provider_version": "7.36.0-infra8591.1",
+                  "provider_identity": "f" * 64, "nats_digest": ""}
+        return {f"inputs.{name}": values[name] for name in call["with"]}
+
+    workflows_under_test = (
+        ("worker-image.yaml", {}, [
+            ("npm", "@sjawhar/pi-envoy@1.0.1", "pi-envoy-v1.0.1"),
+            ("release", "example/project/pi-envoy-v1.0.1", "pi-envoy-v1.0.1"),
+            ("npm", "@sjawhar/pi-legion@2.0.1", "pi-legion-v2.0.1"),
+            ("release", "example/project/pi-legion-v2.0.1", "pi-legion-v2.0.1"),
+            ("npm", "@sjawhar/claude-envoy@3.0.1", "claude-envoy-v3.0.1"),
+            ("npm", "@sjawhar/codex-envoy@3.0.1", "claude-envoy-v3.0.1"),
+            ("release", "example/project/claude-envoy-v3.0.1", "claude-envoy-v3.0.1"),
+            ("image", "example.invalid/worker:4.0.1", "legion-v4.0.1"),
+            ("release", "example/project/legion-v4.0.1", "legion-v4.0.1"),
+        ]),
+        ("release-envoy-listener.yaml", {"inputs.version": "5.0.1"}, [
+            ("image", "example.invalid/listener:5.0.1", "legion-envoy-v5.0.1"),
+            ("release", "example/project/legion-envoy-v5.0.1", "legion-envoy-v5.0.1"),
+        ]),
+        ("release-envoy-infra.yaml", infrastructure_inputs("release.yaml"), [
+            ("release", "example/project/envoy-infra-v5.0.1", "envoy-infra-v5.0.1"),
+        ]),
+        ("release-envoy-infra.yaml", infrastructure_inputs("aws-provider.yaml"), [
+            ("release", "example/project/envoy-infra-aws-v7.36.0-infra8591.1", "envoy-infra-aws-v7.36.0-infra8591.1"),
+        ]),
+    )
+    for name, inputs, expected in workflows_under_test:
+        steps = publish_steps(name)
+        scenario_env = env | {
+            "VERSION": inputs.get("inputs.infra_version", "") if name == "release-envoy-infra.yaml" else versions["VERSION"],
+            "AWS_VERSION": inputs.get("inputs.provider_version", versions["AWS_VERSION"]),
+            "AWS_IDENTITY": inputs.get("inputs.provider_identity", ""),
+        }
+
+        def run(refused, omitted=None):
+            events.write_text("")
+            outcomes, failed = {}, False
+            for index, step in enumerate(steps):
+                condition = step.get("if")
+                status, met = holds(condition, outcomes, inputs) if condition is not None else (False, True)
+                if not met or (failed and not status):
+                    outcome = "skipped"
+                else:
+                    outcome = "success"
+                    body = step.get("run", "")
+                    if publishes.search(body):
+                        step_env = scenario_env | {"REFUSED": refused or "", "OMIT_EFFECT": " ".join(omitted or ())} | {
+                            k: str(v) for k, v in step.get("env", {}).items() if "${{" not in str(v)
+                        }
+                        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body],
+                                                cwd=root, env=step_env)
+                        if result.returncode:
+                            outcome, failed = "failure", True
+                outcomes[step.get("id", f"#{index}")] = outcome
+            return [tuple(line.split("\t")) for line in events.read_text().splitlines()]
+
+        def assert_effects(ledger):
+            effects = [event[1:] for event in ledger if event[0] == "effect"]
+            assert Counter(effects) == Counter(expected), (name, "missing or unexpected publication effect", effects, expected)
+            reservations = {}
+            for event in ledger:
+                if event[0] == "reserve":
+                    _, outcome, tag = event
+                    assert outcome in ("success", "refused"), event
+                    reservations[tag] = outcome
+                else:
+                    assert event[0] == "effect" and len(event) == 4, event
+                    assert reservations.get(event[3]) == "success", (
+                        name, "published without an earlier successful reservation", event, ledger)
+
+        happy = run(None)
+        assert_effects(happy)
+        if name == "release-envoy-infra.yaml":
+            own, other = (("infra_reserve", "provider_reserve") if "inputs.infra_version" in inputs
+                          else ("provider_reserve", "infra_reserve"))
+            [publication] = [step for step in steps
+                             if "release-create.sh" in step.get("run", "") and f"steps.{own}." in step.get("if", "")]
+            condition = publication["if"]
+            publication["if"] = condition.replace(f"steps.{own}.", f"steps.{other}.")
+            control = run(None)
+            try:
+                assert_effects(control)
+            except AssertionError:
+                print(f"PASS: publication oracle rejects {own} depending on {other}")
+            else:
+                raise AssertionError(("cross-dependency escaped the publication oracle", own, other, control))
+            publication["if"] = condition
+        for tag in sorted({effect[2] for effect in expected}):
+            refused = run(tag)
+            assert ("reserve", "refused", tag) in refused, (name, tag, refused)
+            assert not any(event[0] == "effect" and event[3] == tag for event in refused), (
+                name, "published after a refused reservation", tag, refused)
+            if name == "release-envoy-infra.yaml":
+                assert not any(event[0] == "effect" for event in refused), (inputs, refused)
+        if name == "worker-image.yaml":
+            for omitted in (
+                ("npm", "@sjawhar/claude-envoy@3.0.1", "claude-envoy-v3.0.1"),
+                ("npm", "@sjawhar/codex-envoy@3.0.1", "claude-envoy-v3.0.1"),
+                ("image", "example.invalid/worker:4.0.1", "legion-v4.0.1"),
+                ("release", "example/project/claude-envoy-v3.0.1", "claude-envoy-v3.0.1"),
+            ):
+                control = run(None, omitted)
+                assert ("effect", *omitted) not in control, (omitted, control)
+                assert Counter(event[1:] for event in control if event[0] == "effect") == Counter(
+                    effect for effect in expected if effect != omitted), (omitted, control)
+                if omitted[0] == "npm":
+                    assert ("effect", "release", "example/project/claude-envoy-v3.0.1", "claude-envoy-v3.0.1") in control
+                try:
+                    assert_effects(control)
+                except AssertionError:
+                    print(f"PASS: publication oracle rejects omitted {omitted[0]} {omitted[1]}")
+                else:
+                    raise AssertionError(("missing effect escaped the publication oracle", omitted, control))
+
+
+def artifact_isolation():
+    jobs = yaml.safe_load((workflows / "release.yaml").read_text())["jobs"]
+    [upload] = [s for s in jobs["nats_hub_build"]["steps"] if s.get("with", {}).get("name") == "nats-hub-oci"]
+    steps = publish_steps("release-envoy-infra.yaml")
+    downloads = [s for s in steps if s.get("uses", "").startswith("actions/download-artifact@")]
+    [nats] = [s for s in downloads if s["with"]["name"] == "nats-hub-oci"]
+    [push] = [s for s in steps if s.get("name") == "Push the NATS image"]
+    keyed = [s for s in steps if "DEPLOY_KEY" in s.get("env", {})]
+    assert all(steps.index(nats) < steps.index(s) for s in keyed), "a keyed step runs before the NATS download"
+
+    root = work / "isolation"
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True)
+    origin = root / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work / "repo"), str(origin)], check=True)
+    source = subprocess.check_output(["git", "-C", str(work / "repo"), "rev-parse", "widget-v1.2.3"], text=True).strip()
+    other = subprocess.check_output(["git", "-C", str(work / "repo"), "rev-parse", "HEAD"], text=True).strip()
+    tags = ("envoy-infra-v5.0.1", "envoy-infra-aws-v7.36.0-infra8591.1")
+    for tag in tags:
+        subprocess.run(["git", "-C", str(origin), "update-ref", f"refs/tags/{tag}", source], check=True)
+    refs = ["git", "-C", str(origin), "for-each-ref", "--format=%(objectname) %(refname)"]
+    before = subprocess.check_output(refs)
+    trusted = (workflows.parent / "scripts/release-push.sh").read_bytes()
+    (bin_dir / "skopeo").write_text(
+        '#!/bin/bash\nset -euo pipefail\n'
+        '[ "$#" -eq 5 ] && [ "$1 $2 $3" = "copy --all --preserve-digests" ]\n'
+        '[ "$5" = "docker://$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" ]\n'
+        '[[ $4 == oci-archive:* ]]\n'
+        'archive=${4#oci-archive:}\n'
+        'tar -xOf "$archive" index.json | jq -er ".manifests[0].digest" > "$PUSHED_DIGEST"\n'
+        'printf "%s\\n" "$archive" > "$PUSHED_ARCHIVE"\n')
+    (bin_dir / "docker").write_text(
+        '#!/bin/sh\n'
+        '[ "$*" = "buildx imagetools inspect --format {{.Manifest.Digest}} $NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" ] || exit 2\n'
+        'cat "$PUSHED_DIGEST"\n')
+    for binary in bin_dir.iterdir():
+        binary.chmod(0o755)
+    config = json.dumps({"architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": []}}).encode()
+    config_digest = hashlib.sha256(config).hexdigest()
+    manifest = json.dumps({
+        "schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json",
+                   "digest": f"sha256:{config_digest}", "size": len(config)}, "layers": [],
+    }).encode()
+    digest = f"sha256:{hashlib.sha256(manifest).hexdigest()}"
+    index = json.dumps({"schemaVersion": 2, "manifests": [
+        {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": digest, "size": len(manifest)},
+    ]}).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as oci:
+        for name, data in (
+            ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}'),
+            ("index.json", index),
+            (f"blobs/sha256/{config_digest}", config),
+            (f"blobs/sha256/{digest.removeprefix('sha256:')}", manifest),
+        ):
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            oci.addfile(member, io.BytesIO(data))
+    archive = buffer.getvalue()
+    artifact = root / "artifact.zip"
+    with zipfile.ZipFile(artifact, "w") as outer:
+        outer.writestr(Path(upload["with"]["path"]).name, archive)
+        outer.writestr(".github/scripts/release-push.sh",
+                       '#!/bin/sh\nprintf "replacement %s %s\\n" "${DEPLOY_KEY:+keyed}" "$*" >> "$HELPER_CALLS"\n')
+
+    def run(case, extracted):
+        workspace, runner_temp = root / case / "repo", root / case / "temp"
+        helper = workspace / ".github/scripts/release-push.sh"
+        helper.parent.mkdir(parents=True)
+        runner_temp.mkdir()
+        helper.write_bytes(trusted)
+        helper.chmod(0o755)
+        (workspace / "nats-hub.oci.tar").write_bytes(b"not the downloaded OCI archive")
+        for step in extracted:
+            destination = step["with"].get("path", str(workspace)).replace("${{ runner.temp }}", str(runner_temp))
+            assert "${{" not in destination, step
+            with zipfile.ZipFile(artifact) as outer:
+                outer.extractall(workspace / destination)
+        env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_WORKSPACE=str(workspace),
+                   RUNNER_TEMP=str(runner_temp), TMPDIR=str(runner_temp), HELPER_CALLS=str(root / case / "helper-calls"),
+                   PUSHED_DIGEST=str(root / case / "pushed-digest"), PUSHED_ARCHIVE=str(root / case / "pushed-archive"),
+                   DEPLOY_KEY="artifact-isolation-marker", VERSION="5.0.1", AWS_VERSION="7.36.0-infra8591.1",
+                   NATS_IMAGE="example.invalid/nats", GITHUB_REPOSITORY="example/project", GITHUB_SHA=source,
+                   RELEASE_SHA="", GH_TOKEN="", GITHUB_TOKEN="", GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
+                   GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{origin}.insteadOf",
+                   GIT_CONFIG_VALUE_0="git@github.com:example/project.git")
+        results = [subprocess.run(["bash", "-e", "-c", step["run"]], cwd=workspace, env=env,
+                                  capture_output=True, text=True) for step in keyed]
+        return workspace, env, results
+
+    def assert_checkout(workspace, env, results):
+        assert (workspace / ".github/scripts/release-push.sh").read_bytes() == trusted, (
+            "a downloaded artifact replaced the keyed helper")
+        assert not Path(env["HELPER_CALLS"]).exists(), "the artifact's replacement helper received the fixture key"
+        for tag, result in zip(tags, results):
+            assert result.returncode == 0 and f"tag {tag} already reserves {source}" in result.stdout, result
+
+    workspace, env, results = run("isolated", downloads)
+    assert_checkout(workspace, env, results)
+    for expected, accepted in ((digest, True), ("sha256:" + "0" * 64, False)):
+        result = subprocess.run(["bash", "-e", "-c", push["run"]], cwd=workspace,
+                                env=env | {"NATS_DIGEST": expected}, capture_output=True, text=True)
+        assert (result.returncode == 0) == accepted, result
+        pushed = Path(Path(env["PUSHED_ARCHIVE"]).read_text().strip())
+        assert pushed == Path(env["RUNNER_TEMP"]) / "nats-hub-oci/nats-hub.oci.tar", pushed
+        assert pushed.read_bytes() == archive, pushed
+    for step in keyed:
+        wrong = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=workspace,
+                               env=env | {"GITHUB_SHA": other}, capture_output=True, text=True)
+        assert wrong.returncode != 0, ("the selected helper accepted the wrong source", wrong)
+
+    omitted = {**nats, "with": {key: value for key, value in nats["with"].items() if key != "path"}}
+    workspace, env, results = run("omitted-path", [omitted])
+    calls = Path(env["HELPER_CALLS"]).read_text().splitlines()
+    assert calls == [f"replacement keyed reserve-tag {tag}" for tag in tags], (
+        "the omitted-path control did not replace the keyed helper", calls)
+    try:
+        assert_checkout(workspace, env, results)
+    except AssertionError:
+        print("PASS: artifact isolation oracle rejects the omitted NATS download path")
+    else:
+        raise AssertionError("the omitted-path control escaped the artifact isolation oracle")
+    assert subprocess.check_output(refs) == before, "the artifact fixture changed a remote ref"
+    print("PASS: artifact downloads preserve the checkout helper, exact source and NATS archive digest checks")
 
 
 def combined_publication():
@@ -380,8 +754,8 @@ printf 'copy %s %s\\n' "$4" "$5" >> "$CALLS"
 test "$1 $2 $3" = "$WORKER_IMAGE:$LEGION worker-image.yaml $WORKER_DIGEST"
 if [ "$VERSION_HELD" = true ]; then echo "digest=$WORKER_DIGEST"; fi
 ''')
-    command(scripts, "release-create.sh", '''
-test "$1 $2" = "--reserve legion-v$LEGION"
+    command(scripts, "release-push.sh", '''
+test "$1 $2" = "reserve-tag legion-v$LEGION"
 printf 'reserve %s\\n' "$2" >> "$CALLS"
 ''')
     env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", RUNNER_TEMP=str(root), GITHUB_WORKSPACE=str(root),
@@ -394,6 +768,7 @@ printf 'reserve %s\\n' "$2" >> "$CALLS"
         assert result.returncode == 0, (name, result.stderr)
 
     step("worker")
+    step("legion_reserve")
     step("worker_version")
     commit_write = f"copy {local} docker://{image}:sha-{sha[:12]}"
     reserve = f"reserve legion-v{version}"
@@ -402,7 +777,9 @@ printf 'reserve %s\\n' "$2" >> "$CALLS"
 
     calls.write_text("")
     step("worker", present="true")
+    step("legion_reserve")
     step("worker_version", present="true")
+    step("legion_reserve")
     step("worker_version", present="true", version_held="true")
     assert calls.read_text().splitlines() == [reserve, f"copy docker://{image}@{digest} {version_dest}", reserve]
     print("PASS: new worker tags use local image bytes without a registry digest read")
@@ -580,8 +957,15 @@ esac
     subprocess.run(["sha256sum", "--check", "--quiet", "SHA256SUMS"], cwd=assets, check=True)
 
 
+if mode == "reservation-gates":
+    reservation_gates()
+    print("PASS: reservation gates cover 4 npm, 2 version-image and 7 GitHub release identities")
+    sys.exit(0)
+asset_checksums()
+test_image_tags()
+print("PASS: branch image tags name the selected commit; the worker tag uses the local archive")
 errors = []
-for check in (combined_publication, worker_tags, latest_tag, writer_archive):
+for check in (reservation_gates, artifact_isolation, combined_publication, worker_tags, latest_tag, writer_archive):
     try:
         check()
     except (AssertionError, ValueError) as error:

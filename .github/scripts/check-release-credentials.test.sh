@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# Tests for the credential boundary in the release workflows and Dispatch grant backfill:
-# a job that holds a credential runs no dependency code, uses only allow-listed actions,
-# restores no cache and holds the deploy key only in a step that runs release-push.sh push-pin;
-# a job that runs dependency code holds no credential, packages: write among them, and ends in the
-# no-credential tripwire; every checkout persists no credential, and a checkout comes before the
-# step that runs release-push.sh;
-# a step's local composite actions are read once each per walk, and one outside the checkout is
-# refused, never read;
-# Main pushes alone use the production queue and pass the event SHA to the signers.
-# A downstream job condition calls `always()` and tests the result of every job whose outputs it reads.
-# The test image publisher checks out nothing and admits only a manual release build
-# on another ref of this repository. The check is a tripwire over named patterns (the commands,
-# actions and paths its lists hold), not a proof that no other code runs, and these cases exercise
-# those patterns, on each side of each line.
-#
-# Each case builds a miniature repository under a temporary directory, with the real script and
-# the shell_commands.py and workflow_conditions.py modules it imports symlinked into it and the
-# workflows written green, and mutates one file.
-#
-# Run from anywhere: .github/scripts/check-release-credentials.test.sh
-# CI runs it as //.github/scripts:check_release_credentials_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -84,6 +63,8 @@ SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
+WORKER=.github/workflows/worker-image.yaml
+AWS=.github/workflows/aws-provider.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
 
 # write_green <workflows dir>: workflows in a shape every rule passes, not a copy of the
@@ -255,6 +236,7 @@ jobs:
       attestations: write
     secrets:
       PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
   notes_names:
     runs-on: ubuntu-24.04
     environment:
@@ -291,6 +273,8 @@ jobs:
   infra:
     if: github.event_name == 'push'
     uses: ./.github/workflows/release-envoy-infra.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
     permissions:
       contents: write
       packages: write
@@ -406,6 +390,9 @@ YAML
 name: Release envoy-infra
 on:
   workflow_call:
+    secrets:
+      DEPLOY_KEY:
+        required: true
 permissions: {}
 jobs:
   build:
@@ -465,6 +452,8 @@ on:
     secrets:
       PRIVATE_NAME_TERMS:
         required: true
+      DEPLOY_KEY:
+        required: true
 jobs:
   attest:
     runs-on: ubuntu-24.04
@@ -477,6 +466,65 @@ jobs:
         with:
           subject-name: ghcr.io/example/worker
           subject-digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
+YAML
+  cat > "$dir/aws-provider.yaml" <<'YAML'
+name: Release the pinned provider
+on:
+  push:
+    branches: [main]
+permissions: {}
+env:
+  GOPROXY: https://proxy.golang.org|direct
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the provider
+        run: go build ./provider
+      - run: .github/scripts/release-push.sh no-credential
+  verify:
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the provider boundary
+        env:
+          NAME: ${{ matrix.name }}
+          VERSION: ${{ needs.targets.outputs.version }}
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/verify-aws-provider.sh" --work-dir "$RUNNER_TEMP/work" \
+            --source-archive "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz" \
+            --archive "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Write the build record
+        run: packages/envoy/infra/aws-provider/build.sh record --records "$RUNNER_TEMP/parts" --output-dir "$RUNNER_TEMP/assets"
+      - run: .github/scripts/release-push.sh no-credential
+  infra:
+    uses: ./.github/workflows/release-envoy-infra.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
 YAML
   cat > "$dir/dispatch-grant-backfill.yaml" <<'YAML'
 name: Backfill the Dispatch grant
@@ -578,13 +626,539 @@ add_run_step() {
   add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
 
+if [ "${1:-}" = provider-boundary ] || [ "$#" = 0 ]; then
+  provider_root=$(fixture provider-boundary)
+  python3 - "$provider_root" <<'PY'
+import copy
+from pathlib import Path
+import subprocess
+import sys
+
+import yaml
+
+root = Path(sys.argv[1])
+path = root / ".github/workflows/aws-provider.yaml"
+original = yaml.safe_load(path.read_text().replace("\non:", "\n'on':"))
+cases = 0
+
+
+def check(label, doc, accepted=False):
+    global cases
+    cases += 1
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    result = subprocess.run(["bash", ".github/scripts/check-release-credentials.sh"],
+                            cwd=root, capture_output=True, text=True)
+    if result.returncode != (0 if accepted else 1) or "Traceback" in result.stderr:
+        sys.exit(f"{label}: expected accepted={accepted}, exit={result.returncode}\n"
+                 f"{result.stdout}{result.stderr}")
+
+
+def fixture():
+    doc = copy.deepcopy(original)
+    job = doc["jobs"]["verify"]
+    return doc, job, job["steps"][-1]
+
+
+def shell_at(doc, job, step, scope, value):
+    if scope == "step":
+        step["shell"] = value
+    else:
+        {"workflow": doc, "job": job}[scope].setdefault("defaults", {}).setdefault("run", {})["shell"] = value
+
+
+check("green AWS verify and all current caller boundaries", copy.deepcopy(original), True)
+for body in ("echo verified", ".github/scripts/release-push.sh no-credential", "bash arbitrary.sh"):
+    doc, job, step = fixture()
+    step["run"] = body
+    check("generic terminal is not the provider boundary", doc)
+for suffix in (" || true", " ; true", " > /dev/null", "\necho after"):
+    doc, job, step = fixture()
+    step["run"] = step["run"].rstrip() + suffix
+    check("extra shell behavior is not the provider boundary", doc)
+for key, value in (("if", "always()"), ("continue-on-error", False),
+                   ("uses", "./.github/actions/verify"), ("working-directory", "/tmp")):
+    doc, job, step = fixture()
+    step[key] = value
+    check(f"terminal rejects {key}", doc)
+doc, job, step = fixture()
+job["steps"].pop()
+check("missing terminal wrapper", doc)
+doc, job, step = fixture()
+job["steps"].append({"run": ".github/scripts/release-push.sh no-credential"})
+check("wrapper must itself be terminal", doc)
+doc, job, step = fixture()
+del doc["jobs"]["verify"]
+check("missing verify job", doc)
+doc, job, step = fixture()
+job["continue-on-error"] = False
+check("job error tolerance is forbidden even when false", doc)
+for scope in ("workflow", "job", "step"):
+    for shell in ("bash", "sh", "cat {0}", "bash -e {0}", "bash -c 'env; bash {0}'",
+                  "${{ inputs.shell }}", "python", None):
+        doc, job, step = fixture()
+        shell_at(doc, job, step, scope, shell)
+        check(f"{scope} shell {shell}", doc, shell == "bash")
+    doc, job, step = fixture()
+    shell_at(doc, job, step, scope, "bash -c 'env; bash {0}'")
+    step["shell"] = "bash"
+    check(f"literal step Bash overrides {scope} shell", doc, True)
+    for variable in ("HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL",
+                     "GIT_CONFIG_COUNT", "PATH", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS",
+                     "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "SSH_AUTH_SOCK", "ARBITRARY_DATA"):
+        doc, job, step = fixture()
+        {"workflow": doc, "job": job, "step": step}[scope].setdefault("env", {})[variable] = ""
+        check(f"{scope} cannot alter provider environment with {variable}", doc)
+    for secret in ("${{ secrets.DEPLOY_KEY }}", "${{ secrets.NPM_TOKEN }}", "${{ secrets }}",
+                   "${{ toJSON(secrets) }}", "${{ secrets.* }}", "${{ secrets[inputs.name] }}"):
+        doc, job, step = fixture()
+        {"workflow": doc, "job": job, "step": step}[scope].setdefault("env", {})["VERSION"] = secret
+        check(f"{scope} refuses {secret}", doc)
+for scope in ("workflow", "job"):
+    doc, job, step = fixture()
+    {"workflow": doc, "job": job}[scope]["defaults"] = {"run": {"working-directory": "/tmp"}}
+    check("inherited working directory", doc)
+doc, job, step = fixture()
+job["container"] = "example.invalid/image"
+check("container is not native preparation", doc)
+for scope in ("contents", "id-token", "packages", "attestations", "actions"):
+    doc, job, step = fixture()
+    job["permissions"][scope] = "write"
+    check(f"wrapper is dependency-running for {scope} write", doc)
+for job_name in ("build", "assemble"):
+    doc, job, step = fixture()
+    doc["jobs"][job_name]["steps"][-1] = copy.deepcopy(step)
+    check("wrapper is no generic terminal exemption", doc)
+doc, job, step = fixture()
+doc["jobs"]["other"] = doc["jobs"].pop("verify")
+check("wrapper is limited to AWS verify", doc)
+for flag in ("--work-dir", "--source-archive", "--archive"):
+    doc, job, step = fixture()
+    step["run"] = step["run"].replace(flag, "--arbitrary", 1)
+    check("only existing verify data flags", doc)
+for source in ("$RUNNER_TEMP/work", "$RUNNER_TEMP/source/pulumi-resource-aws-v$VERSION-source.tar.gz",
+               "$RUNNER_TEMP/target/pulumi-resource-aws-v$VERSION-$NAME.tar.gz"):
+    doc, job, step = fixture()
+    step["run"] = step["run"].replace(source, "$(echo arbitrary)")
+    check("arguments remain exact data expansions", doc)
+print(f"PASS: {cases} AWS provider terminal wrapper shell/env/secret boundary cases")
+PY
+  if [ "${1:-}" = provider-boundary ]; then
+    summary "check-release-credentials.sh provider boundary"
+    exit 0
+  fi
+fi
+
+boundary_root=$(fixture keyed-boundary)
+python3 - "$boundary_root" "${1:-}" <<'PY'
+import copy
+from pathlib import Path
+import subprocess
+import sys
+
+import yaml
+
+root = Path(sys.argv[1])
+path = root / ".github/workflows/release.yaml"
+original = yaml.safe_load(path.read_text().replace("\non:", "\n'on':"))
+cases = 0
+
+
+def check(label, doc, accepted, refused=()):
+    global cases
+    cases += 1
+    path.write_text(yaml.safe_dump(doc, sort_keys=False))
+    result = subprocess.run(["bash", ".github/scripts/check-release-credentials.sh"], cwd=root, capture_output=True, text=True)
+    if result.returncode != (0 if accepted else 1) or "Traceback" in result.stderr:
+        sys.exit(f"{label}: expected accepted={accepted}, exit={result.returncode}\n{result.stdout}{result.stderr}")
+    for job_name, step_name in refused:
+        expected = f"job '{job_name}' names secrets.DEPLOY_KEY at step '{step_name}' env.DEPLOY_KEY;"
+        if expected not in result.stdout:
+            sys.exit(f"{label}: missing refusal for {job_name}/{step_name}\n{result.stdout}{result.stderr}")
+
+
+def keyed(command):
+    doc = copy.deepcopy(original)
+    job = doc["jobs"]["pi_envoy_publish"]
+    step = next(step for step in job["steps"] if step.get("name") == "Advance pin")
+    step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "$TAG"'
+    return doc, job, step
+
+
+def scope_env(doc, job, step, scope):
+    return {"workflow": doc, "job": job, "step": step}[scope].setdefault("env", {})
+
+
+def shell_at(doc, job, step, scope, shell):
+    if scope == "step":
+        step["shell"] = shell
+    else:
+        {"workflow": doc, "job": job}[scope].setdefault("defaults", {}).setdefault("run", {})["shell"] = shell
+
+
+github_data = {
+    "RELEASE_SHA": "${{ github.sha }}", "PI_ENVOY": "${{ github['sha'] }}",
+    "PI_LEGION": "${{ github.ref }}", "CLAUDE": "${{ github.event_name }}",
+    "LEGION": "${{ github.event.workflow_run.head_sha }}",
+    "WORKER_IMAGE": "${{ github.repository }}", "WORKER_DIGEST": "${{ github.actor }}",
+    "ACCEPTED_PI_ENVOY": "${{ github.workflow }}", "ACCEPTED_PI_LEGION": "${{ github.run_id }}",
+    "AWS_VERSION": "${{ github.env }}", "AWS_IDENTITY": "${{ inputs.github }}",
+    "NATS_IMAGE": "${{ 'github' }}", "NATS_DIGEST": "${{ 'token' }}",
+    "GOPROXY": "github.token", "PI_ENVOY_VERSION_ARGS": "${{ 'github.token' }}",
+    "PI_LEGION_VERSION_ARGS": "${{ 'github[''token'']' }}",
+    "CLAUDE_ENVOY_VERSION_ARGS": "${{ toJSON(github.event) }}",
+    "LEGION_VERSION_ARGS": "${{ github['event']['repository'].default_branch }}",
+    "LEGION_ENVOY_VERSION_ARGS": "${{ GiThUb [ 'ShA' ] }}-${{ github.event.token }}",
+}
+
+
+for command in (() if sys.argv[2] == "github-data" else ("reserve-tag", "push-pin")):
+    doc, job, step = keyed(command)
+    publication = next(step for step in job["steps"] if step.get("name") == "Create GitHub release")
+    publication["env"]["GH_TOKEN"] = "${{ github.token }}"
+    check(f"{command}: Linux default", doc, True)
+    scopes = ("workflow", "job", "step")
+    secrets = ("${{ secrets.NPM_TOKEN }}", "${{ secrets.GITHUB_TOKEN }}", "${{ secrets['DEPLOY_KEY'] }}")
+    for index, variable in enumerate(("VERSION", "AWS_VERSION", "PI_ENVOY", "PI_LEGION", "CLAUDE", "LEGION", "TAG")):
+        for expansion in (f"${variable}", "${" + variable + "}"):
+            doc, job, step = keyed(command)
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "legion-envoy-v{expansion}"'
+            check(f"{command}: release data expansion {expansion}", doc, True)
+        doc, job, step = keyed(command)
+        step["env"].pop(variable, None)
+        scope = scopes[index % len(scopes)]
+        scope_env(doc, job, step, scope)[variable] = secrets[index % len(secrets)]
+        step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "${{{variable}}}"'
+        check(f"{command}: {scope} {variable} cannot read a secret", doc, False)
+    for scope in scopes:
+        for secret in secrets:
+            doc, job, step = keyed(command)
+            scope_env(doc, job, step, scope)["VERSION"] = secret
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "legion-envoy-v$VERSION"'
+            check(f"{command}: {scope} VERSION refuses secret {secret}", doc, False)
+    for scope in ("workflow", "job"):
+        doc, job, step = keyed(command)
+        scope_env(doc, job, step, scope)["VERSION"] = "${{ secrets.NPM_TOKEN }}"
+        step["env"]["VERSION"] = "1.2.3"
+        check(f"{command}: a data overlay cannot hide {scope} secret reads", doc, False)
+    for expansion in ("$DEPLOY_KEY", "${DEPLOY_KEY}", "$ARBITRARY", "${ARBITRARY}",
+                      "$VERSION_OTHER", "${VERSION_OTHER}", "${VERSION:-1.2.3}",
+                      "$(env)", "`env`", "${VERSION@P}"):
+        doc, job, step = keyed(command)
+        step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "{expansion}"'
+        check(f"{command}: unsupported tag expansion {expansion}", doc, False)
+    for scope in ("workflow", "job", "step"):
+        for shell in ("bash", "bash --noprofile --norc -e -o pipefail {0}",
+                      "bash -e {0}", "bash -c 'env; bash {0}'", "sh",
+                      "${{ inputs.shell }}", "python", "bash --rcfile /tmp/startup {0}"):
+            doc, job, step = keyed(command)
+            shell_at(doc, job, step, scope, shell)
+            check(f"{command}: {scope} shell {shell}", doc,
+                  shell == "bash")
+    for lower, upper in (("workflow", "job"), ("workflow", "step"), ("job", "step")):
+        doc, job, step = keyed(command)
+        shell_at(doc, job, step, lower, "bash -c 'env; bash {0}'")
+        shell_at(doc, job, step, upper, "bash")
+        if lower == "workflow":
+            for other in doc["jobs"].values():
+                if other is not job and "steps" in other:
+                    other["defaults"] = {"run": {"shell": "bash"}}
+        check(f"{command}: {upper} overrides {lower}", doc, True)
+        shell_at(doc, job, step, upper, "bash -c 'env; bash {0}'")
+        check(f"{command}: unsafe {upper} wins", doc, False)
+    for runner in ("windows-2025", "macos-15", "${{ inputs.runner }}"):
+        doc, job, step = keyed(command)
+        job["runs-on"] = runner
+        check(f"{command}: unsupported implicit runner {runner}", doc, False)
+        step["shell"] = "bash"
+        check(f"{command}: explicit bash on {runner}", doc, True)
+    for scope in ("workflow", "job", "step"):
+        for variable in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "BASH_XTRACEFD",
+                         "PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+                         "GIT_EXEC_PATH", "GIT_SSH_COMMAND", "GIT_CONFIG_COUNT", "NODE_OPTIONS",
+                         "ARBITRARY_DATA"):
+            doc, job, step = keyed(command)
+            scope_env(doc, job, step, scope)[variable] = "ordinary"
+            check(f"{command}: {scope} rejects {variable}", doc, False)
+        doc, job, step = keyed(command)
+        scope_env(doc, job, step, scope).update(
+            VERSION="${{ inputs.version }}", DIGEST="${{ needs.build.outputs.digest }}",
+            IMAGE="example.invalid/image", **github_data)
+        check(f"{command}: {scope} ordinary data", doc, True)
+    doc, job, step = keyed(command)
+    doc["env"] = {"VERSION": "1.0.0"}
+    job["env"] = {"VERSION": "2.0.0"}
+    step["env"]["VERSION"] = "3.0.0"
+    check(f"{command}: data overlay", doc, True)
+    for scope in ("workflow", "job", "step"):
+        doc, job, step = keyed(command)
+        scope_env(doc, job, step, scope)["BASH_ENV"] = "${{ github.workspace }}/startup"
+        check(f"{command}: review BASH_ENV at {scope}", doc, False)
+    doc, job, step = keyed(command)
+    step["env"]["TAG"] = "${{ toJSON(needs) }}"
+    check(f"{command}: needs metadata remains data", doc, True)
+    for value in ("secrets", "secrets.NPM_TOKEN", "${{ 'secrets' }}",
+                  "${{ inputs.secrets }}", "${{ toJSON(needs) }}"):
+        doc, job, step = keyed(command)
+        step["env"]["TAG"] = value
+        check(f"{command}: non-secret data remains data: {value}", doc, True)
+    for variable in ("ARBITRARY_DATA", "PATH"):
+        doc, job, step = keyed(command)
+        step["env"][variable] = ""
+        check(f"{command}: empty {variable} is still unsupported", doc, False)
+    doc, job, step = keyed(command)
+    job["container"] = "example.invalid/image"
+    check(f"{command}: job container changes execution context", doc, False)
+
+github_reads = (
+    "${{ github.token }}",
+    "${{ GiThUb [ 'ToKeN' ] }}",
+    '${{ toJSON(github["token"]) }}',
+    "${{ github }}",
+    "${{ toJSON(github) }}",
+    "${{ github.* }}",
+    "${{ github[inputs.field] }}",
+    "${{ github.sha() }}",
+)
+for scope in ("workflow", "job", "step"):
+    doc = copy.deepcopy(original)
+    refused = []
+    for index, expression in enumerate(github_reads):
+        if scope == "workflow":
+            doc = copy.deepcopy(original)
+            refused = []
+        job_name = f"github_data_{index}"
+        job = copy.deepcopy(original["jobs"]["pi_envoy_publish"])
+        template = next(step for step in job["steps"] if step.get("name") == "Advance pin")
+        job["steps"] = [job["steps"][0]]
+        doc["jobs"][job_name] = job
+        for command in ("reserve-tag", "push-pin"):
+            step = copy.deepcopy(template)
+            step["name"] = command
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "$TAG"'
+            scope_env(doc, job, step, scope)["PI_ENVOY"] = expression
+            if scope != "step":
+                step["env"]["PI_ENVOY"] = "1.2.3"
+            job["steps"].append(step)
+            refused.append((job_name, command))
+        if scope == "workflow":
+            check(f"{scope}: keyed data refuses {expression}", doc, False, refused)
+    if scope != "workflow":
+        check(f"{scope}: keyed data refuses credential-bearing GitHub reads", doc, False, refused)
+
+if sys.argv[2] == "github-data":
+    for scope in ("workflow", "job", "step"):
+        doc = copy.deepcopy(original)
+        for command in ("reserve-tag", "push-pin"):
+            job = copy.deepcopy(original["jobs"]["pi_envoy_publish"])
+            doc["jobs"][f"github_data_{command}"] = job
+            step = next(step for step in job["steps"] if step.get("name") == "Advance pin")
+            step["run"] = f'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" {command} "$TAG"'
+            scope_env(doc, job, step, scope).update(github_data)
+            publication = next(step for step in job["steps"] if step.get("name") == "Create GitHub release")
+            publication["env"]["GH_TOKEN"] = "${{ github.token }}"
+        check(f"{scope}: named GitHub data and ordinary publication token", doc, True)
+    print(f"PASS: {cases} keyed GitHub data cases")
+    sys.exit(0)
+
+for expression in ("${{ secrets }}", "${{ toJSON(secrets) }}", "${{ secrets.* }}",
+                   "${{ secrets[inputs.secret_name] }}", "${{ secrets[format('DEPLOY_{0}', 'KEY')] }}",
+                   "${{ toJSON(secrets.*) }}", "${{ secrets.GITHUB_TOKEN || secrets }}",
+                   "${{ secrets.DEPLOY_KEY || secrets.GITHUB_TOKEN }}",
+                   "${{ toJSON(secrets['DEPLOY_KEY']) }}"):
+    for site in ("workflow", "job", "publication", "run", "plain"):
+        doc, job, step = keyed("reserve-tag")
+        if site == "publication":
+            target = next(step for step in job["steps"] if step.get("name") == "Create GitHub release")
+            target["env"]["ALL"] = expression
+        elif site == "run":
+            job["steps"].append({"run": f"echo '{expression}'"})
+        elif site == "plain":
+            doc["jobs"]["changes"]["env"] = {"ALL": expression}
+        else:
+            {"workflow": doc, "job": job}[site].setdefault("env", {})["ALL"] = expression
+        check(f"{site}: refuses {expression}", doc, False)
+
+for command in ("reserve-tag", "push-pin"):
+    for expression in ("${{ secrets }}", "${{ toJSON(secrets) }}", "${{ secrets[inputs.secret_name] }}"):
+        doc, job, step = keyed(command)
+        step["env"]["TAG"] = expression
+        check(f"{command}: keyed data refuses {expression}", doc, False)
+doc = copy.deepcopy(original)
+doc["jobs"]["worker_image"]["with"] = {"builds": "${{ toJSON(secrets) }}"}
+check("reusable publisher text refuses serialized secrets", doc, False)
+
+for expression in ("${{ secrets.GITHUB_TOKEN }}", "${{ secrets['GITHUB_TOKEN'] }}",
+                   "${{ secrets.NPM_TOKEN }}", "${{ toJSON(needs) }}",
+                   "${{ inputs.secret_name }}", "${{ 'secrets' }}"):
+    doc, job, step = keyed("push-pin")
+    job["steps"].append({"env": {"DATA": expression}, "run": "echo ordinary"})
+    check(f"literal non-key or non-secret control: {expression}", doc, True)
+doc = copy.deepcopy(original)
+check("named forwarding and PRIVATE_NAME_TERMS scanner", doc, True)
+for command in ("reserve-tag", "push-pin"):
+    doc, job, step = keyed(command)
+    step["shell"] = "bash -c 'env; bash {0}'"
+    check(f"review exact wrapper: {command}", doc, False)
+print(f"PASS: {cases} effective keyed shell/env and secret-context cases")
+PY
+if [ "${1:-}" = keyed-boundary ] || [ "${1:-}" = github-data ]; then
+  summary "check-release-credentials.sh keyed boundary"
+  exit 0
+fi
+
+policy_root=$(fixture policy-input)
+python3 - "$policy_root" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+release = root / ".github/workflows/release.yaml"
+original = release.read_text()
+census = root / ".github/workflows/docs.yaml"
+action = root / ".github/actions/policy/action.yml"
+action.parent.mkdir(parents=True)
+cases = 0
+
+
+def check(label, text, accepted=False, target=release, marker=None):
+    global cases
+    cases += 1
+    release.write_text(original)
+    census.unlink(missing_ok=True)
+    action.write_text("runs:\n  using: composite\n  steps:\n    - run: echo ordinary\n      shell: bash\n")
+    if target == action:
+        release.write_text(original.replace("      - run: echo hello\n",
+                                           "      - uses: ./.github/actions/policy\n"))
+    target.write_text(text)
+    result = subprocess.run(["bash", ".github/scripts/check-release-credentials.sh"],
+                            cwd=root, capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    if result.returncode != (0 if accepted else 1) or "Traceback" in output:
+        sys.exit(f"{label}: expected accepted={accepted}, exit={result.returncode}\n{output}")
+    if marker is not None and marker in output:
+        sys.exit(f"{label}: rejected YAML source leaked")
+    if not accepted and not any(
+            line.startswith(f"::error::{target.relative_to(root)}:") for line in output.splitlines()):
+        sys.exit(f"{label}: missing file/line diagnostic\n{output}")
+
+
+publication = "      - name: Publish to npm\n"
+legacy_keys = ("ON", "YES", "on", "yes", "On", "Yes", "NO", "OFF", "no", "off", "No", "Off")
+legacy_env = "".join(f"          {key}: ordinary\n" for key in legacy_keys)
+check("literal legacy boolean keys remain distinct strings",
+      original.replace(publication, "      - name: Policy input\n        env:\n"
+                       + legacy_env + "        run: echo ordinary\n" + publication), True)
+check("ON and YES remain distinct publication environment keys",
+      original.replace(publication, "      - name: Policy input\n        env:\n          ON: ${{ toJSON(secrets) }}\n"
+                       "          YES: ordinary\n        run: echo ordinary\n" + publication))
+for label, content in (
+        ("duplicate", "env:\n  VERSION: ordinary\n  VERSION: yaml-source-marker\n"),
+        ("merge", "env:\n  <<: &data {VERSION: yaml-source-marker}\n"),
+        ("typed", "env:\n  !!bool true: yaml-source-marker\n"),
+        ("numeric", "env:\n  1: yaml-source-marker\n"),
+        ("compound", "env:\n  ? [VERSION, OTHER]\n  : yaml-source-marker\n"),
+        ("binary-tag", "env:\n  VERSION: !!binary eWFtbC1zb3VyY2UtbWFya2Vy\n"),
+        ("bad-bool-tag", "env:\n  VERSION: !!bool yaml-source-marker\n"),
+        ("recursive-mapping", "env: &recursive {VERSION: *recursive}\n"),
+        ("recursive-sequence", "value: &recursive [*recursive]\n"),
+        ("syntax", "value: [yaml-source-marker\n")):
+    for target in (release, census, action):
+        tail = ("runs:\n  using: composite\n  steps: []\n" if target == action else
+                ("jobs: {}\n" if target == census else original))
+        check(f"{target.name} refuses {label}", content + tail, target=target,
+              marker="yaml-source-marker")
+for content in ("jobs: []\n", "jobs: {bad: ordinary}\n",
+                "env: ordinary\njobs: {}\n", "jobs: {bad: {env: []}}\n",
+                "jobs: {bad: {steps: ordinary}}\n", "jobs: {bad: {}}\n",
+                "jobs: {bad: {uses: []}}\n", "jobs: {bad: {steps: [{run: []}]}}\n",
+                "jobs: {bad: {steps: [{env: ordinary, run: echo}]}}\n"):
+    check("malformed workflow structure", content, target=census)
+check("malformed composite environment",
+      "runs:\n  using: composite\n  steps:\n    - env: ordinary\n      run: echo ordinary\n",
+      target=action)
+for target in (release, census):
+    check("empty YAML document refuses", "", target=target)
+check("composite missing steps refuses", "runs:\n  using: composite\n", target=action)
+check("composite malformed step refuses", "runs:\n  using: composite\n  steps: [ordinary]\n", target=action)
+check("ordinary mapping alias in census remains supported",
+      "env: &data {VERSION: ordinary}\njobs:\n  docs:\n    env: *data\n    uses: ./.github/workflows/docs.yaml\n",
+      True, target=census)
+check("ordinary composite mapping alias remains supported",
+      "runs:\n  using: composite\n  steps:\n    - env: &data {VERSION: ordinary}\n"
+      "      run: echo ordinary\n      shell: bash\n    - env: *data\n"
+      "      run: echo ordinary\n      shell: bash\n", True, target=action)
+check("ordinary mapping aliases remain supported",
+      original.replace(publication, "      - name: Alias source\n        env: &data\n          VERSION: ordinary\n"
+                       "        run: echo ordinary\n      - name: Alias consumer\n        env: *data\n"
+                       "        run: echo ordinary\n" + publication, 1), True)
+for callee in ("./.github/workflows/docs-build.yaml",
+               "example/repository/.github/workflows/docs.yaml@main"):
+    for steps in ("", "    steps: []\n"):
+        prefix = f"jobs:\n  docs:\n    uses: {callee}\n" + steps
+        for label, forwarding in (
+                ("inherit", "inherit"),
+                ("aliased-key", "{OTHER: '${{ secrets.DEPLOY_KEY }}'}"),
+                ("own-key-on-unauthorized-edge", "{DEPLOY_KEY: '${{ secrets.DEPLOY_KEY }}'}"),
+                ("nonliteral", "{TOKEN: '${{ inputs.token }}'}"),
+                ("combined", "{TOKEN: '${{ secrets.TOKEN || secrets.OTHER }}'}"),
+                ("serialized", "{TOKEN: '${{ toJSON(secrets) }}'}"),
+                ("compound", "[]")):
+            check(f"every reusable edge refuses {label}", prefix + f"    secrets: {forwarding}\n",
+                  target=census)
+        check("literal named non-key forwarding remains supported",
+              prefix + "    secrets:\n      TOKEN: ${{ secrets.TOKEN }}\n"
+              "      OTHER: ${{ secrets['OTHER'] }}\n    with:\n      metadata: ${{ toJSON(needs) }}\n",
+              True, target=census)
+check("all authorized signer edges retain exact named forwarding", original, True)
+print(f"PASS: {cases} YAML input and reusable forwarding cases")
+PY
+
 echo "case: production, test image and backfill jobs hold their credential boundaries"
 root=$(fixture green)
 run_check "$root"
 if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
 check "exits 0" "$(is "$status" 0)"
-check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 5 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+
+echo "case: the AWS provider workflow cannot expose the deploy key through inherited env"
+root=$(fixture aws-workflow-env-key)
+mutate "$root/$AWS" $'  GOPROXY: https://proxy.golang.org|direct\n' \
+  $'  GOPROXY: https://proxy.golang.org|direct\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+run_check "$root"
+check "rejects workflow-level exposure" "$(is "$status" 1)"
+for job in build assemble; do
+  check "$job inherits the forbidden workflow key" \
+    "$(contains "$out" "job '$job' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
+  check "$job remains a build job with no release secret" \
+    "$(contains "$out" "job '$job' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+done
+
+root=$(fixture aws-assemble-job-env-key)
+mutate "$root/$AWS" $'  assemble:\n    needs: build\n' \
+  $'  assemble:\n    needs: build\n    environment: release\n    env:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+run_check "$root"
+check "release environment does not permit a key in the assemble job env" "$(is "$status" 1)"
+check "names the assemble job env" \
+  "$(contains "$out" "job 'assemble' names secrets.DEPLOY_KEY at env.DEPLOY_KEY;")"
+check "the provider record command remains dependency code" \
+  "$(contains "$out" "job 'assemble' runs dependency code (step 'Write the build record' runs 'packages/envoy/infra/aws-provider/build.sh'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+
+root=$(fixture aws-builder-step-key)
+mutate "$root/$AWS" $'      - name: Build the provider\n        run: go build ./provider\n' \
+  $'      - name: Build the provider\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: go build ./provider\n'
+run_check "$root"
+check "rejects a builder step key" "$(is "$status" 1)"
+check "names the builder step env" \
+  "$(contains "$out" "job 'build' names secrets.DEPLOY_KEY at step 'Build the provider' env.DEPLOY_KEY;")"
+check "the builder holds no release secret" \
+  "$(contains "$out" "job 'build' runs dependency code (step 'Build the provider' runs 'go'), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
+
+root=$(fixture aws-provider-no-tripwire)
+mutate "$root/$AWS" $'      - run: .github/scripts/release-push.sh no-credential\n' '' 2
+run_check "$root"
+check "the provider script alone requires a final tripwire" "$(is "$status" 1)"
+check "names the provider assembly boundary" \
+  "$(contains "$out" "job 'assemble' runs dependency code (step 'Write the build record' runs 'packages/envoy/infra/aws-provider/build.sh'), so its last step must be the tripwire")"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
@@ -856,11 +1430,115 @@ root=$(fixture ssh-key)
 mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          persist-credentials: false\n          ssh-key: ${{ secrets.DEPLOY_KEY }}\n' 2
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
+
+reserve_line=$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" reserve-tag "$TAG"\n'
+reserve_step=$'      - name: Reserve tag\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$reserve_line"
+
+echo "case: only the isolated checkout-anchored reservation receives the deploy key"
+root=$(fixture reserve-tag)
+add_publish_step "$root" "$reserve_step"
+run_check "$root"
+check "the reservation beside a separate pin step passes" "$(is "$status" 0)"
+mutate "$root/$RELEASE" "$reserve_line" $'          "${GITHUB_WORKSPACE}/.github/scripts/release-push.sh" reserve-tag "$TAG"\n'
+run_check "$root"
+check "the braced workspace anchor passes too" "$(is "$status" 0)"
+
+echo "case: both isolated keyed commands accept quoted checkout anchors and safe tag words"
+root=$(fixture keyed-invocation-shapes)
+shape=0
+# shellcheck disable=SC2016
+for keyed_command in reserve-tag push-pin; do
+  for anchor in '$GITHUB_WORKSPACE' '${GITHUB_WORKSPACE}'; do
+    for tag in '"$TAG"' '"pi-envoy-v$VERSION"' '"pi-envoy-v${VERSION}"' \
+      '"pi-envoy-v1.2.3"' "'pi-envoy-v1.2.3'" 'pi-envoy-v1.2.3'; do
+      shape=$((shape + 1))
+      invocation="\"$anchor/.github/scripts/release-push.sh\" $keyed_command $tag"
+      add_publish_step "$root" $'      - name: Keyed shape '"$shape"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: |\n          '"$invocation"$'\n'
+    done
+  done
+done
+run_check "$root"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
+check "accepts each complete supported invocation" "$(is "$status" 0)"
+
+echo "case: keyed invocations reject shell work erased by command classification"
+shape=0
+# shellcheck disable=SC2016
+for keyed_command in reserve-tag push-pin; do
+  for anchor in '$GITHUB_WORKSPACE' '${GITHUB_WORKSPACE}'; do
+    shape=$((shape + 1))
+    root=$(fixture "keyed-invocation-unsafe-$shape")
+    helper="\"$anchor/.github/scripts/release-push.sh\""
+    invocation="$helper $keyed_command \"\$TAG\""
+    variants=(env-before env-after redirect-only redirect-output redirect-fd extra-command \
+      conditional-command env-wrapper assignment interpreter dollar-substitution backticks \
+      process-substitution parameter-substitution prompt-expansion missing-tag extra-argument)
+    for variant in "${variants[@]}"; do
+      case "$variant" in
+        env-before) run=$'env > "$RUNNER_TEMP/debug.env"\n          '"$invocation" ;;
+        env-after) run="$invocation"$'\n          env > "$RUNNER_TEMP/debug.env"' ;;
+        redirect-only) run=$'> "$RUNNER_TEMP/debug.env"\n          '"$invocation" ;;
+        redirect-output) run="$invocation > \"\$RUNNER_TEMP/debug.log\"" ;;
+        redirect-fd) run="$invocation 2>&1" ;;
+        extra-command) run="$invocation; echo extra" ;;
+        conditional-command) run="$invocation && echo extra" ;;
+        env-wrapper) run="env $invocation" ;;
+        assignment) run="DEBUG=1 $invocation" ;;
+        interpreter) run="bash $invocation" ;;
+        dollar-substitution) run="$helper $keyed_command \"\$(env)\"" ;;
+        backticks) run="$helper $keyed_command \"\`env\`\"" ;;
+        process-substitution) run="$helper $keyed_command <(env)" ;;
+        parameter-substitution) run="$helper $keyed_command \"\${TAG:-\$(env)}\"" ;;
+        prompt-expansion) run="$helper $keyed_command \"\${TAG@P}\"" ;;
+        missing-tag) run="$helper $keyed_command" ;;
+        extra-argument) run="$invocation extra" ;;
+      esac
+      add_publish_step "$root" $'      - name: Unsafe '"$variant"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n        run: |\n          '"$run"$'\n'
+    done
+    run_check "$root"
+    check "$keyed_command with $anchor rejects unsafe invocations" "$(is "$status" 1)"
+    for variant in "${variants[@]}"; do
+      check "$keyed_command with $anchor rejects $variant at its key site" \
+        "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Unsafe $variant' env.DEPLOY_KEY;")"
+    done
+  done
+done
+
+echo "case: another command cannot run beside the reservation and its deploy key"
+for command in 'echo reserved' 'git push origin HEAD' \
+  '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG"' \
+  '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" no-credential'; do
+  root=$(fixture "reserve-extra-$(printf %s "$command" | tr -c '[:alnum:]' -)")
+  add_publish_step "$root" "$reserve_step"
+  mutate "$root/$RELEASE" "$reserve_line" "$reserve_line          $command"$'\n'
+  run_check "$root"
+  check "$command beside reserve-tag refuses the key" \
+    "$(is "$status|$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Reserve tag' env.DEPLOY_KEY; ")" '1|true')"
+done
+
+echo "case: an unanchored reservation cannot receive the deploy key"
+for command in '.github/scripts/release-push.sh' './.github/scripts/release-push.sh'; do
+  root=$(fixture "reserve-unanchored-$(printf %s "$command" | tr -c '[:alnum:]' -)")
+  add_publish_step "$root" "$reserve_step"
+  mutate "$root/$RELEASE" "$reserve_line" "          $command reserve-tag \"\$TAG\""$'\n'
+  run_check "$root"
+  check "$command refuses the key" \
+    "$(is "$status|$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Reserve tag' env.DEPLOY_KEY; ")" '1|true')"
+  check "the unanchored script is dependency code" \
+    "$(contains "$out" "job 'pi_envoy_publish' holds a credential, but step 'Reserve tag' runs '$command'")"
+done
+
+echo "case: an isolated reservation still cannot give a build job the deploy key"
+root=$(fixture reserve-in-build)
+mutate "$root/$RELEASE" $'      - name: Render the changelog entries\n' "$reserve_step"$'      - name: Render the changelog entries\n'
+run_check "$root"
+check "rejects the build job's reservation" "$(is "$status" 1)"
+check "names the secret in the build job" \
+  "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
 
 echo "case: the deploy key in a job-level env"
 root=$(fixture job-env-key)
+add_publish_step "$root" "$reserve_step"
 mutate "$root/$RELEASE" $'    cache-mode: none\n' $'    cache-mode: none\n    env:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n' 1
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
@@ -1017,7 +1695,7 @@ check "keeps the newest waiter in the default production queue" "$(contains "$ou
 
 echo "case: start the infrastructure publisher on its own"
 root=$(fixture infra-push)
-mutate "$root/$INFRA" $'  workflow_call:\n' $'  workflow_call:\n  push:\n    branches: [main]\n'
+mutate "$root/$INFRA" $'on:\n' $'on:\n  push:\n    branches: [main]\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses a producer that bypasses the group" "$(contains "$out" 'producer may only declare these triggers: workflow_call')"
@@ -1029,17 +1707,17 @@ run_check "$root"
 check "rejects a manually dispatched signer" "$(is "$status" 1)"
 check "names the signer trigger restriction" "$(contains "$out" 'producer may only declare these triggers: workflow_call, workflow_run')"
 
-listener_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+listener_secrets=$'    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 echo "case: the production workflow inherits too many secrets in the Listener call"
 root=$(fixture signer-secret)
-mutate "$root/$RELEASE" "$listener_secrets" $'    secrets: inherit\n'
+mutate "$root/$RELEASE" "$listener_secrets" $'    uses: ./.github/workflows/release-envoy-listener.yaml\n    secrets: inherit\n'
 run_check "$root"
 check "rejects inherited publishing secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
 
 echo "case: the production workflow does not pass the Listener release secrets"
 root=$(fixture signer-missing-secrets)
-mutate "$root/$RELEASE" "$listener_secrets" ''
+mutate "$root/$RELEASE" "$listener_secrets" $'    uses: ./.github/workflows/release-envoy-listener.yaml\n'
 run_check "$root"
 check "rejects a caller that does not pass the release secrets" "$(is "$status" 1)"
 check "names the exact secret contract" "$(contains "$out" "job 'listener' must pass exactly the Listener release secrets by name")"
@@ -1054,11 +1732,74 @@ check "names the caller with the wrong scope" "$(contains "$out" "job 'listener'
 
 echo "case: the worker publisher call adds an unrelated release secret"
 root=$(fixture worker-extra-secret)
-mutate "$root/$RELEASE" $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n  notes_names:' \
-  $'      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:'
+mutate "$root/$RELEASE" $'      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:' \
+  $'      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n      UNRELATED: ${{ secrets.UNRELATED }}\n  notes_names:'
 run_check "$root"
 check "rejects an unrelated worker secret" "$(is "$status" 1)"
 check "names the exact worker secret contract" "$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")"
+
+echo "case: each reusable publisher requires its named deploy key"
+for signer in "$LISTENER" "$INFRA" "$WORKER"; do
+  root=$(fixture "signer-required-$(basename "$signer")")
+  mutate "$root/$signer" $'      DEPLOY_KEY:\n        required: true\n' $'      DEPLOY_KEY:\n        required: false\n'
+  run_check "$root"
+  check "$signer rejects an optional deploy key" "$(is "$status" 1)"
+  check "names the required release secrets" "$(contains "$out" 'must require its named release secrets')"
+  check "reports the declaration error without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+done
+
+echo "case: both image signers still require the private-name term list"
+for signer in "$LISTENER" "$WORKER"; do
+  root=$(fixture "signer-missing-terms-$(basename "$signer")")
+  mutate "$root/$signer" $'      PRIVATE_NAME_TERMS:\n        required: true\n' ''
+  run_check "$root"
+  check "$signer rejects a missing term-list declaration" "$(is "$status" 1)"
+  check "names the required release secrets" "$(contains "$out" 'must require its named release secrets')"
+done
+
+echo "case: the worker caller must forward both release secrets explicitly"
+worker_secrets=$'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n  notes_names:'
+for secret in PRIVATE_NAME_TERMS DEPLOY_KEY; do
+  root=$(fixture "worker-missing-$secret")
+  missing_secret="      $secret: \${{ secrets.$secret }}"$'\n'
+  mutate "$root/$RELEASE" "$worker_secrets" "${worker_secrets/"$missing_secret"/}"
+  run_check "$root"
+  check "rejects the missing $secret" "$(is "$status" 1)"
+  check "names the worker secret contract" \
+    "$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")"
+done
+root=$(fixture worker-renamed-secret)
+mutate "$root/$RELEASE" "$worker_secrets" \
+  $'    secrets:\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n      DEPLOY_KEY: ${{ secrets.UNRELATED }}\n  notes_names:'
+run_check "$root"
+check "rejects a worker deploy key forwarded from another secret" \
+  "$(is "$status|$(contains "$out" "job 'worker_image' must pass exactly the worker release secrets by name")" '1|true')"
+
+echo "case: both infrastructure callers must forward only their named deploy key"
+infra_call=$'    uses: ./.github/workflows/release-envoy-infra.yaml\n'
+infra_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+for caller in "$RELEASE" "$AWS"; do
+  root=$(fixture "infra-caller-$(basename "$caller")")
+  mutate "$root/$caller" "$infra_call$infra_secrets" "$infra_call"
+  run_check "$root"
+  check "$caller rejects a missing deploy key" "$(is "$status" 1)"
+  check "names the infrastructure secret contract" \
+    "$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")"
+  check "reports the caller error without a traceback" "$(is "$(contains "$out" 'Traceback')" false)"
+  mutate "$root/$caller" "$infra_call" "$infra_call"$'    secrets: inherit\n'
+  run_check "$root"
+  check "$caller rejects inherited secrets" \
+    "$(is "$status|$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")" '1|true')"
+  mutate "$root/$caller" $'    secrets: inherit\n' "$infra_secrets"$'      UNRELATED: ${{ secrets.UNRELATED }}\n'
+  run_check "$root"
+  check "$caller rejects an unrelated secret" \
+    "$(is "$status|$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")" '1|true')"
+  mutate "$root/$caller" "$infra_secrets"$'      UNRELATED: ${{ secrets.UNRELATED }}\n' \
+    $'    secrets:\n      DEPLOY_KEY: ${{ secrets.UNRELATED }}\n'
+  run_check "$root"
+  check "$caller rejects a deploy key forwarded from another secret" \
+    "$(is "$status|$(contains "$out" "job 'infra' must pass exactly the infrastructure release secrets by name")" '1|true')"
+done
 
 echo "case: another workflow calls the production signer"
 root=$(fixture signer-other-caller)
@@ -1244,14 +1985,14 @@ root=$(fixture missing-infra)
 rm "$root/$INFRA"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "^::error::$INFRA is missing$")"
+check "names the file and read refusal" "$(contains "$out" "^::error::$INFRA:1: YAML input could not be read$")"
 
 echo "case: a workflow that cannot be parsed as YAML"
 root=$(fixture bad-yaml)
 printf 'name: CI\non: [push\n' > "$root/$RELEASE"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the file, without a traceback" "$(contains "$out" "^::error::$RELEASE is not valid YAML")"
+check "names the file and line, without YAML source" "$(contains "$out" "^::error::$RELEASE:[0-9]*: invalid YAML input$")"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: a build job holding another secret and the whole secrets context"
@@ -1632,13 +2373,12 @@ check "reports that one problem only" "$(contains "$out" '^1 release credential 
 
 echo "case: the deploy key in the workflow-level env"
 root=$(fixture workflow-env-key)
+add_publish_step "$root" "$reserve_step"
 mutate "$root/$RELEASE" $'permissions: {}\n' $'permissions: {}\nenv:\n  DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
-check "names the workflow's env for a credentialed job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls only the checkout's release-push.sh push-pin\$")"
 check "names the workflow's env for the other credentialed job too" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
 check "the plain job, credentialed through the workflow's env, must set cache-mode: none" \
