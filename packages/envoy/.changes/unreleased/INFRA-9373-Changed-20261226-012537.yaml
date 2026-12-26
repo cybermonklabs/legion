@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Compose auto-deployer runs a promoted image's migrations in a one-off container while the base keeps serving, under a configurable 1800-second deadline. A client that ignores TERM is killed after a five-second grace period. Failed or timed-out migrations keep the base and pin, and timed-out containers are stopped and removed. Once cleanup is confirmed, committed partial migrations advance a matching base schema record so a clean retry can still roll back. Successful migrations record the schema for the base before replacement, so a candidate that fails its health or login check can roll back without accepting an unexpected schema change.
+time: 2026-12-26T01:25:37Z
+custom:
+  Issue: INFRA-9373

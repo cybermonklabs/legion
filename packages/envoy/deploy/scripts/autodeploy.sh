@@ -10,6 +10,7 @@ IMAGE="${IMAGE:-ghcr.io/cybermonklabs/legion/envoy}"
 COMPOSE_FILE="$COMPOSE_DIR/dispatch.compose.yml"
 PG_DUMP_IMAGE="${PG_DUMP_IMAGE:-postgres:16.11-alpine}"
 SCHEMA_READ_DEADLINE="${SCHEMA_READ_DEADLINE:-60}"
+MIGRATE_DEADLINE="${MIGRATE_DEADLINE:-1800}"
 
 case "$#" in
   0)
@@ -414,6 +415,9 @@ deploy() {
   local before
   local recorded
   local baseline
+  local after_migrate
+  local migrate_container="${COMPOSE_PROJECT}-migrate-$$"
+  local running
   local dump
   local origin
   local redirect
@@ -452,6 +456,10 @@ deploy() {
     log "Compose resolves no ENVOY_IMAGE_TAG from the env file in $COMPOSE_DIR, the image that serves now and the one a failed deploy rolls back to; not deploying $sha"
     return 1
   fi
+  if [[ ! "$MIGRATE_DEADLINE" =~ ^[1-9][0-9]*$ ]]; then
+    log "MIGRATE_DEADLINE must be a positive integer number of seconds; not deploying $sha; $previous still serves"
+    return 1
+  fi
   before=$(schema_applied) || {
     status=$?
     log "could not read the schema version (status $status); not deploying $sha"
@@ -466,10 +474,6 @@ deploy() {
     fi
   else
     baseline="$before"
-    if ! env_file set ENVOY_IMAGE_SCHEMA "$previous:$baseline"; then
-      log "could not record the schema version $previous runs against; not deploying $sha"
-      return 1
-    fi
   fi
   dump="$BACKUPS/pre-${sha:0:12}-$(date -u +%Y%m%dT%H%M%SZ).dump"
   # shellcheck disable=SC2016 # $DATABASE_URL expands in the container's shell, from its environment
@@ -482,6 +486,48 @@ deploy() {
   if ! compose_with_tag "$image_ref" 900 pull -q dispatch; then
     log "could not pull $sha; $previous still serves"
     return 1
+  fi
+  env ENVOY_IMAGE_TAG="$image_ref" timeout -k 5 "$MIGRATE_DEADLINE" docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" run --rm --no-deps -T --name "$migrate_container" dispatch migrate </dev/null || {
+    status=$?
+    if ((status == 124)); then
+      log "migration for $sha exceeded its ${MIGRATE_DEADLINE}s deadline (status $status); $previous still serves"
+    elif ((status == 137)); then
+      log "migration for $sha was killed (status $status, deadline ${MIGRATE_DEADLINE}s); $previous still serves"
+    else
+      log "migration for $sha failed (status $status); $previous still serves"
+    fi
+    timeout 60 docker stop "$migrate_container" >/dev/null 2>&1 || true
+    timeout 60 docker rm -f "$migrate_container" >/dev/null 2>&1 || true
+    if ! running=$(timeout 60 docker ps -q --filter "name=^/${migrate_container}$" 2>/dev/null) || [[ -n "$running" ]]; then
+      log "could not confirm migration container for $sha stopped; keeping the schema record for $previous"
+      return 1
+    fi
+    if ! schema_changed "$baseline" "$before"; then
+      after_migrate=$(schema_applied) || {
+        status=$?
+        log "could not read the schema version after failed migration for $sha (status $status); keeping the schema record for $previous"
+        return 1
+      }
+      if schema_changed "$before" "$after_migrate"; then
+        if ! env_file set ENVOY_IMAGE_SCHEMA "$previous:$after_migrate"; then
+          log "could not record the partially migrated schema version $previous runs against"
+        fi
+      fi
+    fi
+    return 1
+  }
+  after_migrate=$(schema_applied) || {
+    status=$?
+    log "could not read the schema version after migrating $sha (status $status); not replacing $previous"
+    return 1
+  }
+  if ! schema_changed "$baseline" "$before" &&
+    { schema_changed "$baseline" "$after_migrate" || [[ -z "$recorded" || "${recorded%:*}" != "$previous" ]]; }; then
+    if ! env_file set ENVOY_IMAGE_SCHEMA "$previous:$after_migrate"; then
+      log "could not record the migrated schema version $previous runs against; not replacing $previous"
+      return 1
+    fi
+    baseline="$after_migrate"
   fi
   if ! compose_with_tag "$image_ref" 300 up -d --no-deps dispatch; then
     log "compose up failed for $sha"
