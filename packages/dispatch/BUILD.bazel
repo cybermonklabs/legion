@@ -865,6 +865,30 @@ _FULL_SHARD_WORKERS = 4
     for group in _BROWSER_GROUPS_RUN
 ]
 
+bun_script_test(
+    name = "e2e_html_focus",
+    size = "medium",
+    command = ["e2e/run-browser-shard.sh"] + _BUILT + [
+        "e2e/tools/dispatch-browser-shard-suite.sh",
+        "--target",
+        "1001",
+        "real",
+        "--",
+        "e2e/file-views-html.e2e.ts",
+    ],
+    data = [":e2e_group_command"] + _BUILT_DATA + _REAL_BROWSER_DATA,
+    env = _BROWSER_BUILT_RUNFILES | {"DISPATCH_E2E_CPU_BUDGET": str(_FULL_SHARD_WORKERS)},
+    env_inherit = [
+        "DISPATCH_E2E_FILE_STORE_ENDPOINT",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = ":e2e_real_1001_closure",
+    tags = ["browser", "cpu:4", "manual", "x86_64"],
+    tools = ["node", "playwright_all", "postgresql_server", "weed", "wget"],
+)
+
 test_suite(
     name = "e2e_full_suite",
     tests = [":e2e_full_shard_%d" % group["number"] for group in _BROWSER_GROUPS_RUN],
