@@ -38,8 +38,8 @@ from quality_run import (
 from quality_score import (ScoreRefused, UngradedItems, bootstrap_summary, format_failed_counts, group_failure_counts,
                            keep_items, merge_candidate, paired_differences, prepare_rankings, query_half_summary,
                            score_runs, validate_run_queries)
-from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, SetRefused, format_diagnostic,
-                         read_set, select_half, with_diagnostics, worker_error_record)
+from quality_set import (CLASSES, HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused,
+                         format_diagnostic, read_set, select_half, with_diagnostics, worker_error_record)
 
 
 def _answers_name(label):
@@ -70,6 +70,9 @@ def _sample_summary(query_set, data):
     if model is None:
         return ["Second judge: no sample"]
     grades = pool_grades(query_set)
+    if query_set.version >= 3:
+        missing = len(sample.keys() - grades.keys())
+        return [f"Second judge agreement: {kappa_text(grades, sample)}", f"Pairs not found: {missing}"]
     return [f"Second judge: {model}; {kappa_text(grades, sample)}",
             *(f"Pair not found: {qid}|{key}" for qid, key in sample if (qid, key) not in grades)]
 
@@ -108,6 +111,9 @@ def _read_set(args):
         if query is None:
             raise with_diagnostics(SetRefused(f"unknown query id: {args.show_prompt}"),
                                    Diagnostic("--show-prompt", "query ID not in the set"))
+        if args.blind_gate and query.held_out:
+            reason = "cannot show a held-out prompt"
+            raise with_diagnostics(SetRefused(reason), Diagnostic("--show-prompt", reason))
         if artifacts is None:
             artifacts = SetArtifacts(args.issue)
         prompt = load_prompt(artifacts, query_set.meta["judge_prompt"])
@@ -529,6 +535,7 @@ def _upload_gate_runs(args, whole_paths, step_paths):
 
 _CASES_REFERENCE = re.compile(r"([A-Z][A-Z0-9]*-[0-9]+)/([^/@\s]+)@([1-9][0-9]*)")
 _DEFAULT_LEAVE_OUT_CASES = "INFRA-8556/ruling-search-cases.json@1"
+_RULING_CASE_WORDINGS = 104
 
 
 def _cases_references(values):
@@ -579,7 +586,8 @@ def _leave_out(versions, artifacts, client, references, *, defaults, blind_gate)
             if name not in cases.files:
                 raise SetRefused(f"{issue}: no {name} file")
             data = cases.read_file(cases.files[name], version)
-        sources.append((label, case_wordings(data, source)))
+        expected = _RULING_CASE_WORDINGS if blind_gate and label == _DEFAULT_LEAVE_OUT_CASES else None
+        sources.append((source, case_wordings(data, source, expected_wordings=expected)))
     return sources
 
 def _gate_options(args):
@@ -618,10 +626,12 @@ def _gate(args):
                            "so it would leave out every query")
     defaults = blind_gate and not (versions or references)
     if defaults:
-        versions = range(1, query_set.version)
+        versions = (2,)
         references = _cases_references([_DEFAULT_LEAVE_OUT_CASES])
     sources = _leave_out(versions, artifacts, client, references, defaults=defaults, blind_gate=blind_gate)
     left_out, leave_out_numbers = leave_out_queries(query_set, sources)
+    if blind_gate:
+        step_paths = {f"step-{row}": paths for row, paths in enumerate(step_paths.values(), 1)}
 
     meta = query_set.meta
     set_prompt = meta["judge_prompt"]
@@ -719,21 +729,11 @@ def _outcome_arguments(parser, *, allow_local_set=False):
     add_judge_arguments(parser)
 
 
-class _SearchArgumentParser(argparse.ArgumentParser):
-    """Keep data out of usage errors before a gate can load its set."""
-
-    def __init__(self, *args, private_errors=False, **kwargs):
-        self.private_errors = private_errors
-        super().__init__(*args, exit_on_error=not private_errors, **kwargs)
-
-    def error(self, message):
-        super().error("invalid or missing arguments" if self.private_errors else message)
-
-
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
-    parser = _SearchArgumentParser(description=__doc__,
-                                   private_errors=bool(argv and argv[0] in ("gate", "read-set", "gate-check")))
+    private = not argv or argv[0] not in ("run", "score", "outcome", "production")
+    parser = PrivateArgumentParser(description=__doc__, private_errors=private)
+    parser.set_defaults(blind_gate=private)
     commands = parser.add_subparsers(dest="command", required=True)
     read = commands.add_parser("read-set", private_errors=True,
                                help="validate a set and print its counts and second-judge agreement")
@@ -812,7 +812,7 @@ def main(argv=None):
     gate.add_argument("--seed", type=int, default=7)
     gate.add_argument("--leave-out-set-version", type=int, action="append", default=[], metavar="VERSION",
                       help="leave out each query of this set version by id or folded text. From set version 3, "
-                           "with neither leave-out flag, every earlier frozen set is required")
+                           "with neither leave-out flag, set version 2 is required")
     gate.add_argument("--leave-out-cases", action="append", default=[], metavar="ISSUE/FILE@VERSION",
                       help="leave out each scored wording of this cases file. From set version 3, with neither "
                            f"leave-out flag, {_DEFAULT_LEAVE_OUT_CASES} is required")
@@ -822,11 +822,7 @@ def main(argv=None):
     check.add_argument("--issue", required=True)
     check.add_argument("--aim", action="append", choices=CLASSES, default=[])
 
-    try:
-        args = parser.parse_args(argv)
-    except argparse.ArgumentError as error:
-        # ArgumentError takes this name from the registered option, never from its value.
-        parser.exit(2, f"{error.argument_name or 'arguments'}: invalid or missing argument value\n")
+    args = parser.parse_args(argv)
     try:
         if hasattr(args, "model_under_test"):
             args.model_under_test = parse_models_under_test(args.model_under_test, blind_gate=args.command == "gate")

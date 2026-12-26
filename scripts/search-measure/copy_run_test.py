@@ -24,7 +24,7 @@ from dispatch_read import DispatchRefused
 from quality_dispatch import read_seeded_items
 from quality_judge_test import PROMPT
 from quality_run import MODES, run_set, write_saved_run
-from quality_set import REFERENCE_SET_ISSUE
+from quality_set import REFERENCE_SET_ISSUE, Diagnostic, with_diagnostics
 from quality_score import ScoreRefused
 
 FIXTURES = Path(__file__).with_name("testdata")
@@ -675,7 +675,7 @@ class ManifestTest(CommandTest):
         ):
             with self.subTest(stderr=stderr):
                 error = subprocess.CalledProcessError(1, ["kubectl"], stderr=stderr)
-                with patch.object(copy_run, "run_command", side_effect=error):
+                with patch.object(copy_run, "run_job", side_effect=error):
                     self.assertEqual(self.invoke(spec()), 1)
                 self.assertEqual(self.error, message + suffix + "\n")
 
@@ -1113,15 +1113,18 @@ class RefusalTest(CommandTest):
         builds = [build("main", "main"), build("change"), build("step-one")]
         with patch("copy_run.start_check"):
             for field in ("gate", "dry_run"):
-                for step, reason in (("main", "is reserved"), ("change", "is reserved"),
-                                     ("has space", "is not filename-safe")):
+                for step, reason in (("main", "reserved"), ("change", "reserved"),
+                                     ("has space", "not filename-safe")):
                     with self.subTest(field=field, step=step):
                         comparison = {"issue": "ACME-9", "aim": ["short"], "steps": {step: "step-one"}}
                         request = spec(builds=builds, set={"issue": REFERENCE_SET_ISSUE}, **{field: comparison})
-                        self.refused(request, f"step name {step!r} {reason}", client=client)
+                        self.refused(request, f"{field}.steps row 1", client=client)
+                        self.assertIn(reason, self.error)
+                        self.assertNotIn(repr(step), self.error)
 
     def test_a_gate_run_the_start_check_refuses_creates_no_job(self):
-        with patch("copy_run.start_check", side_effect=ScoreRefused("gate refused")) as check:
+        failure = with_diagnostics(ScoreRefused("gate refused"), Diagnostic("gate history", "gate refused"))
+        with patch("copy_run.start_check", side_effect=failure) as check:
             self.refused(spec(builds=[build("main", "main"), build("change")],
                               gate={"issue": "ACME-9", "aim": ["short"]},
                               set={"issue": REFERENCE_SET_ISSUE}), "gate refused")
@@ -1145,7 +1148,7 @@ class RefusalTest(CommandTest):
         with patch("copy_run.start_check"):
             self.refused(spec(builds=[build("main", "c" * 40), change], gate=comparison,
                               set={"issue": REFERENCE_SET_ISSUE}),
-                         "comparison build main must serve the main commit", client=reference_set())
+                         "baseline build must serve the main commit", client=reference_set())
             pinned = comparison | {"baseline_commit": PLACEMENT_PARENT}
             self.runner.absent_commits.add(PLACEMENT_PARENT)
             manifest = self.manifest(spec(builds=[build("main", PLACEMENT_PARENT), change], gate=pinned,
@@ -1161,7 +1164,45 @@ class RefusalTest(CommandTest):
         with patch("copy_run.start_check"):
             self.refused(spec(builds=[build("main", "main"), change], gate=pinned,
                               set={"issue": REFERENCE_SET_ISSUE}),
-                         "comparison build main must serve the explicit baseline commit", client=reference_set())
+                         "baseline build must serve the explicit baseline commit", client=reference_set())
+
+    def test_copy_gate_masks_caller_values_in_early_comparison_errors(self):
+        hidden = "synthetic private probe"
+        client = reference_set_v3(quality_set_test.person("P003"))
+        for fields, reason in (
+            ({"steps": {hidden: "change"}}, "gate.steps row 1"),
+            ({"change": hidden}, "comparison.change"),
+            ({"aim": [hidden]}, "aim row 1"),
+        ):
+            with self.subTest(field=tuple(fields)), patch("quality_gate.ReadOnlyDispatch", return_value=client):
+                request = spec(builds=[build("main", "main"), build("change")],
+                               gate={"issue": "ACME-9", "aim": ["short"], **fields},
+                               set={"issue": REFERENCE_SET_ISSUE}, **PLACEMENT_JUDGES)
+                self.refused(request, reason, client=client)
+                self.assertNotIn(hidden, "\n".join([*self.out, self.error]))
+
+    def test_copy_gate_masks_caller_values_in_first_gate_history(self):
+        hidden = "synthetic history probe"
+        client = reference_set_v3(quality_set_test.person("P003"))
+        record = {"kind": "gate", "aimed_classes": [hidden]}
+        client.files["search-gate-record.json"] = ("search-gate-record-json", json.dumps(record).encode())
+        request = spec(builds=[build("main", "main"), build("change")],
+                       gate={"issue": "ACME-9", "aim": ["short"]}, set={"issue": REFERENCE_SET_ISSUE},
+                       **PLACEMENT_JUDGES)
+        with patch("quality_gate.ReadOnlyDispatch", return_value=client):
+            self.refused(request, "gate history aimed_classes row 1", client=client)
+        self.assertNotIn(hidden, "\n".join([*self.out, self.error]))
+
+    def test_copy_parser_masks_unknown_options_before_loading_the_spec(self):
+        hidden = "--synthetic-private-probe"
+        args = ["run", "--profile", "fixture", "--spec", "fixture"]
+        for options in ([*args, hidden], [hidden, *args]):
+            with self.subTest(first=options[0]), redirect_stderr(stderr := io.StringIO()):
+                with self.assertRaises(SystemExit) as stopped:
+                    copy_run.main(options)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("invalid or missing arguments", stderr.getvalue())
+                self.assertNotIn(hidden, stderr.getvalue())
 
     def test_v3_gate_requires_explicit_judges_and_passes_them_to_the_scorer(self):
         client = reference_set_v3(quality_set_test.person("P003"))

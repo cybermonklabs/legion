@@ -261,7 +261,8 @@ They print the offending query IDs to stderr, exit non-zero, and report no score
 A saved run's last request for each query must be HTTP 200 or 5xx.
 Otherwise, the reader refuses the run and reports each affected query ID with its last status or transport error class.
 From set version 3, gate and copy-run comparison refusals report only program-supplied descriptions and structured fields such as a source, row, count, or HTTP status.
-Gate diagnostics show a tuning ID only when it belongs to the validated set. They replace held-out IDs and unknown IDs with separate markers and report stored judge refusals by count.
+Gate diagnostics show a tuning ID only when it belongs to the validated set and use separate markers for held-out and unknown IDs. Version 3 reports name permitted tuning pairs in the refused and unjudged counts without including the stored free-form reasons.
+`read-set --show-prompt` refuses held-out queries in version 3 and later.
 The copy worker formats structured search failures before writing its stderr log and discards other stderr lines for these comparisons.
 A final HTTP 5xx with no successful request scores as an empty answer.
 Each measure line gives the failed-query count for its group.
@@ -278,8 +279,8 @@ From version 3, each reading fails if neither people's part has a paired held-ou
 The class minimum is 20 scored held-out agent queries (the held-out queries of the class that no leave-out list removes), even if fewer have a paired nDCG@10.
 The report and record show both the class size and the number of scored pairs.
 The gate leaves out a query whose id or folded text matches a query in a source set or a scored wording in a source cases file.
-From set version 3, the default sources are all earlier frozen versions on the set's issue and `INFRA-8556/ruling-search-cases.json@1`.
-The gate refuses a missing default source before grading or saving results.
+From set version 3, the default sources are frozen set version 2 and `INFRA-8556/ruling-search-cases.json@1`.
+The gate stops before grading or saving results if a required source is missing or the pinned cases fail schema validation or contain a count other than 104 scored wordings.
 Supply either repeatable option, `--leave-out-set-version N` or `--leave-out-cases ISSUE/FILE@VERSION`, to use only the sources named by the options.
 Versions 1 and 2 use an empty list unless the caller names a source.
 The cases reader skips controls and numbers each scored case's wordings `<case id>.1`, `.2`, and so on.
@@ -289,6 +290,7 @@ A left-out query counts in no paired difference, class size, failed-query count 
 Before it judges, uploads or writes anything, the gate refuses `--leave-out-set-version` of the version it scores, and a list that leaves no held-out query to score.
 From set version 3, at least one held-out query from part (b) or (c) must remain after exclusions.
 The gate prints, and the record keeps under `numbers.leave_out`, the sources, the number of queries left out, and the scored held-out queries: their number in each part and a sha256, both read before any nDCG or failed-query filter.
+Reports and saved gate records label custom cases files and comparison steps by their position in the input.
 The sha256 is of the scored held-out ids sorted by code point and joined by a line feed, with no line feed after the last, encoded as UTF-8.
 From set version 3, the gate prints the left-out and scored tuning ids before metric and failed-query filters.
 For held-out queries, it prints only the counts and checksum.

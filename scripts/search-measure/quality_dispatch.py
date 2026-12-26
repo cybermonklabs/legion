@@ -46,7 +46,8 @@ class SetArtifacts:
         try:
             artifacts = self.client.get(self.path)
         except DispatchRefused as error:
-            raise DispatchRefused(error.status, f"{issue}: {error.body}") from error
+            detail = Diagnostic("set artifacts", "could not list artifacts", http_status=error.status)
+            raise with_diagnostics(DispatchRefused(error.status, f"{issue}: {error.body}"), detail) from error
         self.documents = {row["name"]: row["id"] for row in artifacts if row["kind"] == "doc"}
         self.files = {row.get("name"): row["slug"] for row in artifacts if row["kind"] == "file"}
         self._histories = {

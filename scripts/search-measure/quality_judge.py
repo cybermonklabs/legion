@@ -20,7 +20,8 @@ from dispatch_read import NoRedirect, SEARCH_USER_AGENT
 from quality_dispatch import write_artifact
 from quality_run import read_search_token, standing_request, valid_server_url
 from quality_score import TOP, ScoreRefused, merge_candidate, weighted_kappa
-from quality_set import REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, item_key, jsonl_object_lines, with_diagnostics
+from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, diagnostic_item_key, item_key,
+                         jsonl_object_lines, with_diagnostics)
 
 DEFAULT_TOKEN_FILE = "/var/run/operator/token"
 DEFAULT_WORKERS = 4
@@ -87,10 +88,12 @@ def parse_models_under_test(models_under_test, *, blind_gate=False):
     """Validate the model selection before either judge is known."""
     models = tuple(models_under_test or ())
     if not models:
-        raise ScoreRefused("specify --model-under-test at least once. Use --model-under-test none if testing no model.")
+        reason = "specify --model-under-test at least once. Use --model-under-test none if testing no model."
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic("models", reason))
     if "none" in models:
         if any(model != "none" for model in models):
-            raise ScoreRefused("do not combine --model-under-test none with a model name")
+            reason = "do not combine --model-under-test none with a model name"
+            raise with_diagnostics(ScoreRefused(reason), Diagnostic("models", reason))
         return ()
     for position, model in enumerate(models, 1):
         try:
@@ -513,17 +516,20 @@ class JudgingResult:
         }
         print(f"Judge {self.judge_id}: {self.calls} judge calls; "
               f"{len(reasons['unjudged'])} unjudged pairs; {len(reasons['refused'])} refused pairs")
-        tuning = {query.id for query in query_set.queries if not query.held_out} if not production else set()
+        safe_pairs = query_set.version >= 3
+        tuning = {query.id for query in query_set.queries if not query.held_out}
         for label, rows in reasons.items():
-            if not production:
+            if not production or safe_pairs:
                 visible = {pair: reason for pair, reason in rows.items() if pair[1] in tuning}
                 if query_set.half == "all":
                     print(f"  {label} pairs, held-out: {len(rows) - len(visible)}")
             else:
                 visible = rows
-            if query_set.version >= 3:
-                scope = "" if production else ", tuning"
-                print(f"  {label} pairs{scope}: {len(visible)}")
+            if safe_pairs:
+                print(f"  {label} pairs, tuning: {len(visible)}")
+                for qid, key in sorted({(qid, key) for _, qid, key in visible}):
+                    visible_id = diagnostic_id(qid, blind_gate=True, query_ids=tuning)
+                    print(f"  {label} tuning pair {visible_id}|{diagnostic_item_key(key)}")
                 continue
             for (model, qid, key), reason in sorted(visible.items()):
                 print(f"  {model} {qid} {key}: {reason}")

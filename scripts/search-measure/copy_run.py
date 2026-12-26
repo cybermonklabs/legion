@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Estimate, start and follow a Dispatch search measurement Job."""
 
-import argparse
 import base64
 import gzip
 import hashlib
@@ -37,8 +36,8 @@ from dispatch_read import DispatchRefused, ReadOnlyDispatch
 from quality_dispatch import ItemReads, SetArtifacts, read_seeded_items, require_issue, write_artifact
 from quality_gate import aimed_classes, check_step_name, require_held_out_people, start_check
 from quality_score import TOP, ScoreRefused
-from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, decode_worker_failure, format_diagnostic,
-                         item_key, with_diagnostics)
+from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, PrivateArgumentParser, SetRefused, decode_worker_failure,
+                         format_diagnostic, item_key, with_diagnostics)
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
@@ -298,21 +297,25 @@ def _comparison(options, field, record_issue):
             raise Refused(f"{field}.baseline_commit: expected a 40-hex SHA")
         options["baseline_commit"] = commit.lower()
     _strings(options["aim"], f"{field}.aim")
-    if field == "dry_run":
-        aimed_classes(options["aim"])
+    aimed_classes(options["aim"])
     if not isinstance(options["steps"], dict):
         raise Refused(f"{field}.steps: expected a map of step names to build names")
-    for step, build in options["steps"].items():
+    for row, (step, build) in enumerate(options["steps"].items(), 1):
         try:
             check_step_name(step)
         except quality_run.RunRefused as exc:
-            raise Refused(str(exc)) from None
-        _string(build, f"{field}.steps.{step}")
+            reason = "reserved step name" if step in ("main", "change") else "step name is not filename-safe"
+            raise with_diagnostics(Refused(str(exc)), Diagnostic(f"{field}.steps", reason, row=row)) from None
+        _string(build, f"{field}.steps row {row} build")
     return options
 
 
 def load_spec(path, profile, *, env=None):
-    raw = expand(_json(path), profile, os.environ if env is None else env)
+    return _parse_spec(_json(path), profile, env=env)
+
+
+def _parse_spec(raw, profile, *, env=None):
+    raw = expand(raw, profile, os.environ if env is None else env)
     _object(raw, "spec", required=("source", "record_issue"), optional=(
         "rates_issue", "set", "builds", "cache", "gateway_token", "test", "deadline_seconds", "probe",
         "gate", "dry_run", "models_under_test", *GATE_JUDGES))
@@ -833,30 +836,39 @@ def select_set(spec, builds, main_commit, read_dispatch):
     selection = spec["set"]
     if selection is None:
         if comparisons:
-            raise Refused("gate and dry_run require a set")
+            reason = "gate and dry_run require a set"
+            raise with_diagnostics(Refused(reason), Diagnostic("comparison", reason))
         return None
     if not builds:
-        raise Refused("a set requires at least one build")
+        reason = "a set requires at least one build"
+        raise with_diagnostics(Refused(reason), Diagnostic("set", reason))
     if spec["gate"] is not None and selection["issue"] != REFERENCE_SET_ISSUE:
-        raise Refused(f"a gate run requires the newest frozen set on {REFERENCE_SET_ISSUE}")
+        reason = f"a gate run requires the newest frozen set on {REFERENCE_SET_ISSUE}"
+        raise with_diagnostics(Refused(reason), Diagnostic("set", reason))
     by_name = {build["name"]: build for build in builds}
     for comparison in comparisons:
-        names = [comparison["main"], comparison["change"], *comparison["steps"].values()]
-        for name in names:
+        roles = [("main", comparison["main"]), ("change", comparison["change"])]
+        roles.extend(("steps", name) for name in comparison["steps"].values())
+        for index, (role, name) in enumerate(roles):
             if name not in by_name:
-                raise Refused(f"comparison names an unknown build: {name}")
-        if len(set(names)) != len(names):
-            raise Refused("main, change and steps must name distinct builds")
+                row = index - 1 if role == "steps" else None
+                raise with_diagnostics(Refused(f"comparison names an unknown build: {name}"),
+                                       Diagnostic(f"comparison.{role}", "unknown build", row=row))
+        if len({name for _, name in roles}) != len(roles):
+            reason = "main, change and steps must name distinct builds"
+            raise with_diagnostics(Refused(reason), Diagnostic("comparison", reason))
         expected = comparison.get("baseline_commit", main_commit)
         if by_name[comparison["main"]]["commit"] != expected:
             source = "explicit baseline commit" if "baseline_commit" in comparison else "main commit"
-            raise Refused(f"comparison build {comparison['main']} must serve the {source}")
+            raise with_diagnostics(Refused(f"comparison build {comparison['main']} must serve the {source}"),
+                                   Diagnostic("comparison.main", f"baseline build must serve the {source}"))
     artifacts = SetArtifacts(selection["issue"], client=read_dispatch())
     version = selection.get("version")
 
     query_set = artifacts.read(None if comparisons else version, blind_gate=bool(comparisons))
     if comparisons and version is not None and version != query_set.version:
-        raise Refused(f"gate or dry run requires the newest frozen set (version {query_set.version})")
+        reason = f"gate or dry run requires the newest frozen set (version {query_set.version})"
+        raise with_diagnostics(Refused(reason), Diagnostic("set", reason))
     blind_gate = bool(comparisons) and query_set.version >= 3
     try:
         models_under_test = quality_judge.parse_models_under_test(spec["models_under_test"])
@@ -1222,11 +1234,20 @@ def _profile_input(args, read_dispatch):
 def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None,
                 publish=write_artifact):
     """Run one Job, then score and publish its verified records from this process."""
+    args.blind_gate = True
+    try:
+        raw = _json(args.spec)
+    except (ValueError, OSError) as error:
+        raise with_diagnostics(Refused(str(error)), Diagnostic("--spec", "cannot read run specification")) from None
+    # Keep ordinary non-comparison diagnostics after the spec's purpose is known.
+    args.blind_gate = not isinstance(raw, dict) or any(raw.get(field) is not None for field in ("gate", "dry_run"))
     if not args.estimate:
         if args.manager_kubeconfig is None:
-            raise Refused("--manager-kubeconfig is required to start a Job")
+            reason = "--manager-kubeconfig is required to start a Job"
+            raise with_diagnostics(Refused(reason), Diagnostic("run", reason))
         if not Path(args.manager_kubeconfig).is_file() or not os.access(args.manager_kubeconfig, os.R_OK):
-            raise Refused("--manager-kubeconfig must name a readable file")
+            reason = "--manager-kubeconfig must name a readable file"
+            raise with_diagnostics(Refused(reason), Diagnostic("run", reason))
     runner = Subprocesses() if runner is None else runner
     env = os.environ if env is None else env
 
@@ -1237,7 +1258,7 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
         return client
 
     profile, profile_source = _profile_input(args, read_dispatch)
-    spec = load_spec(args.spec, profile, env=env)
+    spec = _parse_spec(raw, profile, env=env)
     service_account(profile, spec)
     tool, main, builds = resolve_commits(spec, tree, runner)
     builds = order_builds(builds, main)
@@ -1265,6 +1286,11 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
     blind_gate = (query_set is not None and query_set.version >= 3
                   and (spec["gate"] is not None or spec["dry_run"] is not None))
     args.blind_gate = blind_gate
+    if blind_gate:
+        for field in ("gate", "dry_run"):
+            if spec[field] is not None:
+                spec[field]["steps"] = {f"step-{row}": build
+                                        for row, build in enumerate(spec[field]["steps"].values(), 1)}
     if query_set is not None:
         spec["set"]["version"] = query_set.version
         environment = environment_parts(strip_set(
@@ -1291,10 +1317,14 @@ def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=prin
 
 
 def main(argv=None, **options):
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    private = not argv or argv[0] not in ("check-log", "keyword-agreement")
+    parser = PrivateArgumentParser(description=__doc__, private_errors=private)
+    parser.set_defaults(blind_gate=private)
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser(
         "run", help="estimate or start a copy run",
+        private_errors=True,
         epilog='A broker-token session runs this command under '
                '`dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`.')
     profile = run.add_mutually_exclusive_group(required=True)

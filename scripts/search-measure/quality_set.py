@@ -1,5 +1,6 @@
 """Read and validate the frozen search-quality query sets."""
 
+import argparse
 import gzip
 import hashlib
 import io
@@ -118,9 +119,9 @@ def held_out(query_id):
     return hashlib.sha256((_HELD_OUT_SALT + query_id).encode()).digest()[-1] % 2 == 0
 
 
-def diagnostic_id(query_id, *, blind_gate):
+def diagnostic_id(query_id, *, blind_gate, query_ids=()):
     """Legacy callers can display raw IDs. Blind rendering needs set membership."""
-    return _visible_query_id(query_id) if blind_gate else query_id
+    return _visible_query_id(query_id, query_ids=query_ids) if blind_gate else query_id
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,24 @@ def format_diagnostic(error, *, blind=False, source="search quality", query_ids=
             if details else f"{source}: operation failed")
 
 
+class PrivateArgumentParser(argparse.ArgumentParser):
+    """Discard caller-controlled values in usage errors before inputs load."""
+
+    def __init__(self, *args, private_errors=False, **kwargs):
+        self.private_errors = private_errors
+        super().__init__(*args, exit_on_error=not private_errors, **kwargs)
+
+    def error(self, message):
+        super().error("invalid or missing arguments" if self.private_errors else message)
+
+    def parse_args(self, args=None, namespace=None):
+        try:
+            return super().parse_args(args, namespace)
+        except argparse.ArgumentError as error:
+            # The name comes from the parser's registered action, not its value.
+            self.exit(2, f"{error.argument_name or 'arguments'}: invalid or missing argument value\n")
+
+
 def worker_failure_fields(detail):
     if detail is None or detail.row is None or detail.query_id is None:
         return None
@@ -224,6 +243,13 @@ def item_key(kind, item_id):
     """Return the pool key for a search result's kind and id."""
     prefix = "doc" if kind == "document" else kind
     return f"{prefix}:{item_id}"
+
+
+def diagnostic_item_key(key):
+    """Name canonical item keys. Refer to an unrecognizable key by fingerprint."""
+    if _ITEM_KEY.fullmatch(key):
+        return key
+    return "item-sha256:" + hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
 def item_owner(key, lookup):

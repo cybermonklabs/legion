@@ -33,14 +33,15 @@ def check_step_name(name):
         raise RunRefused(f"step name {name!r} is reserved")
 
 
-def aimed_classes(classes, *, required=True):
-    classes = list(dict.fromkeys(classes))
+def aimed_classes(classes, *, required=True, source="aim"):
     if required and not classes:
-        raise ScoreRefused("name at least one aimed class with --aim")
-    for name in classes:
+        reason = "name at least one aimed class with --aim"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic(source, reason))
+    for row, name in enumerate(classes, 1):
         if name not in CLASSES:
-            raise ScoreRefused(f"unknown aimed class: {name}")
-    return classes
+            raise with_diagnostics(ScoreRefused(f"unknown aimed class: {name}"),
+                                   Diagnostic(source, "unknown aimed class", row=row))
+    return list(dict.fromkeys(classes))
 
 
 def fold_query(text):
@@ -55,11 +56,12 @@ def fold_query(text):
     return " ".join(folded.split())
 
 
-def case_wordings(data, label):
+def case_wordings(data, label, *, expected_wordings=None):
     """Read the (id, text) of each scored wording of a ruling-search cases file.
 
     Each case that is not a control is scored, and its queries are numbered from 1 after its id,
     as the cases' harness names them (S20.1, S20.2, ...). A control is never scored.
+    A pinned source also validates control values, unique case IDs and its scored count.
     """
     try:
         document = json.loads(data)
@@ -70,19 +72,38 @@ def case_wordings(data, label):
         raise with_diagnostics(ScoreRefused(f"{label}: expected an object with a cases list"),
                                Diagnostic(label, "expected an object with a cases list"))
     wordings = []
+    case_ids = set()
+    strict = expected_wordings is not None
     for index, case in enumerate(cases):
         queries = case.get("queries") if isinstance(case, dict) else None
         if not isinstance(case, dict) or not isinstance(case.get("id"), str) or not isinstance(queries, list):
             raise with_diagnostics(ScoreRefused(f"{label}: case {index} needs an id and a queries list"),
                                    Diagnostic(label, "id and a queries list required", row=index + 1))
-        if case.get("control"):
+        case_id = case["id"]
+        control = case.get("control")
+        if strict:
+            if not case_id.strip() or case_id in case_ids or not queries:
+                reason = "expected a unique nonempty case ID and at least one wording"
+                raise with_diagnostics(ScoreRefused(reason), Diagnostic(label, reason, row=index + 1))
+            case_ids.add(case_id)
+            if "control" in case and control not in ("positive", "negative"):
+                reason = "invalid control, expected positive or negative"
+                raise with_diagnostics(ScoreRefused(reason), Diagnostic(label, reason, row=index + 1))
+        elif control:
             continue
         for number, query in enumerate(queries, 1):
             text = query.get("q") if isinstance(query, dict) else None
             if not isinstance(text, str):
                 raise with_diagnostics(ScoreRefused(f"{label}: case {case['id']} query {number} needs a text q"),
                                        Diagnostic(label, f"wording {number} field q must be text", row=index + 1))
-            wordings.append((f"{case['id']}.{number}", text))
+            if strict and not fold_query(text):
+                reason = f"wording {number} field q must be nonempty after folding"
+                raise with_diagnostics(ScoreRefused(reason), Diagnostic(label, reason, row=index + 1))
+            if not control:
+                wordings.append((f"{case_id}.{number}", text))
+    if strict and len(wordings) != expected_wordings:
+        reason = f"expected {expected_wordings} scored wordings, found {len(wordings)}"
+        raise with_diagnostics(ScoreRefused(reason), Diagnostic(label, reason))
     return wordings
 
 
@@ -134,8 +155,9 @@ def gate_history(artifacts):
         return [], 0
     first = json.loads(artifacts.read_file(artifacts.files[GATE_RECORD], versions[0]["number"]))
     if not isinstance(first, dict) or first.get("kind") != "gate" or not isinstance(first.get("aimed_classes"), list):
-        raise ScoreRefused(f"{artifacts.issue}: invalid first {GATE_RECORD}")
-    return aimed_classes(first["aimed_classes"]), len(versions)
+        raise with_diagnostics(ScoreRefused(f"{artifacts.issue}: invalid first {GATE_RECORD}"),
+                               Diagnostic("gate history", f"invalid first {GATE_RECORD}"))
+    return aimed_classes(first["aimed_classes"], source="gate history aimed_classes"), len(versions)
 
 
 def build_record(*, dry_run, commit, named, first, count, query_set, judge, seed, modes, steps, leave_out):
