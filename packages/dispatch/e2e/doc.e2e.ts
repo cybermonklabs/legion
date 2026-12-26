@@ -426,12 +426,12 @@ test("tab round-trips keep one document connection, the typed text, and the Conv
     const scrollPosition = await page.evaluate(() => window.scrollY);
     expect(scrollPosition).toBeGreaterThan(0);
 
-    for (const from of ["Conversation", "Steps", "Plan", "Verification"]) {
+    for (const from of ["Conversation", "Plan", "Verification"]) {
       await page.getByRole("tab", { name: from }).press("ArrowLeft");
     }
     await expect(page.getByRole("tab", { name: "Spec" })).toBeFocused();
     await expect(editor).toContainText("stay mounted");
-    for (const from of ["Spec", "Verification", "Plan", "Steps"]) {
+    for (const from of ["Spec", "Verification", "Plan"]) {
       await page.getByRole("tab", { name: from }).press("ArrowRight");
     }
     await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
