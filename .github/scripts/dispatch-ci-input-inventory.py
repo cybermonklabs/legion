@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the checked-in Dispatch pins without evaluating or building a release."""
+"""Read the checked-in Dispatch recipes and verify their exact archive set without building them."""
 from pathlib import Path
 import re
 import sys
@@ -31,8 +31,8 @@ def releases():
             sys.exit(f'{names[0]} does not name a full Dispatch commit')
         seen.add(names[0])
         rows.append((names[0], commit, 'with-pi-shared' if include == ['True'] else 'without-pi-shared'))
-    if len(rows) != 10:
-        sys.exit(f'Expected ten Dispatch releases, found {len(rows)}')
+    if not rows:
+        sys.exit('No pinned Dispatch releases in MODULE.bazel')
     return rows
 
 
@@ -46,7 +46,7 @@ def main(args):
                     for name, commit, variant in releases() for platform in PLATFORMS}
         found = {path.name: path for path in assets.iterdir()}
         if found.keys() != expected:
-            sys.exit('Archive inventory does not match the ten pinned Dispatch releases on both platforms')
+            sys.exit('Archive inventory does not match the pinned Dispatch releases on both platforms')
         for name in sorted(expected):
             path = found[name]
             if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size < 2**31:

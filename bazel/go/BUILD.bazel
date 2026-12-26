@@ -48,6 +48,11 @@ tool_harness_test(
         "go_build_tags.py",
         "go_name_lists.py",
         "//bazel:bazel_patterns.py",
+        # Four cases read the export resolver of the Bun timeout census, which reads these.
+        "//bazel/casecap:bun_timeouts.py",
+        "//bazel/casecap:go_census.py",
+        "//bazel/casecap:graph.py",
+        "//bazel/casecap:stale.py",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["go"],
@@ -151,6 +156,13 @@ go_test(
     shared_inner = True,
 )
 
+go_test(
+    name = "case_cap_reexec_test",
+    size = "small",
+    srcs = ["testdata/case_cap_reexec_test.go"],
+    deps = ["//packages/envoy/testwait"],
+)
+
 sh_test(
     name = "shard_partition_check_test",
     size = "small",
@@ -182,6 +194,7 @@ go_sdk_command(
     name = "test2json",
     command = "cmd/test2json",
     visibility = [
+        "//:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
