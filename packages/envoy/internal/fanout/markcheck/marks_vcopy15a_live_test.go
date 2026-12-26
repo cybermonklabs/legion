@@ -18,10 +18,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/marks"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -1593,7 +1596,142 @@ func TestMarksVCopy15CR21(t *testing.T) {
 	}
 	r.MarkApplied(t, held, 1, 1)
 	marksBackup := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
-	r.MarkApplied(t, held, 1, 2)
+	func() {
+		pid, p := r.Mark(t, held, 1, 2)
+		started := time.Now()
+		end, bounded := testwait.GiveUpAt(t)
+		diagnostics, cancelDiagnostics := context.WithCancel(context.Background())
+		observedFanout := f
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			at := []time.Time{started.Add(10 * time.Second)}
+			if bounded {
+				at = append(at, end.Add(-3*time.Second))
+			}
+			for _, when := range at {
+				timer := time.NewTimer(time.Until(when))
+				select {
+				case <-diagnostics.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+				if diagnostics.Err() != nil {
+					return
+				}
+				func() {
+					ctx, cancel := context.WithTimeout(diagnostics, 2*time.Second)
+					defer cancel()
+					state := map[string]any{
+						"at": time.Now().UTC(), "publication_id": pid, "P": p,
+						"partition": uint32(0), "bound": "unobservable",
+						"gate_answer": "unobservable; stored owner gate, marks-reconciled and reconcile-gen follow",
+					}
+					if owner := observedFanout.Owner(0); owner != nil {
+						pending, view := owner.MarkPending(held), owner.MarkView(held)
+						state["pending_kind"] = fmt.Sprintf("%T", pending)
+						if writtenBack, ok := pending.(marks.PendingWrittenBack); ok {
+							state["pending_written_back"] = map[string]any{
+								"N": writtenBack.Mark.N, "publication_id": writtenBack.Mark.PublicationID,
+								"source": writtenBack.Mark.Source, "revision": writtenBack.Revision,
+							}
+						}
+						state["view_kind"] = fmt.Sprintf("%T", view)
+						recordFields := func(rec native.MarkRecord) any {
+							return struct {
+								N, Version, BindingGeneration uint64
+								PublicationID                 string
+								Source                        native.MarkPosition
+								Term                          native.MarkTerm
+							}{rec.N, rec.Version, rec.BindingGeneration, rec.PublicationID, rec.Source, rec.Term}
+						}
+						switch v := view.(type) {
+						case protocol.Standing:
+							state["view_record"] = recordFields(v.Record)
+						case protocol.Ended:
+							state["view_record"] = recordFields(v.Record)
+						case protocol.PendingView:
+							state["view_owner"], state["view_P"] = v.Owner, v.P
+							state["view_pending_kind"] = fmt.Sprintf("%T", v.Kind)
+							if writtenBack, ok := v.Kind.(marks.PendingWrittenBack); ok {
+								state["view_pending_N"], state["view_pending_revision"] = writtenBack.Mark.N, writtenBack.Revision
+							}
+							state["view_prior_kind"] = fmt.Sprintf("%T", v.Prior)
+							switch prior := v.Prior.(type) {
+							case protocol.Standing:
+								state["view_prior_record"] = recordFields(prior.Record)
+							case protocol.Ended:
+								state["view_prior_record"] = recordFields(prior.Record)
+							}
+						}
+					} else {
+						state["owner_error"] = "no in-memory partition owner"
+					}
+					reads := []struct {
+						name, bucket, key string
+						decode            func([]byte) (any, error)
+					}{
+						{"record", native.MarksBucket, native.MarkRecordKeyPrefix + held, func(raw []byte) (any, error) { return native.DecodeMarkRecord(raw) }},
+						{"copy", native.FanoutBucket, native.MarkCopyKeyPrefix + held, func(raw []byte) (any, error) { return native.DecodeMarkCopy(raw) }},
+						{"checkpoint", native.FanoutBucket, listenerwire.CheckpointKey(0), func(raw []byte) (any, error) { return listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](raw) }},
+						{"owner", native.FanoutBucket, store.OwnerKey(0), func(raw []byte) (any, error) { return listenerwire.DecodeFanout[listenerwire.FanoutOwner](raw) }},
+						{"marks_reconciled", native.FanoutBucket, native.MarksReconciledKey, func(raw []byte) (any, error) { return native.DecodeMarksReconciled(raw) }},
+						{"reconcile_gen", native.MarksBucket, native.ReconcileGenKey, func(raw []byte) (any, error) { return native.DecodeReconcileGen(raw) }},
+					}
+					for _, read := range reads {
+						result := struct {
+							Raw         bus.SubjectMessage
+							Found       bool
+							Present     bool
+							Value       any
+							ReadError   string
+							DecodeError string
+						}{}
+						state[read.name] = &result
+						if err := ctx.Err(); err != nil {
+							result.ReadError = err.Error()
+							continue
+						}
+						stream := "KV_" + read.bucket
+						msg, err := r.Ops.Leader(stream).LastBySubject(ctx, stream, "$KV."+read.bucket+"."+read.key)
+						result.Raw = msg
+						if err != nil {
+							result.ReadError = err.Error()
+							continue
+						}
+						result.Found = true
+						result.Present = natsgo.Header(msg.Header).Get("KV-Operation") == ""
+						if !result.Present {
+							continue
+						}
+						result.Value, err = read.decode(msg.Data)
+						if err != nil {
+							result.DecodeError = err.Error()
+						}
+					}
+					if err := ctx.Err(); err != nil {
+						state["context_error"] = err.Error()
+					}
+					raw, err := json.Marshal(state)
+					if err != nil {
+						t.Logf("CR21 N2 diagnostic encoding error: %v; state=%+v", err, state)
+						return
+					}
+					t.Logf("CR21 N2 read-only snapshot: %s", raw)
+				}()
+			}
+		}()
+		defer cancelDiagnostics()
+		t.Cleanup(func() {
+			cancelDiagnostics()
+			<-done
+		})
+		answer := r.AwaitAnswer(t, held, pid)
+		if answer.Applied == nil {
+			t.Fatalf("the mark of %s at N %d of binding %d (P %d) is answered %+v, want applied", held, 2, 1, p, answer.MarkAnswer)
+		}
+	}()
 	for _, sid := range []string{lost, u, e} {
 		r.MarkApplied(t, sid, 1, 1)
 	}
