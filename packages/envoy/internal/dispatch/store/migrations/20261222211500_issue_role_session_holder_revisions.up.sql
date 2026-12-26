@@ -2,8 +2,8 @@
 -- issue_role_session_holders, beside the ones on issue_role_holders (migration
 -- 20261202231036_issue_role_holder_revisions).
 --
--- The role-holder set's revision rises by one with each transaction that changes a pair of the
--- set, from any build. The routes answer the set folded from issue_role_session_holders (migration
+-- The role-holder set's revision follows the pairs of its per-role fold, whichever build writes
+-- them. The routes answer the set folded from issue_role_session_holders (migration
 -- 20261203183106_issue_role_holders_by_session), so a write that changes its pairs and moves no row
 -- of issue_role_holders raised nothing: a publication of the release before this one that names
 -- no holder, over an issue whose copy in issue_role_holders a roll left empty, clears the answered

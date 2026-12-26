@@ -63,9 +63,9 @@
 -- two projects take it together, waiting on each other for it only where such a registration waits
 -- for it between them: PostgreSQL queues a later raise's shared request behind that registration's
 -- exclusive one. The read is a statement after the lock, which at read committed reads what
--- committed during the wait. Only raises hold the lock shared, and each bounds each of its own lock
--- waits at 5 seconds (lock_timeout), so a registration waits for it about that long at most, as the
--- owner lock gate's registration (migration 20261115200014) is bounded at 5.
+-- committed during the wait. Only raises hold the lock shared, each until its transaction ends. A
+-- raise's lock_timeout of 5 seconds bounds each of its own lock waits, not how long it holds this
+-- lock, so the registration's wait has no bound here.
 --
 -- Every table in the function is written with its schema, and every function it calls with
 -- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema

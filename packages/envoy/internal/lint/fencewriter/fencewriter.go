@@ -16,9 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// Analyzer reports each write of legion_fences that a non-test file outside Writer makes in SQL the
-// fold can read, and a Writer that holds another
-// number of distinct writes of the table than WriterWrites.
+// Analyzer reports the writes of legion_fences that fenceWrite matches in the SQL sqltext folds, in
+// the non-test files outside Writer, and a Writer that holds another number of distinct ones than
+// WriterWrites.
 var Analyzer = &analysis.Analyzer{
 	Name:     "fencewriter",
 	Doc:      "reports a write of legion_fences in a non-test file outside legion.RaiseFence's file, internal/dispatch/legion/fence.go, and that file holding another number of writes of the table than the rule's one",
