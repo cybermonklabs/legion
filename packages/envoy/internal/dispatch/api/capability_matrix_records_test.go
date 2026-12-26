@@ -1156,9 +1156,9 @@ var _ = capabilityMatrixStates{
 	"api.standingRetraction": {noFixture: "it reads the retraction of a result that resultIsRetracted found standing under the check " +
 		"issue's owner lock, or, past the write, the one the route found standing or wrote and committed, and no route of this server " +
 		"deletes a retraction"},
-	"api.DeployRecorderRows.refusal": {noFixture: "it refuses only a deploys-only credential (actor.Credential.DeploysOnly), which " +
-		"POST /api/v2/me/capability-checks refuses at refuseLimitedToken with 403 DEPLOYS_ONLY_TOKEN before judgeDeploy runs; " +
-		"TestDeployJudgeSharesRecorderGrantWithTheMountedWrite exercises judgeDeploy and the mounted deploy write together"},
+	"api.DeployRecorderRows.refusal": {noFixture: "the global capability matrix class list omits deploys-only credentials; " +
+		"TestDeployJudgeSharesRecorderGrantWithTheMountedWrite covers their recorder grants through mounted capability advice, " +
+		"direct input-order judgments and matching mounted deploy writes"},
 	"api.projectDefaultAssigneeCandidate": {cases: []string{"dispatch_project/no-default-assignee"}},
 	"api.projectDefaultAssigneeRefusal":   {cases: []string{"dispatch_project/assignee-not-allowed", "dispatch_project/restricted-assignee"}},
 	"api.heldProjectKeyRefusal": {cases: []string{

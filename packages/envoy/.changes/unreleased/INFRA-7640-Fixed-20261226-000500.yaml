@@ -11,9 +11,10 @@ body: |-
   caller-resolution exceptions to configured credential resolution and reject
   changed transaction settings, replacement transactions, advisory try-locks
   and unsupported Unicode-escaped SQL identifiers.
-  SQL-builder and dependency pins follow returned declarations, literal SQL
-  sends, local string-list suppliers, helper calls and initializer alias
-  mutations. Failed collection proofs cannot be waived by opaque-value leaves.
+  SQL-builder and dependency pins follow returned declarations, independently
+  keyed literal sends, local string-list suppliers, helper calls and initializer
+  alias mutations. Failed collection proofs cannot be waived by opaque-value
+  leaves, including tuple results, pointer aliases and reused append storage.
   Retained callback analysis refuses unproved tuple arguments, aggregate
   transfers and backing-array escapes, terminates on recursive container types
   and proves empty forwarded variadic setters from actual calls.
@@ -24,6 +25,9 @@ body: |-
   refusals, and retain at-call answers for external CI readers.
   Deploy checks share the recorder's repository-and-program grant and input
   predicates before the GitHub commit boundary.
+  Deploy tokens can ask caller-introspection routes for advice without gaining
+  write access. Route-admission refusals list the mounted support routes, while
+  recorder repository-and-program refusals remain distinct.
   Approved close checks read stored Verification and plan failures before
   outside CI or deployment state, without replacing live document reads.
   Derived status-change targets retain the caller's original read visibility

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -75,25 +76,14 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		judgedCaller := ruleCaller{actor: actor, credential: credential, broker: true}
 		for _, route := range []apiRoute{introspectionRoute(t, table, introspectionDocument), check, read} {
 			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-				ran := false
-				route.Handler = func(w http.ResponseWriter, _ *http.Request) {
-					ran = true
-					w.WriteHeader(http.StatusNoContent)
+				if !route.CallerIntrospection || route.DeploysScope {
+					t.Fatal("the admission probe must use CallerIntrospection without DeploysScope")
 				}
 				request := caller.presenting(t, route.Method, readOnlyProbePath(route.Pattern), "deploys-only", routeProbeBodyValue(route))
-				response := httptest.NewRecorder()
-				rig.served.routeHandler(route)(response, request)
-				if why := notTheGatesRefusal(response, apicode.DeploysOnlyToken.Name(), ""); why != "" {
-					t.Fatalf("%s, want 403 DEPLOYS_ONLY_TOKEN", why)
-				}
-				if ran {
-					t.Fatal("a refused deploys token ran the caller-introspection handler")
-				}
+				assertIntrospectionAdmits(t, rig.served, route, request)
 				step := &ruleStep{route: &route}
 				judged, err := rig.served.judgeLimitedToken(t.Context(), nil, judgedCaller, step, nil)
-				want := layerVerdict{refusal: handlerRefusal{
-					status: http.StatusForbidden, code: apicode.DeploysOnlyToken.Name(), message: rig.served.deploysRefusal,
-				}}
+				want := layerVerdict{passed: true}
 				if got := judgeVerdict(t, rig.served, request, judged, err); got != want {
 					t.Errorf("the limited-token judge answered %+v, want %+v", got, want)
 				}
@@ -160,7 +150,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 			return row
 		}
-		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"}
+		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED", "DEPLOYS_ONLY_TOKEN"}
 		holds := func(name string, codes map[string]any, public bool) {
 			for _, code := range limited {
 				if _, exists := codes[code]; exists {
@@ -173,20 +163,12 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
-		wantDeployRefusal := func(name string, codes map[string]any) {
-			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
-				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
-			}
-		}
 		documentCodes := operation("/api/v2/openapi").RefusalCodes
 		holds(introspectionDocument, documentCodes, true)
-		wantDeployRefusal(introspectionDocument, documentCodes)
 		readCodes := openAPIOperationCodes(read)
 		holds(introspectionRead, readCodes, false)
-		wantDeployRefusal(introspectionRead, readCodes)
 		checked := openAPIOperationCodes(check)
 		holds(introspectionCheck, checked, false)
-		wantDeployRefusal(introspectionCheck, checked)
 		for _, code := range []apicode.Code{apicode.SignInRequired, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept} {
 			if _, exists := checked[code.Name()]; exists {
 				t.Errorf("%s lists %s, which no credential and no Idempotency-Key gets of it", introspectionCheck, code.Name())
@@ -211,36 +193,68 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("refusal-texts", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
+		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
 		for _, row := range []struct {
-			name, code string
-			answer     ciphertoken.Introspection
-			listed     func(apiRoute) bool
+			name, code, prefix string
+			answer             ciphertoken.Introspection
+			listed             func(apiRoute) bool
+			requests           []string
 		}{
-			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope }},
-			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly }},
+			{"results-only", "RESULTS_ONLY_TOKEN", "this request's credential is a results token, which may call only the routes Dispatch's results list names (",
+				resultsOnlyToken(caller.jkt, resultsTokenProject), func(route apiRoute) bool { return route.ResultsScope },
+				[]string{"GET /api/v2/me", "GET /api/v1/whoami", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
+			{"approve-only", "APPROVE_ONLY_TOKEN", "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (",
+				approveOnlyAnswer(caller.jkt), func(route apiRoute) bool { return route.ApproveOnly },
+				[]string{"GET /api/v2/me", "GET /api/v1/whoami", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (",
+				deploysOnlyToken(caller.jkt), func(route apiRoute) bool { return route.DeploysScope },
+				[]string{"POST /api/v2/issues", "POST /api/v1/issues", "GET /ws/live", "GET /ws/doc/00000000-0000-0000-0000-000000000001"}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				rig.broker.Says(row.name, row.answer)
+				var listed, introspection []string
+				for _, route := range rig.served.routes() {
+					name := route.Method + " " + route.Pattern
+					if row.listed(route) {
+						listed = append(listed, name)
+					}
+					if route.CallerIntrospection {
+						introspection = append(introspection, name)
+					}
+				}
+				var wantDeployMessage string
+				if row.name == "deploys-only" {
+					wantDeployMessage = row.prefix + strings.Join(listed, ", ") + ")"
+					if len(introspection) != 0 {
+						wantDeployMessage += " and the caller-introspection routes (" + strings.Join(introspection, ", ") + ")"
+					}
+					wantDeployMessage += ": nothing ran"
+				}
+				wantRoutes := append(slices.Clone(listed), introspection...)
+				slices.Sort(wantRoutes)
 				var message string
-				for _, path := range []string{"/api/v2/me", "/api/v1/whoami", "/ws/live"} {
-					response := rig.serve(caller.presenting(t, http.MethodGet, path, row.name, nil))
+				for _, named := range row.requests {
+					method, path, _ := strings.Cut(named, " ")
+					response := rig.serve(caller.presenting(t, method, path, row.name, nil))
 					if why := notTheGatesRefusal(response, row.code, ""); why != "" {
-						t.Errorf("GET %s %s, want 403 %s", path, why, row.code)
+						t.Errorf("%s %s, want 403 %s", named, why, row.code)
 					}
 					got := gateRefusalOf(response).Error
-					if path == "/api/v2/me" {
+					if message == "" {
 						message = got
 					} else if got != message {
-						t.Errorf("GET %s refusal message %q differs from GET /api/v2/me's %q", path, got, message)
+						t.Errorf("%s refusal message %q differs from %q", named, got, message)
 					}
-				}
-				if !strings.HasSuffix(message, " and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/openapi): nothing ran") {
-					t.Errorf("the shared %s refusal does not name the mounted caller-introspection routes: %q", row.code, message)
-				}
-				for _, route := range (&server{}).routes() {
-					name := route.Method + " " + route.Pattern
-					if row.listed(route) && !strings.Contains(message, name) {
-						t.Errorf("the shared %s refusal does not name listed route %s", row.code, name)
+					if !strings.HasPrefix(got, row.prefix) || !strings.HasSuffix(got, ": nothing ran") {
+						t.Errorf("%s refusal message %q does not explain the limited-token admission", named, got)
+					}
+					if wantDeployMessage != "" && got != wantDeployMessage {
+						t.Errorf("%s deploy admission message %q, want independently declared message %q", named, got, wantDeployMessage)
+					}
+					gotRoutes := routeNames.FindAllString(got, -1)
+					slices.Sort(gotRoutes)
+					if !slices.Equal(gotRoutes, wantRoutes) {
+						t.Errorf("%s refusal names %v, want mounted declaration inventory %v", named, gotRoutes, wantRoutes)
 					}
 				}
 			})

@@ -2704,9 +2704,8 @@ func routeScopeRefusal(credential *model.Credential, scopes routeScopeSet) error
 // No refusal carries a WWW-Authenticate challenge, unlike a missing scope's
 // (refuseMissingScope): RFC 6750 Section 3.1 has the challenge name the scope a request needs,
 // and no scope makes such a route the token's to call. Their codes are the contract a client
-// reads, and the results and approve refusals' messages are the routes each list names, in words
-// (server.resultsRefusal, built by resultsOnlyRefusal, and server.approveRefusal, which names
-// both versions' routes), followed by the mounted caller-introspection routes.
+// reads. Results, deploys and approve refusals also name the mounted caller-introspection
+// routes, because those credentials may use them without acquiring another scope.
 //
 // The gate's work, the personal token's resolution included, is the request's time on
 // authentication (authTime), which ends before anything is answered or next runs.
@@ -2735,7 +2734,7 @@ func (s *server) limitedTokenGate(facts limitedTokenFacts, next http.HandlerFunc
 }
 
 func limitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages limitedTokenMessages, method string, values pathValues) error {
-	if err := deploysScopeRefusal(actor.Credential, facts.deploysScope, messages.deploys); err != nil {
+	if err := deploysScopeRefusal(actor.Credential, facts.deploysScope || facts.introspection, messages.deploys); err != nil {
 		return err
 	}
 	if err := limitedServiceRefusal(actor, facts.name, method, values); err != nil {
@@ -2853,7 +2852,7 @@ func deploysOnlyRefusal(routes []apiRoute) string {
 		}
 	}
 	return "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
-		strings.Join(listed, ", ") + ")"
+		strings.Join(listed, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // resultsOnlyRefusal is the message of every 403 RESULTS_ONLY_TOKEN refuseLimitedToken answers:

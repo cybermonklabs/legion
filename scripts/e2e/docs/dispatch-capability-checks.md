@@ -3,7 +3,7 @@
 - `dispatch-capability-checks.sh`
 
   Dispatch's `POST /api/v2/me/capability-checks` answers every credential class with the verdict of the call it judges, and the base build serves no such route.
-  The proof starts both builds and runs only by workflow dispatch on a branch.
+  The proof starts both builds and runs through this script.
 
 ```sh
 LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
@@ -14,12 +14,13 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
 The head's server lists no project repository reader, so it serves a service-account token on every route.
 The test signs a person in through `dev-oidc-issuer` and makes two issues of one project with the same status and priority.
 Its `verdicts` subtest takes the browser sign-in, the person's broker token, a service's broker token with no person, the box sign-in's token with approve, the results-only token, the approve-only token, the read-only broker token, the token with a cut, the read-only and the writing personal tokens, the shared agent token and the service-account token.
-It takes three broker tokens beside them: a person's broker token held to that project, a token the broker minted for a person's pod, and a delegated token, whose subject is the session it proves and whose act is that project's Legion daemon.
+It takes four broker tokens beside them: a person's broker token held to that project, a token the broker minted for a person's pod, a delegated token, whose subject is the session it proves and whose act is that project's Legion daemon, and a deploys-only token that proves its recorder service and session.
 For each class it asks about one `dispatch_issue_update` that sets the first issue's title, then sends the same `PATCH` with that credential to the second issue, so the call changes nothing the check reads.
 A personal token, the shared agent token and a service-account token name the acting session in the check's `policy` and in the `PATCH` body.
-Each check must answer `200` with one step whose verdict and code equal the `PATCH`'s answer, and each step and its `PATCH` answer are logged.
+Each check must answer `200` with one step whose verdict and code equal the `PATCH`'s answer; each denied step's message must equal its `PATCH` refusal's message.
+Each step and its `PATCH` answer are logged.
 The browser sign-in, the person's broker token, the person's pod's token, the project-scoped token, the writing personal token, the shared agent token and the service-account token must be allowed.
-The results-only, approve-only and read-only tokens must be denied with their limited-token codes, the token with a cut must be denied, and a service's broker token with no person must be denied `SIGN_IN_REQUIRED`.
+The results-only, deploys-only, approve-only and read-only tokens must be denied with their limited-token codes, the token with a cut must be denied, and a service's broker token with no person must be denied `SIGN_IN_REQUIRED`.
 The delegated token must be denied `DELEGATION_ONLY_TOKEN`, since a title change is no text answer, and the box sign-in's token is held to its `PATCH`'s answer alone.
 Its `no-credential` subtest sends the check with no credential and wants `401` with no verdict.
 Its `read-only-message` subtest sends the read-only broker and personal tokens to `POST /api/v2/issues`, `POST /api/v1/issues` and `GET /ws/live`.
@@ -31,8 +32,6 @@ The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `
 By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.
 It needs Go, Python 3 and libpq; building the base also needs Git and tar.
-
-It never runs on push or on a pull request and is not a required check.
 
 A pass has `--- PASS: TestCapabilityChecksLive` and its four named subtest pass lines in its output, followed by `dispatch capability checks e2e: PASS in <n>s: TestCapabilityChecksLive passed`.
 A failing local run names the failing step and prints the directory that holds its logs.

@@ -354,9 +354,11 @@ The broker issues a deploy token only to the reusable recorder named by a `BROKE
 The signed repository name and ID, caller workflow, branch ref and recorder workflow at that ref must all match.
 The token names the caller workflow as its service and uses the entry's fixed session, with no person or project.
 Its OAuth scope and project scope are both `deploys`.
-Dispatch accepts the token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+Dispatch accepts the token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami`, `GET /api/v2/me` and the [caller-introspection routes](#caller-introspection).
 The deploy record names the session and service from the token, and the identity reads return those same values.
-Other mounted routes and `GET /ws/live` answer `403 DEPLOYS_ONLY_TOKEN` before the handler runs.
+Other mounted routes, `GET /ws/live` and `GET /ws/doc/{room}` answer `403 DEPLOYS_ONLY_TOKEN` before the handler runs.
+The route-admission refusal names the mounted deploys and caller-introspection routes.
+The recorder separately refuses a repository/program pair not granted to the token's verified service and session.
 A verifier without `ServesDeploys`, including the Envoy listener, refuses the token.
 
 ## Approve-only tokens
@@ -396,13 +398,12 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 A caller-introspection route tells a caller what its own credential may do.
 Its row states `CallerIntrospection` (`routeRow.CallerIntrospection`).
-Delegated, results, approve-only and read-only tokens, including those with a cut, reach its handler.
-A deploy token does not: it has [its own route list](#deploy-tokens).
+Delegated, results, deploy, approve-only and read-only tokens, including those with a cut, reach its handler.
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
 The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
-The `/api/v2` document lists `DEPLOYS_ONLY_TOKEN` for `GET /api/v2/openapi`, but none of the other limited-token codes (`openAPIOperationCodes`).
+The `/api/v2` document lists no inferred limited-token code for such a route (`openAPIOperationCodes`).
 
 ## Job tokens
 

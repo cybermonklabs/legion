@@ -756,7 +756,6 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if !route.ApproveOnly || len(route.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
-		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
 		if !route.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}
@@ -769,9 +768,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if !delegationAdmits(route) || route.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)
 		}
-	}
-	if !route.DeploysScope {
-		codes = append(codes, apicode.DeploysOnlyToken)
+		if !route.DeploysScope {
+			codes = append(codes, apicode.DeploysOnlyToken)
+		}
 	}
 	if route.Auth == authBrowser || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)

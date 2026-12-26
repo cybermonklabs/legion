@@ -102,6 +102,141 @@ func TestAReadOnlyTokenIsDeniedEachWriteStep(t *testing.T) {
 	requirePairedWithCall(t, "a reader's title update", step, rig.makeCall(t, reader, "dispatch_issue_update", callArguments(targets, policy), nil))
 }
 
+func deployCapabilityCaller(t *testing.T, rig capabilityRig) credentialClass {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	const token = "capability-deploys-only"
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		twin.broker.Says(token, deploysOnlyToken(caller.jkt))
+	}
+	return credentialClass{name: "deploys-only", session: deploysTokenSession,
+		request: func(t *testing.T, method, path string, body any) *http.Request {
+			return caller.presenting(t, method, path, token, body)
+		}}
+}
+
+func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{tracer: capabilityTracer{}})
+	caller := deployCapabilityCaller(t, rig)
+	browser := rig.class(t, "browser")
+	documentResponse := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/issues/"+capabilityPrivateIssue+"/artifacts",
+		map[string]any{"name": "Private advice document"}))
+	requireTaken(t, "create the hidden reply document", documentResponse, http.StatusCreated)
+	document := decodeBody[uploadedArtifact](t, documentResponse).Artifact
+	commentResponse := rig.check.serve(browser.request(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+		map[string]any{"body": "A private document comment."}))
+	requireTaken(t, "create the hidden document comment", commentResponse, http.StatusCreated)
+	documentComment := decodeBody[model.Comment](t, commentResponse).ID
+	snapshot := func() string {
+		t.Helper()
+		var state string
+		if err := rig.check.database.Pool.QueryRow(t.Context(), `
+			select jsonb_build_object(
+				'issue', (select to_jsonb(i) from issues i where key = $1),
+				'events', (select coalesce(jsonb_agg(to_jsonb(e) - 'published_at' - 'published_destinations' order by id), '[]'::jsonb)
+					from events e where issue_key = $1))::text`, capabilityTitled).Scan(&state); err != nil {
+			t.Fatalf("read the requested issue and its domain events: %v", err)
+		}
+		return state
+	}
+	before := snapshot()
+	const key = "deploy-advice-runs-no-title-update"
+	targets, policy := titleUpdate(capabilityTitled, "A title advice must not write")
+	keyedCaller := caller
+	keyedCaller.request = func(t *testing.T, method, path string, body any) *http.Request {
+		request := caller.request(t, method, path, body)
+		request.Header.Set("Idempotency-Key", `"`+key+`"`)
+		return request
+	}
+	for range 2 {
+		response, _ := rig.tracedSend(t, keyedCaller, capabilityRequest(caller, "dispatch_issue_update", targets, policy))
+		answered := checked{response: response, answer: decodeBody[capabilityAnswerForTest](t, response)}
+		if answered.response.Code != http.StatusOK || answered.response.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatalf("deploy advice = %d %s, replay %q; want 200 without replay", answered.response.Code,
+				answered.response.Body, answered.response.Header().Get("Idempotency-Replayed"))
+		}
+		step := oneStep(t, "the deploy caller's title update", answered.answer)
+		call := rig.makeCall(t, caller, "dispatch_issue_update", callArguments(targets, policy), nil)
+		var refusal refusalAnswer
+		if err := json.Unmarshal([]byte(call.body), &refusal); err != nil {
+			t.Fatal(err)
+		}
+		if answered.answer.Decision != "denied" || len(answered.answer.Gaps) != 0 ||
+			step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+capabilityTitled ||
+			step.Verdict != "denied" || step.Code != "DEPLOYS_ONLY_TOKEN" || step.Reason != "" ||
+			call.status != http.StatusForbidden || call.code != step.Code || step.Message != refusal.Error {
+			t.Errorf("deploy advice %+v, twin PATCH %d %s; want denied DEPLOYS_ONLY_TOKEN in the write's words",
+				answered.answer, call.status, call.body)
+		}
+	}
+	if after := snapshot(); after != before {
+		t.Errorf("advice changed the requested issue or its domain events:\nbefore %s\nafter %s", before, after)
+	}
+	if held := countRows(t, rig.check.database, `select count(*) from request_keys where idempotency_key = $1`, key); held != 0 {
+		t.Errorf("deploy advice stored %d request-key rows, want none", held)
+	}
+
+	t.Run("private-and-missing-issue", func(t *testing.T) {
+		var answers []string
+		for _, issue := range []string{capabilityPrivateIssue, missingIssue} {
+			targets, policy := titleUpdate(issue, "A title advice must not write")
+			answered := rig.ask(t, caller, "dispatch_issue_update", targets, policy)
+			step := oneStep(t, issue, answered.answer)
+			call := rig.makeCall(t, caller, "dispatch_issue_update", callArguments(targets, policy), nil)
+			var refusal refusalAnswer
+			if err := json.Unmarshal([]byte(call.body), &refusal); err != nil {
+				t.Fatal(err)
+			}
+			if answered.answer.Decision != "denied" || len(answered.answer.Gaps) != 0 ||
+				step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+issue ||
+				step.Verdict != "denied" || step.Code != "DEPLOYS_ONLY_TOKEN" || step.Reason != "" ||
+				call.status != http.StatusForbidden || call.code != step.Code || step.Message != refusal.Error {
+				t.Errorf("%s: advice %+v, twin PATCH %d %s; want denied DEPLOYS_ONLY_TOKEN before target resolution",
+					issue, answered.answer, call.status, call.body)
+			}
+			answers = append(answers, strings.ReplaceAll(answered.response.Body.String(), issue, "<supplied-issue>"))
+		}
+		if answers[0] != answers[1] {
+			t.Errorf("private and missing issues differ beyond the supplied identifier:\n%s\n%s", answers[0], answers[1])
+		}
+		for _, hidden := range []string{privateTestProject, "Private work"} {
+			if strings.Contains(answers[0], hidden) {
+				t.Errorf("deploy advice disclosed %q: %s", hidden, answers[0])
+			}
+		}
+	})
+
+	for _, hiddenReply := range []struct{ name, id string }{{"issue", capabilityPrivateComment}, {"document", documentComment}} {
+		t.Run("reply-to-only/"+hiddenReply.name, func(t *testing.T) {
+			var answers []string
+			for _, replyTo := range []string{hiddenReply.id, capabilityMissingID} {
+				answered := rig.ask(t, caller, "dispatch_comment", nil, map[string]any{"reply_to": replyTo})
+				if answered.answer.Decision != "at-call" || len(answered.answer.Steps) != 0 ||
+					len(answered.answer.Gaps) != 1 || answered.answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" {
+					t.Errorf("reply_to-only advice %+v, want the unresolved-route at-call boundary", answered.answer)
+				}
+				answers = append(answers, strings.ReplaceAll(answered.response.Body.String(), replyTo, "<supplied-comment>"))
+				selected := rig.ask(t, caller, "dispatch_comment", map[string]string{"issue": capabilityTitled}, map[string]any{"reply_to": replyTo})
+				step := oneStep(t, "a reply with an explicitly selected issue", selected.answer)
+				if selected.answer.Decision != "denied" || len(selected.answer.Gaps) != 0 ||
+					step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/comments" ||
+					step.Verdict != "denied" || step.Code != "DEPLOYS_ONLY_TOKEN" || step.Message == "" {
+					t.Errorf("selected reply advice %+v, want denied DEPLOYS_ONLY_TOKEN", selected.answer)
+				}
+			}
+			if answers[0] != answers[1] {
+				t.Errorf("hidden and missing reply_to-only answers differ:\n%s\n%s", answers[0], answers[1])
+			}
+			for _, hidden := range []string{capabilityPrivateIssue, privateTestProject, "Private work", document.ID, document.Name} {
+				if strings.Contains(answers[0], hidden) {
+					t.Errorf("reply_to-only advice disclosed %q: %s", hidden, answers[0])
+				}
+			}
+		})
+	}
+}
+
 func TestABodyPastItsRoutesBoundIsJudgedAsItsCall(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{})
@@ -505,7 +640,7 @@ func capabilityStatementHasNoWrites(sql string) bool {
 func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newCapabilityRig(t, testServerOptions{tracer: capabilityTracer{}})
-	for _, class := range rig.classes {
+	for _, class := range append(slices.Clone(rig.classes), deployCapabilityCaller(t, rig)) {
 		t.Run(class.name, func(t *testing.T) {
 			targets, policy := titleUpdate(capabilityTitled, "Renamed by the "+class.name+" check")
 			step := oneStep(t, class.name, rig.tracedAsk(t, class, "dispatch_issue_update", targets, policy))

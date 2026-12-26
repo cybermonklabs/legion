@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Caller-introspection operations omit the deploy-token refusal that their
+  admission gate no longer returns. Deploy recording retains its separate
+  repository-and-program grant refusal.
+time: 2026-12-26T07:10:00Z
+custom:
+    Issue: INFRA-7640

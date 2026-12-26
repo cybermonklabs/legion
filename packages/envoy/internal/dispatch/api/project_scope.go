@@ -446,7 +446,7 @@ func addressesOneSession(route apiRoute) bool {
 func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	deploysScope, introspection := route.DeploysScope, route.CallerIntrospection
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := deploysScopeRefusal(resolvedCredential(r.Context()), deploysScope, s.deploysRefusal); err != nil {
+		if err := deploysScopeRefusal(resolvedCredential(r.Context()), deploysScope || introspection, s.deploysRefusal); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

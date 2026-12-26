@@ -1,10 +1,3 @@
-// deploys_token_test.go holds Dispatch to its deploys list. A deploy token comes from a pinned
-// reusable recorder and has only the deploys OAuth and project scopes. It names the caller
-// workflow as its service and no person or project. It can use only the routes whose declarations
-// state DeploysScope: deploy records and own-identity reads. Every other row and GET
-// /ws/live answer 403 DEPLOYS_ONLY_TOKEN before the route's handler, before the sign-in check
-// and before its Idempotency-Key is read (refuseLimitedToken). The walks are the results token's
-// (results_token_test.go).
 package api
 
 import (
@@ -46,9 +39,12 @@ func deploysOnlyToken(jkt string) ciphertoken.Introspection {
 
 func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	s := &server{deploysRefusal: "deploy token cannot use this route"}
-	for _, allowed := range []bool{false, true} {
-		route := apiRoute{Method: http.MethodPost, DeploysScope: allowed}
-		req := httptest.NewRequest(route.Method, "/api/v2/deploys", nil)
+	for _, route := range []apiRoute{
+		{Method: http.MethodPost},
+		{Method: http.MethodPost, DeploysScope: true},
+		{Method: http.MethodPost, CallerIntrospection: true},
+	} {
+		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
 		req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{
 			actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
 		}))
@@ -56,7 +52,7 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 		s.writeNeedsASignedInPerson(route, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})(res, req)
-		if allowed {
+		if route.DeploysScope || route.CallerIntrospection {
 			if res.Code != http.StatusNoContent {
 				t.Fatalf("marked route answered %d, want 204", res.Code)
 			}
@@ -79,35 +75,26 @@ func deploysLimitedToken() limitedToken {
 		me       = "GET /api/v2/me"
 	)
 	return limitedToken{
-		kind:   "a deploys token",
-		answer: deploysOnlyToken,
-		listed: func(route apiRoute) bool {
-			switch route.Method + " " + route.Pattern {
-			case v1Deploy, v2Deploy, whoami, me:
-				return true
-			}
-			return false
-		},
+		kind:    "a deploys token",
+		answer:  deploysOnlyToken,
+		listed:  func(route apiRoute) bool { return route.DeploysScope || route.CallerIntrospection },
 		refusal: apicode.DeploysOnlyToken.Name(),
 		listAnswers: map[string]limitedAnswer{
-			v1Deploy: {http.StatusBadRequest, "DEPLOY_INPUT"},
-			v2Deploy: {http.StatusBadRequest, "DEPLOY_INPUT"},
-			whoami:   {http.StatusOK, ""},
-			me:       {http.StatusOK, ""},
+			v1Deploy:              {http.StatusBadRequest, "DEPLOY_INPUT"},
+			v2Deploy:              {http.StatusBadRequest, "DEPLOY_INPUT"},
+			whoami:                {http.StatusOK, ""},
+			me:                    {http.StatusOK, ""},
+			introspectionDocument: {http.StatusOK, ""},
+			introspectionCheck:    {http.StatusOK, ""},
 		},
 	}
 }
 
-// Dispatch lets a deploys token reach only POST /api/v1/deploys, POST /api/v2/deploys,
-// GET /api/v1/whoami and GET /api/v2/me. Neither socket admits it.
 func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, deploysLimitedToken())
 }
 
-// TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone: the mounted server answers a
-// deploys token 403 DEPLOYS_ONLY_TOKEN on every row but POST /api/v1/deploys,
-// POST /api/v2/deploys, GET /api/v1/whoami and GET /api/v2/me.
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, deploysLimitedToken())
@@ -281,14 +268,24 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				body[key] = value
 			}
 			beforeRows, beforeGitHub := countRows(), len(github.Requests())
+			var mounted *capabilityStepForTest
 			if each.mountedAdvice {
 				response := rig.serve(presenter.presenting(t, http.MethodPost, capabilityChecksPath, token,
 					capabilityCheckRequest{Command: "dispatch_deploy", Policy: body}))
-				refusal := gateRefusalOf(response)
-				if response.Code != http.StatusForbidden || refusal.Code != "DEPLOYS_ONLY_TOKEN" ||
-					refusal.Error != rig.served.deploysRefusal || refusal.Error == grantMessage {
-					t.Fatalf("mounted capability admission = %d %s, want the unchanged deploy-token route refusal", response.Code, response.Body)
+				if response.Code != http.StatusOK {
+					t.Fatalf("mounted capability advice = %d %s, want 200", response.Code, response.Body)
 				}
+				answer := decodeBody[capabilityAnswerForTest](t, response)
+				step := oneStep(t, each.name, answer)
+				wantDecision := "denied"
+				if each.status == http.StatusCreated {
+					wantDecision = "at-call"
+				}
+				if answer.Decision != wantDecision || len(answer.Gaps) != 0 ||
+					step.Method != http.MethodPost || step.Route != "/api/v2/deploys" || step.Path != "/api/v2/deploys" {
+					t.Errorf("mounted capability advice = %+v, want %s on POST /api/v2/deploys with no gap", answer, wantDecision)
+				}
+				mounted = &step
 			}
 			request := presenter.presenting(t, http.MethodPost, capabilityChecksPath, token, nil)
 			withAPIVersion(apiV2, func(_ http.ResponseWriter, versioned *http.Request) { request = versioned })(httptest.NewRecorder(), request)
@@ -321,6 +318,10 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				}
 				return judged
 			}()
+			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != string(advice.Reason) ||
+				mounted.Code != advice.Code || mounted.Message != advice.Message) {
+				t.Errorf("mounted advice %+v differs from the shared-predicate judgment %+v", *mounted, advice)
+			}
 			if countRows() != beforeRows || len(github.Requests()) != beforeGitHub {
 				t.Fatal("step advice wrote a deploy or looked up GitHub")
 			}
@@ -339,6 +340,12 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			if each.status != http.StatusCreated {
 				if refusal := gateRefusalOf(response); refusal.Code != each.code || refusal.Error != each.message {
 					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
+				}
+				if mounted != nil {
+					refusal := gateRefusalOf(response)
+					if mounted.Code != refusal.Code || mounted.Message != refusal.Error || mounted.Message == rig.served.deploysRefusal {
+						t.Errorf("mounted advice %+v, twin write %s; want the distinct recorder refusal", *mounted, response.Body)
+					}
 				}
 				if countRows() != beforeRows || len(github.Requests()) != beforeGitHub {
 					t.Fatal("refused deploy wrote a row or looked up GitHub")

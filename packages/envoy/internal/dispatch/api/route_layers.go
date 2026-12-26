@@ -178,7 +178,7 @@ func (s *server) judgeIDPrefixes(ctx context.Context, q queryer, caller ruleCall
 }
 
 func (s *server) judgeSignIn(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	if err := deploysScopeRefusal(caller.credential, step.route.DeploysScope, s.deploysRefusal); err != nil {
+	if err := deploysScopeRefusal(caller.credential, step.route.DeploysScope || step.route.CallerIntrospection, s.deploysRefusal); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
 	if step.route.CallerIntrospection {

@@ -41,6 +41,7 @@ var capabilityLiveWants = map[string]capabilityLiveWant{
 	"box-sign-in":        {},
 	"service-broker":     {"denied", "SIGN_IN_REQUIRED"},
 	"results-only":       {"denied", "RESULTS_ONLY_TOKEN"},
+	"deploys-only":       {"denied", "DEPLOYS_ONLY_TOKEN"},
 	"approve-only":       {"denied", "APPROVE_ONLY_TOKEN"},
 	"delegated":          {"denied", "DELEGATION_ONLY_TOKEN"},
 	"read-only-broker":   {"denied", "READ_ONLY_TOKEN"},
@@ -104,7 +105,7 @@ func TestCapabilityChecksLive(t *testing.T) {
 		return health, answer.status == http.StatusOK && health.ServiceTokens != nil && *health.ServiceTokens
 	})
 	credentials := append(openAPILiveCredentials(t, rig, server, client, signIn.cookie),
-		capabilityLiveProjectScoped(rig), capabilityLivePersonPod(rig), capabilityLiveDelegated(rig))
+		capabilityLiveProjectScoped(rig), capabilityLivePersonPod(rig), capabilityLiveDelegated(rig), capabilityLiveDeploys(rig))
 
 	t.Run("verdicts", func(t *testing.T) {
 		for _, credential := range credentials {
@@ -210,6 +211,19 @@ func capabilityLiveDelegated(rig *e2eRig) openAPILiveCredential {
 	}}
 }
 
+func capabilityLiveDeploys(rig *e2eRig) openAPILiveCredential {
+	const token = "capability-deploys-only"
+	rig.broker.Says(token, ciphertoken.Introspection{
+		Active: true, Session: "capability-checks-deploys-session",
+		Service:      "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",
+		ProjectScope: ciphertoken.ProjectScopeDeploys, Scope: ciphertoken.ScopeDeploys,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
+	})
+	return openAPILiveCredential{name: "deploys-only", headers: func(t *testing.T, method, path string) http.Header {
+		return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
+	}}
+}
+
 func proveCapabilityVerdict(t *testing.T, client *http.Client, process *dispatchProcess, credential openAPILiveCredential, checked, twin string) {
 	t.Helper()
 	want, named := capabilityLiveWants[credential.name]
@@ -240,6 +254,11 @@ func proveCapabilityVerdict(t *testing.T, client *http.Client, process *dispatch
 	}
 	if step.Verdict != verdict || step.Code != code {
 		t.Errorf("verdict %s %q (reason %q), want the PATCH's %s %q", step.Verdict, step.Code, step.Reason, verdict, code)
+	}
+	if verdict == "denied" {
+		if refused := openAPILiveJSON[capabilityLiveRefusal](t, patch); step.Message != refused.Error {
+			t.Errorf("message %q, want the PATCH's %q", step.Message, refused.Error)
+		}
 	}
 	if answer.Command != capabilityLiveCommand || answer.Decision != step.Verdict || string(bytes.TrimSpace(answer.Gaps)) != "[]" {
 		t.Errorf("answer command %q, decision %q, gaps %s; want %s, the step's verdict and []", answer.Command, answer.Decision, answer.Gaps, capabilityLiveCommand)
