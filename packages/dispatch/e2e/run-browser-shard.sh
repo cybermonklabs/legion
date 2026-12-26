@@ -24,4 +24,5 @@ if [[ -n ${PGBIN:-} ]]; then
   export DISPATCH_E2E_PG_BIN=$PGBIN
 fi
 export GIO_USE_NETWORK_MONITOR=base
+export DEBUG=pw:browser
 exec "$@"
