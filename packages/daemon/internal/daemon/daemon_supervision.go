@@ -200,8 +200,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		RootTask:                p.rootTask,
 		DesignNews:              p.designNews,
 		TaskText:                p.taskText,
-		ReportTaskText:          p.reportTaskText,
-		RetireBoundReports:      p.retireBoundReports,
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
@@ -286,6 +284,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		}
 	}
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil

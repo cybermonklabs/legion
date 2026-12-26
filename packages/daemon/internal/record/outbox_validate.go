@@ -49,13 +49,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		return value.validate()
 	case CorePoint:
 		return value.validate()
-	case RunReportRead:
-		if uuid.Validate(value.Run) != nil || value.Receipt != "" && uuid.Validate(value.Receipt) != nil {
-			return fmt.Errorf("a report read requires a run id and may name a receipt id")
-		}
-		if value.Cancel && (value.Launch == 0 || value.Receipt != "") {
-			return fmt.Errorf("a report cancellation names a launch, not a receipt")
-		}
 	case TaskAttestationRead:
 		if value.Task == "" {
 			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
@@ -63,6 +56,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case WaitDue:
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
+		}
+	case GoalCheckDue:
+		if value.Opening == "" || value.DueAt.IsZero() {
+			return fmt.Errorf("a goal check timer requires its opening and due time")
 		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
@@ -176,12 +173,21 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
+			return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
+		}
+		if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("a goal-check notice requires its opening and the architect role")
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
+		}
+		if value.GoalCheck != nil {
+			return fmt.Errorf("a controller notice does not carry a goal opening")
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -545,10 +551,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Decision != nil && value.Decision.ID == "" {
 			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
-		}
-		if notice := value.Report; notice != nil && (value.Claim == "" || notice.Launch == 0 ||
-			uuid.Validate(notice.Run) != nil || uuid.Validate(notice.Receipt) != nil || value.Decision != nil) {
-			return fmt.Errorf("a returned report notice names its claim, run, launch and receipt, and carries no decision")
 		}
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {

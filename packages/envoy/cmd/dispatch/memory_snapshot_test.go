@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,12 +108,27 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 }
 
 func postMemorySeed(handler http.Handler, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	return postMemoryFixture(context.Background(), handler, path, strings.NewReader(body), "X-Dispatch-User", "alice")
+}
+
+func postMemoryFixture(ctx context.Context, handler http.Handler, path string, body io.Reader, header, value string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, body)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Dispatch-User", "alice")
+	req.Header.Set(header, value)
 	answer := httptest.NewRecorder()
 	handler.ServeHTTP(answer, req)
 	return answer
+}
+
+func (h *memoryHarness) buildSnapshotFixture(t *testing.T, write func(context.Context, http.Handler) error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
+		return write(ctx, handler)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.drainAfterSnapshotBuild(t, "")
 }
 
 func createSeedIssue(handler http.Handler, body string) (createdIssue, error) {

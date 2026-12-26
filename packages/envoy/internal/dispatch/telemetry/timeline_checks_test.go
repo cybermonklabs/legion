@@ -53,14 +53,30 @@ func TestTimelineCheckAttempts(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
 	runStoreCases(t, store,
-		storeCase{"TestEveryCheckRunHasItsStageRecord", everyCheckRunHasItsStageRecord},
 		storeCase{"TestACheckResultIsItsRecordingIssuesOwn", checkResultIsItsRecordingIssuesOwn},
 		storeCase{"TestAResultRecordedOnAPrivateIssueReachesNoPublicView", resultRecordedOnAPrivateIssueReachesNoPublicView},
-		storeCase{"TestAPrivateChecksResultReachesNoPublicVisit", privateChecksResultReachesNoPublicVisit},
 		storeCase{"TestAVisitLinksTheNextComparableCheck", visitLinksTheNextComparableCheck},
 		// This case creates an additional materialized view and table.
 		storeCase{"TestCheckResultsKeepTheRowIssueFactsKeeps", checkResultsKeepTheRowIssueFactsKeeps},
 	)
+}
+
+func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	everyCheckRunHasItsStageRecord(t, store)
+}
+
+func TestCheckRunsKeepTheirStageRecordsThroughTheOneTimeFill(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	checkRunsKeepTheirStageRecordsThroughTheOneTimeFill(t, store)
+}
+
+func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	privateChecksResultReachesNoPublicVisit(t, store)
 }
 
 // Every check run has its stage record (INFRA-979 plan row 73; gap 7 of INFRA-9398's telemetry
@@ -80,7 +96,7 @@ func TestTimelineCheckAttempts(t *testing.T) {
 // which reads none: the check runs do not appear), one whose results join no visit, one whose
 // returns may mark a check run, and the results keyed by the check's issue, which moves TL-32's
 // tester's result to TL-33.
-func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
+func checkRunsFixture(t *testing.T, store *telemetrytest.Store) (visits func() string, wantVisits string) {
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
 	const a, b, c = "aaaaaaaa", "bbbbbbbb", "cccccccc"
@@ -114,7 +130,7 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		"formatDateTime(ended_at, '%H:%i'), end_record, session, step_id, attempt, length(handoff_ids), " +
 		"arrayMap(x -> (formatDateTime(x.at, '%H:%i'), x.stage, x.session, x.check_issue, x.check, x.commit, x.verdict, x.retracted), checks) " +
 		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, vid LIKE 'check/%', visit"
-	visits := func() string {
+	visits = func() string {
 		t.Helper()
 		var rows []string
 		for _, key := range []string{"TL-31", "TL-32", "TL-33"} {
@@ -124,7 +140,7 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		}
 		return strings.Join(rows, "\n")
 	}
-	wantVisits := strings.Join([]string{
+	wantVisits = strings.Join([]string{
 		"TL-31\tcheck\t1\t1\t\\N\tmissing\t12:20\tcheck\tses_x31\t\t\\N\t0\t[('12:20','','ses_x31','TL-31','unit','cccccccc','pass',false)]",
 		"TL-31\tcheck\t2\t1\t\\N\tmissing\t12:30\tcheck\t\t\t\\N\t0\t[('12:30','','','TL-31','live','cccccccc','pass',false)]",
 		"TL-31\tmerger\t1\t0\t11:00\tstep\t11:30\tstep\tses_m31\tstep-31m\t4\t0\t" +
@@ -137,6 +153,11 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		"TL-32\tcheck\t1\t1\t\\N\tmissing\t09:40\tcheck\t\t\t\\N\t0\t[('09:40','','','TL-32','unit','aaaaaaaa','pass',false)]",
 		"TL-32\ttester\t1\t0\t09:05\tfirst_record\t09:30\thandoff\tses_t32\t\t\\N\t1\t[('09:20','tester','ses_t32','TL-33','parent','aaaaaaaa','pass',false)]",
 	}, "\n")
+	return visits, wantVisits
+}
+
+func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
+	visits, wantVisits := checkRunsFixture(t, store)
 	if got := visits(); got != wantVisits {
 		t.Errorf("events.stage_visits of TL-31 to TL-33:\n got %s\nwant %s", got, wantVisits)
 	}
@@ -186,7 +207,10 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		t.Errorf("control: events.stage_visits with no result gives %s visits of the roleless session, want 0", got)
 	}
 	restore()
+}
 
+func checkRunsKeepTheirStageRecordsThroughTheOneTimeFill(t *testing.T, store *telemetrytest.Store) {
+	visits, wantVisits := checkRunsFixture(t, store)
 	refill := func() {
 		t.Helper()
 		refillCheckResults(t, store)
@@ -204,6 +228,7 @@ func everyCheckRunHasItsStageRecord(t *testing.T, store *telemetrytest.Store) {
 		t.Errorf("events.stage_visits of TL-31 to TL-33 after the one-time fill:\n got %s\nwant %s", got, wantVisits)
 	}
 
+	backdateTimelineChanges(t, store)
 	refreshUntilStored(t, store)
 	const storedQuery = "SELECT issue_key, v.stage, v.visit, v.handoff_ids, v.checks FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v " +
 		"WHERE project = 'TL' ORDER BY issue_key, v.stage, v.vid"
@@ -509,7 +534,7 @@ func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.St
 		return `{"result_id":"r-5-1","issue":"R-5","check_issue":"` + checkIssue + `","check_artifact_id":"a","check_block_id":"unit",` +
 			`"check_version":1,"when":"before_merge","verdict":"pass","role":"tester","commit_sha":"aaaaaaaa"}`
 	}
-	historyPair(t, store, true, 9300001, "result.recorded", "2026-12-15 10:00:00",
+	historyPair(t, store, 9300001, "result.recorded", "2026-12-15 10:00:00",
 		historyCopy{"PA", "PA-1", payload("PA-1")}, historyCopy{"PB", "PB-1", payload("PB-1")})
 	for _, statement := range referenceSQL(t, "-- (a)") {
 		if strings.HasPrefix(statement, "-- (b)\nINSERT INTO events.issue_facts ") {

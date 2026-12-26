@@ -114,7 +114,7 @@ func (s *server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeCloseRecord(w, held)
 		return
 	}
-	checks, err := s.readCloseChecks(ctx, key)
+	checks, err := s.readVerifiedCloseChecks(ctx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

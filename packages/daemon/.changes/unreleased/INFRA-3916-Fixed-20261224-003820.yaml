@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  Each plugin gate of a pending task now writes one Info line the first time it holds a delivery,
+  and no line again for that delivery at the sweeps that hold it after. The stale-plugin gate's
+  line names the claim, the delivery, the plugin contract the claim's process registered on and
+  the daemon's own. The plugin-floor gate's line, written where a relaunch can bring a plugin at
+  the floor, names the claim, the delivery, the registered contract and the floor; where no
+  relaunch can bring one, the gate's Warn line says why instead, as before. An open update round
+  no longer keeps either plugin-floor line back. Before, both gates held such a task with no line
+  at all.
+time: 2026-12-24T00:38:20Z
+custom:
+  Issue: INFRA-3916

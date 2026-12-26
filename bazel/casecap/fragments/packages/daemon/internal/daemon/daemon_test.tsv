@@ -1357,7 +1357,6 @@
 ["TestSiblingTestersOfDifferentNeedsFinish"]	120
 ["TestSlotAndRoleWaitsAreDatedAndNamed"]	120
 ["TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds"]	120
-["TestSpawnSpecPluginsCoversTheDaemonsControllerToo"]	120
 ["TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther"]	120
 ["TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound"]	120
 ["TestStallNoticeBasePushDebtIgnoresEqualButNotOlderCommits"]	120

@@ -61,15 +61,6 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, s TaskScope, why, said
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return nil, err
 	}
-	launches, err := record.TaskReportLaunches(ctx, tx, s.issue.Key, s.walk.Task)
-	if err != nil {
-		return nil, err
-	}
-	for _, launch := range launches {
-		if err := e.enqueue(ctx, tx, s.issue.Key, record.RunReportRead{Run: launch.Run, Launch: launch.Launch, Cancel: true}); err != nil {
-			return nil, err
-		}
-	}
 	stood, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
 		return nil, err
@@ -303,6 +294,16 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		e.logOnCommit(ctx, "workflow: a stopped task waits for the tasks it needs", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
+	}
+	added, err := e.addImplementer(ctx, tx, s.issue, s.plan, s.walk.Task)
+	if err != nil {
+		return err
+	}
+	if added {
+		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
+			return err
+		}
+		steps = s.walk.steps()
 	}
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err

@@ -2,7 +2,10 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
-import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -21,13 +24,12 @@ export interface HandoffReportInput {
   readonly pullRequest?: StepCopy["pullRequest"];
   readonly env: NodeJS.ProcessEnv;
   readonly report?: string;
-  readonly deferMissingBookmark?: boolean;
   readonly jj?: JjRunner;
 }
 
 export type HandoffRecordFields = Pick<
   HandoffReportInput,
-  "phase" | "completionPhase" | "pullRequest" | "step" | "deferMissingBookmark"
+  "phase" | "completionPhase" | "pullRequest" | "step"
 >;
 
 export type HandoffReporter = (
@@ -70,7 +72,6 @@ export function paneHandoffReport(env: NodeJS.ProcessEnv): HandoffReporter {
       phase: issue.phase,
       completionPhase: issue.completionPhase,
       pullRequest: issue.pullRequest,
-      ...(issue.deferMissingBookmark ? { deferMissingBookmark: true } : {}),
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
@@ -145,27 +146,6 @@ export function stepCopy(
   };
 }
 
-export function taskReportStepCopy(
-  env: NodeJS.ProcessEnv,
-  phase: LegionPhase,
-  branch: string | undefined,
-  pullRequest: StepCopy["pullRequest"]
-): StepCopy {
-  const own = issueBranch(env, FOR_STEP);
-  const bookmark = branch ?? own.bookmark;
-  // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-  const dir = env["LEGION_WORKSPACE"] ?? "";
-  return {
-    workspace:
-      phase === "reviewing" || dir === "" || bookmark === own.bookmark
-        ? dir
-        : taskDir(dir, own, bookmark),
-    bookmark,
-    phase,
-    pullRequest,
-  };
-}
-
 function taskDir(
   workspace: string,
   own: { readonly issue: string; readonly bookmark: string },
@@ -203,6 +183,9 @@ function taskDir(
       `the daemon serves the step on ${JSON.stringify(bookmark)}, which is not a branch of ${own.bookmark}`
     );
   }
+  if (stateDir === "/vws") {
+    return path.join("/legion", "workspaces", owner, repository, `${name}.${part}`);
+  }
   return `${workspace}.${part}`;
 }
 
@@ -228,9 +211,11 @@ function readPushedBranch(jj: JjRunner, bookmark: string, workspace: string): Pr
 
 const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
-export const RECORD_HEAD = /^[0-9a-f]{40}$/;
+/** The words a refusal names a report's `head` in: the whole commit id, in the contracts' rule
+ * for either object format (COMMIT_ID_PATTERN): a SHA-256 repository's commits are 64 digits. */
+const HEAD_WORDS = `its whole id of ${COMMIT_ID_RULE_WORDS}`;
 
-function reportHead(report: string, pattern = RECORD_HEAD): string | undefined {
+function reportHead(report: string): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(report);
@@ -239,7 +224,7 @@ function reportHead(report: string, pattern = RECORD_HEAD): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && pattern.test(head) ? head : undefined;
+  return typeof head === "string" && COMMIT_ID_PATTERN.test(head) ? head : undefined;
 }
 
 export async function findPushedBranchHead(input: {
@@ -273,7 +258,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
   if (of === "step" && input.step?.phase === "step" && report !== undefined) {
-    const head = reportHead(report, COMMIT_ID_PATTERN);
+    const head = reportHead(report);
     if (head === undefined) {
       throw new Error("Set report.head to the commit you checked.");
     }
@@ -289,7 +274,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (report === undefined) {
     if (!works) return standingReport(input, jj);
     throw new Error(
-      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give`
+      `the ${role}'s completion of ${of} carries its ${handoff.word} report: call handoff_complete again with \`report\`, the text of one JSON object holding \`head\`, the commit the work it reports was done against, ${HEAD_WORDS}, and the fields your role's instructions give`
     );
   }
   const head = reportHead(report);
@@ -298,7 +283,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   if (head === undefined) {
     if (role !== "implementer") return { report };
     throw new Error(
-      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the 40-character lower-case commit you pushed as \`@-\`, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
+      `your ${handoff.word} report names no head: complete again with the report's \`head\` set to the commit you pushed as \`@-\`, ${HEAD_WORDS}, as \`jj${copyArg || ' -R "$LEGION_WORKSPACE"'} log -r @- --no-graph -T commit_id\` prints it once the push succeeded`
     );
   }
   if (role !== "implementer" || !works) return { commit: head, report };
@@ -314,14 +299,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     const merged =
       pullRequest?.state === "merged" &&
       pullRequest.head !== undefined &&
-      RECORD_HEAD.test(pullRequest.head)
+      COMMIT_ID_PATTERN.test(pullRequest.head)
         ? pullRequest.head
         : undefined;
-    const origin =
-      merged !== undefined || input.deferMissingBookmark
-        ? await readPushedBranch(jj, bookmark, workspace)
+    const mergedHead =
+      merged !== undefined && (await readPushedBranch(jj, bookmark, workspace)) === ""
+        ? merged
         : undefined;
-    const mergedHead = origin === "" ? merged : undefined;
     if (mergedHead !== undefined) {
       if (stands !== mergedHead) {
         const copy = copyArg === "" ? '"$LEGION_WORKSPACE"' : copyArg.slice(" -R ".length);
@@ -336,15 +320,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       }
       return { commit: mergedHead, report };
     }
-    if (origin !== "" || !input.deferMissingBookmark) {
-      throw new Error(
-        `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
-      );
-    }
+    throw new Error(
+      `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`
+    );
   }
   if (head !== stands) {
     throw new Error(
-      `your ${handoff.word} report names ${head} as its head, not the commit this workspace stands on, ${stands}${tip === "" ? "" : `, which ${bookmark}@origin carries`}: complete again with the report's \`head\` set to ${stands}`
+      `your ${handoff.word} report names ${head} as its head, not the commit this workspace stands on, ${stands}, which ${bookmark}@origin carries: complete again with the report's \`head\` set to ${stands}`
     );
   }
   return { commit: head, report };

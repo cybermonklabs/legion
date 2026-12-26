@@ -2175,6 +2175,18 @@ test("references.published refreshes nothing and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
+test("a controller feed copy refreshes no reads and requests no reload", () => {
+  const incoming = eventsByType["controller.feed"];
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+  expect(reloadsOnLive(incoming)).toEqual([]);
+});
+
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
   "a %s refreshes nothing and requests no reload",
   (type) => {
@@ -2341,6 +2353,16 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "controller.feed": event(
+    "controller.feed",
+    {
+      project: "PROJ",
+      write: { event_type: "issue.created", event_id: 41, actor: { kind: "user", id: "alice" } },
+      changes: [{ kind: "created", issue: "PROJ-2", title: "First issue" }],
+      text: "Created PROJ-2: First issue",
+    },
+    { issue_key: null, project: "PROJ" }
+  ),
   "plan.recorded": event(
     "plan.recorded",
     { id: "plan-1", issue: "CORE-1", changed: ["issue"] },
@@ -2451,6 +2473,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { login: "alice", thread_id: "c1" },
     { issue_key: null }
   ),
+  "workflow.report.accepted": event("workflow.report.accepted", {
+    run: "run-1",
+    receipt: "receipt-1",
+  }),
+  "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
 };
 
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {

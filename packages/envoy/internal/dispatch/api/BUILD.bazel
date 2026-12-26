@@ -151,7 +151,11 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
+DISPATCH_CLI = [
+    "TestAReadingIsAChildNodeOfTheDecisionItReads",
+    "TestNodeReadDescendantPlanIntegration",
+    "TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch",
+]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
@@ -220,6 +224,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
+        "//packages/contracts:fixtures/references-sections.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
@@ -304,6 +309,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/architecture",
@@ -343,6 +349,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphcensus",
@@ -515,6 +522,7 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
+        "git",
         "source_tree",
     ],
 )

@@ -37,10 +37,9 @@ afterEach(async () => {
   for (const run of runs) {
     if (run.done !== "") writeFileSync(run.done, "");
   }
-  await within(
-    Promise.allSettled(runs.map((run) => run.exited)),
-    4_000,
-    "every proxy run this row started exited"
+  await settled(
+    "every proxy run this row started exited",
+    Promise.allSettled(runs.map((run) => run.exited))
   ).catch(() => undefined);
 });
 
@@ -98,16 +97,6 @@ function podProxyEnvironment(brokerUrl: string, dispatchUrl: string): Environmen
   };
 }
 
-async function within<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
-  const late = Promise.withResolvers<never>();
-  const timer = setTimeout(() => late.reject(new Error(`not done within ${ms} ms: ${what}`)), ms);
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 function socketPath(): string {
   return join(makeDirectory(), "d.sock");
 }
@@ -142,7 +131,7 @@ async function ran(
   env: Environment
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const run = launch(argv, env);
-  const code = await within(run.exited, 10_000, `dispatch ${argv.join(" ")} exited`);
+  const code = await settled(`dispatch ${argv.join(" ")} exited`, run.exited);
   return { code, ...run.printed };
 }
 
@@ -1872,7 +1861,7 @@ test("starts its command only once the socket accepts and its first trade is mad
       podProxyEnvironment(broker.url, dispatch.url),
       socket
     );
-    const code = await within(run.exited, 10_000, "dispatch proxy exited once its command ended");
+    const code = await settled("dispatch proxy exited once its command ended", run.exited);
     expect({ code, stderr: run.printed.stderr }).toMatchObject({ code: 0 });
     expect(lastLine(run.printed.stderr)).toBe(exitLine(1, 1, 0));
   } finally {
@@ -2215,7 +2204,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2260,6 +2249,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   reviewArtifact: "review",
   recordResult: "result",
   dryRunResult: "result",
+  carryResult: "result",
+  dryRunCarryResult: "result",
   retractResult: "result",
   recordSpecCheckResult: "result",
   recordDeploy: "deploy",
@@ -2282,13 +2273,12 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   sendRoute: "comment",
   acceptMessageDelivery: "api",
   nameArtifactVersion: "api",
-  reportWorkflowRun: null,
 };
 
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends and names the CLI command only when one exists", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2305,8 +2295,7 @@ test("refuses each write DispatchClient sends and names the CLI command only whe
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    const command = COMMAND_OF[call];
-    if (command === undefined) throw new Error(`No refusal expectation for ${call}`);
+    const command = COMMAND_OF[call] ?? "";
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
     expect({ call, method, target, ...seen }).toEqual({
@@ -2315,7 +2304,7 @@ test("refuses each write DispatchClient sends and names the CLI command only whe
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: command === null ? [] : [command],
+      commands: [command],
       methodNamed: true,
     });
   }

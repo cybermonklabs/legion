@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -107,7 +108,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute)
+	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
 	if !ok {
 		return
 	}
@@ -389,19 +390,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	unlock := s.issueLocks.Lock(req.Issue)
-	defer unlock()
-	answer := &heldAnswer{header: w.Header()}
-	s.applyFact(answer, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
-	if answer.status < 400 {
-		if err := s.cancelTaskReports(r.Context(), req.Issue, req.Task); err != nil {
-			s.logRequestFailure(r, err, "api: retire the stopped task's report launch", "issue", req.Issue, "task", req.Task)
-			s.writeFailure(w, r, http.StatusBadGateway, "REPORT_RETIRE_UNCONFIRMED", "the daemon stopped the task and will retry retiring its report launch; Dispatch has not confirmed retirement yet")
-			return
-		}
-	}
-	w.WriteHeader(answer.status)
-	_, _ = w.Write(answer.body.Bytes())
+	s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 }
 
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {
@@ -421,7 +410,8 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 			version, artifactID))
 		return plan.Plan{}, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
+		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err,
+			slog.String("artifact", artifactID), slog.Int("version", version))
 		return plan.Plan{}, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))

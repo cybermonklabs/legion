@@ -97,6 +97,8 @@ function describe(
       return `${event.payload.change} access group ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "cleared the controller" : "registered a controller";
+    case "controller.feed":
+      return "";
     case "issue.created":
       return "created the issue";
     case "issue.updated":
@@ -158,7 +160,12 @@ function describe(
                 event,
                 "payload.ask_question",
                 event.payload.ask_question,
-                textSourceOf("ask", event.payload.ask_id, event.issue_key)
+                textSourceOf(
+                  "ask",
+                  event.payload.ask_id,
+                  event.issue_key,
+                  event.ask_question_document
+                )
               ),
               "”",
             ];
@@ -229,7 +236,7 @@ function describe(
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
         "”",
       ];
@@ -354,6 +361,10 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    case "workflow.report.accepted":
+      return "submitted a run report";
+    case "workflow.task.changed":
+      return `updated task ${event.payload.task}`;
     case "step.recorded":
     case "plan.recorded":
       return `recorded event ${event.type}`;

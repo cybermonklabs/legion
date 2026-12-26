@@ -146,11 +146,7 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		return nil
 	}
 	_, request := requestName(ev)
-	switch ev.(type) {
-	case CompactEnded, ReportSettled:
-		request = true
-	}
-	if request {
+	if _, ending := ev.(CompactEnded); request || ending {
 		return m.rereadWait()
 	}
 	if m.rereadDropped == nil {
@@ -177,7 +173,9 @@ func (m *Machine) giveBackHeld() {
 	m.wake, m.relaunch = nil, nil
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
+	early := m.refusedEarly
 	m.forgetSend()
+	m.refusedEarly = early
 	m.forgetOutstanding()
 	m.awaitingRecord = afterRecord{}
 }

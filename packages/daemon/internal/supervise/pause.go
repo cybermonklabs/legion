@@ -59,9 +59,7 @@ func (m *Machine) dropEndedPauseHold() {
 	m.dropHeld()
 }
 
-func (m *Machine) launchMet() bool {
-	return m.wake != nil || m.relaunch != nil || m.reportRelaunch != nil
-}
+func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
 
 func (m *Machine) holdsTask() bool {
 	p := m.claim.Pending
@@ -215,8 +213,7 @@ func (m *Machine) OwedPauseStops() []PauseStop {
 
 func (m *Machine) putStop(ctx context.Context, c Claim, stop PauseStop) error {
 	if c.Pending != nil {
-		pending := *c.Pending
-		pending.ShimRecord = m.shimRecord(pending)
+		pending := m.forStore(*c.Pending)
 		c.Pending = &pending
 	}
 	stop.LaunchOwed = stop.LaunchOwed || m.holdsTask()

@@ -51,7 +51,7 @@ func (s *server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 	}
 	var checks []displaymodel.CheckBlock
 	if status != "done" {
-		if checks, err = s.readCloseChecks(ctx, key); err != nil {
+		if checks, err = s.readVerifiedCloseChecks(ctx, key); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

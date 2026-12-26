@@ -18,6 +18,7 @@ import type {
   ArtifactVersionText,
   AskRead,
   AskWithTrees,
+  CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
   CheckResultRetraction,
@@ -159,13 +160,11 @@ import {
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
-import {
-  type MeInbox,
-  type MergeBotShadowV2,
-  type MergeBotStagingsV2,
-  type WorkflowRunReportInput,
-  type WorkflowRunReportReceipt,
-  WorkflowRunReportReceiptSchema,
+import type {
+  IssueTreeRead,
+  MeInbox,
+  MergeBotShadowV2,
+  MergeBotStagingsV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -180,7 +179,7 @@ import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
+import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
@@ -1949,6 +1948,26 @@ export class DispatchClient {
     }
   }
 
+  async carryResult(
+    issue: string,
+    input: CarryCheckResultInput
+  ): Promise<WithWriteRecipients<CheckResultRecorded>> {
+    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "result-carries"];
+    return this.#write("POST", path, WRITE_ROWS.carryResult, input);
+  }
+
+  async dryRunCarryResult(issue: string, input: CarryCheckResultInput): Promise<CheckResultDryRun> {
+    const path = [
+      "api",
+      "v1",
+      "issues",
+      await this.#resolveIssue(issue),
+      "result-carries",
+      "dry-run",
+    ];
+    return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
+  }
+
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
@@ -1967,6 +1986,13 @@ export class DispatchClient {
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
     return this.#json("GET", ["api", "v2", "merge-bot", "shadow"], undefined, { repo, day });
+  }
+
+  async issuePlanPage(key: string, cursor: string | undefined): Promise<IssueTreeRead> {
+    return this.#json("GET", ["api", "v2", "issues", key, "tree"], undefined, {
+      view: "plan",
+      ...(cursor === undefined ? {} : { cursor }),
+    });
   }
 
   async mergeBotStaging(repo: string, day: string): Promise<MergeBotStagingsV2> {
@@ -2546,58 +2572,6 @@ export class DispatchClient {
       undefined,
       read
     );
-  }
-
-  async reportWorkflowRun(
-    issue: string,
-    run: string,
-    input: WorkflowRunReportInput,
-    signal?: AbortSignal
-  ): Promise<WorkflowRunReportReceipt> {
-    const redact = (text: string): string => text.replaceAll(input.binding_id, "[redacted]");
-    let answer: unknown;
-    try {
-      answer = await this.#json(
-        "PUT",
-        ["api", "v2", "issues", issue, "runs", run, "report"],
-        input,
-        undefined,
-        signal
-      );
-    } catch (error) {
-      if (error instanceof DispatchServiceError && error.fromDispatch && error.status < 500) {
-        throw new Error(redact(messageFor(error)));
-      }
-      throw new Error(
-        "Dispatch did not confirm the task report. " +
-          "Send the same handoff_complete call again to get its receipt."
-      );
-    }
-    const parsed = WorkflowRunReportReceiptSchema.safeParse(answer);
-    if (
-      !parsed.success ||
-      parsed.data.issue !== issue ||
-      parsed.data.run !== run ||
-      parsed.data.launch !== input.launch
-    ) {
-      throw new Error(
-        "Dispatch did not return a receipt for this task report. " +
-          "Send the same handoff_complete call again to get its receipt."
-      );
-    }
-    const redactValues = (fields: Record<string, unknown>): void => {
-      for (const field in fields) {
-        if (!Object.hasOwn(fields, field)) continue;
-        const value = fields[field];
-        if (typeof value === "string") {
-          fields[field] = redact(value);
-        } else if (value !== null && typeof value === "object") {
-          redactValues(value as Record<string, unknown>);
-        }
-      }
-    };
-    redactValues(parsed.data);
-    return parsed.data;
   }
 
   async writeHandoff(
@@ -3665,7 +3639,7 @@ export class DispatchClient {
       if (answered || when < movedAt) return;
       movedAt = when;
       disarm();
-      disarm = armSilence(Math.max(0, when + silenceMs - now), silent);
+      disarm = armSilence(Math.max(0, silenceMs - (now - when)), silent);
     };
     const signal = AbortSignal.any([limit, cut.signal]);
     const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);

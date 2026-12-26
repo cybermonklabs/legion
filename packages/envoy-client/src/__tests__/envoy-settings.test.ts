@@ -16,6 +16,7 @@ import {
   unreachedRetryDelayMs,
 } from "../envoy-settings";
 import { sessionSettings } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
 setDefaultTimeout(HANG_GUARD_MS);
 
@@ -41,9 +42,6 @@ const tempDir = temporaryDirectories("envoy-settings");
 const ENVIRONMENT_TOKEN = fixtureSecret("envoy");
 const FILE_TOKEN = fixtureSecret("file");
 const POINTER_TOKEN = fixtureSecret("pointer");
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 async function onHeldClock<T>(read: () => Promise<T>): Promise<T> {
   jest.useFakeTimers();

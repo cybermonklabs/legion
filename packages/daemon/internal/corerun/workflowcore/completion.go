@@ -64,28 +64,19 @@ func refuses(effects []composed.WorkflowEffect) bool {
 }
 
 func SpentOnRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (bool, error) {
-	refusal, err := CompletionRefusal(ctx, tx, issue, key)
-	return refusal != nil, err
-}
-
-func CompletionRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (*intake.Refusal, error) {
 	var stored []byte
 	err := tx.QueryRow(ctx, `select effects from core_events where core = $1 and subject = $2 and key = $3`, Name, issue, key).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the workflow core's result of %s: %w", key, err)
+		return false, fmt.Errorf("read the workflow core's result of %s: %w", key, err)
 	}
 	var effects []composed.WorkflowEffect
 	if err := json.Unmarshal(stored, &effects); err != nil {
-		return nil, fmt.Errorf("decode the workflow core's result of %s: %w", key, err)
+		return false, fmt.Errorf("decode the workflow core's result of %s: %w", key, err)
 	}
-	refusal := AnswerOf(corerun.Result[composed.WorkflowEffect]{Effects: effects}).Refusal
-	if refusal == nil {
-		return nil, nil
-	}
-	return &intake.Refusal{Status: int(refusal.Status), Code: refusal.Code, Message: refusal.Words}, nil
+	return refuses(effects), nil
 }
 
 const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"

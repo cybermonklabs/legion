@@ -16,6 +16,16 @@
     "cancelled": {
       "type": "boolean"
     },
+    "child": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TaskChild"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "closed_at": {
       "format": "date-time",
       "type": "string"
@@ -25,6 +35,15 @@
     },
     "key": {
       "type": "string"
+    },
+    "launch_ready": {
+      "type": "boolean"
+    },
+    "merge_occurrence": {
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "readiness_revision": {
       "format": "int64",
@@ -36,6 +55,15 @@
     "release_id": {
       "type": "string"
     },
+    "role": {
+      "type": "string"
+    },
+    "serves": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "team_run": {
       "type": "string"
     }
@@ -46,7 +74,12 @@
     "readiness_revision",
     "cancelled",
     "cancel_reason",
-    "ready"
+    "ready",
+    "launch_ready",
+    "role",
+    "serves",
+    "merge_occurrence",
+    "child"
   ],
   "type": "object"
 }

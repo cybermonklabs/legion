@@ -491,9 +491,11 @@ type headStates struct {
 }
 
 type checkStateAt struct {
-	check, state, reason, ciCase string
-	version                      int
-	roles, results               []string
+	check, state, reason, ciCase  string
+	ciResult, ciLogURL, ciJobName string
+	version                       int
+	roles, results                []string
+	failedCIRunIDs                []int64
 }
 
 type checkStatesComputed struct {
@@ -526,11 +528,11 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			return computed, err
 		}
 	}
-	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{})
+	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil)
 	if err != nil {
 		return computed, err
 	}
-	subjects, err := c.subjectsOf(ctx, heads)
+	subjects, err := checkStateSubjects(ctx, c.pool, heads)
 	if err != nil {
 		return computed, err
 	}
@@ -539,6 +541,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
 	}
 
+	var words checkWordsMemo
+	for index := range checks {
+		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
+			return computed, err
+		}
+	}
 	type subjectCI struct {
 		checks, ciChecks []displaymodel.CheckBlock
 		cis              map[string]checkStateCI
@@ -562,7 +570,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			}
 		}
 		if key := refs.RepoKey(subject.repo); !slices.Contains(mapRepos, key) && slices.ContainsFunc(reads[index].ciChecks, func(check displaymodel.CheckBlock) bool {
-			return validCICheck(check, len(check.Results) > 0)
+			return validCICheck(check, hasOrdinaryResult(check.Results))
 		}) {
 			mapRepos = append(mapRepos, key)
 		}
@@ -580,14 +588,15 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	derived := map[string]map[string][]displaymodel.CheckResult{}
 	for index, subject := range subjects {
 		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
-			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed}
+			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed,
+			keepExpired: !subject.current, resultStore: c.pool}
 		var cis map[string]checkStateCI
 		var err error
 		if event || modeErr != nil {
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
 		} else {
 			var expires map[int]legacyHeadExpiry
-			cis, expires, err = legacyCheckStatesCI(ctx, c.legacyCI, head)
+			cis, expires, err = legacyCheckStatesWithBridge(ctx, c.legacyCI, head)
 			if expiryErr := c.recordLegacyCIExpiry(ctx, &computed, head, expires); err == nil {
 				err = expiryErr
 			}
@@ -607,12 +616,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	var words checkWordsMemo
-	for index := range checks {
-		if err := words.annotate(ctx, c.pool, &checks[index]); err != nil {
-			return computed, err
-		}
-	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -653,13 +656,23 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	}
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
-	state := subjectState(own, basis, conflicted, ci)
+	state := subjectState(own, basis, subject.repo, read.fallback, conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
+		if read.result != nil && ci.Result == read.result.ID && ci.State == "fail" && at.reason == model.PassSubjectReasonFail {
+			at.ciResult, at.ciLogURL, at.ciJobName = ci.Result, ci.URL, ci.Run
+		}
+	}
+	if len(read.failedJobs.IDs) > 0 {
+		at.failedCIRunIDs = read.failedJobs.IDs
+		at.ciCase = read.failedJobs.Conclusion
+		if !cicase.Ended(at.ciCase) {
+			at.ciCase = ciCaseFailure
+		}
 	}
 	return at
 }
@@ -725,7 +738,7 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
@@ -756,7 +769,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		}
 	}
 	if len(repos) > 0 {
-		rows, err := c.pool.Query(ctx, `
+		rows, err := q.Query(ctx, `
 			with pulls as (
 				select p.repo, p.number, p.branch, p.row_repo, check_states_repo_spellings(p.row_repo) as spellings
 				from unnest($1::text[], $2::int[], $3::text[], $4::text[]) as p (repo, number, branch, row_repo)
@@ -873,11 +886,15 @@ type checkSetKey struct {
 }
 
 type publishedCheckState struct {
-	state    string
-	reason   string
-	roles    []string
-	ciCase   string
-	eventSeq int64
+	state          string
+	reason         string
+	roles          []string
+	ciCase         string
+	ciResult       string
+	ciLogURL       string
+	ciJobName      string
+	failedCIRunIDs []int64
+	eventSeq       int64
 }
 
 type publishedCheckSet struct {
@@ -889,7 +906,7 @@ type publishedCheckSet struct {
 
 func (p publishedCheckState) sameState(state checkStateAt) bool {
 	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase &&
-		sameStringSet(p.roles, state.roles)
+		sameStringSet(p.roles, state.roles) && slices.Equal(p.failedCIRunIDs, state.failedCIRunIDs)
 }
 
 func noResultYet(state checkStateAt) bool {
@@ -969,6 +986,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			kept[key] = true
 			row, held := published[key]
 			if held && row.eventSeq != 0 && row.sameState(state) {
+				if row.ciResult != state.ciResult || row.ciLogURL != state.ciLogURL || row.ciJobName != state.ciJobName {
+					if _, err := tx.Exec(ctx, `
+						update check_states set ci_result_id = nullif($5, ''), ci_log_url = nullif($6, ''), ci_job_name = nullif($7, '')
+						where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = $4`,
+						issue, key.repo, key.head, key.check, state.ciResult, state.ciLogURL, state.ciJobName); err != nil {
+						return nil, err
+					}
+					if taskWorkflow && row.ciResult != state.ciResult {
+						taskHeads[checkSetKey{strings.ToLower(head.repo), head.head}] = true
+					}
+				}
 				continue
 			}
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
@@ -980,7 +1008,8 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: !madeReady && (backlog || nothingYet || addedYes),
+				FailedCIRunIDs: state.failedCIRunIDs,
+				Quiet:          !madeReady && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -1122,8 +1151,12 @@ func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey]publishedCheckSet, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case, event_seq
-		from check_states where issue_key = $1`, issue)
+		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case, s.event_seq,
+			e.payload->'failed_ci_run_ids',
+			coalesce(s.ci_result_id, ''), coalesce(s.ci_log_url, ''), coalesce(s.ci_job_name, '')
+		from check_states s
+		left join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = $2
+		where s.issue_key = $1`, issue, model.CheckStateChangedEventType)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
@@ -1131,7 +1164,8 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.eventSeq); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles,
+			&row.ciCase, &row.eventSeq, &row.failedCIRunIDs, &row.ciResult, &row.ciLogURL, &row.ciJobName); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}
@@ -1182,13 +1216,14 @@ func refusedForGood(err error, key checkStateKey) error {
 func upsertCheckState(ctx context.Context, tx pgx.Tx, issue string, key checkStateKey, artifact *string, state checkStateAt, seq int64) error {
 	if _, err := tx.Exec(ctx, `
 		insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state,
-			reason, roles, ci_case, event_seq)
-		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11)
+			reason, roles, ci_case, event_seq, ci_result_id, ci_log_url, ci_job_name)
+		values ($1, $2, $3, $4, $5::uuid, $6, $7, $8, $9, $10, $11, nullif($12, ''), nullif($13, ''), nullif($14, ''))
 		on conflict (issue_key, repo, head_sha, check_block_id) do update set
 			check_artifact_id = excluded.check_artifact_id, check_version = excluded.check_version,
 			state = excluded.state, reason = excluded.reason, roles = excluded.roles, ci_case = excluded.ci_case,
-			event_seq = excluded.event_seq`,
-		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles), state.ciCase, seq); err != nil {
+			event_seq = excluded.event_seq, ci_result_id = excluded.ci_result_id, ci_log_url = excluded.ci_log_url, ci_job_name = excluded.ci_job_name`,
+		issue, key.repo, key.head, key.check, artifact, state.version, state.state, state.reason, nonNilStrings(state.roles),
+		state.ciCase, seq, state.ciResult, state.ciLogURL, state.ciJobName); err != nil {
 		return refusedForGood(fmt.Errorf("store the published state of %s at %s of %s: %w", key.check, key.head, issue, err), key)
 	}
 	return nil

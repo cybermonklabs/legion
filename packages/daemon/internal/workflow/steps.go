@@ -218,7 +218,6 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 	run, err := e.store.StartRun(ctx, tx, s.taskID, place, record.RunStart{Claim: agent, StartedAt: now,
 		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
-			write.Reportable = step.place.Kind == record.PlaceStep && agent != "" && step.role != "acceptance"
 			write.StartedAt = new(now)
 			if head != "" {
 				write.StartCommit = new(head)

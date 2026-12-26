@@ -155,9 +155,15 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 						return err
 					}
 				}
-				return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(1), record.TaskDone)
+				if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), stepPlace(1), record.TaskDone); err != nil {
+					return err
+				}
+				if err := records.SetJoinedHeads(ctx, tx, key, 1, "x", "", map[string]string{"a": "head-a"}); err != nil {
+					return err
+				}
+				return records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitNone, nil)
 			})
-			settleOnce(t, pool, engine, key)
+			standAsRows(t, pool, key)
 			joined := tasksOf(t, pool, engine, key)["x"]
 			t.Logf("after X's join: issue in %s; X = state %s, place %+v, wait %q, joined head %q",
 				issueAt(t, pool, key), joined.State, joined.Place, joined.StepWait, joined.JoinedHead)

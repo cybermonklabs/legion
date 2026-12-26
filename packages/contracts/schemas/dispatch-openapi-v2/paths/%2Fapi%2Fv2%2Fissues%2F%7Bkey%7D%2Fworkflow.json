@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read one issue's selected plan, current custody, attempts, launches, report evidence, applicable check states, recorded delivery and open failure rounds in one database snapshot.",
+    "description": "Read one issue's selected plan, current custody, attempts, launches, report evidence, applicable check states, recorded delivery and open failure rounds in one database snapshot. A task's ready field describes a new take. Its launch_ready field tells the holder whether the current attempt still meets the input requirements for confirmation at the returned readiness revision.",
     "operationId": "getApiV2IssuesByKeyWorkflow",
     "parameters": [
       {
@@ -75,6 +75,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
       "INVALID_QUERY": 400,

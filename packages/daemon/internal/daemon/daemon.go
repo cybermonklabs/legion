@@ -332,8 +332,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
-		plan.retireBoundReports = workflow.retireBoundReports
-		plan.reportTaskText = workflow.reportTaskText
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
@@ -565,9 +563,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()
 			if err != nil {
-				return err
-			}
-			if err := workflow.recoverReports(settling); err != nil {
 				return err
 			}
 			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {

@@ -130,8 +130,7 @@ So when the launch stops before that delete, for example because its wait for th
 The Sandbox that the reset makes carries no mark.
 A reset loses all the work on the volume that no role pushed.
 
-`legion workspace-init provision` exits 3 for a cause outside the volume, which a new volume does
-not cure:
+`legion workspace-init provision` uses exit 3 for failures that keep the volume.
 
 - A refusal before the command touches the volume: a refused argument, or a tool that is not on
   `PATH`, which is git or jj for `provision`.
@@ -140,6 +139,8 @@ not cure:
   the repository cache, a cache request that refuses or does not answer, or a transfer or ref
   listing from GitHub that fails.
 
+- A refusal while restoring a running task's working copy, such as a conflicting local bookmark or an incomplete checkout that Jujutsu cannot finish.
+
 Exit 2 is the usage error of every `legion` command.
 Every other failure exits 1.
 A failed init container in a pod that is being deleted keeps the volume: an eviction through the API, a drain or a preemption ends the container with SIGTERM or SIGKILL, and that move is the reason the volume is kept.
@@ -147,7 +148,7 @@ A pod that the kubelet ended itself keeps the volume too.
 Exit 2, exit 3, an `OOMKilled` end and a `ContainerStatusUnknown` end each replace the pod, and keep the Sandbox and its volume.
 
 **What stays open.**
-Some causes outside the volume exit 1, so they still reset it:
+While provisioning the issue's own workspace, exit 1 can also report failures outside the volume.
 
 - curl 60, a certificate that does not verify.
 

@@ -31,6 +31,7 @@ type sightFixture struct {
 	hiddenHandoff             string
 	walkValues, seenValues    map[string]string
 	walkMarkers               []string
+	runReport                 sightRunReport
 	hiddenNoLonger            func(t *testing.T)
 }
 

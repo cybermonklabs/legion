@@ -276,6 +276,9 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	text(")")
 	party("dispatch://role/legion-legion-legion-1-tester", true)
 	text("'s.")
+	text(" Ask [@O'Connor](")
+	party("dispatch://person/o'connor@example.co.uk", false)
+	text(")now.")
 	const moved = "Legion moved this issue from testing back to implementing at the tester's request: "
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: moved + wrote.String()}, now))

@@ -61,7 +61,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			claim: func(t *testing.T, rig oneStartRig) {
 				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
+					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
 			}},
@@ -69,14 +69,14 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			claim: func(t *testing.T, rig oneStartRig) {
 				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
+					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
 			}},
 		{name: "a failed claim that keeps the task of an earlier entry", because: "the claim is retried with the task it kept, not given this one",
 			claim: func(t *testing.T, rig oneStartRig) {
 				machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
-					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}

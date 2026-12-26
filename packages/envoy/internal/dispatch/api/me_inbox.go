@@ -327,8 +327,8 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 	_, atCut := asof.CutFrom(ctx)
 	for index, row := range rows {
 		var opened *int64
-		var rankID, rankTitle, rankRank *string
-		ask, err := scanInboxAsk(row.Row, &opened, &rankID, &rankTitle, &rankRank)
+		var rankID, rankTitle, rankRank, scope *string
+		ask, err := scanInboxAsk(row.Row, &opened, &rankID, &rankTitle, &rankRank, &scope)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -336,6 +336,7 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 			return nil, nil, missingAskOpenedEvent(ask.ID)
 		}
 		ask.OpenedEventID = opened
+		ask.Scope = model.ScopeNamed(scope)
 		if rankID != nil {
 			ranks[index] = &meInboxPriorityRank{ID: *rankID, Name: derefString(rankTitle), Rank: derefString(rankRank)}
 		}
@@ -378,12 +379,16 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow, bound
 
 func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts, error) {
 	parts := askThreadParts{replies: []model.Comment{}, edits: []model.AskEdit{}, followers: []model.AskFollower{}}
+	replyScopes := make(map[string]model.TextScope, len(row.Replies))
 	for _, record := range row.Replies {
 		var askID string
-		comment, err := scanComment(record, &askID)
+		var bodyScope, blockScope *string
+		comment, err := scanComment(record, &askID, &bodyScope, &blockScope)
 		if err != nil {
 			return askThreadParts{}, fmt.Errorf("scan inbox ask reply: %w", err)
 		}
+		comment.Scope = model.ScopeNamed(bodyScope)
+		replyScopes[comment.ID] = model.ScopeNamed(blockScope)
 		parts.replies = append(parts.replies, comment)
 	}
 	sides := make(map[string]commentSideRows)
@@ -420,6 +425,9 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 			if block, read := blocks[replyBlockOwner(*comment.RepliesToBlock)][comment.ID]; read {
 				comment.ReplyBlock = block
 			}
+		}
+		if comment.ReplyBlock != nil {
+			comment.ReplyBlock.Scope = replyScopes[comment.ID]
 		}
 	}
 	for _, record := range row.Edits {

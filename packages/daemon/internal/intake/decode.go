@@ -12,10 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -457,7 +455,6 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
 	"check.state_changed",
-	report.Event,
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
@@ -520,15 +517,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
-	case report.Event:
-		var wake report.Wake
-		if err := json.Unmarshal(event.Payload, &wake); err != nil {
-			return nil, fmt.Errorf("decode Dispatch report wake: %w", err)
-		}
-		if uuid.Validate(wake.Run) != nil || uuid.Validate(wake.Receipt) != nil {
-			return nil, errors.New("Dispatch report wake requires a run and receipt ID")
-		}
-		return DispatchReport{Issue: event.IssueKey, Run: wake.Run, Receipt: wake.Receipt}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID     string          `json:"artifact_id"`
@@ -757,6 +745,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		Roles           []string `json:"roles"`
 		Results         []string `json:"results"`
 		CICase          string   `json:"ci_case"`
+		FailedCIRunIDs  []int64  `json:"failed_ci_run_ids"`
 		Serial          int64    `json:"serial"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
@@ -776,7 +765,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	}
 	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
 		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
-		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
+		Results: payload.Results, CICase: payload.CICase, FailedCIRunIDs: payload.FailedCIRunIDs, Serial: payload.Serial}
 	if payload.CheckArtifactID != nil {
 		fact.CheckArtifactID = *payload.CheckArtifactID
 	}

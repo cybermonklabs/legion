@@ -95,7 +95,6 @@ type Options struct {
 	Record               record.Store
 	Dispatch             dispatch.Client
 	ClaimReady           func(c supervise.Claim)
-	ClaimRegistered      func(c supervise.Claim)
 	HandoffCompleted     func(issue, task string)
 	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	WorkingCopyArg       func(issue record.Issue, branch string) string
@@ -187,7 +186,6 @@ type server struct {
 	records                   record.Store
 	dispatch                  dispatch.Client
 	claimReady                func(c supervise.Claim)
-	claimRegistered           func(c supervise.Claim)
 	handoffCompleted          func(issue, task string)
 	confirmReportedMerge      func(context.Context, record.PullRequest, string, string) (bool, error)
 	workingCopyArg            func(issue record.Issue, branch string) string
@@ -220,20 +218,6 @@ type server struct {
 }
 
 func NewServer(bind string, port int, opts Options) *http.Server {
-	s := newServer(opts)
-	mux := http.NewServeMux()
-	for _, route := range s.routes() {
-		mux.HandleFunc(route.pattern, route.handler)
-	}
-	handler := trackTransactions(noteRequesters(mux))
-	return &http.Server{
-		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: handler},
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
-}
-
-func newServer(opts Options) *server {
 	serving := opts.Serving
 	if serving == nil {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
@@ -295,7 +279,6 @@ func newServer(opts Options) *server {
 		records:                  opts.Record,
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
-		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
 		confirmReportedMerge:     opts.ConfirmReportedMerge,
 		workingCopyArg:           workingCopyArg,
@@ -356,7 +339,16 @@ func newServer(opts Options) *server {
 		s.decisions = NewRouteDecisions()
 	}
 
-	return s
+	mux := http.NewServeMux()
+	for _, route := range s.routes() {
+		mux.HandleFunc(route.pattern, route.handler)
+	}
+	handler := trackTransactions(noteRequesters(mux))
+	return &http.Server{
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+		Handler:           statingContract{handler: handler},
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
 }
 
 const daemonContractHeader = dispatch.DaemonContractHeader

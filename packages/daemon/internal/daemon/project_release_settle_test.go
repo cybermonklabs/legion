@@ -194,7 +194,7 @@ func TestProjectReleaseSettlesThePodsReplacementRecordsByTheirActs(t *testing.T)
 			if tc.stopped {
 				if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 					Issue: "LEGION-208", Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateSuspended,
-					SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+					SuspendedBy: supervise.SuspendedByProjectRelease}); err != nil {
 					t.Fatal(err)
 				}
 				records.stop = []store.ProjectReleaseClaim{{Token: token, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,

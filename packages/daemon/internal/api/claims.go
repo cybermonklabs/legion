@@ -30,7 +30,7 @@ const maxRequestBytes = 1 << 20
 type Supervisor interface {
 	Machine(token claim.Token) (*supervise.Machine, bool)
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
-	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
+	Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error)
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
 	ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
@@ -117,9 +117,6 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := m.Claim()
-	if s.claimRegistered != nil {
-		s.claimRegistered(c)
-	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{

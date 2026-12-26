@@ -21,6 +21,7 @@ import (
 
 type issueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
+	workflowIssueFacts
 	Plan *model.PlanRecord `json:"plan"`
 }
 
@@ -52,7 +53,8 @@ func (s *server) readIssueWorkflow(ctx context.Context, key string) (answer issu
 			plan := planRecord(*workflow.Plan)
 			answer.Plan = &plan
 		}
-		return nil
+		answer.workflowIssueFacts, err = readWorkflowIssueFacts(ctx, tx, workflow)
+		return err
 	})
 	return answer, err
 }
@@ -88,7 +90,13 @@ func taskWriteError(err error) error {
 }
 
 func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	writer, err := s.requestWriter(r, nil)
+	var writer issueWriter
+	var err error
+	if personAllowed {
+		writer, err = s.requestWriter(r, nil)
+	} else {
+		writer, err = s.runReportWriter(r)
+	}
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
@@ -349,7 +357,7 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	return place, nil
 }
 
-func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) (string, int64, []string, error) {
+func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical bool) (string, int64, []string, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -357,6 +365,10 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		return "", 0, nil, errorf(apicode.RunReportInput, "the task requires an exact commit")
 	}
 	if a.Definition.Checking() && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
+		if !historical && a.Definition.Role == "reviewer" && !a.Definition.Testing() &&
+			a.Report == nil && workflow.InputsCurrent(a) {
+			return "", 0, nil, errorf(apicode.RunReportInput, "the reviewer report must name the commit bound to this launch")
+		}
 		return "", 0, nil, errReportStale
 	}
 	if a.Definition.Checking() && !a.Definition.Testing() && facts.Verdict == "" {
@@ -413,6 +425,9 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, err
 		}
 	}
+	if refused := report.ValidateRating(a.Definition.Role == "retro", facts); refused != nil {
+		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+	}
 	if strings.TrimSpace(facts.Summary) == "" {
 		return nil, errorf(apicode.RunReportInput, "summary is required")
 	}
@@ -424,33 +439,24 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts)
+	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
 	if err != nil {
 		return nil, err
 	}
 	return &taskReportWrite{workflow: workflow, attempt: a, decision: decision, serial: serial, failed: failed, historical: historical}, nil
 }
 
-func (write *runReportWrite) historicalTaskReport(launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite) (report.Receipt, error) {
+func (s *server) historicalTaskReport(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, task *taskReportWrite, afterReceipt string, author model.Actor) (report.Receipt, error) {
 	ctx := write.request.Context()
-	held, err := workflowstore.HistoricalRunReport(ctx, write.tx, write.issue, write.run, launch.Number)
-	if err == nil {
-		if !held.Facts.SameAs(input.Facts) {
-			return report.Receipt{}, errReportHeld
-		}
-		return held, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: held.ID})
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return report.Receipt{}, err
-	}
 	if existing := task.attempt.Report; existing != nil && existing.Launch == input.Launch {
 		return report.Receipt{}, errReportHeld
 	}
 	receipt := report.Receipt{Issue: write.issue, Run: write.run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Facts: input.Facts}
-	receipt.ID, err = workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt)
+	id, err := workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt, afterReceipt)
 	if err != nil {
 		return report.Receipt{}, err
 	}
+	receipt.ID = id
 	if task.decision == "fail" {
 		for _, id := range task.failed {
 			if a := task.workflow.Attempt(id); a != nil && a.Delivered {
@@ -461,6 +467,12 @@ func (write *runReportWrite) historicalTaskReport(launch workflowstore.RunLaunch
 			}
 		}
 	}
+	event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(
+		report.TaskChangedEvent, author, report.TaskChanged{Task: task.attempt.Task}))
+	if err != nil {
+		return report.Receipt{}, err
+	}
+	write.events = append(write.events, event)
 	return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
 }
 

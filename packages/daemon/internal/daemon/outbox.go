@@ -70,8 +70,6 @@ type outbox struct {
 	pool                    *store.Pool
 	records                 record.Store
 	dispatch                dispatch.Client
-	readRunReport           func(context.Context, string, record.RunReportRead) error
-	prepareReport           func(supervise.Claim)
 	notices                 outboxNotices
 	queueWorkerEvent        workerEventQueue
 	owedMu                  sync.Mutex
@@ -887,9 +885,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 }
 
 func messageRefused(kind record.OutboxKind, err error) bool {
-	if kind == record.OutboxKindAgentMessage {
-		return errors.Is(err, notify.ErrRefused)
-	}
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &refused)
 }
@@ -963,8 +958,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.removeWorkspace(ctx, row, value)
 	case record.RoleMessage:
 		return r.roleMessage(ctx, row, value)
-	case record.AgentMessage:
-		return r.sendReportReturn(ctx, row, value)
 	case record.GatedStepsPublish:
 		return r.publishGatedSteps(ctx, value)
 	case record.ProjectControllerPublish:
@@ -973,8 +966,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishDesignGates(ctx, value)
 	case record.RoleHoldersPublish:
 		return r.publishRoleHolders(ctx, value)
-	case record.RunReportRead:
-		return r.readRunReport(ctx, row.Issue, value)
 	case record.StepRecord:
 		publish := r.publishStepRecord
 		if value.PlanRating != nil {
@@ -1019,6 +1010,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.WaitDue:
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", "wait-due:"+value.ID,
 			intake.WaitDue{Issue: row.Issue, ID: value.ID}, r.handlers...)
+		return err
+	case record.GoalCheckDue:
+		fact := intake.GoalCheckDue{Issue: row.Issue, Opening: value.Opening, DueAt: value.DueAt}
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fact.ID(), fact, r.handlers...)
 		return err
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
@@ -1666,11 +1661,6 @@ func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, pa
 	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload)); err != nil {
 		return fmt.Errorf("write the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
-	if payload.Reportable && payload.EndedAt == nil && r.prepareReport != nil {
-		if machine, ok := r.supervisor.Machine(claim.Token(payload.Agent)); ok {
-			r.prepareReport(machine.Claim())
-		}
-	}
 	return nil
 }
 
@@ -1938,6 +1928,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
 	}
+	if errors.Is(err, errGoalCheckEnded) {
+		r.log.Info("outbox goal-check notice finished without publishing: its opening no longer stands",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
+		return nil
+	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
@@ -2080,6 +2075,26 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 		told = view.Claim
+	}
+	if payload.GoalCheck != nil {
+		link := r.goalCheckPlanLink(ctx, row.Issue, tree.goalPlan)
+		if link != "" {
+			var current *record.GoalCheck
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				current, err = r.records.GoalCheckOf(ctx, tx, row.Issue)
+				return err
+			}); err != nil {
+				return err
+			}
+			if current == nil || current.Opening != payload.GoalCheck.Opening {
+				r.log.Info("outbox goal-check notice finished without publishing: its opening no longer stands",
+					"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
+				return nil
+			}
+		}
+		payload.Reason = workflow.GoalCheckReason(row.Issue, link)
+		notice.Reason = payload.Reason
 	}
 	publishKey := payload.PublishKey(row)
 	if first := row.FirstPublish; first != nil {
@@ -3127,7 +3142,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			var releaseCreated func()
 			machine, releaseCreated, _, err = r.supervisor.Create(ctx, supervise.Claim{
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
-			}, "")
+			})
 			if err != nil {
 				return r.checkLookStartError(ctx, row, issue, check, fmt.Errorf("create claim %s: %w", token, err))
 			}
