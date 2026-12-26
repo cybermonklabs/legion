@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
@@ -103,6 +103,11 @@ go_library(
     ],
 )
 
+_RETAINED_ROLE_INIT_CASES = [
+    "TestScopedCodexRoleInitEntersAnExistingNativeCheckout",
+    "TestScopedCodexResumeEntersTheRetainedCheckoutWhileTheDestinationCacheIsCold",
+]
+
 go_test(
     name = "sandbox_test",
     size = "small",  # keep
@@ -118,6 +123,7 @@ go_test(
         "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
+        "codex_retention_test.go",
         "codex_test.go",
         "comparison_rows_test.go",
         "controller_owner_upgrade_test.go",
@@ -253,6 +259,10 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_RETAINED_ROLE_INIT_CASES),
+    ],  # keep
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
@@ -362,6 +372,28 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
+)
+
+# keep
+go_test_part(
+    name = "sandbox_retained_role_init_test",
+    of = "sandbox_test",
+    args = [
+        "-test.run",
+        anchored(_RETAINED_ROLE_INIT_CASES),
+    ],
+    deadline = 60,
+    env = {
+        "LEGION_TEST_RETAINED_ROLE_INIT": "1",
+        "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    },
+    services = [],
+    shared = True,
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = ["git"],
 )
 
 # keep

@@ -97,6 +97,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {
+		w.outbox.taskWorkingCopy = w.taskWorkingCopy
 		supervision.finalKept = w.engine.CountLateFinal
 		supervision.olderPluginTasks = w.olderPluginTasks
 	}

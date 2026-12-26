@@ -107,8 +107,17 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 
 func noPluginInstall(cfg config.Config) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		backend := cmp.Or(c.RecordedSessionBackend(), cfg.BackendFor(c.Role))
-		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(backend) != runtime.BackendOmp
+		return stagedNoInstall(c) || cfg.Runtime.Name == "kubernetes" && runtime.Of(cfg.BackendFor(c.Role)) != runtime.BackendOmp
+	}
+}
+
+func noPluginInstallWithAdmission(cfg config.Config, policy *codexIssuePolicy) func(supervise.Claim) bool {
+	configured := noPluginInstall(cfg)
+	if cfg.Runtime.Name != "kubernetes" || policy == nil {
+		return configured
+	}
+	return func(c supervise.Claim) bool {
+		return configured(c) || c.Role == claim.RoleImplementer && policy.knowsAdmission(c.Issue)
 	}
 }
 

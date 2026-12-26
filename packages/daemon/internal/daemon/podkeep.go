@@ -366,7 +366,7 @@ func keptEnded(stays, reasons string) string {
 	return "The round ended with no replacement. " + stays + " " + roundOpenedFor(reasons)
 }
 
-func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.Claim, told recordedRead, kept bool, moved repositoryMove) string {
+func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.Claim, told recordedRead, recovery *runtime.IssueVolumeRecovery, moved repositoryMove) string {
 	unpushed := "Work that is not on a branch " + podOrigin(moved)
 	why := "The round was over a drift that breaks the pod, so no role could keep working in the pod."
 	switch {
@@ -378,9 +378,17 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 			podOrigin(moved) + ", so the round replaced the pod. The read that this notice tells of was made for another act on the same pod."
 	}
 	gone, lost := "The pod and its disk are gone.", unpushed+" is lost."
-	if kept {
+	switch {
+	case recovery == nil:
+		gone = "The pod is gone."
+		lost = "The daemon cannot determine whether its disk survived because neither the replacement record nor the claims give the opening time for the round."
+	case recovery.Kept || recovery.BlockedBy != "":
 		gone = "The pod is gone. Its disk is a kept volume, and the volume is still there."
-		lost = keptDiskMessage(issue, unpushed, moved)
+		if recovery.BlockedBy != "" {
+			lost = unpushed + " is on that volume. " + blockedVolumeRestart(recovery.BlockedBy)
+		} else {
+			lost = keptDiskMessage(issue, unpushed, moved)
+		}
 	}
 	parts := []string{fmt.Sprintf("The daemon replaced the pod of %s (pod %s) for the update round %s. %s %s %s", issue, pod, round, roundOpenedFor(reasons), why, gone)}
 	if len(named) > 0 {
