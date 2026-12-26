@@ -219,12 +219,16 @@ func (s *lagScraper) scrapeUnderOperation() {
 		target.lagAt, target.lagReads = time.Time{}, nil
 	}
 	target.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	var completed time.Time
+	if s.lagPartitions != 0 {
+		completed = time.Now()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var observation *lagScrapeObservation
 	if s.lagPartitions != 0 {
 		s.observations = append(s.observations, lagScrapeObservation{
-			At: at, GaugeAt: target.lagAt, Holder: target.f.Holder,
+			At: at, GaugeAt: target.lagAt, CompletedAt: completed, Holder: target.f.Holder,
 			Status: recorder.Code, Partitions: target.lagReads,
 		})
 		observation = &s.observations[len(s.observations)-1]
@@ -903,7 +907,8 @@ func TestMarksVLongStop8(t *testing.T) {
 func longStopNinth(t *testing.T, restarts int) {
 	t.Helper()
 	h := startNinthHeldRun(t)
-	defer func() { h.scraper.logNinthObservations(t, h.started) }()
+	var ended time.Time
+	defer func() { h.scraper.logNinthObservations(t, h.started, ended) }()
 	h.stop(t)
 	record := h.undecodable(t)
 	var sources []uint64
@@ -960,7 +965,7 @@ func longStopNinth(t *testing.T, restarts int) {
 	listing.Release()
 	h.awaitMarkheld(t, true)
 	h.awaitCollected(t)
-	ended := time.Now()
+	ended = time.Now()
 	receipts.cutoff(t, ended)
 	vcopyPut(t, h.r, native.MarksBucket, native.MarkRecordKeyPrefix+heldSession, record)
 	h.awaitMarkheld(t, false)

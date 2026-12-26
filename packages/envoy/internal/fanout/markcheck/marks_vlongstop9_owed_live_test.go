@@ -24,12 +24,31 @@ import (
 )
 
 type lagScrapeObservation struct {
-	At         time.Time                 `json:"scraped_at"`
-	GaugeAt    time.Time                 `json:"gauge_computed_at"`
-	Holder     string                    `json:"holder"`
-	Status     int                       `json:"http_status"`
-	Partitions []partitionLagObservation `json:"partitions"`
-	Error      string                    `json:"error"`
+	At          time.Time                 `json:"scraped_at"`
+	GaugeAt     time.Time                 `json:"gauge_computed_at"`
+	CompletedAt time.Time                 `json:"scrape_completed_at"`
+	Holder      string                    `json:"holder"`
+	Status      int                       `json:"http_status"`
+	Partitions  []partitionLagObservation `json:"partitions"`
+	Error       string                    `json:"error"`
+}
+
+func (o lagScrapeObservation) ninthInterval(from, cutoff time.Time) string {
+	switch {
+	case o.CompletedAt.IsZero() || o.CompletedAt.Before(o.At):
+		return "incomplete"
+	case !o.At.Before(cutoff):
+		return "after"
+	case o.At.Before(from):
+		if o.CompletedAt.Before(from) {
+			return "before"
+		}
+		return "straddles-start"
+	case !o.CompletedAt.Before(cutoff):
+		return "straddles-cutoff"
+	default:
+		return "inside"
+	}
 }
 
 func startNinthLagScraper(t *testing.T, partitions uint32) *lagScraper {
@@ -63,7 +82,7 @@ func (s *lagScraper) ninthObservations() ([]lagScrapeObservation, <-chan struct{
 	return slices.Clone(s.observations), s.observed
 }
 
-func (s *lagScraper) logNinthObservations(t *testing.T, started time.Time) {
+func (s *lagScraper) logNinthObservations(t *testing.T, started, cutoff time.Time) {
 	t.Helper()
 	s.operation.Lock()
 	s.mu.Lock()
@@ -76,11 +95,17 @@ func (s *lagScraper) logNinthObservations(t *testing.T, started time.Time) {
 		t.Errorf("the ninth's ordinary scrape failed: %v", failed)
 	}
 	for _, observation := range observations {
+		interval := "cutoff-unavailable"
+		if !cutoff.IsZero() {
+			interval = observation.ninthInterval(started, cutoff)
+		}
 		logLongStopNinthReceipt(t, struct {
-			Origin  string               `json:"origin"`
-			Started time.Time            `json:"first_started"`
-			Scrape  lagScrapeObservation `json:"scrape"`
-		}{"ordinary-lag-scrape", started, observation})
+			Origin   string               `json:"origin"`
+			Started  time.Time            `json:"first_started"`
+			Cutoff   time.Time            `json:"cutoff"`
+			Interval string               `json:"interval"`
+			Scrape   lagScrapeObservation `json:"scrape"`
+		}{"ordinary-lag-scrape", started, cutoff, interval, observation})
 	}
 }
 
@@ -122,7 +147,8 @@ func (s *lagScraper) requireNinthOwedZero(t *testing.T, from, to time.Time) {
 	observations, _ := s.ninthObservations()
 	var zero time.Time
 	for _, observation := range observations {
-		if observation.At.Before(from) || !observation.At.Before(to) {
+		interval := observation.ninthInterval(from, to)
+		if interval != "inside" {
 			continue
 		}
 		for _, p := range observation.Partitions {
@@ -152,6 +178,47 @@ func (s *lagScraper) requireNinthOwedZero(t *testing.T, from, to time.Time) {
 	}
 	if zero.IsZero() {
 		t.Fatalf("no actual answered nothing-owed zero scrape between %s and %s", from, to)
+	}
+}
+
+func TestMarksVLongStop9ObservationCutoffClassification(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	cutoff := from.Add(10 * time.Second)
+	for _, row := range []struct {
+		name       string
+		start      time.Time
+		completed  time.Time
+		want       string
+		wantInside bool
+	}{
+		{"inside", cutoff.Add(-time.Second), cutoff.Add(-time.Millisecond), "inside", true},
+		{"cutoff-straddler", cutoff.Add(-time.Second), cutoff.Add(time.Millisecond), "straddles-cutoff", false},
+		{"completes-at-cutoff", cutoff.Add(-time.Second), cutoff, "straddles-cutoff", false},
+		{"starts-at-cutoff", cutoff, cutoff.Add(time.Second), "after", false},
+		{"start-straddler", from.Add(-time.Second), from.Add(time.Second), "straddles-start", false},
+		{"before", from.Add(-2 * time.Second), from.Add(-time.Second), "before", false},
+		{"missing-completion", from.Add(time.Second), time.Time{}, "incomplete", false},
+		{"reversed-completion", from.Add(time.Second), from, "incomplete", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			observation := lagScrapeObservation{
+				At: row.start, GaugeAt: row.start.Add(time.Millisecond), CompletedAt: row.completed,
+				Holder: "fanout-cutoff", Status: 200,
+				Partitions: []partitionLagObservation{{
+					Partition: 0, Owned: true, OwnerPresent: true, Term: 1,
+					Read: scan.OwedRead{
+						Outcome: scan.OwedNothing, Answered: scan.OwedNothing,
+						NothingOwedAt: from, NothingOwedStreamID: "notifications-cutoff",
+					},
+					Answered: true, Exported: true, ScrapedSeconds: new(float64),
+				}},
+			}
+			got := observation.ninthInterval(from, cutoff)
+			if got != row.want || (got == "inside") != row.wantInside {
+				t.Fatalf("answered-zero observation interval = %q, qualifies %t; want %q, qualifies %t", got, got == "inside", row.want, row.wantInside)
+			}
+		})
 	}
 }
 
@@ -221,8 +288,8 @@ func ninthPeriodicReadControl(t *testing.T, mode string) {
 	t.Helper()
 	r := StartRig(t, RigOptions{})
 	scraper := startNinthLagScraper(t, r.partitions)
-	var from time.Time
-	defer func() { scraper.logNinthObservations(t, from) }()
+	var from, cutoff time.Time
+	defer func() { scraper.logNinthObservations(t, from, cutoff) }()
 	_, err := r.Senders.Daemon(testnats.Context(t), "ses_longstop_mail", []byte(`{"test":"periodic read"}`))
 	if err != nil {
 		t.Fatalf("store the isolated control's source: %v", err)
@@ -311,7 +378,7 @@ func ninthPeriodicReadControl(t *testing.T, mode string) {
 		}
 		return count, count >= 2, changed
 	})
-	cutoff := time.Now()
+	cutoff = time.Now()
 	if err := scraper.stopNinthObservation(); err != nil {
 		t.Fatalf("the isolated control's ordinary scraper failed before its judge: %v", err)
 	}
