@@ -39,17 +39,20 @@ func comparedGroups(in Inputs, policyGroups []string) []string {
 			compared = append(compared, group)
 		}
 	}
-	for _, secret := range in.Set.Secrets {
-		if !policy.ActsAsGitHubApp(secret.Type()) {
-			continue
-		}
-		if group, ok := record.GroupOf(secret.Owner); ok {
-			compared = append(compared, group)
-		}
-		_, _, listed := policy.SplitRequesters(secret.Requesters)
-		for _, entry := range listed {
-			if group, ok := record.GroupOf(entry); ok {
+	// A nil Set is the fixture the control witness builds against, which names no secret.
+	if in.Set != nil {
+		for _, secret := range in.Set.Secrets {
+			if !policy.ActsAsGitHubApp(secret.Type()) {
+				continue
+			}
+			if group, ok := record.GroupOf(secret.Owner); ok {
 				compared = append(compared, group)
+			}
+			_, _, listed := policy.SplitRequesters(secret.Requesters)
+			for _, entry := range listed {
+				if group, ok := record.GroupOf(entry); ok {
+					compared = append(compared, group)
+				}
 			}
 		}
 	}
