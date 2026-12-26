@@ -136,9 +136,6 @@ func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases 
 	s.runBlockIndexReconciliation(ctx, leases, wake, BlockIndexReconcileInterval)
 }
 
-// runBlockIndexReconciliation takes the interval the exported entry points give it, which is
-// BlockIndexReconcileInterval for both of them, so that a test of this loop's own pace can run it
-// at an interval of its own, as docs.DecisionStep.Run does.
 func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	var cursors BlockIndexCursors
