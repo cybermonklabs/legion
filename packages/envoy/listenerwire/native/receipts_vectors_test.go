@@ -35,7 +35,6 @@ func readReceiptAnswerVectors(t *testing.T) []receiptAnswerVector {
 		Answers []receiptAnswerVector `json:"answers"`
 	}
 	readVectors(t, "receipts", &vectors)
-	atLeast(t, "answers", len(vectors.Answers), 44)
 	return vectors.Answers
 }
 

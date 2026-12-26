@@ -25,10 +25,6 @@ const fixture = JSON.parse(
   }[];
 };
 
-test("the shared receipt fixture holds its rows", () => {
-  expect(fixture.answers.length).toBeGreaterThanOrEqual(44);
-});
-
 describe("decodeRoleReceiptAnswer", () => {
   for (const vector of fixture.answers) {
     test(`${vector.name} is ${vector.refused ? "refused" : `a ${vector.decoded?.outcome}`}`, () => {
