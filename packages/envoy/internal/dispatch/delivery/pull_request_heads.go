@@ -933,9 +933,6 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 // and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
 // the row (AttributionRuleVersion). The results read orders an issue's merged pull requests by the
 // two (MergeTime): the newest is the one that merged last.
-//
-// FormerHeadSHAs is the stored heads that pushes replaced (pull_request_former_heads), and nil
-// where the read did not ask for them.
 type AttributedHead struct {
 	Repo            string
 	Number          int
@@ -952,7 +949,6 @@ type AttributedHead struct {
 	MergedAt        *time.Time
 	AttributionRule int
 	MergeRank       int
-	FormerHeadSHAs  []string
 }
 
 // ApplicabilityBranch is the branch a check can name in the pull request's repository.
@@ -978,10 +974,6 @@ type MergeTime struct {
 // request's, and else Repo.
 func (head AttributedHead) RowRepo() string {
 	return cmp.Or(head.PullRepo, head.Repo)
-}
-
-func (head *AttributedHead) hasHeld(sha string) bool {
-	return head.HeadSHA == sha || slices.Contains(head.FormerHeadSHAs, sha)
 }
 
 // MergeTime is head's row as a read orders merged pull requests by when each merged, keyed by the
@@ -1380,18 +1372,17 @@ var (
 // own and reads the stored rows with them laid on.
 // A proposed basis instead previews the edit against stored heads only.
 //
-// includeFormerHeads also reads each pull request's FormerHeadSHAs, and orders the pull requests by
-// repository and number instead. One statement reads both, because a push between two statements
-// could move a commit from the head to the former heads. Only stored rows have former heads, so
-// such a read takes no answers and no proposed basis.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, includeFormerHeads bool) ([]AttributedHead, error) {
+// sharedCommits restricts the read to the first pull request, by repository and number, that held
+// both commits as heads. Current and former heads share one statement because a push can move a
+// commit between them. This stored-only evidence takes no request answers or proposed basis.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, sharedCommits *[2]string) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
 	switch {
-	case includeFormerHeads && (proposed != nil || !answers.empty()):
-		return nil, fmt.Errorf("read the pull request heads of %s: former heads are read from stored rows alone, with no answers and no proposed basis", issueKey)
-	case includeFormerHeads:
-		rows, err = q.Query(ctx, headsAttributedFormerRead, issueKey)
+	case sharedCommits != nil && (proposed != nil || !answers.empty()):
+		return nil, fmt.Errorf("read the pull request heads of %s: shared commits are read from stored rows alone, with no answers and no proposed basis", issueKey)
+	case sharedCommits != nil:
+		rows, err = q.Query(ctx, headsAttributedSharedRead, issueKey, sharedCommits[0], sharedCommits[1])
 	case proposed != nil:
 		var urls []string
 		if proposed.Links != nil {
@@ -1403,17 +1394,22 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	default:
 		rows, err = q.Query(ctx, headsAttributedAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
-	return scanAttributedHeads(rows, err, issueKey, includeFormerHeads)
+	return scanAttributedHeads(rows, err, issueKey)
 }
 
-var headsAttributedFormerRead = "with attributed as (" + headsAttributedWriterRead + `)
-	select attributed.*, array(
-		select f.head_sha from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(attributed.pull_repo, ''), attributed.repo))
-			and f.number = attributed.number
-	) as former_heads
-	from attributed
-	order by repo, number`
+var headsAttributedSharedRead = "with attributed as (" + headsAttributedWriterRead + `)
+	select h.* from attributed h
+	where (h.head_sha = $2 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $2
+	)) and (h.head_sha = $3 or exists (
+		select from pull_request_former_heads f
+		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		  and f.number = h.number and f.head_sha = $3
+	))
+	order by repo, number
+	limit 1`
 
 var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
 	union all
@@ -1427,7 +1423,7 @@ type ProposedHeadBasis struct {
 	Links *[]string
 }
 
-func scanAttributedHeads(rows pgx.Rows, err error, issueKey string, includeFormerHeads bool) ([]AttributedHead, error) {
+func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 	}
@@ -1435,14 +1431,8 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string, includeForme
 	var heads []AttributedHead
 	for rows.Next() {
 		var head AttributedHead
-		columns := [16]any{&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo}
-		columnCount := 15
-		if includeFormerHeads {
-			columns[15] = &head.FormerHeadSHAs
-			columnCount++
-		}
-		if err := rows.Scan(columns[:columnCount]...); err != nil {
+		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
+			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

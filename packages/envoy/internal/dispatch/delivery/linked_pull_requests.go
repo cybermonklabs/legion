@@ -80,17 +80,14 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 // An empty repository means no such pull request is stored.
 func SharedPullRequestHeadRepo(ctx context.Context, q store.Queryer, issue, from, to string) (string, error) {
 	var a Attributor
-	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, true)
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
 	if err != nil {
 		return "", err
 	}
-	for i := range heads {
-		head := &heads[i]
-		if head.hasHeld(from) && head.hasHeld(to) {
-			return head.Repo, nil
-		}
+	if len(heads) == 0 {
+		return "", nil
 	}
-	return "", nil
+	return heads[0].Repo, nil
 }
 
 func headAttributedQuery() string {
