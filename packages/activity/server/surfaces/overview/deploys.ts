@@ -31,7 +31,7 @@ export const deploysMigrations: readonly Migration[] = [
       ) STRICT;
       CREATE TABLE overview_deploy_change (
         repo TEXT NOT NULL, commit_sha TEXT NOT NULL, dirs TEXT NOT NULL,
-        reader INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (repo, commit_sha)
+        PRIMARY KEY (repo, commit_sha)
       ) STRICT;
       CREATE TABLE overview_deploy_folder (
         repo TEXT NOT NULL, commit_sha TEXT NOT NULL, folders TEXT NOT NULL,
@@ -41,6 +41,15 @@ export const deploysMigrations: readonly Migration[] = [
         generation TEXT PRIMARY KEY NOT NULL, observed INTEGER NOT NULL, covers_from INTEGER NOT NULL
       ) STRICT;
     `,
+  },
+  // A model built by the first schema holds the changed paths of commits without the version of
+  // the reader that read them, and one of those readers could store a short answer. The column
+  // arrives with 0, which no reader version is, so every row an older reader left is read again.
+  // A model an earlier build of this change migrated has the column inside 001 already.
+  {
+    id: "overview.deploys.002",
+    sql: "ALTER TABLE overview_deploy_change ADD COLUMN reader INTEGER NOT NULL DEFAULT 0;",
+    presentWhen: "SELECT 1 FROM pragma_table_info('overview_deploy_change') WHERE name = 'reader'",
   },
 ];
 

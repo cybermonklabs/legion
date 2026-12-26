@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { migrate } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
@@ -515,4 +516,65 @@ test("nextPage reads the rel=next URL from a GitHub Link header", () => {
   ).toBe("https://api.github.com/p2");
   expect(nextPage('<https://api.github.com/p9>; rel="last"')).toBeNull();
   expect(nextPage(null)).toBeNull();
+});
+
+test("a read model built by the first schema takes the new column and the step prepares against it", async () => {
+  const root = await temp();
+  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const path = join(root, "earlier-head.sqlite");
+  const first = deploysMigrations[0] ?? expect.unreachable();
+  // A read model of the head before the reader version: the first migration alone, recorded as
+  // applied, with a changed-path row an older reader left behind.
+  const earlier = new Database(path);
+  earlier.run(first.sql);
+  earlier.run("CREATE TABLE schema_migrations (id TEXT PRIMARY KEY) STRICT");
+  earlier.run("INSERT INTO schema_migrations (id) VALUES (?)", [first.id]);
+  earlier.run("INSERT INTO overview_deploy_change (repo, commit_sha, dirs) VALUES (?,?,?)", [
+    widgets,
+    commits.alphaOnly ?? "",
+    JSON.stringify(["alpha"]),
+  ]);
+  earlier.close();
+  const db = new Database(path);
+  migrate(db, deploysMigrations);
+  db.run(
+    "CREATE TABLE pulls_credit (repo TEXT, number INTEGER, issue_key TEXT, project TEXT, terminal TEXT, terminal_at INTEGER)"
+  );
+  const counts = { folders: 0, paths: 0 };
+  await refresh(db, {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: widgets,
+        program: "nested-beta",
+        commit: commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
+    repository: reader(
+      ["alpha", "nested/beta"],
+      { [commits.alphaOnly ?? ""]: ["alpha/main.go"] },
+      counts
+    ),
+  });
+  // The step prepared, where before this migration every refresh of an existing model failed on
+  // the missing column.
+  const production = readProduction(db, [{ repository: widgets, number: 1 }]);
+  expect(production?.rows.get(`${widgets}#1`)).toEqual({
+    deployed: 1,
+    affected: 1,
+    reason: null,
+  });
+  // The row the older reader left carries no reader version, so its paths are read again.
+  expect(counts.paths).toBe(1);
+  expect(
+    db
+      .query<{ reader: number }, [string]>(
+        "SELECT reader FROM overview_deploy_change WHERE commit_sha = ?"
+      )
+      .get(commits.alphaOnly ?? "")?.reader
+  ).toBe(1);
+  db.close();
 });
