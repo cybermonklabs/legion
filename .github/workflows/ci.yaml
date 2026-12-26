@@ -609,6 +609,7 @@ jobs:
           elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
+
       - name: Report the test keys of cistore_test
         if: ${{ !cancelled() }}
         continue-on-error: true
