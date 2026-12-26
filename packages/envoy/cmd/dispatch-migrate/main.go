@@ -32,7 +32,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-migrate", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to migrate (required)")
-	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory (default: use the embedded migrations)")
+	migrationsDir := flags.String("migrations-dir", "", "read migration files from this directory and apply this build's earlier-text list. Use a directory from main's history at or after the listed texts (default: use the embedded migrations)")
 	versionsFile := flags.String("versions-file", "", "read the migration versions to apply from this file (default: apply all migrations)")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {

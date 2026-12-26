@@ -431,6 +431,18 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return r.endReportedNoticeIn(ctx, tx, reported)
 			}
 		}
+		if notice.GoalCheck != nil {
+			pending, err := r.records.GoalCheckNoticePending(ctx, tx, issue, notice.GoalCheck.Opening, reported.leased.ID)
+			if err != nil || pending {
+				if pending {
+					pg.OnCommit(ctx, func() {
+						r.log.Info("outbox goal-check notice not re-held: another notice of its opening already waits",
+							"issue", issue, "key", key, "opening", notice.GoalCheck.Opening)
+					})
+				}
+				return err
+			}
+		}
 		due := r.now().Add(noticeReholdDelays[notice.Resends])
 		if copyDueAtOnce(held.Claim, notice.Resends, recipient) {
 			due = r.now()

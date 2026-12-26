@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { issueResultsQuery } from "../../api/queries";
 import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -27,7 +28,6 @@ import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { AgentName } from "../refs/AgentName";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { Timestamp } from "../refs/Timestamp";
 
 const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
   no: "No pass stands",

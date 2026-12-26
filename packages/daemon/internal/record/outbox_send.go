@@ -105,6 +105,11 @@ func (s OutboxSendState) EndStops(now time.Time) error {
 	return nil
 }
 
+// RecoversAnswer reports whether the row can repeat its kept first publish within the duplicate window.
+func (s OutboxSendState) RecoversAnswer(now time.Time) bool {
+	return s.Answer == AnswerUnknown && !now.IsZero() && !now.After(s.SentAt.Add(RecoveryWindow))
+}
+
 // LockNoticeSend serializes short floor, rehold and finalization transactions by logical key.
 // Callers transferring kept claims lock facts and their decision rows first. No caller holds
 // this lock over HTTP, a goroutine join or any other external wait.

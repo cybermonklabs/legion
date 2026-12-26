@@ -255,6 +255,17 @@ func (s projectRecords) EndNotice(ctx context.Context, tx pgx.Tx, row record.Out
 	return nil
 }
 
+func (s projectRecords) EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) ([]record.EndedGoalNotice, error) {
+	notices, err := s.Store.EndGoalCheck(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if len(notices) != 0 && s.ownsKey(record.OutboxKindNotice, issue) {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: issue, Kind: record.OutboxKindNotice})
+	}
+	return notices, nil
+}
+
 func (s projectRecords) DropOutboxRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 	issues, err := record.NoticeIssuesOfRows(ctx, tx, ids)
 	if err != nil {

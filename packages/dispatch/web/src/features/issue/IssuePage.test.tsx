@@ -1716,20 +1716,15 @@ test("IssuePage opens the Decisions tab with the t d chord", async () => {
   }
 });
 
-test("IssuePage opens the Steps tab with the t e chord", async () => {
-  const user = userEvent.setup();
+test("IssuePage opens legacy Steps links in Plan and reads the runs", async () => {
   const restore = stubIssuePage(issue);
   const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
-  const view = renderIssuePage("/issues/CORE-1/spec");
+  const view = renderIssuePage("/issues/CORE-1/steps");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
-    await user.keyboard("t");
-    await user.keyboard("e");
-
-    await screen.findByRole("tab", { name: "Steps", selected: true });
-    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/steps");
-    await screen.findByText("No step of this issue has run in Legion.");
+    await screen.findByRole("tab", { name: "Plan", selected: true });
+    expect(screen.queryByRole("tab", { name: "Steps" })).toBeNull();
+    await screen.findByRole("region", { name: "Other task runs empty state" });
     expect(steps).toHaveBeenCalledWith("CORE-1");
   } finally {
     view.unmount();
@@ -1738,7 +1733,7 @@ test("IssuePage opens the Steps tab with the t e chord", async () => {
   }
 });
 
-test("IssuePage stops the Steps tab's reads while another tab is shown, and restarts them when Steps is", async () => {
+test("IssuePage stops reading runs while Plan is hidden and catches up when it opens again", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();
     const restore = stubIssuePage(issue);
@@ -1746,7 +1741,7 @@ test("IssuePage stops the Steps tab's reads while another tab is shown, and rest
     const view = renderIssuePage("/issues/CORE-1/steps");
     try {
       await tick(0);
-      expect(screen.getByRole("tab", { name: "Steps", selected: true })).toBeDefined();
+      expect(screen.getByRole("tab", { name: "Plan", selected: true })).toBeDefined();
       expect(steps).toHaveBeenCalledTimes(1);
 
       await user.click(screen.getByRole("tab", { name: "Activity" }));
@@ -1756,7 +1751,7 @@ test("IssuePage stops the Steps tab's reads while another tab is shown, and rest
       await tick(600_000, 1_000);
       expect(steps).toHaveBeenCalledTimes(left);
 
-      await user.click(screen.getByRole("tab", { name: "Steps" }));
+      await user.click(screen.getByRole("tab", { name: "Plan" }));
       await tick(300_000, 1_000);
       expect(steps).toHaveBeenCalledTimes(left + 7);
     } finally {

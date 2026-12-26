@@ -14,31 +14,47 @@ import (
 	"github.com/grafana/ai-sdk/schema"
 )
 
+func rememberToolName(named map[string]bool, name, verb string) error {
+	switch {
+	case name == "":
+		return errors.New("agentloop: a tool has no name")
+	case named[name]:
+		return fmt.Errorf("agentloop: tool %s is %s twice", name, verb)
+	}
+	named[name] = true
+	return nil
+}
+
+func sdkTool(name, description string, raw json.RawMessage) (aisdk.Tool, error) {
+	input, err := schema.SchemaFromJSON(raw)
+	if err != nil {
+		return aisdk.Tool{}, fmt.Errorf("agentloop: tool %s's schema: %w", name, err)
+	}
+	return aisdk.Tool{Description: description, InputSchema: input}, nil
+}
+
 func (r *run) toolSet() (aisdk.ToolSet, error) {
 	if len(r.req.Tools) == 0 {
 		return nil, nil
 	}
 	set := make(aisdk.ToolSet, len(r.req.Tools))
 	for _, t := range r.req.Tools {
-		input, err := schema.SchemaFromJSON(t.Schema)
+		tool, err := sdkTool(t.Name, t.Description, t.Schema)
 		if err != nil {
-			return nil, fmt.Errorf("agentloop: tool %s's schema: %w", t.Name, err)
+			return nil, err
 		}
-		set[t.Name] = aisdk.Tool{
-			Description: t.Description,
-			InputSchema: input,
-			Execute: func(ctx context.Context, raw json.RawMessage, opts aisdk.ToolExecutionOptions) (json.RawMessage, error) {
-				output, isError := r.call(ctx, t, opts.ToolCallID, raw)
-				if isError {
-					return nil, errors.New(output)
-				}
-				return json.Marshal(output)
-			},
-			OnInputAvailable: func(_ json.RawMessage, opts aisdk.ToolExecutionOptions) {
-				r.index(opts.ToolCallID)
-				r.order.announce(opts.ToolCallID)
-			},
+		tool.Execute = func(ctx context.Context, raw json.RawMessage, opts aisdk.ToolExecutionOptions) (json.RawMessage, error) {
+			output, isError := r.call(ctx, t, opts.ToolCallID, raw)
+			if isError {
+				return nil, errors.New(output)
+			}
+			return json.Marshal(output)
 		}
+		tool.OnInputAvailable = func(_ json.RawMessage, opts aisdk.ToolExecutionOptions) {
+			r.index(opts.ToolCallID)
+			r.order.announce(opts.ToolCallID)
+		}
+		set[t.Name] = tool
 	}
 	return set, nil
 }

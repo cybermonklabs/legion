@@ -44,6 +44,8 @@ func (startup *startupState) reserveLeases() {
 	leases.redeliver = reserve("webhook redelivery")
 	leases.ciReconcile = reserve("CI reconcile")
 	leases.windowReconcile = reserve("merge window reconcile")
+	leases.windowReadinessRepair = reserve("merge window GitHub readiness repair")
+	leases.windowReadinessSweep = reserve("merge window GitHub readiness sweep")
 	leases.mergeWindow = reserve("merge window")
 	leases.ciVerify = reserve("CI verify")
 	leases.architectureImport = reserve("architecture import")

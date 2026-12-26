@@ -3,6 +3,7 @@ package errorbody
 import (
 	"go/ast"
 	"go/token"
+	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -13,7 +14,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError and testHookFailure in either package, and an api writeVersionedError that holds another number of errorBody literals than one",
+	Doc:  "reports an apicode.Code or apicode.Condition literal in a non-test file of internal/dispatch/api or internal/dispatch/routes, an errorBody literal there outside api's writeVersionedError, testHookFailure in either package and the empty routeAnswer.Body schema marker of an api declareRow, and an api writeVersionedError that holds another number of errorBody literals than one",
 	Run:  run,
 }
 
@@ -42,7 +43,7 @@ func run(pass *analysis.Pass) (any, error) {
 					writerDeclaration = declared
 				}
 			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
+			ast.PreorderStack(declaration, nil, func(node ast.Node, stack []ast.Node) bool {
 				literal, ok := node.(*ast.CompositeLit)
 				if !ok {
 					return true
@@ -62,6 +63,9 @@ func run(pass *analysis.Pass) (any, error) {
 						}
 						break
 					}
+					if pass.Pkg.Path() == apiPackage && routeBodyMarker(pass, literal, stack) {
+						break
+					}
 					report.Reportf(pass, literal.Pos(), "an errorBody literal outside %s: write the refusal through writeError or writeErrorAt, which answer the code by the version of the request's route", writer)
 				}
 				return true
@@ -77,4 +81,37 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	report.Absence(pass, at, "%s holds %d errorBody literals, want the one it writes: every refusal's body is written there, by the version its route was mounted at", writer, written)
 	return nil, nil
+}
+
+func routeBodyMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.Node) bool {
+	if len(literal.Elts) != 0 || len(stack) < 2 {
+		return false
+	}
+	field, ok := stack[len(stack)-1].(*ast.KeyValueExpr)
+	if !ok || field.Value != literal {
+		return false
+	}
+	key, ok := field.Key.(*ast.Ident)
+	if !ok || key.Name != "Body" {
+		return false
+	}
+	answer, ok := stack[len(stack)-2].(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	typ, ok := pass.TypesInfo.TypeOf(answer).(*types.Named)
+	if !ok || typ.Obj().Pkg() != pass.Pkg || typ.Obj().Name() != "routeAnswer" {
+		return false
+	}
+	for _, node := range stack[:len(stack)-2] {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if ok && name.Name == "declareRow" && pass.TypesInfo.Uses[name] == pass.Pkg.Scope().Lookup(name.Name) {
+			return true
+		}
+	}
+	return false
 }

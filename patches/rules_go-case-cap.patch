@@ -1,8 +1,22 @@
 diff --git a/go/tools/builders/generate_test_main.go b/go/tools/builders/generate_test_main.go
-index 0326b3b..a5ead1c 100644
+index 0326b3b..909a544 100644
 --- a/go/tools/builders/generate_test_main.go
 +++ b/go/tools/builders/generate_test_main.go
-@@ -166,7 +166,7 @@ func main() {
+@@ -132,6 +132,13 @@ var examples = []testing.InternalExample{
+ {{end}}
+ }
+ 
++type caseFrameDeps struct{ testdeps.TestDeps }
++
++func (d caseFrameDeps) ImportPath() string {
++	bzltestutil.EndCaseFraming()
++	return d.TestDeps.ImportPath()
++}
++
+ func testsInShard() []testing.InternalTest {
+ 	totalShards, err := strconv.Atoi(os.Getenv("TEST_TOTAL_SHARDS"))
+ 	if err != nil || totalShards <= 1 {
+@@ -166,7 +173,7 @@ func main() {
  	_ = os.Unsetenv("GO_TEST_RUN_FROM_BAZEL")
  
  	if bzltestutil.ShouldWrap() {
@@ -11,10 +25,12 @@ index 0326b3b..a5ead1c 100644
  		exitCode := 0
  		if xerr, ok := err.(*exec.ExitError); ok {
  			exitCode = xerr.ExitCode()
-@@ -193,6 +193,7 @@ func main() {
+@@ -192,7 +199,8 @@ func main() {
+ 		testdeps.CoverMarkProfileEmittedFunc = cfile.MarkProfileEmitted
  	{{end}}
  
- 	m := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)
+-	m := testing.MainStart(testdeps.TestDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)
++	m := testing.MainStart(caseFrameDeps{}, testsInShard(), benchmarks, fuzzTargets, examples)
 +	bzltestutil.ForceCaseFraming()
  
  	if filter := os.Getenv("TESTBRIDGE_TEST_ONLY"); filter != "" {
@@ -86,10 +102,10 @@ index 0000000..49f9872
 +}
 diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
 new file mode 100644
-index 0000000..bc3bc13
+index 0000000..559d986
 --- /dev/null
 +++ b/go/tools/bzltestutil/casecap.go
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,187 @@
 +package bzltestutil
 +
 +import (
@@ -260,17 +276,22 @@ index 0000000..bc3bc13
 +func (framedVerbosity) Set(string) error { return nil }
 +func (framedVerbosity) IsBoolFlag() bool { return true }
 +
++const caseFrameEnv = "GO_TEST_CASE_FRAME"
++
 +// Set the testing flag before user TestMain, and reserve it even when TestMain parses flags.
 +func ForceCaseFraming() {
-+	if os.Getenv("LEGION_GO_CASE_FRAME") != "1" {
++	if os.Getenv(caseFrameEnv) != "1" {
 +		return
 +	}
-+	os.Unsetenv("LEGION_GO_CASE_FRAME")
 +	f := flag.Lookup("test.v")
 +	if err := f.Value.Set("test2json"); err != nil {
 +		panic(err)
 +	}
 +	f.Value = framedVerbosity{f.Value}
++}
++
++func EndCaseFraming() {
++	os.Unsetenv(caseFrameEnv)
 +}
 diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
 new file mode 100644
@@ -421,7 +442,7 @@ index b1d8fc4..e274288 100644
  	if c.mode&Timestamp != 0 {
  		t := time.Now()
 diff --git a/go/tools/bzltestutil/wrap.go b/go/tools/bzltestutil/wrap.go
-index e2079fc..3de5032 100644
+index e2079fc..c12c14a 100644
 --- a/go/tools/bzltestutil/wrap.go
 +++ b/go/tools/bzltestutil/wrap.go
 @@ -72,6 +72,7 @@ type streamMerger struct {
@@ -578,12 +599,12 @@ index e2079fc..3de5032 100644
  	cmd := exec.Command(exePath, args...)
  	cmd.Env = append(os.Environ(), "GO_TEST_WRAP=0")
 +	if record != "" {
-+		// The generated child consumes the framing request before calling TestMain. No
++		// The generated child consumes the framing request when its tests start. No
 +		// subprocess of a test may inherit the output path or arm another observation.
-+		cmd.Env = append(cmd.Env, "LEGION_GO_CASE_RECORD=", "LEGION_GO_CASE_FRAME=",
++		cmd.Env = append(cmd.Env, "LEGION_GO_CASE_RECORD=", caseFrameEnv+"=",
 +			"LEGION_GO_CASE_EVENTS=", "LEGION_GO_CASE_EVENT_PACKAGE=")
 +		if !list && !native {
-+			cmd.Env = append(cmd.Env, "LEGION_GO_CASE_FRAME=1")
++			cmd.Env = append(cmd.Env, caseFrameEnv+"=1")
 +		}
 +	}
  	// On Windows, any current directory value longer than MAX_PATH(260 chars)

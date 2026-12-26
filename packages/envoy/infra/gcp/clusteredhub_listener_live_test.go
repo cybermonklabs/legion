@@ -32,8 +32,6 @@ const (
 	clusteredHubListenerPodIP = "127.0.0.2"
 
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
-
-	clusteredHubListenerBindDeadline = 135 * time.Second
 )
 
 var liveListenerClient = &http.Client{
@@ -345,9 +343,19 @@ func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
 	answers += reads
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the hand-over")
 	t.Logf("the hand-over took %.1fs: %s", handover.Seconds(), strings.TrimSpace(body))
-	require.Less(t, handover, clusteredHubListenerBindDeadline,
-		"the hand-over took %.1fs, at or past the %s at which the second listener gives up its start:\n%s",
-		handover.Seconds(), clusteredHubListenerBindDeadline, second.Output.String())
+	// The listener itself bounds the hand-over: once cmd/listener/durable.go's durableBindDeadline
+	// has passed with an attempt refused, bindListenerDurable returns errListenerDurableBindExhausted
+	// and the listener shuts its start down (main.go, "subscribe failed after max attempts"), which
+	// shows as the second listener exiting, which awaitListenerStatus fails on. An attempt that
+	// began inside the deadline and bound after it, or a reconnect's re-subscribe that bound
+	// (bindListenerDurable's client.SubOK), is a hand-over the listener takes by design, and
+	// passes. The select below reads the exit once more, for a listener that answered healthy, the
+	// durable bound, and then ended at once.
+	select {
+	case <-second.Exited:
+		t.Fatalf("the second listener exited just after it reported the durable bound:\n%s", second.Output.String())
+	default:
+	}
 
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }

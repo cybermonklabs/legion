@@ -68,6 +68,7 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 		Stream:             "KV_" + bus.RoleClaimBucket,
 		Subject:            "$KV." + bus.RoleClaimBucket + "." + faultRole,
 		Shape:              shape,
+		EveryCopyWriteWait: 2 * time.Second,
 		Provision: func(t *testing.T, rig *lastseqfault.Rig) {
 			conn := bustest.Fixture(testnats.Connect(t, rig.Cluster.URL()))
 			defer conn.Close()

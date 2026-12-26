@@ -478,5 +478,53 @@ check "and its stdout still says the list was not checked" \
   "$(contains "$out" "^check-private-names: $unchecked")"
 check "with the command that checks it by hand" "$(contains "$out" "$by_hand")"
 
+echo "case: public rules still reject separate content and path findings"
+root=$(fixture public-rules)
+printf 'Ask the %s team.\n' "$company_proper" > "$root/docs/people.md"
+printf 'See %s-%s-example for context.\n' "$company" "$labs" > "$root/docs/team.md"
+printf 'Use listener.%s.%s for the service.\n' "$internal" "$private_host_suffix" > "$root/docs/service.md"
+printf 'See %s for context.\n' "$repo_en_dash" > "$root/docs/project.md"
+printf 'Clean contents.\n' > "$root/docs/$key-8.md"
+printf 'See %s for context.\n' "$repo_en_dash" > "$root/docs/bun.lock"
+printf 'See %s for context.\n' "$repo_en_dash" > "$root/outside.md"
+ln -s ../outside.md "$root/docs/linked.md"
+PRIVATE_NAME_PUBLIC_ONLY=yes run_check_as pull_request '' "$root" docs
+check "exits 1" "$(is "$status" 1)"
+check "keeps the case-sensitive content finding" "$(contains "$out" 'docs/people.md:1: names the company')"
+check "keeps the two-word content finding" "$(contains "$out" 'docs/team.md:1: names the company')"
+check "keeps the internal host finding" "$(contains "$out" 'docs/service.md:1: names')"
+check "keeps the repository content finding" "$(contains "$out" 'docs/project.md:1: names the private deployment repository')"
+check "checks the path of a file with clean contents" \
+  "$(contains "$out" '::error::docs/<name>[^:]*: names the private deployment repository or its Dispatch project key in its path')"
+check "does not read lockfile contents" "$(is "$(contains "$out" 'docs/bun\.lock')" false)"
+check "does not follow a named tree's file symlink" "$(is "$(contains "$out" 'docs/linked\.md')" false)"
+
+echo "case: the read-only Bazel scan reads linked inputs without copying them"
+runfiles="$work/runfiles"
+runroot="$runfiles/_main"
+run_tmp="$work/run-tmp"
+mkdir -p "$runroot/.github/scripts" "$runroot/docs" "$run_tmp"
+printf 'A clean %s.\n' "$company" > "$work/clean.md"
+printf 'Use listener.%s.%s for the service.\n' "$internal" "$private_host_suffix" > "$work/planted.md"
+ln -s "$check_script" "$runroot/.github/scripts/check-private-names.sh"
+ln -s "$work/clean.md" "$runroot/docs/clean.md"
+ln -s "$work/planted.md" "$runroot/docs/planted.md"
+ln -s "$work/planted.md" "$runroot/docs/go.sum"
+run_bazel_scan() {
+  env -u PRIVATE_NAME_TERMS TEST_SRCDIR="$runfiles" TEST_TMPDIR="$run_tmp" \
+    LEGION_HARNESS_READONLY_RUNFILES=yes PRIVATE_NAME_PUBLIC_ONLY=yes \
+    bash "$script_dir/../../bazel/sh/harness.sh" .github/scripts/check-private-names.sh .
+}
+status=0
+out=$(run_bazel_scan 2>&1) || status=$?
+check "the linked violation is reported at its logical path" \
+  "$(is "$status:$(contains "$out" 'docs/planted\.md:1: names a private internal host')" 1:true)"
+check "the clean link and lockfile pass" "$(is "$(contains "$out" 'docs/(clean\.md|go\.sum):')" false)"
+check "the runfiles tree is not copied" "$(test ! -e "$run_tmp/root" && echo true || echo false)"
+ln -s "$runroot/docs/no-such-input" "$runroot/docs/broken.md"
+status=0
+out=$(run_bazel_scan 2>&1) || status=$?
+check "an unresolved runfile refuses the scan" "$(is "$status" 2)"
+
 finish_self_log
 summary "check-private-names.sh"

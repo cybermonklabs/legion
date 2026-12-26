@@ -262,6 +262,18 @@ func (r *outbox) firstPublish(ctx context.Context, row record.OutboxRow, message
 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
 	defer cancel()
 	if err := store.Transact(keeping, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if row.Kind == record.OutboxKindNotice {
+			if _, err := record.LockLeasedNotice(ctx, tx, row); err != nil {
+				return err
+			}
+			state, err := r.records.OutboxSendState(ctx, tx, row.ID, row.LeaseToken)
+			if err != nil {
+				return err
+			}
+			if err := roleSendPermission(state, r.clockNow()); err != nil {
+				return err
+			}
+		}
 		var err error
 		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, r.clockNow())
 		return err
@@ -1162,6 +1174,10 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.WaitDue:
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", "wait-due:"+value.ID,
 			intake.WaitDue{Issue: row.Issue, ID: value.ID}, r.handlers...)
+		return err
+	case record.GoalCheckDue:
+		fact := intake.GoalCheckDue{Issue: row.Issue, Opening: value.Opening, DueAt: value.DueAt}
+		_, err := intake.ApplyFact(ctx, r.pool, "outbox", fact.ID(), fact, r.handlers...)
 		return err
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
@@ -2127,6 +2143,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		r.log.Info("outbox notice finished without publishing: its row was deleted under its lease", "row", row.ID, "kind", payload.Kind, "issue", row.Issue)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its outbox row was deleted before it ran")
 	}
+	if errors.Is(err, errGoalCheckEnded) {
+		r.log.Info("outbox goal-check notice finished without publishing: its opening no longer stands",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
+		return noticeEndedLocally{}
+	}
 	var superseded changesSuperseded
 	if errors.As(err, &superseded) {
 		r.log.Info("outbox changes request finished without publishing: the person's approval followed it", "row", row.ID, "issue", row.Issue,
@@ -2144,6 +2165,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if err != nil {
 		return err
+	}
+	if tree.goalRecovers {
+		architect, err := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		return r.publishNotice(ctx, row, payload, tree, architect, supervise.Claim{})
 	}
 	architect, err := noticeArchitect(tree.project, tree.issues, issue, payload, r.holdsItsRole)
 	if err != nil {
@@ -2269,6 +2297,30 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		told = view.Claim
 	}
+	if payload.GoalCheck != nil {
+		link := r.goalCheckPlanLink(ctx, row.Issue, tree.goalPlan)
+		if link != "" {
+			var current *record.GoalCheck
+			if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				current, err = r.records.GoalCheckOf(ctx, tx, row.Issue)
+				return err
+			}); err != nil {
+				return err
+			}
+			if current == nil || current.Opening != payload.GoalCheck.Opening {
+				r.log.Info("outbox goal-check notice finished without publishing: its opening no longer stands",
+					"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "opening", payload.GoalCheck.Opening)
+				return noticeEndedLocally{}
+			}
+		}
+		payload.Reason = workflow.GoalCheckReason(row.Issue, link)
+	}
+	return r.publishNotice(ctx, row, payload, tree, architect, told)
+}
+
+func (r *outbox) publishNotice(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token, told supervise.Claim) error {
+	notice, _ := payload.Published(row.ID)
 	publishKey := payload.PublishKey(row)
 	if first := row.FirstPublish; first != nil {
 		publishKey = first.DedupeKey
@@ -2661,7 +2713,8 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	if _, asks := record.ChangesRequest(payload); asks {
 		read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 		err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
-			return r.stillOwed(ctx, tx, row, payload)
+			_, err := r.stillOwed(ctx, tx, row, payload)
+			return err
 		})
 		args := []any{"row", row.ID, "issue", row.Issue, "root", payload.Root, "ref", payload.Ref,
 			"version", payload.Version}

@@ -194,6 +194,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "Controller cleared" : "Controller registered";
+    case "controller.feed":
+      return "";
     case "ask.resolved":
       return askResolvedParts(event);
     case "ask.answered":
@@ -209,7 +211,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
       ];
     case "ask.edited":
@@ -241,7 +243,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("message", event.payload.id, event.issue_key)
+            textSourceOf("message", event.payload.id, event.issue_key, event.question_document)
           ),
         ]
       );
@@ -265,7 +267,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("comment", event.payload.id, event.issue_key)
+            textSourceOf("comment", event.payload.id, event.issue_key, event.question_document)
           ),
         ]
       );

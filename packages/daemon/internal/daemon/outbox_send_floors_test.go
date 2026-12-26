@@ -678,6 +678,36 @@ func endsLocally(err error) bool {
 	return errors.As(err, &local)
 }
 
+type settlementResponsePublisher struct {
+	outboxNotices
+	mu      sync.Mutex
+	calls   int
+	reached chan error
+	release <-chan struct{}
+}
+
+func (p *settlementResponsePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	holder, err := p.outboxNotices.Publish(ctx, topic, message, payload, key)
+	p.mu.Lock()
+	p.calls++
+	first := p.calls == 1
+	p.mu.Unlock()
+	if first {
+		p.reached <- err
+		<-p.release
+	}
+	return holder, err
+}
+
+func (p *settlementResponsePublisher) checkOnePublish(t *testing.T) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.calls != 1 {
+		t.Fatalf("the notice published %d times, want its one original answer", p.calls)
+	}
+}
+
 func runUnderReplacedLease(t *testing.T, pool *store.Pool, runner *outbox, rowID int64,
 	hold func(context.Context, pgx.Tx) error) (atBarrier, after, lease string) {
 	t.Helper()
@@ -693,6 +723,58 @@ func runUnderReplacedLease(t *testing.T, pool *store.Pool, runner *outbox, rowID
 	ran, runCtx := make(chan error, 1), testwait.Context(t)
 	go func() { ran <- runner.RunOnce(runCtx) }()
 	awaitFloorRunnerLock(t, barrier, pid, "the run's settlement to wait on the barrier", ran)
+	return replaceLeaseAtSettlementBarrier(t, pool, rowID, barrier, ran)
+}
+
+func runAfterResponseUnderReplacedLease(t *testing.T, pool *store.Pool, runner *outbox, rowID int64, answer error,
+	hold func(context.Context, pgx.Tx) error) (atBarrier, after, lease string) {
+	t.Helper()
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	publisher := &settlementResponsePublisher{outboxNotices: runner.notices, reached: make(chan error, 1), release: release}
+	runner.notices = publisher
+	pid := floorRunnerBackend(t, runner)
+	ran := make(chan error, 1)
+	runCtx, cancelRun := context.WithCancel(testwait.Context(t))
+	joined := make(chan struct{})
+	var barrier pgx.Tx
+	defer func() {
+		resume()
+		if barrier != nil {
+			_ = barrier.Rollback(context.Background())
+		}
+		cancelRun()
+		testwait.Receive(t, "the joined response-settlement run", joined)
+	}()
+	go func() { defer close(joined); ran <- runner.RunOnce(runCtx) }()
+	select {
+	case published := <-publisher.reached:
+		if !errors.Is(published, answer) {
+			t.Fatalf("the publish answered %v, want the original %v before settlement", published, answer)
+		}
+	case err := <-ran:
+		t.Fatalf("the run answered before publication reached its response: %v", err)
+	case <-runCtx.Done():
+		t.Fatalf("the publish did not reach its response: %v", runCtx.Err())
+	}
+	publisher.checkOnePublish(t)
+	var err error
+	barrier, err = pool.BeginTx(t.Context(), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hold(t.Context(), barrier); err != nil {
+		t.Fatal(err)
+	}
+	resume()
+	awaitFloorRunnerLock(t, barrier, pid, "the response's settlement to wait on the barrier", ran)
+	atBarrier, after, lease = replaceLeaseAtSettlementBarrier(t, pool, rowID, barrier, ran)
+	publisher.checkOnePublish(t)
+	return atBarrier, after, lease
+}
+
+func replaceLeaseAtSettlementBarrier(t *testing.T, pool *store.Pool, rowID int64, barrier pgx.Tx, ran <-chan error) (atBarrier, after, lease string) {
+	t.Helper()
 	atBarrier = keptSettlementState(t, pool)
 	replaced, err := pool.Exec(t.Context(), `update outbox set lease_token = 'replaced', lease_until = now() + interval '1 hour'
 		where id = $1 and lease_token <> ''`, rowID)
@@ -799,7 +881,7 @@ func runStaleLeaseNoticeSettlements(t *testing.T) {
 		kept := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon did not delete the pod of LEGION-1 (pod pod-a)."}
 		rowID := enqueueNoticeRow(t, pool, records, "LEGION-1", kept, time.Now())
-		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, func(ctx context.Context, tx pgx.Tx) error {
+		atBarrier, after, lease := runAfterResponseUnderReplacedLease(t, pool, runner, rowID, notify.ErrNoHolder, func(ctx context.Context, tx pgx.Tx) error {
 			if err := record.LockNoticeSend(ctx, tx, rowID); err != nil {
 				return err
 			}
@@ -807,6 +889,9 @@ func runStaleLeaseNoticeSettlements(t *testing.T) {
 			return err
 		})
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
+		if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 {
+			t.Fatalf("the absent-architect notice attempted %d publishes and delivered %+v, want one ErrNoHolder attempt and no delivery", attempts, delivered)
+		}
 	})
 	t.Run("stopped_tree_parked_decision", func(t *testing.T) {
 		t.Parallel()
@@ -894,7 +979,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 		t.Parallel()
 		publisher := &hookPublisher{answer: receiptTimeout}
 		pool, runner, rowID, hold := keptCatchUpRun(t, publisher, supervise.StateWorking)
-		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
+		atBarrier, after, lease := runAfterResponseUnderReplacedLease(t, pool, runner, rowID, receiptTimeout, hold)
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
 	})
 	t.Run("superseded", func(t *testing.T) {
@@ -912,7 +997,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 				return recordtest.WriteIssue(ctx, tx, records, *stored)
 			})
 		}
-		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
+		atBarrier, after, lease := runAfterResponseUnderReplacedLease(t, pool, runner, rowID, receiptTimeout, hold)
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
 		publisher.ranHook(t)
 	})
@@ -924,7 +1009,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 			where id = $2`, len(noticeReholdDelays), rowID); err != nil {
 			t.Fatal(err)
 		}
-		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
+		atBarrier, after, lease := runAfterResponseUnderReplacedLease(t, pool, runner, rowID, receiptTimeout, hold)
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
 	})
 	t.Run("stopped_tree", func(t *testing.T) {
@@ -949,7 +1034,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 			supervisor: sup, project: "legion", now: time.Now}
 		decision := record.Notice{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec"}
 		rowID := enqueueNoticeRow(t, pool, records, "LEGION-1", decision, time.Now())
-		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, func(ctx context.Context, tx pgx.Tx) error {
+		atBarrier, after, lease := runAfterResponseUnderReplacedLease(t, pool, runner, rowID, receiptTimeout, func(ctx context.Context, tx pgx.Tx) error {
 			if err := record.LockNoticeSend(ctx, tx, rowID); err != nil {
 				return err
 			}
@@ -970,7 +1055,7 @@ func runStaleLeaseReceiptTimeoutRehold(t *testing.T) {
 				issue.Status, issue.LingerUntil = "done", &until
 			})
 		}
-		atBarrier, after, lease := runUnderReplacedLease(t, pool, runner, rowID, hold)
+		atBarrier, after, lease := runAfterResponseUnderReplacedLease(t, pool, runner, rowID, receiptTimeout, hold)
 		checkUnchangedUnderReplacedLease(t, rowID, atBarrier, after, lease)
 		publisher.ranHook(t)
 	})

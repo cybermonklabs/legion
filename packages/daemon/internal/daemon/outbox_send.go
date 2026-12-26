@@ -74,13 +74,17 @@ func (r *outbox) beforeRoleSend(ctx context.Context, row record.OutboxRow) error
 	}); err != nil {
 		return err
 	}
+	return roleSendPermission(state, r.clockNow())
+}
+
+func roleSendPermission(state record.OutboxSendState, now time.Time) error {
 	if !state.Leased {
 		return record.ErrOutboxLeaseLost
 	}
-	if err := state.EndStops(r.clockNow()); err != nil {
+	if err := state.EndStops(now); err != nil {
 		return err
 	}
-	if state.RetryAfterAt != nil && state.RetryAfterAt.After(r.clockNow()) {
+	if state.RetryAfterAt != nil && state.RetryAfterAt.After(now) {
 		return wait.Routine(sendDeferred{at: *state.RetryAfterAt})
 	}
 	return nil

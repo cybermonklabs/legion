@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+all_files()
+
+# check holds each Dispatch Go file to a module note and the lint markers to what write decides.
+# Not --exact: a move renames a marker's pattern and not its file, which only --exact refuses.
+# keep
+with_tools_test(
+    name = "check_tree",
+    size = "small",
+    args = [
+        "--in",
+        "packages/envoy",
+        "$(rootpath //packages/envoy/cmd/dispatch-modules)",
+        "check",
+    ],
+    data = [
+        "//:dispatch_architecture",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go_tree",
+        "//packages/envoy/cmd/dispatch-modules",
+        "//packages/envoy/cmd/dispatch-modules:all_files",
+        "//packages/envoy/internal/dispatch/tables:all_files",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go_sdk",
+        "source_tree",
+    ],
+)
