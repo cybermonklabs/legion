@@ -34,12 +34,13 @@ func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model
 
 // Visibility or retirement may change after a page, but its checkpoint must keep its place.
 func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID string) (string, bool, error) {
-	if uuid.Validate(artifactID) != nil {
+	id, err := uuid.Parse(artifactID)
+	if err != nil {
 		return "", false, nil
 	}
 	var order string
-	err := s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
-		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, artifactID, s.issue).Scan(&order)
+	err = s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
+		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, id.String(), s.issue).Scan(&order)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -187,7 +188,7 @@ func visibleDocument(a string) string {
 }
 
 const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
-const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
+const roleDocument = `(a.is_primary or a.role in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
 
 // Each arm resolves a single parent's immediate children using that source's
 // parent key. The page query hydrates only its limited key selection; the

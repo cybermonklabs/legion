@@ -58,8 +58,38 @@ func requirePrecursorCursorShape(t *testing.T, token *string) map[string]any {
 	return fields
 }
 
+func precursorTreeRequest(t *testing.T, handler http.Handler, target, login string, trees bool) *httptest.ResponseRecorder {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodGet, target, nil, login)
+	if trees {
+		request.Header.Set("Dispatch-Trees", "1")
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
+func requirePrecursorRefusal(t *testing.T, name string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	code, _ := refusalOf(t, response)
+	if response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
+		t.Fatalf("%s returned %d %s, want 400 INVALID_QUERY", name, response.Code, response.Body.String())
+	}
+}
+
+func precursorRootChildIDs(page displaymodel.IssueTreeRead, issue string) []string {
+	var ids []string
+	for _, node := range page.Nodes {
+		if node.Parent != nil && node.Parent.ID == issue {
+			ids = append(ids, node.ID)
+		}
+	}
+	return ids
+}
+
 func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {
 	t.Parallel()
+	const lensA, lensB = "10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002"
 	for _, fixture := range []struct {
 		name   string
 		legacy bool
@@ -71,7 +101,20 @@ func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {
 			t.Parallel()
 			handler, database := newTestHandlerWithStore(t)
 			createTestProject(t, handler, "TRPR")
-			issue := createAtCutIssue(t, handler, "TRPR", "Reader-only root checkpoints", nil)
+			issue := createAtCutIssue(t, handler, "TRPR", "Reader-only root checkpoints", map[string]any{
+				"spec": ":::requirement{#primary}\nThe primary requirement.\n:::\n",
+			})
+			verification := createIssueDocument(t, handler, issue, "verification.md", ":::check{#verify}\nVerify the release.\n:::\n")
+			plan := createIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#implement}\nImplement the release.\n:::\n")
+			var specRef string
+			if err := database.Pool.QueryRow(t.Context(), `select ref_key from artifacts where issue_key=$1 and is_primary`, issue).Scan(&specRef); err != nil {
+				t.Fatal(err)
+			}
+			roleBlocks := []string{
+				specRef + "#primary",
+				qmArtifactRefKey(t, database, verification.ID) + "#verify",
+				qmArtifactRefKey(t, database, plan.ID) + "#implement",
+			}
 			name := strings.Repeat("d", maxNewArtifactKeyBytes-len(issue+"/-md")) + ".md"
 			if fixture.legacy {
 				name = strings.Repeat("d", 5000) + ".md"
@@ -85,24 +128,27 @@ func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {
 			if !fixture.legacy && len(checkpointRef) != maxNewArtifactKeyBytes {
 				t.Fatalf("current reference has %d bytes, want %d", len(checkpointRef), maxNewArtifactKeyBytes)
 			}
-			tail := createIssueDocument(t, handler, issue, "z-tail.md", "The remaining document.\n")
-			tailRef := qmArtifactRefKey(t, database, tail.ID)
-			seedExec(t, database, "tie document timestamps at the compact checkpoint", `
-				update artifacts set created_at='2026-01-02'::timestamptz
-				where id=any(array[$1::uuid,$2::uuid])`, checkpoint.ID, tail.ID)
-			var before []string
-			for n := 1; n <= 49; n++ {
-				before = append(before, fmt.Sprintf("before-%02d", n))
+			var checkpointRole *string
+			if err := database.Pool.QueryRow(t.Context(), `select role from artifacts where id=$1::uuid`, checkpoint.ID).Scan(&checkpointRole); err != nil {
+				t.Fatal(err)
 			}
-			seedExec(t, database, "place 49 ordinary documents before the checkpoint", `
-				insert into artifacts (issue_key,project_key,slug,name,kind,created_by,created_at)
-				select $1,'TRPR',slug,slug,'doc','{"kind":"user","id":"alice"}','2026-01-01'::timestamptz
-				from unnest($2::text[]) slug`, issue, before)
+			if checkpointRole != nil {
+				t.Fatalf("checkpoint document role=%q, want NULL", *checkpointRole)
+			}
 			seedExec(t, database, "populate tied root comment windows", `
 				insert into comments (id,issue_key,author,body,created_at)
 				select ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
 					$1,'{"kind":"user","id":"alice"}','Comment '||n,'2025-01-01'::timestamptz
 				from generate_series(1,255) n`, issue)
+			seedExec(t, database, "store two tied issue-owned lenses", `
+				insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event,project_key)
+				select 'lens',id,'lens','project','live','{"text":"Inspect the release"}','2026-01-03'::timestamptz,
+					'{"kind":"user","id":"alice"}',0,'TRPR'
+				from unnest($1::text[]) id`, []string{lensB, lensA})
+			seedExec(t, database, "place both lenses under the issue", `
+				insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+				select 'lens',id,'part_of','issue',$2,now(),'{"kind":"user","id":"alice"}',0,true
+				from unnest($1::text[]) id`, []string{lensB, lensA}, issue)
 			other := createAtCutIssue(t, handler, "TRPR", "Another checkpoint owner", nil)
 			foreign := emptyDocument(t, handler, other, "foreign.md")
 			root := "/api/v2/issues/" + issue + "/tree"
@@ -129,107 +175,79 @@ func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {
 					if len(token) > 4096 {
 						t.Fatalf("independent compact root token has %d bytes, want at most 4096", len(token))
 					}
+					requireLensesOnly := func(t *testing.T, what string, answer displaymodel.IssueTreeRead) {
+						t.Helper()
+						var ids []string
+						for _, node := range answer.Nodes {
+							ids = append(ids, node.ID)
+							if node.Kind != "lens" || node.Parent == nil || node.Parent.ID != issue {
+								t.Errorf("%s returned a node other than an issue-owned lens: %+v", what, node)
+							}
+						}
+						if !slices.Equal(ids, []string{lensA, lensB}) || answer.Cursor != nil || answer.Remaining != nil {
+							t.Fatalf("%s replayed or skipped root children: IDs=%v cursor=%v remaining=%v, want only %s and %s",
+								what, ids, answer.Cursor, answer.Remaining, lensA, lensB)
+						}
+						if answer.CommentsBefore == nil || *answer.CommentsBefore != cutoff {
+							t.Fatalf("%s changed its comment window cutoff: %v", what, answer.CommentsBefore)
+						}
+					}
 					t.Run("source-artifact-progress", func(t *testing.T) {
 						params := url.Values{"cursor": {token}}
 						answer := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
-						if len(answer.Nodes) != 1 || answer.Nodes[0].ID != tailRef || answer.Nodes[0].Kind != "artifact" ||
-							answer.Nodes[0].Parent == nil || answer.Nodes[0].Parent.ID != issue || answer.Cursor != nil || answer.Remaining != nil {
-							var ids []string
-							for _, node := range answer.Nodes {
-								ids = append(ids, node.ID)
-							}
-							t.Fatalf("compact root checkpoint replayed or skipped children: got IDs=%v cursor=%v remaining=%v, want only %s", ids, answer.Cursor, answer.Remaining, tailRef)
-						}
-						if answer.CommentsBefore == nil || *answer.CommentsBefore != cutoff {
-							t.Fatalf("compact checkpoint changed its comment window cutoff: %v", answer.CommentsBefore)
-						}
+						requireLensesOnly(t, "compact ordinary-document checkpoint", answer)
 					})
-					t.Run("emitted-document-checkpoint", func(t *testing.T) {
-						var windowSource string
-						if err := database.Pool.QueryRow(t.Context(), `select created_at::text from comments where issue_key=$1 limit 1`, issue).Scan(&windowSource); err != nil {
-							t.Fatal(err)
+					t.Run("source-artifact-spellings", func(t *testing.T) {
+						var answers []*httptest.ResponseRecorder
+						for _, spelling := range []string{checkpoint.ID, "urn:uuid:" + checkpoint.ID} {
+							fields := maps.Clone(compact)
+							fields["SourceArtifact"] = spelling
+							params := url.Values{"cursor": {precursorCursorToken(t, fields)}}
+							answers = append(answers, precursorTreeRequest(t, handler, root+"?"+params.Encode(), "alice", trees))
 						}
-						afterComments := maps.Clone(compact)
-						delete(afterComments, "SourceArtifact")
-						afterComments["Source"] = "1" + windowSource + "/" + commentID(255)
-						params := url.Values{"cursor": {precursorCursorToken(t, afterComments)}}
-						page := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
-						var got []string
-						var want []string
-						for _, slug := range before {
-							want = append(want, issue+"/"+slug)
+						canonical, urn := answers[0], answers[1]
+						if canonical.Code != http.StatusOK || urn.Code != canonical.Code || urn.Body.String() != canonical.Body.String() {
+							t.Fatalf("canonical and urn:uuid SourceArtifact answered differently: canonical %d %s; urn:uuid %d %s",
+								canonical.Code, canonical.Body.String(), urn.Code, urn.Body.String())
 						}
-						want = append(want, checkpointRef)
-						for _, node := range page.Nodes {
-							if node.Kind != "artifact" || node.Parent == nil || node.Parent.ID != issue {
-								t.Fatalf("document checkpoint page returned another child: %+v", node)
-							}
-							got = append(got, node.ID)
-						}
-						if !slices.Equal(got, want) || page.Remaining == nil || *page.Remaining != 1 {
-							t.Fatalf("document checkpoint page IDs=%v remaining=%v, want 49 documents, the checkpoint and one remaining", got, page.Remaining)
-						}
-						emitted := requirePrecursorCursorShape(t, page.Cursor)
-						var stamp string
-						if err := database.Pool.QueryRow(t.Context(), `select created_at::text from artifacts where id=$1::uuid`, checkpoint.ID).Scan(&stamp); err != nil {
-							t.Fatal(err)
-						}
-						if emitted["Branch"] != issue || emitted["Source"] != "3"+stamp+"/"+checkpointRef {
-							t.Fatalf("emitted checkpoint branch=%v source=%v, want the preceding document order", emitted["Branch"], emitted["Source"])
-						}
-						params.Set("cursor", token)
-						last := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
-						if len(last.Nodes) != 1 || last.Nodes[0].ID != tailRef || last.Cursor != nil || last.Remaining != nil {
-							t.Fatalf("compact form of the emitted checkpoint returned %+v, want only %s", last, tailRef)
-						}
+						requireLensesOnly(t, "canonical and urn:uuid checkpoints", decodeBody[displaymodel.IssueTreeRead](t, canonical))
 					})
 					t.Run("preceding-cursors-and-comment-windows", func(t *testing.T) {
+						seen := make(map[string]bool)
 						var got []string
 						page := first
 						ended := false
 						for range 7 {
+							for _, id := range precursorRootChildIDs(page, issue) {
+								if seen[id] {
+									t.Fatalf("root continuation repeats %s", id)
+								}
+								seen[id] = true
+							}
 							for _, node := range page.Nodes {
-								if node.Parent == nil || node.Parent.ID != issue {
-									continue
+								if node.Parent != nil && node.Parent.ID == issue && node.Kind != "artifact" {
+									got = append(got, node.ID)
 								}
-								if node.Kind != "comment" && node.Kind != "artifact" {
-									t.Fatalf("root continuation returned another child: %+v", node)
-								}
-								got = append(got, node.ID)
 							}
 							if page.Cursor == nil {
 								ended = true
 								break
 							}
-							fields := requirePrecursorCursorShape(t, page.Cursor)
-							next := *page.Cursor
-							if len(next) > 4096 {
-								var stamp string
-								if err := database.Pool.QueryRow(t.Context(), `select created_at::text from artifacts where id=$1::uuid`, checkpoint.ID).Scan(&stamp); err != nil {
-									t.Fatal(err)
-								}
-								if fields["Branch"] != issue || fields["Source"] != "3"+stamp+"/"+checkpointRef {
-									t.Fatalf("oversized preceding checkpoint branch=%v source=%v, want the long document checkpoint", fields["Branch"], fields["Source"])
-								}
-								fields["Source"], fields["SourceArtifact"] = "", checkpoint.ID
-								next = precursorCursorToken(t, fields)
-								if len(next) > 4096 {
-									t.Fatalf("compact equivalent has %d bytes, want at most 4096", len(next))
-								}
+							requirePrecursorCursorShape(t, page.Cursor)
+							if len(*page.Cursor) > 4096 {
+								t.Fatalf("preceding root cursor has %d bytes, want at most 4096", len(*page.Cursor))
 							}
-							params := url.Values{"cursor": {next}}
+							params := url.Values{"cursor": {*page.Cursor}}
 							page = decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
 						}
 						var want []string
 						for n := 56; n <= 255; n++ {
 							want = append(want, commentID(n))
 						}
-						for _, slug := range before {
-							want = append(want, issue+"/"+slug)
-						}
-						want = append(want, checkpointRef, tailRef)
+						want = append(want, roleBlocks...)
+						want = append(want, lensA, lensB)
 						if !ended || !slices.Equal(got, want) {
-							t.Fatalf("root cursors ended=%t IDs=%v, want every current-window comment and document once: %v", ended, got, want)
+							t.Fatalf("root cursors ended=%t IDs=%v, want current-window comments, role blocks and lenses once: %v", ended, got, want)
 						}
 						params := url.Values{"comments_before": {cutoff}}
 						older := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
@@ -259,42 +277,34 @@ func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {
 					})
 					t.Run("bindings-and-bound", func(t *testing.T) {
 						for _, bad := range []struct {
-							name, field string
-							value       any
+							name  string
+							set   map[string]any
+							query url.Values
 						}{
-							{name: "foreign-artifact", field: "SourceArtifact", value: foreign.ID},
-							{name: "missing-artifact", field: "SourceArtifact", value: "ffffffff-ffff-4fff-8fff-ffffffffffff"},
-							{name: "malformed-artifact", field: "SourceArtifact", value: "not-a-uuid"},
-							{name: "two-source-forms", field: "Source", value: "1already-read"},
-							{name: "reader", field: "Reader", value: "another-reader"},
-							{name: "issue", field: "Issue", value: other},
-							{name: "kind", field: "Kind", value: "issue"},
-							{name: "view", field: "View", value: "plan"},
-							{name: "before", field: "Before", value: cutoff},
-							{name: "window", field: "Window", value: window(255, 56, true)},
+							{name: "foreign-artifact", set: map[string]any{"SourceArtifact": foreign.ID}},
+							{name: "missing-artifact", set: map[string]any{"SourceArtifact": "ffffffff-ffff-4fff-8fff-ffffffffffff"}},
+							{name: "malformed-artifact", set: map[string]any{"SourceArtifact": "not-a-uuid"}},
+							{name: "two-source-forms", set: map[string]any{"Source": "1already-read"}},
+							{name: "reader", set: map[string]any{"Reader": "another-reader"}},
+							{name: "issue", set: map[string]any{"Issue": other}},
+							{name: "kind", set: map[string]any{"Kind": "issue"}},
+							{name: "view", set: map[string]any{"View": "plan"}},
+							{name: "before", set: map[string]any{"Before": cutoff}},
+							{name: "window", set: map[string]any{"Window": window(255, 56, true)}},
+							{name: "child-issue-artifact", set: map[string]any{"Kind": "issue"}, query: url.Values{"kind": {"issue"}, "branch": {issue}}},
 						} {
 							t.Run(bad.name, func(t *testing.T) {
 								fields := maps.Clone(compact)
-								fields[bad.field] = bad.value
+								maps.Copy(fields, bad.set)
 								params := url.Values{"cursor": {precursorCursorToken(t, fields)}}
-								response := httptest.NewRecorder()
-								request := newDispatchRequest(t, http.MethodGet, root+"?"+params.Encode(), nil, "alice")
-								if trees {
-									request.Header.Set("Dispatch-Trees", "1")
+								for key, values := range bad.query {
+									params[key] = values
 								}
-								handler.ServeHTTP(response, request)
-								code, _ := refusalOf(t, response)
-								if response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-									t.Fatalf("%s token returned %d %s, want 400 INVALID_QUERY", bad.name, response.Code, response.Body.String())
-								}
+								requirePrecursorRefusal(t, bad.name+" token", precursorTreeRequest(t, handler, root+"?"+params.Encode(), "alice", trees))
 							})
 						}
 						params := url.Values{"cursor": {strings.Repeat("A", 4097)}}
-						response := dispatchRequest(t, handler, http.MethodGet, root+"?"+params.Encode(), nil, "alice")
-						code, _ := refusalOf(t, response)
-						if response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-							t.Fatalf("4097-byte token returned %d %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
-						}
+						requirePrecursorRefusal(t, "4097-byte token", precursorTreeRequest(t, handler, root+"?"+params.Encode(), "alice", trees))
 					})
 				})
 			}
@@ -382,31 +392,19 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 					t.Run("bindings", func(t *testing.T) {
 						for _, bad := range []struct {
 							name, branch, login string
-							field               string
-							value               any
+							set                 map[string]any
 						}{
 							{name: "another-branch", branch: otherRef, login: "alice"},
 							{name: "another-reader", branch: ref, login: "bob"},
-							{name: "two-branch-forms", branch: ref, login: "alice", field: "Branch", value: ref},
-							{name: "wrong-digest", branch: ref, login: "alice", field: "BranchDigest", value: strings.Repeat("0", 64)},
-							{name: "source-artifact-on-document", branch: ref, login: "alice", field: "SourceArtifact", value: document.ID},
+							{name: "two-branch-forms", branch: ref, login: "alice", set: map[string]any{"Branch": ref}},
+							{name: "wrong-digest", branch: ref, login: "alice", set: map[string]any{"BranchDigest": strings.Repeat("0", 64)}},
+							{name: "source-artifact-on-document", branch: ref, login: "alice", set: map[string]any{"SourceArtifact": document.ID, "Source": ""}},
 						} {
 							t.Run(bad.name, func(t *testing.T) {
 								fields := maps.Clone(compact)
-								if bad.field != "" {
-									fields[bad.field] = bad.value
-								}
+								maps.Copy(fields, bad.set)
 								params := url.Values{"branch": {bad.branch}, "cursor": {precursorCursorToken(t, fields)}}
-								request := newDispatchRequest(t, http.MethodGet, root+"?"+params.Encode(), nil, bad.login)
-								if trees {
-									request.Header.Set("Dispatch-Trees", "1")
-								}
-								response := httptest.NewRecorder()
-								handler.ServeHTTP(response, request)
-								code, _ := refusalOf(t, response)
-								if response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {
-									t.Fatalf("%s token returned %d %s, want 400 INVALID_QUERY", bad.name, response.Code, response.Body.String())
-								}
+								requirePrecursorRefusal(t, bad.name+" token", precursorTreeRequest(t, handler, root+"?"+params.Encode(), bad.login, trees))
 							})
 						}
 					})
@@ -420,103 +418,43 @@ func TestTreePrecursorKeepsShortCursorOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "TRPS")
-	issue := createAtCutIssue(t, handler, "TRPS", "Preceding document cursor order", nil)
-	seedExec(t, database, "store same-time documents in reverse UUID order", `
-		insert into artifacts (id,issue_key,project_key,slug,name,kind,created_by,created_at)
-		select ('00000000-0000-4000-8000-'||lpad((51-n)::text,12,'0'))::uuid,
-			$1,'TRPS','equal-'||lpad(n::text,2,'0'),'Equal '||n,'doc',
-			'{"kind":"user","id":"alice"}','2026-01-01'::timestamptz
-		from generate_series(0,50) n`, issue)
+	issue := createAtCutIssue(t, handler, "TRPS", "Preceding graph cursor order", nil)
 	var want []string
 	for n := range 51 {
-		want = append(want, issue+"/equal-"+fmt.Sprintf("%02d", n))
+		want = append(want, fmt.Sprintf("20000000-0000-4000-8000-%012d", n))
 	}
+	stored := slices.Clone(want)
+	slices.Reverse(stored)
+	seedExec(t, database, "store same-time issue-owned lenses in reverse ID order", `
+		insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event,project_key)
+		select 'lens',id,'lens','project','live','{"text":"Inspect the order"}','2026-01-01'::timestamptz,
+			'{"kind":"user","id":"alice"}',0,'TRPS'
+		from unnest($1::text[]) id`, stored)
+	seedExec(t, database, "place each lens under the issue", `
+		insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
+		select 'lens',id,'part_of','issue',$2,now(),'{"kind":"user","id":"alice"}',0,true
+		from unnest($1::text[]) id`, stored, issue)
 	root := "/api/v2/issues/" + issue + "/tree"
 	for _, trees := range []bool{false, true} {
 		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
 			first := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root, trees))
-			var got []string
-			for _, node := range first.Nodes {
-				if node.Parent != nil && node.Parent.ID == issue {
-					got = append(got, node.ID)
-				}
-			}
-			if !slices.Equal(got, want[:50]) || first.Remaining == nil || *first.Remaining != 1 {
-				t.Fatalf("same-time root IDs=%v remaining=%v, want first 50 reference keys and one remaining", got, first.Remaining)
+			if got := precursorRootChildIDs(first, issue); !slices.Equal(got, want[:50]) || first.Remaining == nil || *first.Remaining != 1 {
+				t.Fatalf("same-time root IDs=%v remaining=%v, want first 50 lens IDs and one remaining", got, first.Remaining)
 			}
 			fields := requirePrecursorCursorShape(t, first.Cursor)
 			var stamp string
-			if err := database.Pool.QueryRow(t.Context(), `select created_at::text from artifacts where issue_key=$1 and slug='equal-49'`, issue).Scan(&stamp); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select made_at::text from graph_nodes where kind='lens' and id=$1`, want[49]).Scan(&stamp); err != nil {
 				t.Fatal(err)
 			}
-			if fields["Branch"] != issue || fields["Source"] != "3"+stamp+"/"+want[49] {
-				t.Fatalf("short cursor branch=%v source=%v, want preceding reference-key order", fields["Branch"], fields["Source"])
+			if fields["Branch"] != issue || fields["Source"] != "4"+stamp+"/lens/"+want[49] {
+				t.Fatalf("short cursor branch=%v source=%v, want preceding graph-node order", fields["Branch"], fields["Source"])
 			}
 			for _, token := range []string{*first.Cursor, precursorCursorToken(t, fields)} {
 				params := url.Values{"cursor": {token}}
 				last := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root+"?"+params.Encode(), trees))
-				if len(last.Nodes) != 1 || last.Nodes[0].ID != want[50] || last.Cursor != nil || last.Remaining != nil {
+				if got := precursorRootChildIDs(last, issue); !slices.Equal(got, want[50:]) || len(last.Nodes) != 1 || last.Cursor != nil || last.Remaining != nil {
 					t.Fatalf("preceding short cursor returned %+v, want only %s", last, want[50])
 				}
-			}
-		})
-	}
-}
-
-func TestTreePrecursorKeepsOrdinaryDocumentsAndSpecialRoles(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	createTestProject(t, handler, "TRPM")
-	issue := createAtCutIssue(t, handler, "TRPM", "Ordinary document membership", map[string]any{
-		"spec": ":::requirement{#primary}\nThe primary requirement.\n:::\n",
-	})
-	verification := createIssueDocument(t, handler, issue, "verification.md", ":::check{#verify}\nVerify the release.\n:::\n")
-	plan := createIssueDocument(t, handler, issue, "plan.md", ":::plan_task{#implement}\nImplement the release.\n:::\n")
-	ordinary := createIssueDocument(t, handler, issue, "notes.md", "Ordinary notes.\n")
-	var ordinaryRole *string
-	if err := database.Pool.QueryRow(t.Context(), `select role from artifacts where id=$1::uuid`, ordinary.ID).Scan(&ordinaryRole); err != nil {
-		t.Fatal(err)
-	}
-	if ordinaryRole != nil {
-		t.Fatalf("ordinary fixture role=%q, want NULL", *ordinaryRole)
-	}
-	ref := qmArtifactRefKey(t, database, ordinary.ID)
-	root := "/api/v2/issues/" + issue + "/tree"
-	for _, trees := range []bool{false, true} {
-		t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
-			answer := decodeBody[displaymodel.IssueTreeRead](t, treesRequest(t, handler, root, trees))
-			if answer.Documents == nil || answer.Documents.Spec == nil ||
-				answer.Documents.Verification == nil || *answer.Documents.Verification != verification.ID ||
-				answer.Documents.Plan == nil || *answer.Documents.Plan != plan.ID {
-				t.Fatalf("special-role document classification changed: %+v", answer.Documents)
-			}
-			var ordinaryIDs, rootIDs []string
-			roots := 0
-			for _, document := range answer.DocumentNodes {
-				ordinaryIDs = append(ordinaryIDs, document.ArtifactID)
-			}
-			for _, node := range answer.Nodes {
-				if node.Kind == "issue" && node.ID == issue {
-					roots++
-					if node.ChildCount != 4 {
-						t.Errorf("root child count=%d, want the three role blocks and ordinary document", node.ChildCount)
-					}
-				}
-				if node.Parent == nil || node.Parent.ID != issue {
-					continue
-				}
-				if node.Kind == "artifact" {
-					rootIDs = append(rootIDs, node.ID)
-				}
-			}
-			if roots != 1 {
-				t.Fatalf("root node appeared %d times, want exactly once", roots)
-			}
-			if !slices.Equal(ordinaryIDs, []string{ordinary.ID}) || !slices.Equal(rootIDs, []string{ref}) {
-				t.Fatalf("ordinary NULL-role membership: listed IDs=%v root artifact IDs=%v, want %s and %s only", ordinaryIDs, rootIDs, ordinary.ID, ref)
-			}
-			if answer.Cursor != nil || answer.Remaining != nil {
-				t.Fatalf("four root children unexpectedly continue: cursor=%v remaining=%v", answer.Cursor, answer.Remaining)
 			}
 		})
 	}
