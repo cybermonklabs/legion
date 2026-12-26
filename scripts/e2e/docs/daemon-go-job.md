@@ -221,6 +221,7 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--dry-run` renders and server-validates the Job without creating it.
 
 `--out` must name a new or empty directory.
+This refusal, and the one for a checkout whose `bazel/tools/prepush-strace` differs from the tested tree, come back within seconds of submission, before any Job exists, so a run that ends at once is more often the client refusing than the cluster: read the client log before concluding the cluster refused the Job.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the run's bucket.
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
