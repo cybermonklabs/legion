@@ -21,7 +21,7 @@ for c in "$@"; do
   f=$out/explain-$c.txt
   echo "== $(git -C "$root" log -1 --format='%h %s' "$c")"
   echo "files: $(git -C "$root" diff --no-renames --name-only "$p" "$c" | wc -l)"
-  git -C "$root" diff --no-renames --name-only "$p" "$c" | awk '!/_test\.go$/' | head -n 12
+  git -C "$root" diff --no-renames --name-only "$p" "$c" | awk '!/_test\.go$/' | awk 'NR <= 12'
   if ! "$out/testkeys" explain -store "$out/store" -against "$p" -at "$c" "./$pkg" >"$f" 2>"$f.err"; then
     echo "UNKNOWN: explain failed: $(tail -n 3 "$f.err")"
     continue
@@ -32,5 +32,5 @@ for c in "$@"; do
   lines=$(grep -c '^  ' "$f" || true)
   if [ "$lines" -eq 0 ]; then echo "UNKNOWN: no change line in the explain output"; continue; fi
   echo "-- changes listed for >= 99% of the $changed changed tests:"
-  grep '^  ' "$f" | sort | uniq -c | awk -v n="$changed" '$1 >= 0.99 * n' | sort -rn | head -n 25 | cut -c1-200
+  grep '^  ' "$f" | sort | uniq -c | awk -v n="$changed" '$1 >= 0.99 * n' | sort -rn | awk 'NR <= 25' | cut -c1-200
 done
