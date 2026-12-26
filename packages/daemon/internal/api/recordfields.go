@@ -58,8 +58,6 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "ServingRetroRun", Column: ColumnWithheld,
 		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
-	{Field: "StartKind", Column: ColumnWithheld,
-		Reason: "the class of start the claim serves, ordinary work or a production check look, a checker's wait start or a retro after a close: it tells a relaunch to judge the launch as the outbox judged the row, since the last three run on an issue that is out of the workflow on purpose"},
 	{Field: "StoppedStartRow", Column: ColumnWithheld,
 		Reason: "the outbox row of the stop that released this claim's session, 0 for a claim no stop released: a launch held by a project pause or a pod park is refused while the claim's last start row is at or below it, so work a stop ended does not run after the issue's own resume"},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
