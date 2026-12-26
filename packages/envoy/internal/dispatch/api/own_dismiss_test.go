@@ -500,6 +500,7 @@ func (f *ownDismissFixture) sessionCommentReply(version string) func(*testing.T)
 		root := decodeMentionedComment(t, postMentionedComment(t, f.handler, f.issue, map[string]any{
 			"body": "Can this ship, @s1?", "mentions": []map[string]any{{"target": "session:s1"}},
 		}))
+		settledCommentDeliveries(t, f.database, root.ID)
 		path := "/api/v1/comments/" + root.ID + "/reply"
 		if version == "v2" {
 			path = "/api/v2/comments/" + root.ID + "/replies"

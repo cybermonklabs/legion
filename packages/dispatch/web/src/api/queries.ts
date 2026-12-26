@@ -337,6 +337,13 @@ export const agentMessagesQuery = (sessionId: string) =>
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
+export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
+  queryOptions({
+    enabled: messageId !== undefined,
+    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
+    queryFn: () => api.getMessageThread(messageId ?? ""),
+  });
+
 export const broadcastQuery = (id: string) =>
   queryOptions({
     queryKey: ["broadcast", id],

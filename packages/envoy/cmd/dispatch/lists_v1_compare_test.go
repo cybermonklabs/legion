@@ -299,7 +299,7 @@ func writeV1SameFixtures(t *testing.T, head *dispatchProcess, conn *pgx.Conn, co
 		}
 	}
 	for n := range v1SameSubjects {
-		fixtures.tokens = append(fixtures.tokens, head.personalToken(t, listseed.Login(n)))
+		fixtures.tokens = append(fixtures.tokens, head.personalToken(t, listseed.Login(n), "person"))
 	}
 	return fixtures
 }
