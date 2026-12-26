@@ -903,10 +903,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		// the stop released leaves a run that nothing would otherwise end, and the member would
 		// stand in its phase with no agent in it.
 		if leaves {
-			if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
-				return err
-			}
-			if err := e.endTaskWithLeave(ctx, tx, &member, status); err != nil {
+			if err := e.leaveStoppedMember(ctx, tx, member, status); err != nil {
 				return err
 			}
 		}
@@ -956,6 +953,16 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: tree lingers", "tree", root.Key, "generation", root.Generation, "until", until)
 	return nil
+}
+
+// leaveStoppedMember ends the run and the task of a member its root's stop reaches. The release of
+// the member's agents is the caller's, which walks every member; this leaves only the ones a stop
+// holds, so a member the tree merely parks keeps its phase for the root's return.
+func (e *Engine) leaveStoppedMember(ctx context.Context, tx pgx.Tx, member record.Issue, status string) error {
+	if err := e.store.EndFlowRun(ctx, tx, member, e.now(), status); err != nil {
+		return err
+	}
+	return e.endTaskWithLeave(ctx, tx, &member, status)
 }
 
 // stopBeneath stops each open member beneath a stopped issue that is not its tree's root. The set is

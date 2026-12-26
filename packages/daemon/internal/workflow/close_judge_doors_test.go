@@ -268,7 +268,7 @@ var closeDoorSites = map[string]string{
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
-	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",
+	"leaveHolding: leave(status)":                               "b: the leave a caller takes when it names whether its mover holds what the leave reaches: the Dispatch move of dispatchIssue, the label removal of labelRemoved, and the ancestor's stop of stopReached",
 	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
@@ -277,10 +277,9 @@ var closeDoorSites = map[string]string{
 	"endTasks: OwnState = s.issue.OwnState":                     "b: take the state computed by moveTask",
 	"endTasks: OwnState = record.IssueStateNone":                "b: clear each task scope's own state before its move recomputes it",
 	`closeRoot: leave("done")`:                                  "b: a root close is refused after the merge",
-	"labelRemoved: leave(labelRemovedLeave)":                    "b: a label removal stops the issue, as a backlog move does",
+	"leaveStoppedMember: endTaskWithLeave":                      "b: end the task of a member its root's stop reaches",
 	"stopBeneath: endTaskWithLeave":                             "b: end the task of a member a stop reaches beneath the stopped issue",
 	"stopTreesBeneath: leave(status)":                           "b: leave each tree of its own that runs beneath the stopped issue",
-	"stopReached: leave(status)":                                "b: a stop named by an issue of another project leaves this project's issue",
 	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
 	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: put the issue back in verifying",
 	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: mark a task done at the merge gate, never close from verifying",
@@ -342,18 +341,17 @@ func (e *Engine) plantedClose(ctx context.Context, tx pgx.Tx, s TaskScope) error
 			t.Fatalf("unclassified writes of the planted door = %q, want %q", unclassified, want)
 		}
 	})
-	t.Run("control: a second dispatch leave cannot reuse the existing classification", func(t *testing.T) {
+	t.Run("control: a second holding leave cannot reuse the existing classification", func(t *testing.T) {
 		t.Parallel()
-		planted := doneSites(t, map[string]string{"engine_dispatch.go": `package workflow
-func (e *Engine) dispatchIssue() error {
+		planted := doneSites(t, map[string]string{"linger.go": `package workflow
+func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, holds bool) error {
 	if bypass {
-		return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		return e.leaveCutting(ctx, tx, issue, status, by, true, holds)
 	}
-	e.closeWaitDoor(ctx, tx, *issue, fact)
-	return e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+	return e.leaveCutting(ctx, tx, issue, status, by, true, holds)
 }`})
 		unclassified, _ := classifySites(planted)
-		want := []string{"dispatchIssue: leave(fact.Status)"}
+		want := []string{"leaveHolding: leave(status)"}
 		if !slices.Equal(unclassified, want) {
 			t.Fatalf("unclassified writes of the planted duplicate = %q, want %q", unclassified, want)
 		}
