@@ -13,9 +13,62 @@ import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from 
 import { setLiveSessions } from "./agents";
 import { createIssue, createMessage, createProject } from "./api";
 import { askCard } from "./inbox-pane";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/agents/e2e-run-agent/messages",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //127.0.0.1/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Fe1796c5d-90c8-44d5-bdde-bafe603d2a66&read=%2Fapi%2Fv1%2Fasks%2Fe68f84fe-3297-4bc1-ae14-559095f763e6",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/references?kind=part_of&to=dispatch%3A%2F%2FAGT-1%2Fspec",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v2/projects/AGT/issues?limit=50&offset=0&status=needs_review",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v2/projects/AGT/issues?limit=50&offset=0&status=retro",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //127.0.0.1/api/v1/issues/AGT-1/asks?document=eac05b5f-f365-4a3e-86e0-426cae6538d3&include_issue_open=1&state=all",
+    row: "a long agent name with no space never widens the Conversation tab",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //127.0.0.1/api/v1/agents/e2e-run-agent/messages",
+    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //127.0.0.1/api/v1/issues?open=true&project=AGT",
+    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //127.0.0.1/api/v1/agents/e2e-run-agent/messages",
+    row: "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only",
+  }
+);
+
 const test = stubbed(seed);
+
+test.use({ abortsUnanswered });
 
 const longNameTest = stubbed(async () => {
   const title = "INFRA_440_implementer_round_2_resumed_ok";

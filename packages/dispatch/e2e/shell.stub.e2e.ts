@@ -28,8 +28,15 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import { expectNothingLater, watchLoad } from "./traffic";
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request: "GET //127.0.0.1/api/v1/issues/CORE-2/asks?state=all",
+  row: "a route with no margin reserves no gutter for a margin rail, and fetches neither the margin's chunks nor the Markdown engine's; on a Markdown route the engine's chunk is requested before the issue read; on the Architecture view of a component the engine is requested before the architecture read; the margin draws on an issue opened after the Inbox",
+});
 
 declare global {
   interface Window {
@@ -73,6 +80,8 @@ const test = stubbed(async () => {
     withMargin: withMargin.key,
   };
 });
+
+test.use({ abortsUnanswered });
 
 test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED", async ({
   page,

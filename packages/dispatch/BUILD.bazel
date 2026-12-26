@@ -153,6 +153,16 @@ bun_test(
     script = "test:harness",
 )
 
+bun_test(
+    name = "stub_known_misses_test",
+    size = "small",
+    srcs = ["e2e/stub/known-misses.test.ts"],
+    bun_args = ["e2e/stub/known-misses.test.ts"],
+    data = ["e2e/stub/known-misses.ts"],
+    install = False,
+    script = None,
+)
+
 _STUB_ENGINE_TESTS = [
     "e2e/stub-engine-tools.test.ts",
     "e2e/stub-engines.test.ts",

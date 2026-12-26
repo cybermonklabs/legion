@@ -29,9 +29,30 @@ import {
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
 import { navigateInApp } from "./sends";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/artifacts/a562e53a-b705-44b9-892f-db642e8f4879",
+    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/artifacts/a562e53a-b705-44b9-892f-db642e8f4879/versions/3",
+    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/artifacts/d4bf1f25-0638-4d5c-94e8-5a96960b5eb7",
+    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+  }
+);
+
 const test = stubbed(seedInbox);
+
+test.use({ abortsUnanswered });
 
 test("the reading pane shows an anchored question and a question in no document as cards", async ({
   page,

@@ -7,7 +7,15 @@ import { expect } from "@playwright/test";
 
 import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
 import { seedDecisionMessage } from "./decision-bodies";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request:
+    "GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=f4c37228-a667-44af-ba2b-d6d32192a5ae&include_issue_open=1&state=all",
+  row: "Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark",
+});
 
 const agent = {
   actor: { id: "e2e-directive-agent", kind: "session" as const },
@@ -61,6 +69,8 @@ const test = stubbed(async () => {
     stored: [loneCarriageReturn.id, byteOrderMark.id],
   };
 });
+
+test.use({ abortsUnanswered });
 
 // SLOW(>=2s): 2.7 s on replay - seven cards are read behind one page load: a comment, a message
 test("Conversation draws an unknown or broken block as formatted markdown with its fence lines as text, in a comment, a message and an ask, after a lone carriage return and after a byte-order mark", async ({

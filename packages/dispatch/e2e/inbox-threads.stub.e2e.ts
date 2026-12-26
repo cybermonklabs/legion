@@ -35,7 +35,32 @@ import {
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
 import { measureLayout } from "./layout-measure";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/artifacts/ace5dd03-b109-43bf-88a9-b417f68ba733",
+    row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
+  },
+  {
+    project: "stub",
+    request:
+      "PUT //127.0.0.1/api/v1/me/agents/019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01/state body:d564a907f832d1ba12cc25b6492df5eb06a73160d4b21fcb044ae3cbaf254004",
+    row: "the Type filter counts and narrows the one list of asks, approvals, replies and agent messages",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/agents/019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01/messages",
+    row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/agents/pods?id=019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01",
+    row: "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
+  }
+);
 
 const repliesList = stubbed(async () => {
   await setLiveSessions([THREAD_SESSION]);
@@ -72,6 +97,8 @@ const repliesList = stubbed(async () => {
   await seedAgentThread({ body: "What is the rollout status?", replies: ["Green."] });
   return { comment, counted: 6, message };
 });
+
+repliesList.use({ abortsUnanswered });
 
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",

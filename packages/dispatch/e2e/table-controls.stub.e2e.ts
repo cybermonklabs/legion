@@ -1,7 +1,7 @@
 /** @stack stub Opening a row keeps the Inbox reading pane alongside the list, and using
  *  the controls on each surface does not move the first row. */
 import { expect } from "@playwright/test";
-
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import {
   expectNoGrowth,
@@ -12,7 +12,44 @@ import {
   widthsOf,
 } from "./table-controls";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/artifacts/f2d1dc50-1cf6-48aa-808b-7ac1f5c8543a/text",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  },
+  {
+    project: "stub",
+    request:
+      "GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=f2d1dc50-1cf6-48aa-808b-7ac1f5c8543a&include_issue_open=1&state=all",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  },
+  {
+    project: "stub",
+    request: "GET //127.0.0.1/api/v1/issues/CORE-1/references?counts=only&versions=latest",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //127.0.0.1/api/v1/artifacts/87fa810a-1266-4f1d-afe7-b803f39a4839/text",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  },
+  {
+    project: "stub-phone",
+    request:
+      "GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=87fa810a-1266-4f1d-afe7-b803f39a4839&include_issue_open=1&state=all",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //127.0.0.1/api/v1/issues/CORE-1/references?counts=only&versions=latest",
+    row: "k-no-growth: no narrowing, panel, display menu or selection moves the first row of a page on the bar's slots, in the layout its bar's width gives @phone",
+  }
+);
+
 const test = stubbed(seedSurfaces);
+
+test.use({ abortsUnanswered });
 
 const PANE_SHARE = 0.6;
 
