@@ -28,6 +28,8 @@ body: |-
   The Inbox columns retain the checkbox label's full gutter without moving its input or row content.
   The new issue page's header and Dashboard share the outline's coverage read, while today's tabs
   keep the plain read without statement trees.
+  The successor stream test declares its source route pattern while retaining its flush, frame and
+  concrete Link assertions.
 time: 2026-12-18T22:25:00Z
 custom:
   Issue: INFRA-9239
