@@ -15,7 +15,7 @@ import {
   e2eAgentToken,
 } from "./api";
 import { resetDatabase } from "./reset";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 
 const quote = "Keep ten rows";
 const requirementWords = "Keep ten saved rows after reload";
@@ -107,16 +107,15 @@ test("a committed authoring create keeps its key when the reply is lost and the 
       await route.abort("failed");
       landed.resolve(response.status());
     });
-    const submit = async (retry = false) => {
+    const openForm = async () => {
       await dragWords(page, answerOf(page, issue.key, ask.id), 0);
       await page.getByRole("button", { name: "Make a requirement from these words" }).click();
       await page.getByRole("textbox", { name: "Requirement" }).fill(requirementWords);
-      allowReplay = retry;
-      await page.getByRole("button", { name: "Create requirement" }).click();
     };
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await submit();
+    await openForm();
+    await page.getByRole("button", { name: "Create requirement" }).click();
     expect(await landed.promise).toBe(200);
     const before = await authored(page, issue.key);
     expect(before).toHaveLength(1);
@@ -126,13 +125,339 @@ test("a committed authoring create keeps its key when the reply is lost and the 
     const resent = page.waitForResponse(
       (response) => response.url().endsWith(endpoint) && response.request().method() === "POST"
     );
-    await submit(true);
+    await openForm();
+    const form = page.locator("form").filter({
+      has: page.getByRole("button", { name: "Create requirement", exact: true }),
+    });
+    const retry = form.getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+    allowReplay = true;
+    await retry.click();
     expect((await resent).status()).toBe(200);
     expect(keys[0]).toBeTruthy();
     expect(keys.length).toBeGreaterThanOrEqual(2);
     expect(keys.every((key) => key === keys[0])).toBe(true);
     expect(await authored(page, issue.key)).toEqual(before);
   } finally {
+    await writer.close();
+  }
+});
+
+test("automatic replay of a committed create after reload is distinct from a new identical create", async ({
+  browser,
+}) => {
+  await resetDatabase();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Replay versus a new authoring intent",
+  });
+  const ask = await createAsk(issue.key, { question: "Which rows stay visible?" });
+  await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
+  const writer = await asUser(browser, "alice");
+  try {
+    const page = await writer.newPage();
+    const endpoint = `/api/v2/issues/${issue.key}/node-operations`;
+    const first = Promise.withResolvers<number>();
+    const replayStarted = Promise.withResolvers<void>();
+    const releaseReplay = Promise.withResolvers<void>();
+    const keys: (string | undefined)[] = [];
+    let online = false;
+    await page.route(`**${endpoint}`, async (route) => {
+      keys.push(route.request().headers()["idempotency-key"]);
+      if (keys.length === 1) {
+        const response = await route.fetch();
+        await route.abort("failed");
+        first.resolve(response.status());
+      } else if (online) {
+        if (keys.at(-1) === keys[0]) {
+          replayStarted.resolve();
+          await releaseReplay.promise;
+        }
+        await route.continue();
+      } else {
+        await route.abort("internetdisconnected");
+      }
+    });
+    const submit = async () => {
+      await dragWords(page, answerOf(page, issue.key, ask.id), 0);
+      await page.getByRole("button", { name: "Make a requirement from these words" }).click();
+      await page.getByRole("textbox", { name: "Requirement" }).fill(requirementWords);
+      await page.getByRole("button", { name: "Create requirement" }).click();
+    };
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await submit();
+    expect(await first.promise).toBe(200);
+    const before = await authored(page, issue.key);
+    expect(before).toHaveLength(1);
+    expect(keys[0]).toBeTruthy();
+    const recovered = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(endpoint) &&
+        response.request().headers()["idempotency-key"] === keys[0]
+    );
+    page.once("framenavigated", () => {
+      online = true;
+    });
+    await page.reload();
+    await replayStarted.promise;
+    expect(await authored(page, issue.key)).toEqual(before);
+    const newIntent = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(endpoint) &&
+        response.request().headers()["idempotency-key"] !== keys[0]
+    );
+    await submit();
+    releaseReplay.resolve();
+    expect((await recovered).status()).toBe(200);
+    expect((await newIntent).status()).toBe(200);
+    const after = await authored(page, issue.key);
+    expect(after).toHaveLength(2);
+    expect(after).toContainEqual(before[0]);
+    expect(new Set(after.map((node) => node.id)).size).toBe(2);
+  } finally {
+    await writer.close();
+  }
+});
+
+test("an authoring edit that lost its reply resumes by its original key after reload", async ({
+  browser,
+}) => {
+  await resetDatabase();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Recover a committed edit" });
+  const ask = await createAsk(issue.key, { question: "Which rows stay visible?" });
+  await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
+  const writer = await asUser(browser, "alice");
+  try {
+    const page = await writer.newPage();
+    const endpoint = `/api/v2/issues/${issue.key}/node-operations`;
+    const seeded = await page.request.post(endpoint, {
+      data: {
+        ops: [
+          {
+            op: "create",
+            kind: "requirement",
+            under: `dispatch://${issue.key}/ask/${ask.id}`,
+            text: requirementWords,
+          },
+        ],
+      },
+      headers: { Origin: dashboardOrigin },
+    });
+    expect(seeded.status(), await seeded.text()).toBe(200);
+    const [node] = await authored(page, issue.key);
+    if (!node?.id || !node.revision) throw new Error("expected the seeded requirement");
+    const calls: (string | undefined)[] = [];
+    const committed = Promise.withResolvers<number>();
+    let afterReload = false;
+    await page.route(`**${endpoint}`, async (route) => {
+      calls.push(route.request().headers()["idempotency-key"]);
+      if (calls.length === 1) {
+        const answer = await route.fetch();
+        await route.abort("failed");
+        committed.resolve(answer.status());
+      } else if (afterReload) await route.continue();
+      else await route.abort("internetdisconnected");
+    });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const row = page.locator(`[data-authored-id="${node.id}"]`);
+    await row.getByRole("button", { name: "Edit", exact: true }).click();
+    const edited = "Retain the same edit after losing the reply";
+    await row.getByRole("textbox", { name: "Edit requirement" }).fill(edited);
+    await row.getByRole("button", { name: "Save edit" }).click();
+    expect(await committed.promise).toBe(200);
+    const before = await authored(page, issue.key);
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ id: node.id, text: edited });
+    expect(before[0]?.revision).not.toBe(node.revision);
+    const replayed = page.waitForResponse((response) => response.url().endsWith(endpoint));
+    page.once("framenavigated", () => {
+      afterReload = true;
+    });
+    await page.reload();
+    expect((await replayed).status()).toBe(200);
+    expect(calls[0]).toBeTruthy();
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(calls.every((key) => key === calls[0])).toBe(true);
+    expect(await authored(page, issue.key)).toEqual(before);
+  } finally {
+    await writer.close();
+  }
+});
+
+for (const action of ["Create", "Edit", "Accept", "Reopen", "Reject"] as const) {
+  test(`authoring ${action} refuses a switched cookie in the same context`, async ({ browser }) => {
+    await resetDatabase();
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({
+      project: "CORE",
+      title: "Keep the action bound to its reader",
+    });
+    const ask = await createAsk(issue.key, { question: "Which rows stay visible?" });
+    await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
+    const writer = await asUser(browser, "alice");
+    try {
+      const page = await writer.newPage();
+      const endpoint = `/api/v2/issues/${issue.key}/node-operations`;
+      const seeded = await page.request.post(endpoint, {
+        data: {
+          actor: { kind: "session", id: "e2e-authoring" },
+          ops: [
+            {
+              op: "create",
+              kind: "requirement",
+              under: `dispatch://${issue.key}/ask/${ask.id}`,
+              text: requirementWords,
+            },
+          ],
+        },
+        headers: { Authorization: `Bearer ${e2eAgentToken}` },
+      });
+      expect(seeded.status(), await seeded.text()).toBe(200);
+      const [node] = await authored(page, issue.key);
+      if (!node?.ref || !node.revision) throw new Error("expected the seeded proposal");
+      const stateEndpoint = `/api/v1/issues/${issue.key}/nodes/${encodeURIComponent(node.ref)}`;
+      if (action === "Reopen") {
+        const accepted = await page.request.post(`${stateEndpoint}/settle`, {
+          headers: { Origin: dashboardOrigin },
+          data: { revision: node.revision },
+        });
+        expect(accepted.status(), await accepted.text()).toBe(200);
+      }
+      const before = await authored(page, issue.key);
+      const routePath =
+        action === "Accept"
+          ? `${stateEndpoint}/settle`
+          : action === "Reopen"
+            ? `${stateEndpoint}/state`
+            : endpoint;
+      const intercepted = Promise.withResolvers<{
+        login: string | undefined;
+        status: number;
+        code: unknown;
+      }>();
+      await page.route(`**${routePath}`, async (route) => {
+        await signIn(writer, "bob");
+        const whoami = await writer.request.get("/auth/whoami");
+        expect(await whoami.json()).toMatchObject({ login: "bob" });
+        const cookie = (await writer.cookies(page.url()))
+          .map(({ name, value }) => `${name}=${value}`)
+          .join("; ");
+        expect(cookie.length).toBeGreaterThan(0);
+        const response = await route.fetch({
+          headers: { ...route.request().headers(), cookie },
+        });
+        const answer = await response.json();
+        intercepted.resolve({
+          login: route.request().headers()["dispatch-login"],
+          status: response.status(),
+          code: answer.code,
+        });
+        await route.fulfill({ response });
+      });
+      await page.goto(`/issues/${issue.key}/conversation`);
+      if (action === "Create") {
+        await dragWords(page, answerOf(page, issue.key, ask.id), 0);
+        await page.getByRole("button", { name: "Make a requirement from these words" }).click();
+        await page.getByRole("textbox", { name: "Requirement" }).fill("A different requirement");
+        await page.getByRole("button", { name: "Create requirement" }).click();
+      } else {
+        const row = page.locator(`[data-authored-id="${node.id}"]`);
+        await row.getByRole("button", { name: action, exact: true }).click();
+        if (action === "Edit") {
+          await row
+            .getByRole("textbox", { name: "Edit requirement" })
+            .fill("A mistaken edit from the old tab");
+          await row.getByRole("button", { name: "Save edit" }).click();
+        }
+      }
+      expect(await intercepted.promise).toEqual({
+        login: "alice",
+        status: 409,
+        code: "LOGIN_CHANGED",
+      });
+      expect(await authored(page, issue.key)).toEqual(before);
+      const boundRead = await page.request.get(`/api/v2/issues/${issue.key}/conversation-nodes`, {
+        headers: { "Dispatch-Login": "alice" },
+      });
+      expect(boundRead.status(), await boundRead.text()).toBe(409);
+      expect(await boundRead.json()).toMatchObject({ code: "LOGIN_CHANGED" });
+    } finally {
+      await writer.close();
+    }
+  });
+}
+
+test("a refused bound authoring read clears the previous login's rows before identity refresh", async ({
+  browser,
+}) => {
+  await resetDatabase();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "Refresh the reader of an authoring row",
+  });
+  const ask = await createAsk(issue.key, { question: "Which rows stay visible?" });
+  await answerAsk(ask.id, { selected: [], text: `${quote} visible.`, expected_edited_at: null });
+  const writer = await asUser(browser, "alice");
+  const releaseIdentity = Promise.withResolvers<void>();
+  try {
+    const page = await writer.newPage();
+    const endpoint = `/api/v2/issues/${issue.key}/conversation-nodes`;
+    for (const [first, count] of [
+      [1, 100],
+      [101, 100],
+      [201, 1],
+    ] as const) {
+      const seeded = await page.request.post(`/api/v2/issues/${issue.key}/node-operations`, {
+        headers: { Origin: dashboardOrigin },
+        data: {
+          ops: Array.from({ length: count }, (_, index) => ({
+            op: "create",
+            kind: "requirement",
+            under: `dispatch://${issue.key}/ask/${ask.id}`,
+            text: `${requirementWords} ${first + index}`,
+          })),
+        },
+      });
+      expect(seeded.status(), await seeded.text()).toBe(200);
+    }
+    const [node] = await authored(page, issue.key);
+    if (!node?.id) throw new Error("expected the seeded requirement");
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const row = page.locator(`[data-authored-id="${node.id}"]`);
+    const rows = page.locator("[data-authored-id]");
+    await expect(row).toContainText(requirementWords);
+    const refreshStarted = Promise.withResolvers<void>();
+    await page.route("**/auth/whoami", async (route) => {
+      refreshStarted.resolve();
+      await releaseIdentity.promise;
+      await route.continue();
+    });
+    const loadMore = page.getByRole("button", { name: "Load more authored nodes" });
+    await expect(loadMore).toBeVisible();
+    await signIn(writer, "bob");
+    const identity = await writer.request.get("/auth/whoami");
+    expect(await identity.json()).toMatchObject({ login: "bob" });
+    const refetched = page.waitForResponse((answer) => {
+      const url = new URL(answer.url());
+      return (
+        url.pathname === endpoint &&
+        !!url.searchParams.get("after") &&
+        answer.request().method() === "GET"
+      );
+    });
+    await loadMore.click();
+    const refusal = await refetched;
+    expect(refusal.request().headers()["dispatch-login"]).toBe("alice");
+    expect(refusal.status()).toBe(409);
+    expect(await refusal.json()).toMatchObject({ code: "LOGIN_CHANGED" });
+    await expect(rows).toHaveCount(0);
+    await expect(loadMore).toBeHidden();
+    await refreshStarted.promise;
+  } finally {
+    releaseIdentity.resolve();
     await writer.close();
   }
 });
@@ -155,10 +480,20 @@ test("Verification keeps the visible removed requirement on its check", async ({
       });
       expect(response.status(), await response.text()).toBe(200);
       const result: unknown = await response.json();
-      if (result === null || typeof result !== "object" || !("nodes" in result) || !Array.isArray(result.nodes))
+      if (
+        result === null ||
+        typeof result !== "object" ||
+        !("nodes" in result) ||
+        !Array.isArray(result.nodes)
+      )
         throw new Error("The operation returned no nodes array");
       const [node]: unknown[] = result.nodes;
-      if (node === null || typeof node !== "object" || !("address" in node) || typeof node.address !== "string")
+      if (
+        node === null ||
+        typeof node !== "object" ||
+        !("address" in node) ||
+        typeof node.address !== "string"
+      )
         throw new Error("The operation returned no node address");
       return node;
     };
@@ -182,7 +517,9 @@ test("Verification keeps the visible removed requirement on its check", async ({
     await page.reload();
     const check = page.getByRole("region", { name: "Authored checks" });
     await expect(check).toContainText(checkWords);
-    await expect(check.getByText(`Serves · ${requirement.address} (removed)`, { exact: true })).toBeVisible();
+    await expect(
+      check.getByText(`Serves · ${requirement.address} (removed)`, { exact: true })
+    ).toBeVisible();
   } finally {
     await writer.close();
   }

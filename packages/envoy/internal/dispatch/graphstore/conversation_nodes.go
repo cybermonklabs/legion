@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -109,19 +110,24 @@ func readSourceCheck(row pgx.Row, kind string) error {
 
 // CheckConversationTargetVisibility refuses before an operation may use a source the caller cannot read.
 // The common writer separately checks whether the source is eligible for the issue.
-func CheckConversationTargetVisibility(ctx context.Context, q store.Queryer, viewer model.Viewer, project, kind string, targets []NodeKey) error {
+func CheckConversationTargetVisibility(ctx context.Context, q store.Queryer, actor model.Actor, kind string, targets []NodeKey) error {
+	credential, err := access.CredentialArgument(actor)
+	if err != nil {
+		return err
+	}
 	kinds, ids := make([]string, len(targets)), make([]string, len(targets))
 	for index, target := range targets {
 		kinds[index], ids[index] = target.Kind, target.ID
 	}
-	statement := `select not exists (
+	statement := `with viewer as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+	select not exists (
 		select 1 from unnest($1::text[], $2::text[]) as target(kind,id)
 		where not exists (
 			select 1 from issues source_issue where source_issue.key=` + sourceOwnerSQL(`target.kind`, `target.id`) + `
-			and (source_issue.project_key=$3 or $4::boolean or source_issue.project_key=any($5::text[]))
+			and ` + access.ProjectClause("source_issue.project_key", "(select arg from viewer)") + `
 		)
 	)`
-	return readSourceCheck(q.QueryRow(ctx, statement, kinds, ids, project, viewer.All, viewer.Sees), kind)
+	return readSourceCheck(q.QueryRow(ctx, statement, kinds, ids, credential), kind)
 }
 
 func sourceCheck(p SourcePlacement) (string, []any, error) {

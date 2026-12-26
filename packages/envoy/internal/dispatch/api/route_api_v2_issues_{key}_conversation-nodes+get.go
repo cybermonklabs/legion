@@ -31,6 +31,11 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 func (s *server) readConversationNodes(w http.ResponseWriter, r *http.Request) {
+	bound, ok := s.requestWithBoundLogin(w, r)
+	if !ok {
+		return
+	}
+	r = bound
 	reader, ok := s.actingReader(w, r)
 	if !ok {
 		return

@@ -374,8 +374,13 @@ func TestPrivateProjectRefusesReadingAndWritingConversationNodes(t *testing.T) {
 	if err := privacy.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	queued := <-racing
+	fresh := conversationOperation(r.issue.Key, requirementFrom(parent), r.asSecond)
 	requireRefusedNaming(t, "the typed write was queued behind the project becoming private",
-		<-racing, http.StatusNotFound, "NOT_FOUND")
+		queued, http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if queued.Code != fresh.Code || queued.Body.String() != fresh.Body.String() {
+		t.Errorf("the queued refusal differs from the fresh refusal: %d %s; fresh: %d %s", queued.Code, queued.Body, fresh.Code, fresh.Body)
+	}
 	for _, response := range []*httptest.ResponseRecorder{
 		r.asSecond(http.MethodGet, read, nil),
 		conversationOperation(r.issue.Key, requirementFrom(parent), r.asSecond),
@@ -915,5 +920,442 @@ func TestConversationCheckRetainsItsVisibleRemovedServedRequirement(t *testing.T
 			strings.Contains(held.Body.String(), requirement.Address) || strings.Contains(held.Body.String(), "removed_serves") {
 			t.Errorf("the check exposed the private removed requirement at %s: %d %s", path, held.Code, held.Body)
 		}
+	}
+}
+
+func TestConversationSelectionRequiresAnExplicitOccurrence(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	parent := conversationSource(t, r, true)
+	var at time.Time
+	if err := r.database.Pool.QueryRow(t.Context(), `select (answer->>'at')::timestamptz from asks where id=$1`,
+		strings.TrimPrefix(parent, "dispatch://ask/")).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []string{"absent", "null", "zero"} {
+		t.Run(variant, func(t *testing.T) {
+			op := requirementFrom(parent)
+			selection := map[string]any{"quote": "Keep ten rows", "answer_at": at}
+			if variant == "zero" {
+				selection["occurrence"] = 0
+			} else if variant == "null" {
+				selection["occurrence"] = nil
+			}
+			op["selection"] = selection
+			if variant == "zero" {
+				createConversationNode(t, r, r.asAlice, op)
+				return
+			}
+			requireRefusedNaming(t, "a source range needs an explicit occurrence", conversationOperation(r.issue.Key, op, r.asAlice),
+				http.StatusBadRequest, "NODE_OPERATION_INPUT")
+		})
+	}
+}
+
+func TestConversationOrdinaryWritesRecheckEveryTargetAfterThePlanWait(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	ctx := t.Context()
+	createDuplicateTestProject(t, r.handler, "CHD")
+	child := requireCreatedIssue(t, dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CHD", "parent": r.issue.Key, "title": "A public child"}, "alice"))
+	ancestorAsk := conversationSource(t, r, true)
+	ancestorRequirement := createConversationNode(t, r, r.asAlice, requirementFrom(ancestorAsk)).Nodes[0].Address
+	childRig := r
+	childRig.issue.Key = child.Key
+	childAsk := conversationSource(t, childRig, true)
+	childRequirement := createConversationNode(t, childRig, r.asAlice, requirementFrom(childAsk)).Nodes[0].Address
+	seedExec(t, r.database, "restrict Bob to public projects with grants", `
+		insert into people (email, member_kind) values ('bob', 'restricted')
+		on conflict (email) do update set member_kind='restricted'`)
+	seedExec(t, r.database, "grant Bob the child project", `
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('CHD','person','bob','{"kind":"user","id":"alice"}')`)
+	asBob := func(method, path string, input any) *httptest.ResponseRecorder {
+		return dispatchRequest(t, r.handler, method, path, input, "bob")
+	}
+	heldCheck := createConversationNode(t, childRig, r.asAlice, map[string]any{
+		"op": "create", "kind": "check", "under": childAsk, "text": "Count rows from the child",
+		"serves": []string{childRequirement}, "fields": map[string]any{"negative_control": "Add a row"},
+	}).Nodes[0]
+	graphWrites := func(t *testing.T) int {
+		t.Helper()
+		var count int
+		if err := r.database.Pool.QueryRow(ctx, `select count(*) from graph_tuples where from_kind in ('requirement','check')`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	for _, scenario := range []struct {
+		name, kind, ref string
+		op              map[string]any
+	}{
+		{"source without selection", "ask", ancestorAsk, requirementFrom(ancestorAsk)},
+		{"second served requirement", "requirement", ancestorRequirement, map[string]any{
+			"op": "create", "kind": "check", "under": childAsk, "text": "Count both requirements",
+			"serves": []string{childRequirement, ancestorRequirement},
+			"fields": map[string]any{"negative_control": "Add a row"},
+		}},
+		{"move to the ancestor answer", "ask", ancestorAsk, map[string]any{
+			"op": "move", "node": childRequirement, "under": ancestorAsk,
+		}},
+		{"set served requirements", "requirement", ancestorRequirement, map[string]any{
+			"op": "set", "node": heldCheck.Address, "serves": []string{childRequirement, ancestorRequirement},
+		}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			seedExec(t, r.database, "grant Bob the public ancestor", `
+				insert into project_access (project_key, principal_kind, principal, added_by)
+				values ('BRK','person','bob','{"kind":"user","id":"alice"}')`)
+			if scenario.op["op"] == "create" {
+				createConversationNode(t, childRig, asBob, scenario.op)
+			}
+			before := graphWrites(t)
+			holder, err := r.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(ctx)
+			var head string
+			if err := holder.QueryRow(ctx, `select last_transaction_id::text from graph_node_heads
+				where kind=$1 and id=$2 for update`, scenario.kind,
+				strings.TrimPrefix(scenario.ref, "dispatch://"+scenario.kind+"/")).Scan(&head); err != nil {
+				t.Fatal(err)
+			}
+			answer := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answer <- conversationOperation(child.Key, scenario.op, asBob) }()
+			testwait.Until(t, "authoring to queue at the ancestor's graph head", func() (int, bool) {
+				select {
+				case early := <-answer:
+					t.Fatalf("write answered before the held target was released: %d %s", early.Code, early.Body)
+				default:
+				}
+				waiting, err := storetest.LockWaiters(ctx, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting == 1
+			})
+			seedExec(t, r.database, "revoke only the public ancestor", `
+				delete from project_access where project_key='BRK' and principal_kind='person' and principal='bob'`)
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			held := <-answer
+			fresh := conversationOperation(child.Key, scenario.op, asBob)
+			requireRefusedNaming(t, "a fresh request cannot use the ancestor", fresh, http.StatusBadRequest, "NODE_NEEDS_SOURCE")
+			if held.Code != fresh.Code || held.Body.String() != fresh.Body.String() {
+				t.Fatalf("queued write returned %d %s; fresh write returned %d %s", held.Code, held.Body, fresh.Code, fresh.Body)
+			}
+			if after := graphWrites(t); after != before {
+				t.Errorf("refused writes changed the tuple count from %d to %d", before, after)
+			}
+		})
+	}
+}
+
+func TestConversationReadsHideTheAddressedPrivateNode(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	parent := conversationSource(t, r, true)
+	const privateText = "The address alone must not expose these words"
+	requirementOp := requirementFrom(parent)
+	requirementOp["text"] = privateText
+	requirement := createConversationNode(t, r, r.asFirst, requirementOp).Nodes[0]
+	check := createConversationNode(t, r, r.asFirst, map[string]any{
+		"op": "create", "kind": "check", "under": parent, "text": privateText,
+		"serves": []string{requirement.Address}, "fields": map[string]any{"negative_control": "Add a row"},
+	}).Nodes[0]
+	var paths []string
+	for _, node := range []struct{ kind, address string }{
+		{"requirement", requirement.Address}, {"check", check.Address},
+	} {
+		paths = append(paths, "/api/v2/issues/"+r.issue.Key+"/conversation-nodes?kind="+node.kind)
+		for _, version := range []string{"v1", "v2"} {
+			for _, direction := range []string{"to", "from"} {
+				path := "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(node.address)
+				paths = append(paths, path)
+				if version == "v1" {
+					paths = append(paths, path+"&view=node")
+				}
+			}
+		}
+	}
+	for _, path := range paths {
+		visible := r.asAlice(http.MethodGet, path, nil)
+		if visible.Code != http.StatusOK || !strings.Contains(visible.Body.String(), privateText) {
+			t.Errorf("visible %s returned %d %s", path, visible.Code, visible.Body)
+		}
+	}
+	requirementBefore := storedNodeOf(t, r.database, requirement.Address)
+	checkBefore := storedNodeOf(t, r.database, check.Address)
+	makeConversationFixturePrivate(t, r.database)
+	for _, path := range paths {
+		hidden := r.asAlice(http.MethodGet, path, nil)
+		code := "NOT_FOUND"
+		if strings.Contains(path, "/conversation-nodes?") {
+			code = "ISSUE_NOT_FOUND"
+		}
+		if hidden.Code != http.StatusNotFound || !strings.Contains(hidden.Body.String(), `"`+code+`"`) ||
+			strings.Contains(hidden.Body.String(), privateText) {
+			t.Errorf("hidden %s returned %d %s, want %s", path, hidden.Code, hidden.Body, code)
+		}
+	}
+	for _, address := range []string{requirement.Address, check.Address} {
+		requireRefusedNaming(t, "the hidden node cannot be moved", conversationOperation(r.issue.Key,
+			map[string]any{"op": "move", "node": address, "under": parent}, r.asAlice), http.StatusNotFound, "ISSUE_NOT_FOUND")
+		requireRefusedNaming(t, "the hidden node cannot be settled",
+			r.asAlice(http.MethodPost, statePath(r.issue.Key, address, "settle"), nil), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	}
+	if node := storedNodeOf(t, r.database, requirement.Address); node.State != requirementBefore.State {
+		t.Errorf("hidden requirement changed state to %s", node.State)
+	}
+	if node := storedNodeOf(t, r.database, check.Address); node.State != checkBefore.State {
+		t.Errorf("hidden check changed state to %s", node.State)
+	}
+}
+
+func TestConversationReferenceKeepsItsExcerptWhenWholeTextTimesOut(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			database := storetest.Open(t)
+			gate := storetest.NewStatementGate()
+			r := newSettleRigOn(t, testServerOptions{
+				store: storetest.TracedStore(t, database, gate), testHooks: true,
+			})
+			plan := createIssueDocument(t, r.handler, r.issue.Key, "plan.md", ":::plan_task{#rows}\nKeep the rows.\n:::\n")
+			const cut = "- [x] <!-- -->"
+			seeded := r.asAlice(http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/_test/block-cut",
+				map[string]any{"block_id": "rows", "excerpt": cut, "text": taskFormTask})
+			if seeded.Code != http.StatusOK {
+				t.Fatalf("seed the visible plan task's excerpt: %d %s", seeded.Code, seeded.Body)
+			}
+			source := conversationSource(t, r, true)
+			op := requirementFrom(source)
+			op["serves"] = []string{"dispatch://" + r.issue.Key + "/artifact/plan-md#b-rows"}
+			node := createConversationNode(t, r, r.asAlice, op).Nodes[0]
+			seedExec(t, database, "make a slow relation for the optional excerpt query", `
+				create schema slow_excerpt;
+				create view slow_excerpt.document_block_texts as
+				select artifact_id, block_id, version, text
+				from public.document_block_texts cross join pg_sleep(3)`)
+			path := "/api/" + version + "/references?kind=serves&from=" + url.QueryEscape(node.Address)
+			read := func() graphExcerptRead {
+				t.Helper()
+				response := treesRequest(t, r.handler, path, true)
+				answer := decodeBody[struct {
+					Edges []graphEdgeRead `json:"edges"`
+					Items []graphEdgeRead `json:"items"`
+				}](t, response)
+				edges := answer.Edges
+				if version == "v2" {
+					edges = answer.Items
+				}
+				if len(edges) != 1 || edges[0].Kind != "serves" ||
+					edges[0].Excerpt == nil || edges[0].Excerpt.BlockID != "rows" {
+					t.Fatalf("expected the served plan task and its excerpt: %s", response.Body)
+				}
+				return *edges[0].Excerpt
+			}
+			requireExcerptDrawing(t, "with the whole plan task available", read(), cut, true, []int{6}, 0)
+
+			var slowed bool
+			gate.Arm(func(query pgx.TraceQueryStartData) bool {
+				return strings.Contains(query.SQL, "select d.node_id, d.artifact_id::text, d.block_id, held.text")
+			}, func(ctx context.Context, conn *pgx.Conn) {
+				if _, err := conn.PgConn().Exec(ctx, `set local search_path = slow_excerpt, public`).ReadAll(); err != nil {
+					t.Fatalf("use the slow relation for the whole-text query: %v", err)
+				}
+				slowed = true
+			})
+			requireExcerptDrawing(t, "with the whole plan task timed out", read(), cut, true, nil, 0)
+			if !slowed {
+				t.Fatal("the fixture never reached the whole-text query")
+			}
+		})
+	}
+}
+
+func TestConversationReferenceRechecksTheReaderWhenTheNodeLoads(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			database := storetest.Open(t)
+			gate := storetest.NewStatementGate()
+			r := newSettleRigOn(t, testServerOptions{store: storetest.TracedStore(t, database, gate)})
+			parent := conversationSource(t, r, true)
+			node := createConversationNode(t, r, r.asFirst, requirementFrom(parent)).Nodes[0]
+			path := "/api/" + version + "/references?to=" + url.QueryEscape(node.Address)
+			before := r.asAlice(http.MethodGet, path, nil)
+			if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), "Retain ten rows after reload") {
+				t.Fatalf("the public source did not load: %d %s", before.Code, before.Body)
+			}
+			var revoked bool
+			gate.Arm(func(query pgx.TraceQueryStartData) bool {
+				return strings.Contains(query.SQL, "select held.id, held.made_by, held.made_at, held.state, held.visibility")
+			}, func(_ context.Context, _ *pgx.Conn) {
+				makeConversationFixturePrivate(t, database)
+				revoked = true
+			})
+			held := r.asAlice(http.MethodGet, path, nil)
+			if !revoked {
+				t.Fatal("the project did not change before the query that reads the addressed node")
+			}
+			fresh := r.asAlice(http.MethodGet, path, nil)
+			requireRefusedNaming(t, "a fresh read cannot see the private address", fresh, http.StatusNotFound, "NOT_FOUND")
+			if held.Code != fresh.Code || held.Body.String() != fresh.Body.String() {
+				t.Errorf("in-flight read returned %d %s; fresh read returned %d %s", held.Code, held.Body, fresh.Code, fresh.Body)
+			}
+			absent := uuid.NewString()
+			id := strings.TrimPrefix(node.Address, "dispatch://requirement/")
+			missingPath := strings.Replace(path, id, absent, 1)
+			missing := r.asAlice(http.MethodGet, missingPath, nil)
+			requireRefusedNaming(t, "an unknown address gets the same refusal", missing, http.StatusNotFound, "NOT_FOUND")
+			if strings.ReplaceAll(fresh.Body.String(), id, absent) != missing.Body.String() {
+				t.Errorf("the refusal exposes whether the node exists: hidden %s; missing %s", fresh.Body, missing.Body)
+			}
+		})
+	}
+}
+
+func TestConversationOutgoingReferencesHideAPrivateAncestor(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	createDuplicateTestProject(t, r.handler, "CHD")
+	child := requireCreatedIssue(t, dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CHD", "parent": r.issue.Key, "title": "Public child"}, "alice"))
+	rChild := r
+	rChild.issue.Key = child.Key
+	ancestorAsk := conversationSource(t, r, true)
+	ancestorID := strings.TrimPrefix(ancestorAsk, "dispatch://ask/")
+	requirement := createConversationNode(t, rChild, r.asAlice, requirementFrom(ancestorAsk)).Nodes[0]
+	check := createConversationNode(t, rChild, r.asAlice, map[string]any{
+		"op": "create", "kind": "check", "under": ancestorAsk, "serves": []string{requirement.Address},
+		"text": "Count rows", "fields": map[string]any{"negative_control": "Add one"},
+	}).Nodes[0]
+	var paths []string
+	for _, version := range []string{"v1", "v2"} {
+		for _, address := range []string{requirement.Address, check.Address} {
+			paths = append(paths, "/api/"+version+"/references?from="+url.QueryEscape(address))
+		}
+	}
+	for _, path := range paths {
+		visible := r.asAlice(http.MethodGet, path, nil)
+		if visible.Code != http.StatusOK || !strings.Contains(visible.Body.String(), ancestorID) {
+			t.Errorf("the visible ancestor was not returned for %s: %d %s", path, visible.Code, visible.Body)
+		}
+	}
+	makeConversationFixturePrivate(t, r.database)
+	for _, path := range paths {
+		hidden := r.asAlice(http.MethodGet, path, nil)
+		if hidden.Code != http.StatusOK || strings.Contains(hidden.Body.String(), ancestorID) {
+			t.Errorf("the public child revealed the private ancestor at %s: %d %s", path, hidden.Code, hidden.Body)
+		}
+	}
+}
+
+func TestConversationReferenceCannotMixAPublicNodeWithLaterPrivateFields(t *testing.T) {
+	t.Parallel()
+	for _, query := range []struct{ name, view string }{{"v1", "&view=node"}, {"v2", ""}} {
+		t.Run(query.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			gate := storetest.NewStatementGate()
+			r := newSettleRigOn(t, testServerOptions{store: storetest.TracedStore(t, database, gate)})
+			parent := conversationSource(t, r, true)
+			requirement := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0]
+			check := createConversationNode(t, r, r.asAlice, map[string]any{
+				"op": "create", "kind": "check", "under": parent, "serves": []string{requirement.Address},
+				"text": "Count rows", "fields": map[string]any{"negative_control": "Public condition"},
+			}).Nodes[0]
+			const privateCondition = "Condition added after access was revoked"
+			path := "/api/" + query.name + "/references?to=" + url.QueryEscape(check.Address) + query.view
+			before := r.asAlice(http.MethodGet, path, nil)
+			if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), "Public condition") {
+				t.Fatalf("the public fields were not returned: %d %s", before.Code, before.Body)
+			}
+			var changed bool
+			gate.Arm(func(data pgx.TraceQueryStartData) bool {
+				return strings.Contains(data.SQL, "select node.kind,node.id,value.kind,value.to_id")
+			}, func(_ context.Context, _ *pgx.Conn) {
+				makeConversationFixturePrivate(t, database)
+				seedExec(t, database, "allow Bob to edit the now-private fixture", `
+					insert into project_access (project_key, principal_kind, principal, added_by)
+					values ('BRK','person','bob','{"kind":"user","id":"bob"}')`)
+				requireChanged := conversationOperation(r.issue.Key, map[string]any{
+					"op": "set", "node": check.Address, "fields": map[string]any{"negative_control": privateCondition},
+				}, func(method, path string, body any) *httptest.ResponseRecorder {
+					return dispatchRequest(t, r.handler, method, path, body, "bob")
+				})
+				if requireChanged.Code != http.StatusOK {
+					t.Fatalf("the authorized private edit failed: %d %s", requireChanged.Code, requireChanged.Body)
+				}
+				changed = true
+			})
+			read := r.asAlice(http.MethodGet, path, nil)
+			if !changed {
+				t.Fatal("the private value was not committed before the field query")
+			}
+			if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), "Public condition") ||
+				strings.Contains(read.Body.String(), privateCondition) {
+				t.Errorf("the admitted response did not use the original view: %d %s", read.Code, read.Body)
+			}
+			requireRefusedNaming(t, "a fresh request cannot read the private check",
+				r.asAlice(http.MethodGet, path, nil), http.StatusNotFound, "NOT_FOUND")
+		})
+	}
+}
+
+func TestConversationMoveLosesDestinationAccessWhileWaitingForTheGraph(t *testing.T) {
+	t.Parallel()
+	r := newSettleRig(t)
+	ctx := t.Context()
+	parent := conversationSource(t, r, true)
+	moved := createConversationNode(t, r, r.asAlice, requirementFrom(parent)).Nodes[0]
+	alternative := conversationSource(t, r, true)
+	var targetRevision string
+	holder, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if err := holder.QueryRow(ctx, `select last_transaction_id::text from graph_node_heads
+		where kind='ask' and id=$1 for update`, strings.TrimPrefix(alternative, "dispatch://ask/")).Scan(&targetRevision); err != nil {
+		t.Fatal(err)
+	}
+	write := map[string]any{"op": "move", "node": moved.Address, "under": alternative, "revision": moved.Revision}
+	waiting := make(chan *httptest.ResponseRecorder, 1)
+	go func() { waiting <- conversationOperation(r.issue.Key, write, r.asAlice) }()
+	testwait.Until(t, "the move to wait on its new source", func() (int, bool) {
+		select {
+		case early := <-waiting:
+			t.Fatalf("the move did not wait: %d %s", early.Code, early.Body)
+		default:
+		}
+		count, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, count == 1
+	})
+	makeConversationFixturePrivate(t, r.database)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	answer := <-waiting
+	fresh := conversationOperation(r.issue.Key, write, r.asAlice)
+	requireRefusedNaming(t, "a fresh move cannot see the destination", fresh, http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if answer.Code != fresh.Code || answer.Body.String() != fresh.Body.String() {
+		t.Errorf("the queued refusal differs: %d %s; fresh: %d %s", answer.Code, answer.Body, fresh.Code, fresh.Body)
+	}
+	var revision, heldParent string
+	if err := r.database.Pool.QueryRow(ctx, `select heads.last_transaction_id::text, relation.to_id
+		from graph_node_heads heads cross join lateral (`+refs.CurrentFarEndSQL("heads.kind", "heads.id", graphstore.TuplePartOf)+`)
+		relation where heads.kind='requirement' and heads.id=$1`, strings.TrimPrefix(moved.Address, "dispatch://requirement/")).
+		Scan(&revision, &heldParent); err != nil {
+		t.Fatal(err)
+	}
+	if revision != moved.Revision || heldParent != strings.TrimPrefix(parent, "dispatch://ask/") {
+		t.Errorf("the refused move changed the revision or parent: %s %s", revision, heldParent)
 	}
 }

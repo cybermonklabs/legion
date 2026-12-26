@@ -73,6 +73,8 @@ func conversationNodeError(err error) error {
 		code = apicode.NegativeControlRequired
 	case conversationnodes.NotFound:
 		code = apicode.NotFound
+	case conversationnodes.IssueNotFound:
+		code = apicode.IssueNotFound
 	case conversationnodes.Changed:
 		return errorf(apicode.NodeChanged, "%s; current revision %s", refusal.Detail, refusal.CurrentRevision)
 	case conversationnodes.Gone:
