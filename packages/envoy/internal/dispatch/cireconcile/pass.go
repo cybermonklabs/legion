@@ -677,6 +677,16 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			return nil
 		}
 	}
+	if answer.workflowsUnread {
+		c.failed++
+		if clearRefused {
+			r.headRetryNextPass(head)
+		} else {
+			r.headWorkflowFailed(head, r.clock())
+		}
+		r.leftUnstamped(ctx, writer, head, false)
+		return nil
+	}
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
 		if head.stamped {
@@ -834,6 +844,11 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 		r.headFailed(head, r.clock())
 		return nil
 	}
+	if answer.workflowsUnread {
+		c.failed++
+		r.headWorkflowFailed(head, r.clock())
+		return nil
+	}
 	if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
 		r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
 			"repository", head.repo, "read_via", head.via, "pr", head.number, "sha", head.sha, "error", err)
@@ -960,7 +975,7 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone or past its deadline", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return unreadHead{}, false
 	}
-	if r.headWaits[head.key()].failures == 0 {
+	if wait := r.headWaits[head.key()]; wait.failures == 0 && wait.workflowFailures == 0 {
 		delete(r.headWaits, head.key())
 	}
 	return left, true

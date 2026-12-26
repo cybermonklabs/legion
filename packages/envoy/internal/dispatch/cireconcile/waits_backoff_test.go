@@ -42,3 +42,28 @@ func TestTheVerifyAndUnrecordedRetriesKeepTheirSchedules(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkflowListingFailuresKeepTheirGrowingWaitBesideEitherListener(t *testing.T) {
+	t.Parallel()
+	head := unreadHead{repo: "Acme/Widgets", number: 7, sha: headSHA}
+	for _, marks := range []bool{false, true} {
+		r := &Reconciler{}
+		now := harnessStart
+		for attempt, delay := range []time.Duration{
+			10 * time.Minute, 20 * time.Minute, 40 * time.Minute, 80 * time.Minute,
+			160 * time.Minute, 320 * time.Minute, 6 * time.Hour, 6 * time.Hour,
+		} {
+			r.headWorkflowFailed(head, now)
+			if held := r.waitingHeads(now.Add(delay-time.Second), marks); len(held.waitSHAs) != 1 {
+				t.Fatalf("marks=%t attempt %d admits a retry before %s: %+v", marks, attempt+1, delay, held)
+			}
+			now = now.Add(delay + time.Second)
+			if held := r.waitingHeads(now, marks); len(held.waitSHAs) != 0 {
+				t.Fatalf("marks=%t attempt %d holds a retry past %s: %+v", marks, attempt+1, delay, held)
+			}
+			if r.headWaits[head.key()].workflowFailures != attempt+1 {
+				t.Fatalf("marks=%t attempt %d forgot the failure history at its retry deadline", marks, attempt+1)
+			}
+		}
+	}
+}

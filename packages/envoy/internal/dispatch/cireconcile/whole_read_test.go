@@ -2,11 +2,13 @@ package cireconcile
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -496,5 +498,157 @@ func TestAWholeReadHoldsASuiteTheListingDoesNotGiveAsListed(t *testing.T) {
 	}
 	if listed := h.workflowRunListings(sent, pull); listed != 0 {
 		t.Fatalf("the read after the suite was listed listed the head's workflow runs %d times, want none", listed)
+	}
+}
+
+func TestARequestedWholeReadWaitsAfterWorkflowListingFailure(t *testing.T) {
+	t.Parallel()
+	testRequestedWorkflowListingFailure(t, false)
+}
+
+func TestAParentsWholeReadWaitsAfterWorkflowListingFailure(t *testing.T) {
+	t.Parallel()
+	testRequestedWorkflowListingFailure(t, true)
+}
+
+func testRequestedWorkflowListingFailure(t *testing.T, via bool) {
+	t.Helper()
+	for _, marks := range []bool{true, false} {
+		for _, failure := range []string{"server error", "forbidden", "page limit"} {
+			t.Run(fmt.Sprintf("marks=%t/%s", marks, failure), func(t *testing.T) {
+				t.Parallel()
+				h := newHarness(t, verdictAppID)
+				advance := h.clockAt(h.ciClock.Now())
+				pull := fakePull{number: 7, sha: headSHA}
+				h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
+				repository := gitHubRepository
+				h.listHead()
+				if via {
+					pull.sha = fmt.Sprintf("%040x", 22416)
+					repository = "acme-upstream/widgets"
+					h.seedHead(repository, pull.number, pull.sha, "open", longAgo)
+					h.exec(`update pull_request_heads set read_via = $2 where repo = $1 and number = $3`,
+						repository, gitHubRepository, pull.number)
+				}
+				h.putRecordAt(gitHubOwner, gitHubName, pull, h.marked(cistore.State{
+					Checks: map[string]cistore.Check{
+						"old": {Name: "old", CheckRunID: 1, Status: "completed", Conclusion: "success",
+							AppID: contracts.GithubActionsAppID, SuiteID: "900", ObservedAt: "2026-11-05T03:01:00Z"},
+					},
+					RunsWhole: true, LastEventAt: h.ciClock.Now().UnixMilli(),
+				}))
+				h.pass()
+				if read := h.ciReadSHA(repository, pull.number); read != pull.sha {
+					t.Fatalf("the initial head is stamped at %q, want %s", read, pull.sha)
+				}
+				if !marks {
+					record := h.recordOf(pull, pull.number)
+					record.Webhook, record.WebhookAt = false, 0
+					h.putRecordAt(gitHubOwner, gitHubName, pull, *record)
+					h.reconciler.markedAt = time.Time{}
+				}
+				issue := h.issueInRepository(repository, pull.number)
+				ask := func() {
+					t.Helper()
+					if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{
+						{Repo: repository, Number: int(pull.number), SHA: pull.sha},
+					}); err != nil {
+						t.Fatalf("request the whole read: %v", err)
+					}
+				}
+				request := func() string {
+					t.Helper()
+					var sha *string
+					if err := h.pool.QueryRow(h.ctx,
+						`select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`,
+						repository, pull.number).Scan(&sha); err != nil {
+						t.Fatalf("read the whole-read request: %v", err)
+					}
+					if sha == nil {
+						return ""
+					}
+					return *sha
+				}
+				ask()
+				h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 2, "fresh"))
+				h.github.setCheckSuites(gitHubRepository, pull.sha,
+					atHead(gitHubRepository, pull.sha, checkSuite(901, "completed", "success", githubActionsApp, "2026-11-05T03:02:00Z")))
+				h.github.setStatuses(gitHubRepository, pull.sha,
+					object{"id": 3, "context": "fresh-status", "state": "success", "created_at": "2026-11-05T03:02:00Z"})
+				h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+				switch failure {
+				case "server error":
+					h.github.answerStatus(workflowRunsPath, http.StatusBadGateway)
+				case "forbidden":
+					h.github.answerStatus(workflowRunsPath, http.StatusForbidden)
+				case "page limit":
+					runs := []object{ciRun()}
+					for id := int64(1); len(runs) <= 1000; id++ {
+						runs = append(runs, workflowRun(6000+id, 1000+id, "push",
+							".github/workflows/nightly.yaml", 1, "2026-11-05T02:00:00Z"))
+					}
+					h.github.setWorkflowRuns(gitHubRepository, pull.sha, runs...)
+				}
+				for attempt, wait := range []time.Duration{10 * time.Minute, 20 * time.Minute} {
+					before := h.github.count()
+					h.pass()
+					if h.passLine()["listener_marks"] != marks {
+						t.Fatalf("listener marks = %v, want %t", h.passLine()["listener_marks"], marks)
+					}
+					listings := 1
+					if failure == "page limit" {
+						listings = 10
+					}
+					if got := h.workflowRunListings(before, pull); got != listings {
+						t.Fatalf("attempt %d made %d workflow listings, want %d", attempt+1, got, listings)
+					}
+					record := h.recordOf(pull, pull.number)
+					if record == nil || record.Checks["fresh"].CheckRunID != 2 {
+						t.Fatalf("the failed workflow listing lost the useful check-run observation: %+v", record)
+					}
+					if record.Suites["901"].Status != "completed" || record.Statuses["fresh-status"].State != "success" {
+						t.Fatalf("the failed workflow listing lost useful suite or status observations: %+v", record)
+					}
+					if facts, found := record.SuiteFacts["900"]; found {
+						t.Fatalf("the failed workflow listing recorded suite facts or a Listed mark: %+v", facts)
+					}
+					if got := request(); got != pull.sha {
+						t.Fatalf("the failed workflow listing completed the whole-read request: %q", got)
+					}
+					var givenUp *string
+					if err := h.pool.QueryRow(h.ctx,
+						`select ci_gave_up_sha from pull_request_heads where repo = $1 and number = $2`,
+						repository, pull.number).Scan(&givenUp); err != nil {
+						t.Fatalf("read the head's give-up: %v", err)
+					}
+					if !via && givenUp != nil {
+						t.Fatalf("a workflow-only failure gave up the readable head: %s", *givenUp)
+					}
+					ask()
+					advance(wait - time.Second)
+					before = h.github.count()
+					h.pass()
+					if got := len(h.github.sincePath(before, runsOf(pull))); got != 0 {
+						t.Fatalf("attempt %d repeated the whole read before its %s retry: %d calls", attempt+1, wait, got)
+					}
+					advance(time.Second)
+				}
+				h.github.answerStatus(workflowRunsPath, 0)
+				h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+				after := h.lastMark()
+				before := h.github.count()
+				h.pass()
+				if got := h.workflowRunListings(before, pull); got != 1 {
+					t.Fatalf("the successful retry made %d workflow listings, want once", got)
+				}
+				if record := h.recordOf(pull, pull.number); record == nil || !record.SuiteFacts["900"].Known() {
+					t.Fatalf("the successful retry did not record the workflow facts: %+v", record)
+				}
+				if got := request(); got != "" {
+					t.Fatalf("the successful retry left the whole-read request pending: %s", got)
+				}
+				h.requireMarks(after, map[string]int{issue: 1}, "the successful workflow-list retry")
+			})
+		}
 	}
 }

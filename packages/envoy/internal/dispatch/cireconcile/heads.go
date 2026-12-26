@@ -96,7 +96,8 @@ type headAnswer struct {
 	workflowRuns []githubapp.HeadWorkflowRun
 	listed       bool
 
-	statusesUnread bool
+	statusesUnread  bool
+	workflowsUnread bool
 }
 
 func (a headAnswer) namesPull(owner, repo string, number int) bool {
@@ -218,6 +219,7 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 		r.Logger.Warn("ci reconcile read no workflow run of a head",
 			"repository", head.repository(), "pr", head.number, "sha", head.sha, "error", err)
 		githubreads.NoteFailuref(ctx, "ci reconcile read no workflow run of %s#%s at %s: %w", head.repository(), head.number, head.sha, err)
+		answer.workflowsUnread = true
 		return nil
 	}
 	answer.workflowRuns, answer.listed = runs, true
