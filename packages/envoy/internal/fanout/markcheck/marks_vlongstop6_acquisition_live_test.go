@@ -259,9 +259,6 @@ func startSixthOriginal(t *testing.T, r *Rig, holder string) *sixthOriginal {
 			return
 		}
 		o.pause.wait()
-		// Drain the real put's hand-off before the next authority pass can stop
-		// this term for a different fence. These are the partition's normal steps,
-		// on its own goroutine; no pending view or frontier is set by the test.
 		for {
 			if err := p.Err(); err != nil {
 				o.commit <- err
