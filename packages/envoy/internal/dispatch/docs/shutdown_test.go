@@ -548,7 +548,7 @@ func TestAShutdownSettlementsCursorLockWaitHandsItsTransactionBack(t *testing.T)
 					}
 					if !row.held {
 						var taken bool
-						if err := service.store.Pool.QueryRow(ctx, `select pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text))`, artifactID).Scan(&taken); err != nil {
+						if err := service.store.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, artifactID).Scan(&taken); err != nil {
 							t.Fatalf("try the document's lock from another connection: %v", err)
 						}
 						if taken {

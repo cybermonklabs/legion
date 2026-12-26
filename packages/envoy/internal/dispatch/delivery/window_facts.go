@@ -556,7 +556,7 @@ func windowBaseLockKey(repo string) string {
 }
 
 func lockWindowBase(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::pg_catalog.text, 0))`, windowBaseLockKey(repo))
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo))
 }
 
 func markWindowBaseForcePush(ctx context.Context, tx pgx.Tx, e windowEnvelope, branch string) (bool, error) {

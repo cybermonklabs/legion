@@ -47,8 +47,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A lock-only wait lifts the session's default statement timeout without lifting a bound its transaction set.
   A batch prepares under that lift unless a closed scalar expression or a complete reviewed query template proves preparation relation-free; spelling a schema alone does not prove which overload PostgreSQL selects.
-  Session-lock waits accept only that proved boundary, since their lift and lock must share one implicit transaction.
-  The store's README defines the recognition boundary and its conservative fallback.
+  A session-lock wait parses its reviewed lock statement only after executing the lift, in one unprepared extended-protocol batch whose implicit transaction restores the bound when it ends.
+  The store's README defines both the preparation proof boundary and the session helper's reviewed-input boundary.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +12,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -662,11 +660,7 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openEmptyTestStore(t)
-	conn, err := s.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take a connection: %v", err)
-	}
-	defer conn.Release()
+	conn, wire := openSessionSenderPool(t, s.Pool.Config())
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin a transaction on the connection: %v", err)
@@ -677,8 +671,9 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	if _, err := tx.Exec(ctx, before); err != nil {
 		t.Fatalf("leave a known last statement in the transaction: %v", err)
 	}
-	if err := ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, key); err == nil {
-		t.Fatal("ExecSessionLockWait took a session-level lock inside a transaction, want a refusal")
+	wire.reset()
+	if err := ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, key); err == nil || len(wire.snapshot()) != 0 || conn.Conn().IsClosed() {
+		t.Fatalf("the transactional session must refuse without sending or closing: error=%v, wire=%x, closed=%t", err, wire.snapshot(), conn.Conn().IsClosed())
 	}
 	var last string
 	if err := s.Pool.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`,
@@ -734,6 +729,7 @@ func TestASessionLockWaitRefusesAStatementThatMayDependOnARelation(t *testing.T)
 			config := s.Pool.Config()
 			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 			config.ConnConfig.RuntimeParams["statement_timeout"] = "200ms"
+			wire := observeSessionLockWire(config)
 			opened, err := pgxpool.NewWithConfig(ctx, config)
 			if err != nil {
 				t.Fatalf("open a fresh pool with a bounded cold prepare: %v", err)
@@ -749,15 +745,14 @@ func TestASessionLockWaitRefusesAStatementThatMayDependOnARelation(t *testing.T)
 			if _, err := conn.Exec(ctx, before); err != nil {
 				t.Fatalf("leave a known last statement on the session: %v", err)
 			}
-			var wire bytes.Buffer
-			conn.Conn().PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+			wire.reset()
 			err = ExecSessionLockWait(ctx, conn, row.sql)
 			var pgErr *pgconn.PgError
 			if err == nil || errors.As(err, &pgErr) {
 				t.Errorf("the unsafe session lock answered %v, want a pre-send refusal", err)
 			}
-			if wire.Len() != 0 {
-				t.Errorf("the refused statement sent protocol messages:\n%s", wire.String())
+			if sent := wire.snapshot(); len(sent) != 0 {
+				t.Errorf("the refused statement sent protocol bytes: %x", sent)
 			}
 			var last string
 			var locks int
@@ -835,23 +830,35 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 	config.ConnConfig.Tracer = trace
 	config.ConnConfig.RuntimeParams["search_path"] = "public, pg_catalog"
 	config.ConnConfig.RuntimeParams["statement_timeout"] = "5s"
+	wire := observeSessionLockWire(config)
 	opened, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatalf("open a pool with the session-lock tracer: %v", err)
 	}
 	pool := NewPool(opened)
 	t.Cleanup(opened.Close)
+	legacyConfig := config.Copy()
+	legacyConfig.ConnConfig.RuntimeParams["search_path"] = "pg_catalog, public"
+	legacyOpened, err := pgxpool.NewWithConfig(ctx, legacyConfig)
+	if err != nil {
+		t.Fatalf("open a pool with ordinary catalog resolution: %v", err)
+	}
+	legacyPool := NewPool(legacyOpened)
+	t.Cleanup(legacyOpened.Close)
 	for _, row := range []struct {
 		name string
 		sql  string
 		args []any
+		pool *Pool
 	}{
-		{"the decision step", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}},
-		{"a document room", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, []any{"dispatch-test-session-room"}},
-		{"a GraphQL slot", `select pg_catalog.pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}},
+		{"the decision step", `select pg_advisory_lock($1)`, []any{int64(41009)}, legacyPool},
+		{"a document room", `select pg_advisory_lock(hashtext($1))`, []any{"dispatch-test-session-room"}, legacyPool},
+		{"a GraphQL slot", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}, legacyPool},
+		{"a qualified decision step bypasses public shadows", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}, pool},
+		{"a qualified room bypasses public shadows", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, []any{"dispatch-test-session-room"}, pool},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			conn := lockWaitConnection(t, pool)
+			conn := lockWaitConnection(t, row.pool)
 			defer func() { _, _ = conn.Exec(ctx, `select pg_advisory_unlock_all()`) }()
 			trace.queries, trace.batches = 0, nil
 			if err := ExecSessionLockWait(ctx, conn, row.sql, row.args...); err != nil {
@@ -883,16 +890,16 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 			`select pg_catalog.pg_advisory_lock(hashtext($1::pg_catalog.text))`,
 			`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::text))`,
 			`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext('key:' || $1::pg_catalog.text))`,
+			`select pg_catalog.pg_advisory_lock(` + graphQLSlotSQLKey + `)`,
 		} {
-			var wire bytes.Buffer
-			conn.Conn().PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+			wire.reset()
 			var args []any
 			if strings.Contains(sql, "$1") {
 				args = []any{"shadowed"}
 			}
 			err := ExecSessionLockWait(ctx, conn, sql, args...)
-			if err == nil || wire.Len() != 0 {
-				t.Fatalf("shadowed SQL %q answered %v and sent:\n%s", sql, err, wire.String())
+			if sent := wire.snapshot(); err == nil || len(sent) != 0 {
+				t.Fatalf("shadowed SQL %q answered %v and sent protocol bytes: %x", sql, err, sent)
 			}
 		}
 		var still uint32

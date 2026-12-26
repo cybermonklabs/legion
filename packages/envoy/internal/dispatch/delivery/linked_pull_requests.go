@@ -78,8 +78,9 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 	return linked, nil
 }
 
-var sharedPullRequestHeadRepoQuery = `
-	with attributed as (` + headsAttributedWriterRead + `)
+var sharedPullRequestHeadRepoQuery = `with recursive ` + linkedPullRequestTerms() + `,
+	` + storedHeadsRelation + `,
+	attributed as (` + attributedHeadsRows + `)
 	select repo from attributed h
 	where (h.head_sha = $2 or exists (
 		select from pull_request_former_heads f

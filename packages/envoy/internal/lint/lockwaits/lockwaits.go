@@ -248,6 +248,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/peoplestore/people.go": {"lockPersonRow", "lockStaleRequestRow"},
 	"internal/dispatch/store/pool.go":               {"TakeGraphQLSlot"},
 	"internal/dispatch/store/search_items.go":       {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
+	"internal/dispatch/store/statement_timeout.go":  {"sessionLockExecutionOnlyStatements"},
 	"internal/dispatch/textversions/restore.go":     {"lockCursorRow"},
 }
 
@@ -261,7 +262,7 @@ type exemption struct {
 var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/access/store.go": {
 		"OwnerAllowed": {{"select member_kind from people where email = $1 for share", rowLockReadsItsAnswer}},
-		"TieSession":   {{"with locked as ( select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtext($3::pg_catalog.text), pg_catalog.hashtext($2::pg_catalog.text)) )", lockInsideALargerStatement}}},
+		"TieSession":   {{"with locked as ( select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text)) )", lockInsideALargerStatement}}},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
@@ -357,7 +358,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/docs/decision_step_catch_up.go": {
 		"catchUpAsk": {{"from asks where id = $1::uuid for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/service.go": {
-		"lockSettlementCursor": {{"select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text))", lockUnderABoundOfItsOwn}}},
+		"lockSettlementCursor": {{"select pg_advisory_xact_lock(hashtext($1))", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/events/broker.go": {
 		"lockEventOwner": {
 			{"from projects where key = $1 for no key update", rowLockReadsItsAnswer},

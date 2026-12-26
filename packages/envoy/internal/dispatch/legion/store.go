@@ -97,7 +97,7 @@ const ObservationsLockKey int32 = 6901
 // keeps any bound the transaction set of its own (store.QueueLockWait): another write of
 // observations ahead holds the lock to its commit.
 func QueueLockObservations(batch *store.LockBatch) {
-	store.QueueLockWait(batch, "take the Legion observations' lock", `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4, 0)`, ObservationsLockKey)
+	store.QueueLockWait(batch, "take the Legion observations' lock", `select pg_advisory_xact_lock($1, 0)`, ObservationsLockKey)
 }
 
 // insertObservations runs insert, a statement that inserts into legion_observations, in tx under

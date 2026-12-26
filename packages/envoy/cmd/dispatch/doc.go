@@ -603,7 +603,7 @@
 // holder may rightly hold the lock past the default: a block-index pass over a large document holds
 // its owner's lock for tens of seconds.
 //
-// pgx prepares every statement new to a connection before running the part that holds it. Parse
+// On the cached batch path, pgx prepares every new statement before running the part that holds it. Parse
 // analysis can wait for a table lock through either a relation reference or a composite type's
 // descriptor. store.SendBatch and store.WriteBatch.Send therefore end a part after a lift when
 // the part began without a lift and the following lock's SQL is not known to be relation-free.
@@ -612,17 +612,20 @@
 // lift for the next part. Recognized advisory-only waits need no extra part. A statement after
 // a restore runs under the restored bound even where its prepare ran under a lift.
 //
-// Recognition proves a closed scalar expression or a complete reviewed query template, not just
-// an SQL spelling. External parameters pin the catalog overloads they use, and the owner-lock
-// calls pin the reviewed five-argument signature. Unknown names and query shapes remain
-// conservative. The store README's "Lock-wait preparation" section defines the boundary.
+// Recognition proves a closed scalar expression or a complete reviewed owner-lock template.
+// The three owner-lock modes pin the reviewed five-argument signature. Other production lock
+// statements retain their search-path resolution and take the conservative preparation split,
+// including pull-request heads and the write-phase owner-lock retake. The store README's
+// "Lock-wait preparation" section defines the boundary.
 // The timeout-setting statements also qualify their catalog functions and operators.
 //
-// A session-level lock's wait sends the lift and the lock in one extended-protocol batch on a
-// connection that holds no transaction. pgx sends both with one Sync, so the implicit transaction
-// keeps the lift in force while the lock runs. pgx prepares a new statement before that batch
-// under the role's default, so store.ExecSessionLockWait refuses SQL outside the recognized
-// boundary before sending anything. Refusal leaves the original session open and usable.
+// A session-level lock's wait sends the lift and the lock in one unprepared extended-protocol
+// batch on a connection that holds no transaction. It executes the lift before parsing the lock.
+// One Sync keeps the lift in force through their implicit transaction, including cold preparation,
+// then restores the session's bound. Arguments remain bound parameters. The helper accepts the
+// reviewed room, decision-step and GraphQL-slot inputs; unknown SQL and query rewriters refuse
+// before sending and leave the session usable. The store README's "Lock-wait preparation"
+// section defines this execution boundary separately from safe preparation.
 //
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares

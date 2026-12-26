@@ -114,7 +114,7 @@ func readinessRunPhase(state string) int {
 }
 
 func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('merge-window-readiness-check:' OPERATOR(pg_catalog.||) $1::pg_catalog.text OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2::pg_catalog.text, 0))`, repo, sha)
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
 }
 
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {

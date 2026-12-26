@@ -1573,7 +1573,7 @@ func (s *Service) lockSettlementCursor(ctx context.Context, tx pgx.Tx, room stri
 		return row.Scan(&previous)
 	})
 	wait.Queue(`select set_config('lock_timeout', '100ms', true)`)
-	wait.Queue(`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text))`, room)
+	wait.Queue(`select pg_advisory_xact_lock(hashtext($1))`, room)
 	err := tx.SendBatch(ctx, wait).Close()
 	if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		if _, err := tx.Exec(ctx, `rollback to savepoint shutdown_settlement_lock`); err != nil {

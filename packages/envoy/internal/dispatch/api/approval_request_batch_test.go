@@ -115,11 +115,6 @@ func countedApprovalRequest(t *testing.T, handler http.Handler, artifactID strin
 // TestApprovalRequestsCostAtMostTwentyFourRoundTrips counts a batch as one trip, regardless of its
 // statements, and excludes the sight gate's viewer resolution and the sign-in lookup. The count
 // includes detached display-tree stores, so it waits for them before reading the counter.
-//
-// The owner lock and its guarded read share one batch, but remain distinct statements: the read
-// needs the snapshot after the lock is granted. The write phase splits once before the block-state
-// row lock's prepare, so the prepare runs under its timeout lift; advisory locks need no split.
-// No question-map read is needed for this ask's question, which has no #id candidate.
 func TestApprovalRequestsCostAtMostTwentyFourRoundTrips(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

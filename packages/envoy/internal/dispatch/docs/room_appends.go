@@ -184,7 +184,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 
 	trips++
-	if err := store.ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, room); err != nil {
+	if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
 		return 0, fmt.Errorf("lock document room: %w", err)
 	}
 	defer finish()

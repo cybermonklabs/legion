@@ -219,7 +219,7 @@ func isUnowedAppend(ctx context.Context) bool {
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1::pg_catalog.text))`, room); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	// kept for one release: roll-window-attributes
@@ -755,11 +755,11 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		if err := store.ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, room); err != nil {
+		if err := store.ExecSessionLockWait(ctx, conn, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {
-		locked, err := store.TrySessionLock(ctx, conn, `select pg_catalog.pg_try_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, room)
+		locked, err := store.TrySessionLock(ctx, conn, `select pg_try_advisory_lock(hashtext($1))`, room)
 		if err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
@@ -772,7 +772,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 }
 
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
-	if err := store.FreeSessionLock(conn, `select pg_catalog.pg_advisory_unlock(pg_catalog.hashtext($1::pg_catalog.text))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+	if err := store.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }

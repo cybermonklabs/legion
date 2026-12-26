@@ -108,7 +108,7 @@ func needsAddWaits(adds []string) issueWaitsInput {
 
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := store.ExecLockWait(ctx, tx, `
-		select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-issue-dependencies'), pg_catalog.hashtext($1::pg_catalog.text))
+		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`, project); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
 	}
@@ -117,7 +117,7 @@ func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string
 
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `
-		select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-issue-dependencies-deployment'), 0)
+		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)
 	}

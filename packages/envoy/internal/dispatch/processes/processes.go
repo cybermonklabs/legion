@@ -86,7 +86,7 @@ const registryLock int64 = 0x4450524F43524547
 // admission or the renewal of another process, or the dashboard prune, ahead holds it through its
 // whole transaction.
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)`, registryLock); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)
 	}
 	return nil

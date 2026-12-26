@@ -28,7 +28,8 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	awaitQuietDatabase(t, f.database, false)
 
 	report := measureIssueAskRepair(t, f, tracer, func(repair IssueAskRepair) bool { return repair.Withdrawn == len(asks) })
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(3,
+		"the write phase's two parts, split before the restored owner retake is prepared, and its COMMIT"))
 }
 
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.

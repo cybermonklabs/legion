@@ -131,9 +131,9 @@ func queueLiftDefaultStatementTimeout(b *pgx.Batch) (restore func()) {
 // session's default statement_timeout lifted for that statement alone
 // (queueLiftDefaultStatementTimeout). Known relation-free SQL needs one round trip; other SQL
 // needs two where its part began without a lift (SendBatch). The conservative recognition
-// boundary is documented on ExecSessionLockWait. The save (SaveStatementTimeout) and lift
-// (LiftDefaultStatementTimeout) then run before its prepare. Both forms restore the saved bound
-// (RestoreStatementTimeout) after sql runs. The lock's holder may
+// boundary is documented in store/README.md, "Lock-wait preparation". The save
+// (SaveStatementTimeout) and lift (LiftDefaultStatementTimeout) then run before its prepare.
+// Both forms restore the saved bound (RestoreStatementTimeout) after sql runs. The lock's holder may
 // rightly hold it past the role's default (RoleStatementTimeout) - a block-index pass over a large
 // document holds its owner's lock for tens of seconds - and a wait that default cut would fail a
 // write that succeeds once the holder lets go. The holder's own statements keep their bounds. A
@@ -197,10 +197,11 @@ func QueueLockWait(b *LockBatch, what, sql string, args ...any) *pgx.QueuedQuery
 
 // SendBatch sends b in tx in parts and closes their results in queue order, so each queued
 // callback runs. A part ends after a lift only when it began without a lift in force and the
-// immediately following lock is not known to be relation-free (ExecSessionLockWait). pgx prepares
-// every statement of a part before executing any of them, so a part that begins lifted needs no
-// further lift end, even after a restore. Each part carries at most sendBound argument bytes,
-// except for one oversized statement. A size end preserves the lift for the next part's prepares.
+// immediately following lock is not known to be relation-free (store/README.md, "Lock-wait
+// preparation"). pgx prepares every statement of a part before executing any of them, so a part
+// that begins lifted needs no further lift end, even after a restore. Each part carries at most
+// sendBound argument bytes, except for one oversized statement. A size end preserves the lift for
+// the next part's prepares.
 func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	queued := b.batch.QueuedQueries
 	measured, bytes := -1, 0
@@ -222,13 +223,28 @@ func SendBatch(ctx context.Context, tx pgx.Tx, b *LockBatch) error {
 	return nil
 }
 
+var sessionLockExecutionOnlyStatements = [...]string{
+	`select pg_advisory_lock(hashtext($1))`,
+	`select pg_advisory_lock($1)`,
+	`select pg_advisory_lock(` + graphQLSlotSQLKey + `)`,
+}
+
+func sessionLockExecutionOnly(sql string) bool {
+	for _, allowed := range sessionLockExecutionOnlyStatements {
+		if sql == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 // ExecSessionLockWait runs sql with args on conn, a statement whose only work is to take a
 // session-level lock, with the session's default statement_timeout lifted for it alone. conn must
-// hold no transaction and sql must fit the known relation-free boundary in store/README.md,
-// "Lock-wait preparation". Either violation is refused before sending anything, without closing
-// the session. pgx sends the lift and sql as one extended-protocol batch with one Sync, so their
-// implicit transaction keeps the lift in force while sql runs. pgx prepares a new statement
-// before that batch under the role's default.
+// hold no transaction and sql must fit the closed boundary in store/README.md, "Lock-wait
+// preparation", or exactly match a legacy statement admitted by sessionLockExecutionOnly.
+// Unknown SQL and QueryRewriter arguments are refused before sending anything, without closing
+// the session. The unnamed extended-protocol batch executes the lift before parsing sql and
+// ends with one Sync, so their implicit transaction keeps the lift in force while sql runs.
 //
 // Where the batch fails, the server may still have granted the lock, as when a cancel races the
 // grant, so ExecSessionLockWait closes conn's session: pgxpool destroys the connection as its
@@ -237,13 +253,15 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
 		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
 	}
-	if mayDependOnRelation(sql) {
-		return errors.New("a session-level lock wait needs known relation-free SQL: pgx prepares it before the timeout lift")
+	if !sessionLockExecutionOnly(sql) && mayDependOnRelation(sql) {
+		return errors.New("a session-level lock wait needs a recognized lock statement")
 	}
-	batch := &pgx.Batch{}
-	batch.Queue(LiftDefaultStatementTimeout)
-	batch.Queue(sql, args...)
-	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+	for _, arg := range args {
+		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
+			return errors.New("a session-level lock wait does not accept a QueryRewriter")
+		}
+	}
+	if err := sendSessionLockWait(ctx, conn.Conn(), sql, args); err != nil {
 		return closeSession(conn, err)
 	}
 	return nil

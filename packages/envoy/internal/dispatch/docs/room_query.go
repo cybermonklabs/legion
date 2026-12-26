@@ -94,8 +94,8 @@ const roomQueryMembersStatement = `
 	       $2::boolean and exists (
 	           select 1 from pg_locks
 	           where locktype = 'advisory' and pid = pg_backend_pid() and granted and objsubid = 1
-	             and classid = ((pg_catalog.hashtext($1::pg_catalog.text)::bigint >> 32) & 4294967295)::oid
-	             and objid = (pg_catalog.hashtext($1::pg_catalog.text)::bigint & 4294967295)::oid)
+	             and classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid
+	             and objid = (hashtext($1)::bigint & 4294967295)::oid)
 	` + roomSyncMembership
 
 func readRoomQueryMembers(ctx context.Context, q store.Queryer, room string, checkLock bool) (roomMembersRead, error) {

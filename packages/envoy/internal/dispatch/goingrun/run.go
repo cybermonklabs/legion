@@ -23,8 +23,8 @@ const (
 
 	kept            = 7 * 24 * time.Hour
 	queuedPerPerson = 20
-	personLock      = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('going_runs:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`
-	tryPersonLock   = `select pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended('going_runs:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`
+	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
 	// Read paths use the same window as the sweep, based on the newest run of the conversation.
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and

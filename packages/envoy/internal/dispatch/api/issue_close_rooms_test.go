@@ -175,7 +175,7 @@ func waitPastOnTheDatabasesClock(t *testing.T, database *store.Store, span time.
 func waitForDocumentLockWaiter(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "an append to wait on the document's lock (the sessions waiting)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%pg_catalog.pg_advisory_lock(pg_catalog.hashtext(%")
+		waiting, err := storetest.CountLockWaits(context.Background(), database, "%pg_advisory_lock(hashtext(%")
 		if err != nil {
 			t.Fatal(err)
 		}

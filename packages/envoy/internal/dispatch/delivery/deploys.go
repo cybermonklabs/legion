@@ -71,7 +71,7 @@ func (e *DeployNotNewest) Error() string {
 }
 
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('deploy:' OPERATOR(pg_catalog.||) $1::pg_catalog.text OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2::pg_catalog.text, 0))`, repo, program)
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
 }
 
 const DeployFanOutChannel = "dispatch_deploy_fan_out"

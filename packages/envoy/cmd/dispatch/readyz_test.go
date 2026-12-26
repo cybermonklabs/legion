@@ -220,7 +220,7 @@ func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
 	stepPostgresProxy(t, env, &blocked)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
-	waitForReleaseLock(t, db, "advisory", "%pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)%", 1, p.Process)
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
 
 	blocked.Store(true)
 	waitReadyz(t, p, "registry", "database")
@@ -239,7 +239,7 @@ func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseI
 	link := cuttablePostgres(t, env)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
-	waitForReleaseLock(t, db, "advisory", "%pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)%", 1, p.Process)
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
 
 	link.cut()
 	waitReadyz(t, p, "registry", "database")
@@ -290,7 +290,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	env["DATABASE_URL"] = dsn.String()
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
-	waitForReleaseLock(t, db, "advisory", "%pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)%", 1, p.Process)
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
 
 	blocked.Store(true)
 	link.cut()
@@ -418,7 +418,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	migrateSQL(t, db, `update search_items_fill set done = false, completed_at = null`)
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
-	waitForReleaseLock(t, db, "advisory", "%pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)%", 1, p.Process)
+	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
 	waitReadyz(t, p, "registry")
 	migrateSQL(t, db, `delete from dashboard_builds`)
 	waitReadyz(t, p, "registry", "assets")

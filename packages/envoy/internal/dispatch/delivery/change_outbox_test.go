@@ -59,9 +59,18 @@ func shadowChangeLockPool(t *testing.T, ctx context.Context, pool *store.Pool) *
 		$$`); err != nil {
 		t.Fatalf("create the contrasting public advisory function: %v", err)
 	}
-	return storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
+	shadow := storetest.Reopened(t, &store.Store{Pool: pool}, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
 	}).Pool
+	tx := beginDeliveryBinding(t, shadow)
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
+		t.Fatalf("take the public advisory lock: %v", err)
+	}
+	changeLockBindingIdentity(t, ctx, tx, 1)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return shadow
 }
 
 func takeChangeLock(t *testing.T, ctx context.Context, pool *store.Pool) pgx.Tx {
@@ -71,7 +80,7 @@ func takeChangeLock(t *testing.T, ctx context.Context, pool *store.Pool) pgx.Tx 
 		t.Fatalf("begin the gate: %v", err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(ctx, `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4, $2::pg_catalog.int4)`, changeLockClass, changeLockObject); err != nil {
+	if _, err := gate.Exec(ctx, `select pg_advisory_xact_lock(6900, 0)`); err != nil {
 		t.Fatalf("take the change log's lock: %v", err)
 	}
 	return gate
@@ -79,16 +88,25 @@ func takeChangeLock(t *testing.T, ctx context.Context, pool *store.Pool) pgx.Tx 
 
 func requireChangeLockWaiter(t *testing.T, ctx context.Context, holder pgx.Tx, pid uint32) {
 	t.Helper()
-	var waiting, waitingPID int
+	var matching, total int
 	if err := holder.QueryRow(ctx, `
-		select count(*), count(*) filter (where pid = $1) from pg_catalog.pg_locks
-		where locktype = 'advisory' and not granted and classid = 6900 and objid = 0 and objsubid = 2
-		  and database = (select oid from pg_catalog.pg_database where datname = current_database())
-	`, pid).Scan(&waiting, &waitingPID); err != nil {
-		t.Fatalf("read the waiters on the change log's advisory lock: %v", err)
+		select count(*), (
+			select count(*) from pg_catalog.pg_locks
+			where locktype = 'advisory' and not granted and classid = 6900 and objsubid = 2
+			  and database = (select oid from pg_catalog.pg_database where datname = current_database())
+		)
+		from pg_catalog.pg_locks held
+		join pg_catalog.pg_locks waiting
+		  on (waiting.database, waiting.classid, waiting.objid, waiting.objsubid) =
+		     (held.database, held.classid, held.objid, held.objsubid)
+		where held.pid = pg_backend_pid() and held.locktype = 'advisory' and held.granted
+		  and held.classid = 6900 and held.objsubid = 2
+		  and waiting.pid = $1 and waiting.locktype = 'advisory' and not waiting.granted
+	`, pid).Scan(&matching, &total); err != nil {
+		t.Fatalf("read the waiter's matching change log lock: %v", err)
 	}
-	if waiting != 1 || waitingPID != 1 {
-		t.Fatalf("%d backends wait on catalog advisory key (6900, 0), backend %d among them %d times; want that backend alone", waiting, pid, waitingPID)
+	if matching != 1 || total != 1 {
+		t.Fatalf("backend %d matches %d held advisory identities among %d change-log waiters; want that backend alone on one identity", pid, matching, total)
 	}
 }
 
@@ -451,41 +469,46 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 		}
 	}
 
-	t.Run("after waiting for the change log lock", func(t *testing.T) {
-		pool := shadowChangeLockPool(t, ctx, pool)
-		recordPending(t, ctx, pool, "LATE", 1)
-		gate := takeChangeLock(t, ctx, pool)
-		defer func() { _ = gate.Rollback(context.Background()) }()
-		drainPool, drainPID := oneConnectionPool(t, pool)
-		drained := goTimed(func() error {
-			n, more, err := DrainPendingBatch(ctx, drainPool)
-			if err != nil {
-				return err
+	for _, shadowed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("after waiting/public-advisory=%t", shadowed), func(t *testing.T) {
+			pool := pool
+			if shadowed {
+				pool = shadowChangeLockPool(t, ctx, pool)
 			}
-			if n != 1 || more {
-				return fmt.Errorf("drained %d, more %t; want one and false", n, more)
+			recordPending(t, ctx, pool, "LATE", 1)
+			gate := takeChangeLock(t, ctx, pool)
+			defer func() { _ = gate.Rollback(context.Background()) }()
+			drainPool, drainPID := oneConnectionPool(t, pool)
+			drained := goTimed(func() error {
+				n, more, err := DrainPendingBatch(ctx, drainPool)
+				if err != nil {
+					return err
+				}
+				if n != 1 || more {
+					return fmt.Errorf("drained %d, more %t; want one and false", n, more)
+				}
+				return nil
+			})
+			if early, answered := storetest.WaitForQueuedBehind(t, gate, drainPID, drained); answered {
+				t.Fatalf("the drain answered (%v) before it waited on the earlier writer's advisory key", early.err)
 			}
-			return nil
+			requireChangeLockWaiter(t, ctx, gate, drainPID)
+			var earlier Change
+			if err := gate.QueryRow(ctx, `insert into delivery_changes (kind) values ('settings') returning seq, at`).Scan(&earlier.Seq, &earlier.At); err != nil {
+				t.Fatal(err)
+			}
+			if err := gate.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "the waiting drain to finish", drained).err; err != nil {
+				t.Fatal(err)
+			}
+			got := changesAfter(t, ctx, pool, earlier.Seq)
+			if len(got) != 1 || got[0].Ref != "LATE-1" || got[0].At.Before(earlier.At) {
+				t.Errorf("drain wrote %+v after seq %d at %v; want LATE-1 stamped no earlier", got, earlier.Seq, earlier.At)
+			}
 		})
-		if early, answered := storetest.WaitForQueuedBehind(t, gate, drainPID, drained); answered {
-			t.Fatalf("the drain answered (%v) before it waited on catalog advisory key (6900, 0)", early.err)
-		}
-		requireChangeLockWaiter(t, ctx, gate, drainPID)
-		var earlier Change
-		if err := gate.QueryRow(ctx, `insert into delivery_changes (kind) values ('settings') returning seq, at`).Scan(&earlier.Seq, &earlier.At); err != nil {
-			t.Fatal(err)
-		}
-		if err := gate.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := testwait.Receive(t, "the waiting drain to finish", drained).err; err != nil {
-			t.Fatal(err)
-		}
-		got := changesAfter(t, ctx, pool, earlier.Seq)
-		if len(got) != 1 || got[0].Ref != "LATE-1" || got[0].At.Before(earlier.At) {
-			t.Errorf("drain wrote %+v after seq %d at %v; want LATE-1 stamped no earlier", got, earlier.Seq, earlier.At)
-		}
-	})
+	}
 }
 
 // If this test fails because it is brittle, delete it.

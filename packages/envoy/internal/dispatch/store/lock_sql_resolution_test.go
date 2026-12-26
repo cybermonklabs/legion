@@ -1,14 +1,12 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -136,6 +134,7 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	if err := control.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
+	wire := observeSessionLockWire(config)
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
@@ -147,11 +146,10 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 	}
 	defer conn.Release()
 	pid := conn.Conn().PgConn().PID()
-	var wire bytes.Buffer
-	conn.Conn().PgConn().Frontend().Trace(&wire, pgproto3.TracerOptions{SuppressTimestamps: true})
+	wire.reset()
 	err = ExecSessionLockWait(ctx, conn, sessionSQL)
-	if err == nil || errors.As(err, &pgErr) || wire.Len() != 0 || conn.Conn().IsClosed() {
-		t.Fatalf("the unknown field must refuse before send and preserve its session: error=%v, closed=%t, wire=%s", err, conn.Conn().IsClosed(), wire.String())
+	if sent := wire.snapshot(); err == nil || errors.As(err, &pgErr) || len(sent) != 0 || conn.Conn().IsClosed() {
+		t.Fatalf("the unknown field must refuse before send and preserve its session: error=%v, closed=%t, wire=%x", err, conn.Conn().IsClosed(), sent)
 	}
 	var still uint32
 	if err := conn.QueryRow(ctx, `select pg_catalog.pg_backend_pid()`).Scan(&still); err != nil || still != pid {

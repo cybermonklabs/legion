@@ -132,7 +132,7 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "%select pg_catalog.pg_advisory_lock(%") > 0
+		return lockWaits(t, ctx, service.store, "%select pg_advisory_lock(%") > 0
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()
@@ -815,13 +815,13 @@ func holdDocumentLock(t testing.TB, database *store.Store, artifactID string) (u
 	if err != nil {
 		t.Fatalf("acquire the connection that holds the document's lock: %v", err)
 	}
-	if _, err := conn.Exec(ctx, `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, artifactID); err != nil {
+	if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, artifactID); err != nil {
 		conn.Release()
 		t.Fatalf("take the document's session lock: %v", err)
 	}
 	unlock = sync.OnceFunc(func() {
 		defer conn.Release()
-		if _, err := conn.Exec(ctx, `select pg_catalog.pg_advisory_unlock(pg_catalog.hashtext($1::pg_catalog.text))`, artifactID); err != nil {
+		if _, err := conn.Exec(ctx, `select pg_advisory_unlock(hashtext($1))`, artifactID); err != nil {
 			t.Errorf("release the document's session lock: %v", err)
 		}
 	})

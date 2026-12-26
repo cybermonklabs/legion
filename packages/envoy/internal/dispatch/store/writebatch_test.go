@@ -69,11 +69,11 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 			bound: 16, ends: []int{4},
 		},
 		{
-			name: "reviewed scalar keys in a derived select share one part",
+			name: "an unqualified derived lock lifts before its prepare",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
 				PullRequestHeadsLock,
 				RestoreStatementTimeout},
-			bound: 16, ends: []int{4},
+			bound: 16, ends: []int{2, 4},
 		},
 		{
 			name: "a size end before a lift needs the lift in its own part",

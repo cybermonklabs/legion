@@ -40,7 +40,7 @@ func requestSessionID(r *http.Request) (string, error) {
 }
 
 func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('agent-artifacts:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`, session); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`, session); err != nil {
 		return fmt.Errorf("lock the agent's artifacts: %w", err)
 	}
 	return nil

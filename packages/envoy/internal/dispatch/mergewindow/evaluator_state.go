@@ -210,7 +210,7 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4,pg_catalog.hashtext($2::pg_catalog.text))`, int32(0x4d575254), installation)
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
 }
 
 type repositoryToken struct {

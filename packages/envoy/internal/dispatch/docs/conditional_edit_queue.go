@@ -18,7 +18,7 @@ const conditionalEditQueueLockNamespace int32 = 0x51554555
 const conditionalEditReleaseTimeout = 5 * time.Second
 
 const (
-	conditionalEditQueueLock   = `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`
+	conditionalEditQueueLock   = `select pg_advisory_xact_lock($1, hashtext($2))`
 	conditionalEditQueueOthers = `
 		with gone as (
 			delete from doc_conditional_edit_queue

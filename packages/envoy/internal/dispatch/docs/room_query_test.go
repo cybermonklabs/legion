@@ -314,8 +314,8 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 			if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || read.locked {
 				t.Fatalf("before the lock, the members' read says locked %t, %v; want unlocked", read.locked, err)
 			}
-			if err := lockDocumentRoom(ctx, tx, pair.artifactID); err != nil {
-				t.Fatalf("take the document's advisory lock: %v", err)
+			if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, pair.artifactID); err != nil {
+				t.Fatalf("take the previous release's document advisory lock: %v", err)
 			}
 			if read, err := readRoomQueryMembers(ctx, tx, pair.artifactID, true); err != nil || !read.locked {
 				t.Fatalf("under the lock, the members' read says locked %t, %v; want locked", read.locked, err)

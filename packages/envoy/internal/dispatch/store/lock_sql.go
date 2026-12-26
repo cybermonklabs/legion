@@ -7,27 +7,27 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const pullRequestHeadKey = `pg_catalog.hashtextextended('pull-request-link-read:' OPERATOR(pg_catalog.||) pg_catalog.lower($1::pg_catalog.text) OPERATOR(pg_catalog.||) '#' OPERATOR(pg_catalog.||) number::pg_catalog.text, 0)`
+const pullRequestHeadKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 
 // PullRequestHeadLock locks one repository's pull request head in its transaction.
-const PullRequestHeadLock = `select pg_catalog.pg_advisory_xact_lock(` + pullRequestHeadKey + `) from (values ($2::pg_catalog.int8)) pr(number)`
+const PullRequestHeadLock = `select pg_advisory_xact_lock(` + pullRequestHeadKey + `) from (values ($2::bigint)) pr(number)`
 
 // PullRequestHeadsLock locks one repository's distinct pull request heads in key order.
-const PullRequestHeadsLock = `select pg_catalog.pg_advisory_xact_lock(key)
+const PullRequestHeadsLock = `select pg_advisory_xact_lock(key)
 	from (select distinct ` + pullRequestHeadKey + ` as key
-		from pg_catalog.unnest($2::pg_catalog.int8[]) as pr(number) order by key offset 0) keys`
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
 // PullRequestHeadRowsLock locks repository and pull request pairs in key order.
-const PullRequestHeadRowsLock = `select pg_catalog.pg_advisory_xact_lock(key)
-	from (select distinct pg_catalog.hashtextextended('pull-request-link-read:' OPERATOR(pg_catalog.||) pg_catalog.lower(pr.repo) OPERATOR(pg_catalog.||) '#' OPERATOR(pg_catalog.||) number::pg_catalog.text, 0) as key
-		from rows from (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.int8[])) as pr(repo, number) order by key offset 0) keys`
+const PullRequestHeadRowsLock = `select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
+		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
 
 // SessionOwnerLock is the namespace for changes to a person's session ownership.
 const SessionOwnerLock = "dispatch-session-owner"
 
 // SessionOwnersLock locks distinct session owners in login order before access changes.
-const SessionOwnersLock = `select pg_catalog.count(pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('` + SessionOwnerLock + `'), pg_catalog.hashtext(lost.login)))
-	from (select distinct tied.login from pg_catalog.unnest($1::pg_catalog.text[]) as tied (login)
+const SessionOwnersLock = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerLock + `'), hashtext(lost.login)))
+	from (select distinct tied.login from unnest($1::text[]) as tied (login)
 		order by tied.login offset 0) as lost`
 
 type lockSQLTokens struct {
@@ -51,10 +51,9 @@ func (t *lockSQLTokens) scan(sql string) bool {
 	return valid && !overflow
 }
 
-var reviewedLockTemplates = func() [8]lockSQLTokens {
-	var templates [8]lockSQLTokens
-	for i, sql := range [...]string{ownerLock, ownersLock, ownersLockShared, ownersTryLock,
-		PullRequestHeadLock, PullRequestHeadsLock, PullRequestHeadRowsLock, SessionOwnersLock} {
+var reviewedLockTemplates = func() [3]lockSQLTokens {
+	var templates [3]lockSQLTokens
+	for i, sql := range [...]string{ownersLock, ownersLockShared, ownersTryLock} {
 		if !templates[i].scan(sql) {
 			panic("reviewed lock SQL exceeds the recognition bound")
 		}

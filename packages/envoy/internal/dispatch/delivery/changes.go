@@ -40,7 +40,7 @@ const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
 
-const lockChangesStatement = `select pg_catalog.pg_advisory_xact_lock(6900, 0)`
+const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
 func queueLockChanges(batch *store.LockBatch) {
 	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)

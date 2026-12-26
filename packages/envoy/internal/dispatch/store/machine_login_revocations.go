@@ -25,7 +25,7 @@ type OwedMachineLoginRevocation struct {
 	ClaimedAt  time.Time
 }
 
-const machineLoginApprovalsLockSQL = `select pg_catalog.%s(pg_catalog.hashtextextended('machine_login_approvals:' OPERATOR(pg_catalog.||) pg_catalog.lower(pg_catalog.btrim($1::pg_catalog.text)), 0))`
+const machineLoginApprovalsLockSQL = `select %s(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
 
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
 	if err := ExecLockWait(ctx, tx, fmt.Sprintf(machineLoginApprovalsLockSQL, "pg_advisory_xact_lock"), email); err != nil {

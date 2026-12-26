@@ -12,20 +12,20 @@ import (
 )
 
 func Lock(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) $1::pg_catalog.text))`, project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock the board rank of project %s: %w", project, err)
 	}
 	return nil
 }
 
 const tryStatement = `with recursive keys as (
-		select min(p) as p, pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) p)::pg_catalog.int8 as k,
-			row_number() over (order by pg_catalog.hashtext('issue-rank:' OPERATOR(pg_catalog.||) p)::pg_catalog.int8) as n
-		from unnest($1::pg_catalog.text[]) as p group by k
+		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
+			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
+		from unnest($1::text[]) as p group by k
 	), tries as (
-		select keys.*, pg_catalog.pg_try_advisory_xact_lock(k) as granted from keys where n = 1
+		select keys.*, pg_try_advisory_xact_lock(k) as granted from keys where n = 1
 		union all
-		select keys.*, pg_catalog.pg_try_advisory_xact_lock(keys.k)
+		select keys.*, pg_try_advisory_xact_lock(keys.k)
 		from tries join keys on keys.n = tries.n + 1 where tries.granted
 	)
 	select p, k from tries where not granted`
@@ -67,5 +67,5 @@ func WaitKey(ctx context.Context, pool *store.Pool, contended *Contended) error 
 }
 
 func lockKey(ctx context.Context, tx pgx.Tx, key int64) error {
-	return store.ExecLockWait(ctx, tx, `select pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)`, key)
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1::bigint)`, key)
 }
