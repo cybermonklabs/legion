@@ -1,0 +1,37 @@
+kind: Removed
+body: |-
+    `legion.yaml` has no `roles` setting. A role beyond Legion's own comes from an issue's plan, as
+    a `plan_role` block, and a repository adds to or replaces the text of one of Legion's roles with
+    its role file, `.legion/roles/<role>.md`. The loader refuses a `legion.yaml` that sets `roles`
+    and names what replaces it, so the daemon does not boot and `legion config check` exits 1.
+    If you set this key, finish or stop issues whose plans use those roles, then remove the key
+    before upgrading. `worker_backends`, `role_config_files`,
+    `worker_stall_backstop_hours` and a hook's `roles` take Legion's roles alone, `legion config
+    check` prints no `roles.<name>` line, and `role_types` stays. A completion's
+    `VERDICT_ROLE_FORBIDDEN` refusal reads `only a tester or a role of the issue's plan reports a
+    verdict`.
+    A repository's role file for a name none of Legion's defines a role of its own, whose front
+    matter names its `type`, any word of the role grammar, and may name its `model`, and whose text
+    is its prompt: `register_plan` judges the plan's own causes first, then lists `.legion/roles`
+    once at one commit of the issue's repository's default branch and reads, at that commit, the
+    listed file of each step whose role neither Legion nor the plan defines, records each with that
+    version of the plan, refuses a file that defines no role (including one over 64 KiB, one
+    that is not UTF-8 text or holds a NUL byte, or one with a missing, empty or invalid `type`).
+    It answers `409 PLAN_REFUSED` naming
+    the file, beside the plan's other reasons and bounded as they are, and answers a read GitHub
+    fails `502 REPOSITORY_READ_FAILED` naming the file, never from a copy kept from an earlier read. A
+    later version keeps the definition the plan in force records for a role a file defined, and
+    reads the file again only for a version whose plan in force holds no role of that name from a role file. A
+    step whose role nobody defines is refused
+    as `… which neither Legion, the plan nor the repository's .legion/roles defines.`, and a
+    project's `default_steps` that names such a role as `… which is none of the roles of Legion's a
+    project's default steps may name (planner, implementer, tester, reviewer, acceptance).`
+    An owner's launch names Legion's five step roles, says a role file of the issue's repository
+    defines a role of its own, and lists each role the repository's files define at its default
+    branch's head of no model or a model the deployment lists, with its type and any model its file
+    names.
+    `GET /legion/v1/state` serves `settings` with no `roles` key (daemon API contract entry
+    20261221104757).
+time: 2026-12-17T17:29:46Z
+custom:
+    Issue: pr10236

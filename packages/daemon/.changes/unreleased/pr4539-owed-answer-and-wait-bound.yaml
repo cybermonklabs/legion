@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  `POST /legion/v1/claims/owed` answers that a claim owes a completion only where the completion
+  route would take it: the claim serves the issue's current run, is not behind its phase entry,
+  has no recorded completion of that entry, and no merge forward the daemon asked for holds its
+  role. A merge forward of the head an open pull request stands at that has not landed holds the
+  worker of the phase the issue stands in, the planner, the tester, the reviewer or the merger,
+  when it was asked of the implementer in any phase after `implementing`, in that phase or carried
+  into it, and was not withdrawn; an ask that a daemon before this one wrote with no asked role
+  counts as the implementer's. It never holds the role asked to make the merge, the implementer
+  before `merging` and the merger in `merging`, which owes that merge. A claim behind its entry,
+  or serving no run of the issue's
+  generation, is answered that it owes nothing, and the daemon sends that entry's task itself. A
+  fresh claim whose first task is not yet delivered serves that task's run and entry, so it owes
+  its phase. A claim that still serves an earlier run is a live claim kept across a new generation
+  of its issue whose first task of the new run is not yet delivered. The daemon sends a resume
+  task to a ready worker that holds its issue's phase with no work pending, only when its claim
+  is level with its phase entry. A claim
+  behind its entry gets that entry's task instead. While the daemon records that a started issue
+  gave its admission slot back to wait on another issue, the controller's tick lists a quiet
+  worker of it only after 24 hours; the normal bound applies again once the issue holds a slot.
+  The role prompt says when a reminder comes and what to do when a completion is refused.
+  The `RETURN_REFUSED` messages say the refused call moved nothing, where they said nothing was
+  recorded, since the daemon keeps those refusals under the call's key. The documentation of
+  `HANDOFF_HEAD_MERGED_FORWARD`, a refusal the daemon keeps the same way, says so too; its
+  messages, which already said the completion changed nothing, are unchanged.

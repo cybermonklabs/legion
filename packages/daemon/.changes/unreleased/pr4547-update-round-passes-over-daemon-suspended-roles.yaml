@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+    A pod update round no longer waits for a role whose claim is suspended by the daemon, a root's
+    exit, or an unknown source. The round asks and waits for the same roles, and it does not ask,
+    wake or resume such a role: an ask queued before the suspension ends without a publish. While
+    a project is paused, its update rounds wait for the resume. The shim gains the frame
+    `workspace-work`, which reads whether the issue workspace holds work that no branch or tag at
+    origin holds; an update round makes that read before every replacement, and what it does with
+    the read is #5285's (its own entry, pr5285-r7-round-keeps-unread-disk).
+    A round whose pod has no role process in it is replaced by issue where nothing holds the pod,
+    and a launch into such a pod reads the round's bound when it runs and replaces the pod first,
+    so the role starts once. The project's pause holds a round until the project resumes.
+    The sweep decides the end of a round once while the end reaches the roles' machines, and a pod
+    the runtime cannot read is told to the controller once past the round's bound.
+time: 2026-11-20T03:45:16Z
+custom:
+    Issue: pr4547

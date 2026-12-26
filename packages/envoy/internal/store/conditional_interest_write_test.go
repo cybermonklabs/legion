@@ -1,0 +1,136 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+)
+
+type racingInterestWrite struct {
+	natsgo.KeyValue
+
+	writes           int
+	beforeFirstWrite func()
+}
+
+func (kv *racingInterestWrite) Update(key string, value []byte, revision uint64) (uint64, error) {
+	kv.racing()
+	return kv.KeyValue.Update(key, value, revision)
+}
+
+func (kv *racingInterestWrite) Put(key string, value []byte) (uint64, error) {
+	kv.racing()
+	return kv.KeyValue.Put(key, value)
+}
+
+func (kv *racingInterestWrite) Create(key string, value []byte) (uint64, error) {
+	kv.racing()
+	return kv.KeyValue.Create(key, value)
+}
+
+func (kv *racingInterestWrite) racing() {
+	kv.writes++
+	if kv.writes == 1 {
+		kv.beforeFirstWrite()
+	}
+}
+
+func TestAnInterestWriteIsRefusedByARowStoredUnderTheRevisionItRead(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	_, kv := rawInterestBucket(t, conn)
+	still := clocktest.New(registryClockStart)
+	reg := &Registry{now: still.Now, timers: still, index: newSubjectIndex()}
+	reg.cache = newInterestCopy(reg)
+	reg.chunks = kvchunk.NewChunks(reg.now)
+	bucket, err := bus.WrapKeyValue(conn, kv)
+	if err != nil {
+		t.Fatalf("wrap the bucket the plan reads through: %v", err)
+	}
+	reg.watcher = kvwatch.New("interest registry", bucket, interestCache{reg})
+
+	const sessionID = "ses_interest_cas"
+	const planned, won = "notifications.planned", "notifications.won"
+	putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.agent." + sessionID}}, reg.now)
+	plan, err := reg.PlanInterest(context.Background(), sessionID, []string{planned})
+	if err != nil {
+		t.Fatalf("plan the registration of %s: %v", sessionID, err)
+	}
+
+	racing := &racingInterestWrite{KeyValue: kv}
+	racing.beforeFirstWrite = func() {
+		putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{won}}, reg.now)
+	}
+	handle, err := bus.WrapKeyValue(conn, racing)
+	if err != nil {
+		t.Fatalf("wrap the bucket the race goes through: %v", err)
+	}
+	reg.watcher = kvwatch.New("interest registry", withTwin(racing, handle), interestCache{reg})
+
+	row, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
+	if racing.writes == 0 {
+		t.Fatal("the planned write never reached the bucket, so it never raced")
+	}
+	if !errors.Is(err, ErrInterestPlanConflict) {
+		t.Fatalf("the planned write answered %+v (%v), want %v: the row it was built from moved under it", row, err, ErrInterestPlanConflict)
+	}
+	stored, _, err := reg.RefreshAt(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("read the row the refused write left: %v", err)
+	}
+	if want := []string{won}; !slices.Equal(stored.Topics, want) {
+		t.Fatalf("the bucket holds %v, want %v: the refused write stored nothing over the row that won the race", stored.Topics, want)
+	}
+}
+
+func TestAMergingInterestWriteIsBuiltAgainOverARowStoredUnderTheRevisionItRead(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	_, kv := rawInterestBucket(t, conn)
+	still := clocktest.New(registryClockStart)
+	reg := &Registry{now: still.Now, timers: still, index: newSubjectIndex()}
+	reg.cache = newInterestCopy(reg)
+	reg.chunks = kvchunk.NewChunks(reg.now)
+
+	const sessionID = "ses_interest_merge_cas"
+	const merging, won = "notifications.merging", "notifications.won"
+	putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.agent." + sessionID}}, reg.now)
+
+	racing := &racingInterestWrite{KeyValue: kv}
+	racing.beforeFirstWrite = func() {
+		putInterest(t, kv, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{won}}, reg.now)
+	}
+	handle, err := bus.WrapKeyValue(conn, racing)
+	if err != nil {
+		t.Fatalf("wrap the bucket the race goes through: %v", err)
+	}
+	reg.watcher = kvwatch.New("interest registry", withTwin(racing, handle), interestCache{reg})
+
+	row, err := reg.UpsertWithin(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, []string{merging}, nil)
+	if racing.writes == 0 {
+		t.Fatal("the merging write never reached the bucket, so it never raced")
+	}
+	if err != nil {
+		t.Fatalf("the merging write answered %v, want the row it built again over the row that won", err)
+	}
+	want := []string{merging, won}
+	if !slices.Equal(row.Topics, want) {
+		t.Fatalf("the merging write answered the topics %v, want %v: the row that won the race carries %s", row.Topics, want, won)
+	}
+	stored, _, err := reg.RefreshAt(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("read the row the merging write left: %v", err)
+	}
+	if !slices.Equal(stored.Topics, want) {
+		t.Fatalf("the bucket holds %v, want %v: a write the row moved under must be refused and built again over the row that won, not stored over it", stored.Topics, want)
+	}
+}

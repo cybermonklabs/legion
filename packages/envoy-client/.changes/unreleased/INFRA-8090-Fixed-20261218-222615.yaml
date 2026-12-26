@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The package's tests that waited for a fact with a time limit of their own (a relay socket's
+  reopen, a token file's rename, a proxy's exit, a delivered frame), or with none (a relay frame,
+  a request, a child process's line or exit), now wait until their row's deadline, which the
+  command's guard or the row's own guard sets, and fail naming the fact they waited for. A slow
+  runner no longer fails them at a limit shorter than the row's, and a wait that never ends names
+  its fact before Bun's guard ends the row. Two control rows that tested the test harness alone
+  are gone: the synchronous read of a FIFO, and the device login traded with no lock.
+time: 2026-12-18T22:26:15Z
+custom:
+  Issue: INFRA-8090

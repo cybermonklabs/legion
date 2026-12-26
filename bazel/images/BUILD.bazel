@@ -1,0 +1,22 @@
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":defs.bzl", "ci_image_loaders")
+
+exports_files(
+    [
+        "images.MODULE.bazel",
+        "tags.bzl",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+all_files()
+
+ci_image_loaders()
+
+pkg_tar(
+    name = "worker_notice_sources",
+    srcs = ["@worker_notice_sources//:files"],
+    out = "worker-notice-sources.tar",
+    visibility = ["//packages/daemon:__pkg__"],
+)

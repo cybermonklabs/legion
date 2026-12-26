@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "askedofexpr",
+    srcs = ["askedofexpr.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/askedofexpr",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/routes",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "askedofexpr_test",
+    size = "small",
+    srcs = ["askedofexpr_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":askedofexpr",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

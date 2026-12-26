@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The merge window retries timeouts and GitHub gateway errors when reading facts used to judge
+  pull requests. A read that still fails leaves the affected facts unread, as before.
+time: 2026-12-21T05:45:22Z
+custom:
+    Issue: merge-window-read-retry

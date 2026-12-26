@@ -1,0 +1,263 @@
+package dispatch
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+)
+
+func resolvedBody(t *testing.T, name string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", "resolved", name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return body
+}
+
+func servedFields(t *testing.T, body []byte) Issue {
+	t.Helper()
+	var served struct {
+		Key          string   `json:"key"`
+		Project      string   `json:"project"`
+		Status       string   `json:"status"`
+		Parent       *string  `json:"parent"`
+		Rank         string   `json:"rank"`
+		Priority     *int     `json:"priority"`
+		Labels       []string `json:"labels"`
+		LastSeq      int64    `json:"last_seq"`
+		ResolvedRepo string   `json:"resolved_repo"`
+		BlockedBy    []string `json:"blocked_by"`
+		Claim        any      `json:"claim"`
+	}
+	if err := json.Unmarshal(body, &served); err != nil {
+		t.Fatalf("read the issue's own fields of %s: %v", body, err)
+	}
+	if served.Claim != nil {
+		t.Fatalf("%s shows a claim, which servedFields does not read", body)
+	}
+	return Issue{Key: served.Key, Project: served.Project, Status: served.Status, Parent: served.Parent, Rank: served.Rank, Priority: served.Priority,
+		Labels: served.Labels, HandedOver: CarriesLegionLabel(served.Labels), LastSeq: served.LastSeq, ResolvedRepo: served.ResolvedRepo, BlockedBy: served.BlockedBy}
+}
+
+func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) {
+	level := func(n int) *int { return &n }
+	for _, tc := range []struct {
+		name     string
+		file     string
+		from, to string
+		want     *ResolvedPriority
+	}{
+		{name: "the older shape, captured, which carries no resolved priority", file: "acme-1549"},
+		{name: "resolved to P0 from an issue above", file: "resolved-0", want: &ResolvedPriority{Priority: level(0), From: "OTHER-5"}},
+		{name: "resolved to P1 from an issue above", file: "resolved-1", want: &ResolvedPriority{Priority: level(1), From: "OTHER-5"}},
+		{name: "resolved to P2 from an issue above", file: "resolved-2", want: &ResolvedPriority{Priority: level(2), From: "OTHER-5"}},
+		{name: "resolved to P3 from an issue above", file: "resolved-3", want: &ResolvedPriority{Priority: level(3), From: "OTHER-5"}},
+		{name: "resolved to null", file: "resolved-null", want: &ResolvedPriority{}},
+		{name: "resolved to its own priority, from no issue", file: "resolved-own", want: &ResolvedPriority{Priority: level(2)}},
+		{name: "a level Dispatch never writes", file: "resolved-0", from: `"resolved_priority": 0,`, to: `"resolved_priority": 9,`,
+			want: &ResolvedPriority{Priority: level(9), From: "OTHER-5"}},
+		{name: "no integer at all", file: "resolved-0", from: `"resolved_priority": 0,`, to: `"resolved_priority": "high",`,
+			want: &ResolvedPriority{From: "OTHER-5"}},
+		{name: "a priority_from that is no issue key", file: "resolved-0", from: `"priority_from": "OTHER-5",`, to: `"priority_from": "not a key",`,
+			want: &ResolvedPriority{Priority: level(0)}},
+		{name: "an empty priority_from", file: "resolved-0", from: `"priority_from": "OTHER-5",`, to: `"priority_from": "",`,
+			want: &ResolvedPriority{Priority: level(0)}},
+	} {
+		for _, read := range []string{"listing", "detail", "patch"} {
+			t.Run(tc.name+"/"+read, func(t *testing.T) {
+				body := resolvedBody(t, read+"-"+tc.file+".json")
+				if tc.from != "" {
+					changed := strings.Replace(string(body), tc.from, tc.to, 1)
+					if changed == string(body) {
+						t.Fatalf("%s-%s.json carries no %s to change", read, tc.file, tc.from)
+					}
+					body = []byte(changed)
+				}
+				issueBody := body
+				if read == "listing" {
+					var rows []json.RawMessage
+					if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 {
+						t.Fatalf("the listing body holds %d rows (%v), want one", len(rows), err)
+					}
+					issueBody = rows[0]
+				}
+				served := servedFields(t, issueBody)
+				path, query := "/api/v1/issues", ""
+				switch read {
+				case "detail":
+					path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+				case "patch":
+					path += "/" + served.Key
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					assertBearer(t, r)
+					method := http.MethodGet
+					if read == "patch" {
+						method = http.MethodPatch
+					}
+					if r.Method != method || r.URL.Path != path || query != "" && r.URL.RawQuery != query {
+						t.Errorf("request = %s %s?%s, want %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery, method, path, query)
+						http.NotFound(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write(body)
+				}))
+				defer server.Close()
+				client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+
+				var got Issue
+				var err error
+				switch read {
+				case "listing":
+					var issues []IssueSummary
+					issues, err = client.ListIssues(context.Background(), "ACME", nil)
+					if err == nil && len(issues) != 1 {
+						t.Fatalf("the listing read %d issues, want the one row", len(issues))
+					}
+					if err == nil {
+						got = issues[0].Issue()
+					}
+				case "detail":
+					got, err = client.IssueRow(context.Background(), served.Key)
+				case "patch":
+					got, err = client.SetStatusAt(context.Background(), Issue{Key: served.Key, LastSeq: served.LastSeq - 1}, served.Status)
+				}
+				if err != nil {
+					t.Fatalf("read the %s: %v", read, err)
+				}
+				if !reflect.DeepEqual(got.Resolved, tc.want) {
+					t.Errorf("the %s's resolved priority = %s, want %s", read, describeResolved(got.Resolved), describeResolved(tc.want))
+				}
+				got.Resolved = nil
+				if !reflect.DeepEqual(got, served) {
+					t.Errorf("the %s's own fields = %+v, want %+v as the body gives them", read, got, served)
+				}
+			})
+		}
+	}
+}
+
+func describeResolved(resolved *ResolvedPriority) string {
+	switch {
+	case resolved == nil:
+		return "nil (no resolved_priority)"
+	case resolved.Priority == nil:
+		return fmt.Sprintf("a present none from %q", resolved.From)
+	default:
+		return fmt.Sprintf("level %d from %q", *resolved.Priority, resolved.From)
+	}
+}
+
+func TestAnIssueReadWithADueDateDecodesAsWithoutIt(t *testing.T) {
+	for _, file := range []string{"acme-1549", "resolved-0"} {
+		for _, read := range []string{"listing", "detail", "patch"} {
+			t.Run(file+"/"+read, func(t *testing.T) {
+				recorded := resolvedBody(t, read+"-"+file+".json")
+				without := decodedRead(t, read, withDueDate(t, read, recorded, nil))
+				for _, day := range []json.RawMessage{json.RawMessage(`"2026-12-03"`), json.RawMessage(`null`)} {
+					if got := decodedRead(t, read, withDueDate(t, read, recorded, day)); !reflect.DeepEqual(got, without) {
+						t.Errorf("the %s with due_date %s decodes to %+v, want %+v as the %s without the member decodes", read, day, got, without, read)
+					}
+				}
+			})
+		}
+	}
+}
+
+func withDueDate(t *testing.T, read string, body []byte, day json.RawMessage) []byte {
+	t.Helper()
+	set := func(raw []byte) []byte {
+		var issue map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &issue); err != nil {
+			t.Fatalf("read the issue of the %s as an object: %v", read, err)
+		}
+		delete(issue, "due_date")
+		if day != nil {
+			issue["due_date"] = day
+		}
+		written, err := json.Marshal(issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return written
+	}
+	if read != "listing" {
+		return set(body)
+	}
+	listing, err := json.Marshal([]json.RawMessage{set(listingRow(t, body))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return listing
+}
+
+func listingRow(t *testing.T, body []byte) []byte {
+	t.Helper()
+	var rows []json.RawMessage
+	if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("the listing body holds %d rows (%v), want one", len(rows), err)
+	}
+	return rows[0]
+}
+
+func decodedRead(t *testing.T, read string, body []byte) any {
+	t.Helper()
+	issueBody := body
+	if read == "listing" {
+		issueBody = listingRow(t, body)
+	}
+	served := servedFields(t, issueBody)
+	method, path, query := http.MethodGet, "/api/v1/issues", ""
+	switch read {
+	case "detail":
+		path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+	case "patch":
+		method, path = http.MethodPatch, path+"/"+served.Key
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		if r.Method != method || r.URL.Path != path || query != "" && r.URL.RawQuery != query {
+			t.Errorf("request = %s %s?%s, want %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery, method, path, query)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	ctx := context.Background()
+	switch read {
+	case "listing":
+		issues, err := client.ListIssues(ctx, "ACME", nil)
+		if err != nil || len(issues) != 1 || issues[0].Key != served.Key {
+			t.Fatalf("the listing read %+v (%v), want the one row of %s", issues, err, served.Key)
+		}
+		return issues
+	case "detail":
+		issue, err := client.IssueRow(ctx, served.Key)
+		if err != nil || issue.Key != served.Key {
+			t.Fatalf("the detail read %+v (%v), want %s", issue, err, served.Key)
+		}
+		return issue
+	case "patch":
+		issue, err := client.SetStatusAt(ctx, Issue{Key: served.Key, LastSeq: served.LastSeq - 1}, served.Status)
+		if err != nil || issue.Key != served.Key {
+			t.Fatalf("the PATCH answered %+v (%v), want %s", issue, err, served.Key)
+		}
+		return issue
+	}
+	t.Fatalf("no read %q", read)
+	return nil
+}

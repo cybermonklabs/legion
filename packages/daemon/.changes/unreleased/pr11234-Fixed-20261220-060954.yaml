@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+    The retro beside the merge ends without a rating when the stopped merge task starts again
+    while a task it needs is not done, or when a later plan removes that task or makes a new task
+    need it. A late report for a retro ended this way is refused with RETRO_NOT_OPEN and writes
+    nothing. The refusal names the cause that ended the retro. A report from an open retro rates
+    its own run's record. The database migration adds the restart and plan-change causes. Its
+    rollback maps those causes to the previous merger-return cause.
+time: 2026-12-20T06:09:54Z
+custom:
+    Issue: pr11234

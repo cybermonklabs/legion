@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  `e2e-refill.sh`'s `reread` phases hold the listener's read of a recreated bucket in a relay of
+  the refill rig, `refillrig readhold`, until the recreated list's poll has observed it, so a short
+  read or a slow answer no longer ends a phase `INVALID` with no poll inside the read. The relay
+  holds the read's own watch from the record at half the scan's first pending count on; the phase
+  starts the recreated list's poll after it continues the listener, and `refillrig release` ends
+  the hold once that poll's first answer that began inside the read has ended. A hold that reaches
+  its 5 s limit, half the listener's scan idle bound, ends the phase `INVALID`. `judge reread`
+  keeps every check it made, and adds checks of the hold: one hold of the read's own watch before
+  its last record, a release after the end of an answer it counts inside the read and before the
+  completed line, no consumer of that watch made again, and no lost NATS connection, second
+  install line or timed-out scan inside the read. The listener does not change.
+time: 2026-12-20T18:51:19Z
+custom:
+    Issue: INFRA-9358

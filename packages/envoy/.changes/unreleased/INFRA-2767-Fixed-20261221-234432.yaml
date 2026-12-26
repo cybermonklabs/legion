@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Cipher skips nearly expired automatic grants when it looks for a grant to reuse. If none
+  qualifies, it decides the request again under current policy. It does not extend the old grant
+  or change when an approved grant can be reused.
+time: 2026-12-21T23:44:32Z
+custom:
+    Issue: INFRA-2767

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The `slack-login` secret type releases Slack access tokens under broker grants.
+  The broker encrypts each rotating token pair with Cloud KMS and coordinates refreshes across replicas.
+  An uncertain refresh stops the chain and requires a new sign-in instead of resending the token.
+  HTTP 429 and explicit Slack JSON rate-limit refusals leave the chain available.
+  A retry is skipped if a full request no longer fits after taking the source lock.
+  A stale request cannot restart a retired seed or retry its refresh after a rate-limit pause.
+time: 2026-12-22T03:51:54Z
+custom:
+  Issue: INFRA-9191

@@ -1,0 +1,93 @@
+--- a/go/tools/builders/nogo_main.go
++++ b/go/tools/builders/nogo_main.go
+@@ -334,25 +334,24 @@
+ 	return diagnostics, pkg, err
+ }
+ 
+-// passFile is whether filename is a file of pass: one of its OtherFiles or IgnoredFiles, or the
+-// name of one of its Files.
+-func passFile(pass *analysis.Pass, filename string) bool {
+-	for _, name := range pass.OtherFiles {
++// passFile resolves a name in the pass to the declared input, including generated cgo files.
++func passFile(pkg *goPackage, filename string) string {
++	for _, name := range pkg.otherFiles {
+ 		if name == filename {
+-			return true
++			return name
+ 		}
+ 	}
+-	for _, name := range pass.IgnoredFiles {
++	for _, name := range pkg.ignoredFiles {
+ 		if name == filename {
+-			return true
++			return name
+ 		}
+ 	}
+-	for _, f := range pass.Files {
+-		if pass.Fset.File(f.FileStart).Name() == filename {
+-			return true
++	for i, f := range pkg.syntax {
++		if pkg.fset.File(f.FileStart).Name() == filename {
++			return pkg.sourcePaths[i]
+ 		}
+ 	}
+-	return false
++	return ""
+ }
+ 
+ type Range struct {
+@@ -491,10 +490,11 @@
+ 	// OtherFiles or IgnoredFiles, and of no other. Without it an analyzer that reads a file the
+ 	// build leaves out, or the text of a compiled one, calls a nil function.
+ 	pass.ReadFile = func(filename string) ([]byte, error) {
+-		if !passFile(pass, filename) {
++		name := passFile(act.pkg, filename)
++		if name == "" {
+ 			return nil, fmt.Errorf("Pass.ReadFile: %s is not among OtherFiles, IgnoredFiles, or names of Files", filename)
+ 		}
+-		return os.ReadFile(filename)
++		return os.ReadFile(name)
+ 	}
+ 	act.pass = pass
+ 
+@@ -525,14 +525,27 @@
+ 		return nil, errors.New("no filenames")
+ 	}
+ 	var syntax []*ast.File
+ 	for _, file := range filenames {
+-		s, err := parser.ParseFile(imp.fset, file, nil, parser.ParseComments)
++		name := file
++		var source any
++		if strings.HasSuffix(file, ".cgo1.go") {
++			// cgo's -trimpath makes its line directives relative to the execution root.
++			// The parser otherwise resolves them relative to the generated file in bazel-out,
++			// and cgocall cannot open the raw source at that position.
++			data, err := os.ReadFile(file)
++			if err != nil {
++				return nil, err
++			}
++			name = filepath.Base(file)
++			source = data
++		}
++		s, err := parser.ParseFile(imp.fset, name, source, parser.ParseComments)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+ 		syntax = append(syntax, s)
+ 	}
+-	pkg := &goPackage{fset: imp.fset, syntax: syntax}
++	pkg := &goPackage{fset: imp.fset, syntax: syntax, sourcePaths: filenames}
+ 
+ 	config := types.Config{
+ 		GoVersion: goVersion,
+@@ -569,9 +582,10 @@
+ 	// fset provides position information for types, typesInfo, and syntax.
+ 	// It is set only when types is set.
+ 	fset *token.FileSet
+ 	// syntax is the package's syntax trees.
+ 	syntax []*ast.File
++	sourcePaths []string
+ 	// otherFiles are the declared non-Go sources the build constraints select.
+ 	otherFiles []string
+ 	// ignoredFiles are the declared sources the build constraints exclude.
+ 	ignoredFiles []string

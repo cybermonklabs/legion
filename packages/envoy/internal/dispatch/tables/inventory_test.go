@@ -1,0 +1,362 @@
+package tables
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
+)
+
+const sharedPackagesFile = PackageDir + "/shared-packages.txt"
+
+// dispatchRoot is the repository whose architecture notes the tests read. go test -args
+// -dispatch-root=<checkout> points them at another checkout.
+var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes the tests read")
+
+func repositoryRoot(t testing.TB) string {
+	t.Helper()
+	return testcheckout.In(t, *dispatchRoot)
+}
+
+func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
+	t.Run("the GOOS/GOARCH pairs are go tool dist list's", func(t *testing.T) {
+		out, err := testgo.Output(exec.CommandContext(t.Context(), "go", "tool", "dist", "list"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pairs := strings.Fields(string(out)); !maps.Equal(setOf(pairs...), distPairs) {
+			t.Errorf("go tool dist list = %v, want distPairs %v", pairs, distPairs)
+		}
+	})
+
+	const D = dispatchDir
+	type named struct{ path, phrase string }
+	for _, tc := range []struct {
+		name      string
+		files     map[string]string
+		outside   []string
+		inventory []named
+		order     []named
+		notOrder  []string
+		walked    []string
+		notWalked []string
+		exact     bool
+	}{
+		{name: "the fixture alone", exact: true, walked: []string{D + "/asks", EnvoyTree + "/zzclaimed"}},
+		{name: "a package with no claim", files: map[string]string{D + "/zzorphan/orphan.go": "package zzorphan\n"},
+			inventory: []named{{D + "/zzorphan", "no Dispatch module claim"}}, exact: true},
+		{name: "a package whose one file a build constraint excludes", files: map[string]string{D + "/zzbuilt/built.go": "//go:build ignore\n\npackage zzbuilt\n"},
+			inventory: []named{{D + "/zzbuilt", "no Dispatch module claim"}}, exact: true},
+		{name: "a package in _newpkg", files: map[string]string{D + "/_newpkg/new.go": "package newpkg\n"},
+			inventory: []named{{D + "/_newpkg", "starts with _"}}},
+		{name: "a directory zz.v2 that holds only a test file", files: map[string]string{D + "/asks/zz.v2/only_test.go": "package zz\n"},
+			inventory: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}, notOrder: []string{D + "/asks/zz.v2"}},
+		{name: "an explicit claim of zz.v2 that holds only a test file",
+			files: map[string]string{
+				ArchitectureDir + "/dispatch-asks.md": noteText("dispatch-server", nil, D+"/asks", D+"/asks/zz.v2"),
+				D + "/asks/zz.v2/only_test.go":        "package zz\n",
+			},
+			inventory: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}, notOrder: []string{D + "/asks/zz.v2"}},
+		{name: "an explicit claim of zz.v2 with its first non-test file",
+			files: map[string]string{
+				ArchitectureDir + "/dispatch-asks.md": noteText("dispatch-server", nil, D+"/asks", D+"/asks/zz.v2"),
+				D + "/asks/zz.v2/only_test.go":        "package zz\n",
+				D + "/asks/zz.v2/first.go":            "package zz\n",
+			},
+			inventory: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}, order: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}},
+		{name: "a package under an ignore line",
+			files: map[string]string{
+				EnvoyTree + "/go.mod":  "module example.com/fixture\n\ngo 1.26\n\nignore ./internal/dispatch/scratchpkg\n",
+				D + "/scratchpkg/s.go": "package scratchpkg\n",
+			},
+			inventory: []named{{D + "/scratchpkg", "under the ignore line"}}},
+		{name: "a package below vendor and a file whose name holds *",
+			files:     map[string]string{D + "/asks/vendor/zzlib/zzlib.go": "package zzlib\n", D + "/asks/zz*.go": "package asks\n"},
+			inventory: []named{{D + "/asks/vendor/zzlib", "the element vendor"}, {D + "/asks/zz*.go", "holds * or ?"}}},
+		{name: "non-test files that go/build cannot read",
+			files: map[string]string{
+				D + "/asks/_part.go":              "package asks\n",
+				D + "/asks/.part.go":              "package asks\n",
+				D + "/asks/zzcgo.go":              "package asks\n\nimport \"C\"\n",
+				D + "/asks/part_windows_s390x.go": "package asks\n",
+			},
+			inventory: []named{{D + "/asks/_part.go", `starts with "_"`}, {D + "/asks/.part.go", `starts with "."`}, {D + "/asks/zzcgo.go", `imports "C"`}, {D + "/asks/part_windows_s390x.go", "windows/s390x"}},
+			order:     []named{{D + "/asks/_part.go", `starts with "_"`}, {D + "/asks/.part.go", `starts with "."`}, {D + "/asks/zzcgo.go", `imports "C"`}, {D + "/asks/part_windows_s390x.go", "windows/s390x"}}},
+		{name: "test files that go/build cannot read",
+			files: map[string]string{
+				D + "/asks/_part_test.go":              "package asks\n",
+				D + "/asks/.part_test.go":              "package asks\n",
+				D + "/asks/zzcgo_test.go":              "package asks\n\nimport \"C\"\n",
+				D + "/asks/part_windows_s390x_test.go": "package asks\n",
+			},
+			inventory: []named{{D + "/asks/_part_test.go", `starts with "_"`}, {D + "/asks/.part_test.go", `starts with "."`}, {D + "/asks/zzcgo_test.go", `imports "C"`}, {D + "/asks/part_windows_s390x_test.go", "windows/s390x"}},
+			notOrder:  []string{D + "/asks/_part_test.go", D + "/asks/.part_test.go", D + "/asks/zzcgo_test.go", D + "/asks/part_windows_s390x_test.go"}},
+		{name: "a package under a claimed directory outside the fixed roots", files: map[string]string{EnvoyTree + "/zzclaimed/sub/sub.go": "package sub\n"},
+			walked: []string{EnvoyTree + "/zzclaimed/sub"}, exact: true},
+		{name: "a directory under a fixed root with a go.mod of its own",
+			files:     map[string]string{D + "/zznested/go.mod": "module example.com/nested\n\ngo 1.26\n", D + "/zznested/nested.go": "package nested\n"},
+			notWalked: []string{D + "/zznested"}, exact: true},
+		{name: "an unclaimed wire family", files: map[string]string{WireRoot + "/types/types.go": "package types\n"},
+			inventory: []named{{WireRoot + "/types", "the wire family"}}, exact: true},
+		{name: "an outside path in neither place and one in both",
+			files: map[string]string{
+				sharedPackagesFile:                     sharedPackagesText(EnvoyTree+"/internal/pglisten", EnvoyTree+"/going"),
+				ArchitectureDir + "/dispatch-going.md": noteText("dispatch-server", nil, EnvoyTree+"/going"),
+				EnvoyTree + "/going/going.go":          "package going\n",
+			},
+			outside:   []string{"internal/runnerlog", "going"},
+			inventory: []named{{EnvoyTree + "/internal/runnerlog", "neither held by a module nor listed"}, {EnvoyTree + "/going", "listed as shared"}}, exact: true},
+		{name: "a path in shared-packages.txt that does not exist",
+			files: map[string]string{
+				sharedPackagesFile: sharedPackagesText(EnvoyTree+"/internal/pglisten", EnvoyTree+"/internal/missing"),
+			},
+			inventory: []named{{EnvoyTree + "/internal/missing", "does not exist"}}, exact: true},
+		{name: "a line in shared-packages.txt with no reason",
+			files: map[string]string{
+				sharedPackagesFile: sharedPackagesText(EnvoyTree+"/internal/pglisten") +
+					EnvoyTree + "/internal/cistore\n" +
+					EnvoyTree + "/internal/contracts\t\n" +
+					EnvoyTree + "/internal/contracts\t   \n",
+			},
+			inventory: []named{
+				{sharedPackagesFile, fmt.Sprintf(":2: %q has no tab and reason", EnvoyTree+"/internal/cistore")},
+				{EnvoyTree + "/internal/contracts", fmt.Sprintf(":3: %s has no reason", EnvoyTree+"/internal/contracts")},
+				{EnvoyTree + "/internal/contracts", fmt.Sprintf(":4: %s has no reason", EnvoyTree+"/internal/contracts")},
+			}, exact: true},
+		{name: "new files of internal/cistore and internal/contracts in neither place",
+			files: map[string]string{
+				EnvoyTree + "/internal/cistore/zz_new.go":        "package cistore\n",
+				EnvoyTree + "/internal/cistore/zz_new_test.go":   "package cistore\n",
+				EnvoyTree + "/internal/contracts/zz_new_test.go": "package contracts\n",
+			},
+			inventory: []named{
+				{EnvoyTree + "/internal/cistore/zz_new.go", "no module's file claim"},
+				{EnvoyTree + "/internal/cistore/zz_new_test.go", "no module's file claim"},
+				{EnvoyTree + "/internal/contracts/zz_new_test.go", "no module's file claim"},
+			}, exact: true},
+		{name: "a claimed file of internal/cistore in the list of shared files",
+			files:     map[string]string{ArchitectureDir + "/dispatch-deploys.md": noteText("dispatch-server", nil, EnvoyTree+"/internal/cistore/reader.go", EnvoyTree+"/internal/cistore/cistore.go")},
+			inventory: []named{{EnvoyTree + "/internal/cistore/cistore.go", "in the test's list of shared files"}}, exact: true},
+		{name: "two conflicting paths and a package with no claim",
+			files: map[string]string{
+				ArchitectureDir + "/dispatch-zzone.md": noteText("dispatch-server", nil, D+"/zzc1", D+"/zzc2"),
+				ArchitectureDir + "/dispatch-zztwo.md": noteText("dispatch-server", nil, D+"/zzc1", D+"/zzc2"),
+				D + "/zzc1/a.go":                       "package zzc1\n",
+				D + "/zzc2/b.go":                       "package zzc2\n",
+				D + "/zzorphan/orphan.go":              "package zzorphan\n",
+			},
+			inventory: []named{
+				{"", fmt.Sprintf("%q is claimed by both dispatch-zzone.md and dispatch-zztwo.md", D+"/zzc1")},
+				{"", fmt.Sprintf("%q is claimed by both dispatch-zzone.md and dispatch-zztwo.md", D+"/zzc2")},
+				{D + "/zzorphan", "no Dispatch module claim"},
+			}, exact: true},
+		{name: "a package zz.v2", files: map[string]string{D + "/zz.v2/p.go": "package zz\n"},
+			inventory: []named{{D + "/zz.v2", "regexp.QuoteMeta"}}, order: []named{{D + "/zz.v2", "regexp.QuoteMeta"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := inventoryFixture()
+			for name, data := range tc.files {
+				files[name] = data
+			}
+			lists := inventoryLists{outside: append([]string{"internal/pglisten"}, tc.outside...), shared: []string{"internal/cistore/cistore.go", "internal/contracts/contracts.go"}}
+			set, problems := inventoryProblems(t, os.DirFS(writeTree(t, files)), lists)
+			order := set.OrderProblems()
+			for _, want := range tc.inventory {
+				if !hasProblem(problems, want.path, want.phrase) {
+					t.Errorf("the inventory names %v, want %s named with %q", problems, want.path, want.phrase)
+				}
+			}
+			for _, want := range tc.order {
+				if !hasProblem(order, want.path, want.phrase) {
+					t.Errorf("OrderProblems() = %v, want %s named with %q", order, want.path, want.phrase)
+				}
+			}
+			for _, name := range tc.notOrder {
+				if hasProblem(order, name, "") {
+					t.Errorf("OrderProblems() = %v, want no line for %s", order, name)
+				}
+			}
+			if tc.exact && (len(problems) != len(tc.inventory) || len(order) != len(tc.order)) {
+				t.Errorf("the inventory names %v and OrderProblems %v, want only the rows' own", problems, order)
+			}
+			pkgs, err := set.Packages()
+			if err != nil {
+				t.Fatal(err)
+			}
+			walked := func(dir string) bool { return slices.ContainsFunc(pkgs, func(p Package) bool { return p.Dir == dir }) }
+			for _, dir := range tc.walked {
+				if !walked(dir) || set.PackageModule(dir) == "" {
+					t.Errorf("Packages() = %v, want %s walked and held", pkgs, dir)
+				}
+			}
+			for _, dir := range tc.notWalked {
+				if walked(dir) {
+					t.Errorf("Packages() = %v, want %s not walked", pkgs, dir)
+				}
+			}
+		})
+	}
+}
+
+func inventoryFixture() map[string]string {
+	return map[string]string{
+		ArchitectureDir + "/dispatch-server.md":        "---\ntitle: Dispatch server\n---\n",
+		ArchitectureDir + "/dispatch-lib.md":           noteText("dispatch-server", nil, WireRoot),
+		ArchitectureDir + "/dispatch-asks.md":          noteText("dispatch-server", nil, dispatchDir+"/asks"),
+		ArchitectureDir + "/dispatch-platform.md":      noteText("dispatch-server", nil, EnvoyTree+"/zzclaimed"),
+		ArchitectureDir + "/dispatch-deploys.md":       noteText("dispatch-server", nil, EnvoyTree+"/internal/cistore/reader.go"),
+		sharedPackagesFile:                             sharedPackagesText(EnvoyTree + "/internal/pglisten"),
+		EnvoyTree + "/go.mod":                          "module example.com/fixture\n\ngo 1.26\n",
+		dispatchDir + "/asks/asks.go":                  "package asks\n",
+		EnvoyTree + "/zzclaimed/zzclaimed.go":          "package zzclaimed\n",
+		EnvoyTree + "/internal/pglisten/p.go":          "package pglisten\n",
+		EnvoyTree + "/internal/cistore/reader.go":      "package cistore\n",
+		EnvoyTree + "/internal/cistore/cistore.go":     "package cistore\n",
+		EnvoyTree + "/internal/contracts/contracts.go": "package contracts\n",
+	}
+}
+
+func sharedPackagesText(shared ...string) string {
+	var b strings.Builder
+	for _, name := range shared {
+		b.WriteString(name)
+		b.WriteString("\ta reason.\n")
+	}
+	return b.String()
+}
+
+type inventoryLists struct {
+	outside []string
+	shared  []string
+}
+
+func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []Problem) {
+	t.Helper()
+	model, err := readArchitectureNotes(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := &Set{}
+	var problems []Problem
+	if err := set.setModules(repo, model); err != nil {
+		joined, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			t.Fatal(err)
+		}
+		for _, err := range joined.Unwrap() {
+			problems = append(problems, Problem{Message: err.Error()})
+		}
+	}
+	pkgs, err := set.Packages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range pkgs {
+		if set.PackageModule(pkg.Dir) == "" {
+			problems = append(problems, Problem{pkg.Dir, pkg.Dir + " has no Dispatch module claim"})
+		}
+		if rest, ok := strings.CutPrefix(pkg.Dir, WireRoot+"/"); ok {
+			family, _, _ := strings.Cut(rest, "/")
+			root := WireRoot + "/" + family
+			if !slices.ContainsFunc(set.claims, func(c claim) bool {
+				return c.kind == directoryClaim && c.path == root && (c.module == family || c.module == "lib")
+			}) {
+				problems = append(problems, Problem{pkg.Dir, fmt.Sprintf("%s: neither dispatch-%s.md nor dispatch-lib.md claims the wire family %s", pkg.Dir, family, root)})
+			}
+		}
+	}
+	problems = append(problems, set.treeProblems(true)...)
+
+	shared, sharedProblems := sharedPackages(repo)
+	problems = append(problems, sharedProblems...)
+	for _, rel := range lists.outside {
+		name := EnvoyTree + "/" + rel
+		switch module := set.PackageModule(name); {
+		case module != "" && shared[name]:
+			problems = append(problems, Problem{name, fmt.Sprintf("%s belongs to dispatch-%s and is listed as shared", name, module)})
+		case module == "" && !shared[name]:
+			problems = append(problems, Problem{name, name + " is neither held by a module nor listed in " + sharedPackagesFile})
+		}
+	}
+
+	listed := map[string]bool{}
+	for _, rel := range lists.shared {
+		listed[EnvoyTree+"/"+rel] = true
+	}
+	for _, dir := range []string{EnvoyTree + "/internal/cistore", EnvoyTree + "/internal/contracts"} {
+		entries, err := fs.ReadDir(repo, dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+				continue
+			}
+			file := path.Join(dir, entry.Name())
+			switch module, err := set.ModuleOf(file); {
+			case err != nil:
+				problems = append(problems, Problem{file, err.Error()})
+			case module != "" && listed[file]:
+				problems = append(problems, Problem{file, fmt.Sprintf("%s is a file claim of the module %s and is in the test's list of shared files", file, module)})
+			case module == "" && !listed[file]:
+				problems = append(problems, Problem{file, file + " has no module's file claim and is not in the test's list of shared files"})
+			}
+		}
+	}
+	return set, problems
+}
+
+func sharedPackages(repo fs.FS) (map[string]bool, []Problem) {
+	shared := map[string]bool{}
+	data, err := fs.ReadFile(repo, sharedPackagesFile)
+	if err != nil {
+		return shared, []Problem{{sharedPackagesFile, fmt.Sprintf("%s: %v", sharedPackagesFile, err)}}
+	}
+	var problems []Problem
+	lineNum := 0
+	for raw := range strings.Lines(string(data)) {
+		lineNum++
+		line := strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
+		at := fmt.Sprintf("%s:%d", sharedPackagesFile, lineNum)
+		p, reason, ok := strings.Cut(line, "\t")
+		if !ok {
+			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s: %q has no tab and reason", at, line)})
+			continue
+		}
+		if strings.TrimSpace(p) == "" {
+			problems = append(problems, Problem{sharedPackagesFile, fmt.Sprintf("%s: empty path in %q", at, line)})
+			continue
+		}
+		if strings.TrimSpace(reason) == "" {
+			problems = append(problems, Problem{p, fmt.Sprintf("%s: %s has no reason", at, p)})
+			continue
+		}
+		if shared[p] {
+			problems = append(problems, Problem{p, fmt.Sprintf("%s: %s is listed more than once", at, p)})
+			continue
+		}
+		if _, err := fs.Stat(repo, p); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				problems = append(problems, Problem{p, fmt.Sprintf("%s: %s does not exist", at, p)})
+			} else {
+				problems = append(problems, Problem{p, fmt.Sprintf("%s: %s: %v", at, p, err)})
+			}
+			continue
+		}
+		shared[p] = true
+	}
+	return shared, problems
+}

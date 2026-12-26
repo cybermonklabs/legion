@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The release of a pod no claim owns leaves out a worker start that waits for an admission slot
+  while the issue holds no slot. Once the slot stands, the start holds the pod and cancels a
+  release, including a start below the release's own rows whose slot came after the boundary read.
+time: 2026-11-26T08:53:20Z
+custom:
+    Issue: slot-waiting-start-holds-no-pod

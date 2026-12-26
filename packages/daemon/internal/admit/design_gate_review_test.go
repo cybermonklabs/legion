@@ -1,0 +1,664 @@
+package admit
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+var reviewedAt = fixedNow.Add(-time.Hour)
+
+func seedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutGate(context.Background(), tx, gate); err != nil {
+			t.Fatalf("seed gate: %v", err)
+		}
+	})
+}
+
+func storedGate(t *testing.T, pool *pgxpool.Pool, key string) *record.DesignGate {
+	t.Helper()
+	var gate *record.DesignGate
+	inTx(t, pool, func(tx pgx.Tx) {
+		gates, err := record.NewStore().GatesOf(context.Background(), tx, key)
+		if err != nil {
+			t.Fatalf("read gate: %v", err)
+		}
+		gate = record.SpecGate(gates)
+	})
+	if gate == nil {
+		t.Fatalf("issue %s has no design gate", key)
+	}
+	return gate
+}
+
+func applyFact(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
+	t.Helper()
+	source := "dispatch"
+	if _, ok := fact.(intake.GateRegistered); ok {
+		source = "api"
+	}
+	if _, err := applyRankedFact(t, context.Background(), pool, source, id, fact, admission.engine, admission); err != nil {
+		t.Fatalf("apply %s: %v", id, err)
+	}
+}
+
+func gateNotices(t *testing.T, pool *pgxpool.Pool, key string, kind record.NoticeKind) []record.Notice {
+	t.Helper()
+	var got []record.Notice
+	for _, effect := range effects(t, pool) {
+		if notice, ok := effect.payload.(record.Notice); ok && effect.issue == key && notice.Kind == kind {
+			got = append(got, notice)
+		}
+	}
+	return got
+}
+
+func TestAChangesRequestBeforeRegistrationKeepsTheSlotAndTellsTheArchitect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		prior *record.DesignGate
+	}{
+		{name: "a gate registered at an earlier version", prior: &record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 3}},
+		{name: "the first registration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			seedSlotted(t, pool, "LEGION-100", "A")
+			seedWaiting(t, pool, "LEGION-NEXT", "B")
+			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
+			if tc.prior != nil {
+				seedGate(t, pool, *tc.prior)
+			}
+			applyFact(t, pool, admission, "spec-v4", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 4})
+			applyFact(t, pool, admission, "changes-v4", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
+				Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path"})
+
+			applyFact(t, pool, admission, "register-v4", intake.GateRegistered{
+				Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, ChangesRequestedVersion: 4, ChangesReason: "name the rollback path",
+			})
+
+			if root := issue(t, pool, "LEGION-100"); root.Phase != phase.Admitted || root.Awaiting != nil {
+				t.Fatalf("root after registering a version a person already asked changes of = %#v, want admitted with no wait", root)
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+			assertNoAwaitingEffects(t, pool, "LEGION-100")
+			told := gateNotices(t, pool, "LEGION-100", "design-changes-requested")
+			if len(told) == 0 || told[len(told)-1].Version != 4 || told[len(told)-1].Reason != "name the rollback path" {
+				t.Fatalf("design-changes-requested notices = %#v, want the last at version 4 with the reason", told)
+			}
+			gate := storedGate(t, pool, "LEGION-100")
+			if classify.DesignGateOpen(*gate) || gate.ToldChangesVersion == nil || *gate.ToldChangesVersion != 4 {
+				t.Fatalf("gate after the registration = %#v, want it closed at version 4 with the changes request recorded as told", gate)
+			}
+		})
+	}
+}
+
+func TestARegistrationDispatchAlreadyApprovedKeepsTheRootsSlotAndStartsPlanning(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedWaiting(t, pool, "LEGION-NEXT", "B")
+
+	applyFact(t, pool, admission, "registered-approved-gate",
+		intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
+
+	if root := issue(t, pool, "LEGION-100"); root.Phase != phase.Planning {
+		t.Fatalf("root after approved registration = %#v, want planning", root)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) || gate.ApprovedMark != (record.EventMark{Seq: 9, At: reviewedAt}) {
+		t.Fatalf("gate after approved registration = %#v, want it open with the approval's mark", gate)
+	}
+}
+
+func TestAStaleRegistrationStillQueuesItsGateSeed(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 5})
+	applyFact(t, pool, admission, "register-v4", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4})
+	var seeds []record.GateSeed
+	for _, effect := range effects(t, pool) {
+		if seed, ok := effect.payload.(record.GateSeed); ok && effect.issue == "LEGION-100" {
+			seeds = append(seeds, seed)
+		}
+	}
+	if len(seeds) != 1 || seeds[0].Version != 5 || seeds[0].ArtifactID != "artifact-root" {
+		t.Fatalf("gate seeds = %#v, want one at the gate's version 5", seeds)
+	}
+	if gate := storedGate(t, pool, "LEGION-100"); gate.LatestVersion != 5 {
+		t.Fatalf("gate after a stale registration = %#v, want it still at version 5", gate)
+	}
+}
+
+func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
+	t.Parallel()
+	changes := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
+		Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 9, At: reviewedAt}}
+	seeded := changes
+	since := record.EventMark{Seq: 10}
+	registration := intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
+		ChangesRequestedVersion: 4, ChangesReason: "name the rollback path", ChangesRequestedMark: changes.Mark, Since: since}
+	awaiting := intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, Since: since}
+	second := changes
+	second.Reason, second.Mark = "and name who runs the restore", record.EventMark{Seq: 12, At: reviewedAt.Add(time.Minute)}
+	repeated := changes
+	repeated.Mark = record.EventMark{Seq: 12, At: reviewedAt.Add(time.Minute)}
+	timeOnly := changes
+	timeOnly.Mark = record.EventMark{At: reviewedAt}
+	newerVersion := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 5, Mark: record.EventMark{Seq: 10}}
+	v5 := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: 5, Reason: "name the rollback path", Mark: changes.Mark}
+
+	for _, tc := range []struct {
+		name    string
+		order   []intake.Fact
+		reasons []string
+	}{
+		{name: "the live event, then the registration", order: []intake.Fact{changes, registration, seeded},
+			reasons: []string{"name the rollback path"}},
+		{name: "the registration, then the live event", order: []intake.Fact{registration, seeded, changes},
+			reasons: []string{"name the rollback path"}},
+		{name: "only the seed carries it",
+			order:   []intake.Fact{intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, Since: since}, seeded},
+			reasons: []string{"name the rollback path"}},
+		{name: "the live event, then a registration whose read shows the request awaiting, then the seed",
+			order:   []intake.Fact{changes, awaiting, seeded},
+			reasons: []string{"name the rollback path"}},
+		{name: "another document registered after the first one's review was told",
+			order: []intake.Fact{changes,
+				intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-other", Version: 4, DispatchVersion: 4, Since: since},
+				intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-other", Kind: intake.DispatchArtifactChangesRequested,
+					Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 14, At: reviewedAt.Add(2 * time.Minute)}}},
+			reasons: []string{"name the rollback path", "name the rollback path"}},
+		{name: "a registration of an older version after a newer review was told",
+			order:   []intake.Fact{v5, intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4, Since: since}, v5},
+			reasons: []string{"name the rollback path"}},
+		{name: "a caller's older version with Dispatch at the newer one",
+			order:   []intake.Fact{v5, intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 5, Since: since}, v5},
+			reasons: []string{"name the rollback path"}},
+		{name: "a second review at the same version", order: []intake.Fact{changes, second},
+			reasons: []string{"name the rollback path", "and name who runs the restore"}},
+		{name: "the live event with its sequence, then the seed's read with its time alone", order: []intake.Fact{changes, timeOnly},
+			reasons: []string{"name the rollback path"}},
+		{name: "the seed's read with its time alone, then the live event with its sequence", order: []intake.Fact{timeOnly, changes},
+			reasons: []string{"name the rollback path"}},
+		{name: "the same reason again at the same version, a later review", order: []intake.Fact{changes, repeated, repeated},
+			reasons: []string{"name the rollback path", "name the rollback path"}},
+		{name: "the seed's read of a request a second request followed", order: []intake.Fact{changes, second, seeded},
+			reasons: []string{"name the rollback path", "and name who runs the restore"}},
+		{name: "the seed's read of a request a newer version followed", order: []intake.Fact{changes, newerVersion, seeded},
+			reasons: []string{"name the rollback path"}},
+		{name: "a registration, a second request, then the first request's late live event", order: []intake.Fact{registration, second, changes},
+			reasons: []string{"name the rollback path", "and name who runs the restore"}},
+		{name: "a read, a newer version, then the request's late live event", order: []intake.Fact{seeded, newerVersion, changes},
+			reasons: []string{"name the rollback path"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			seedSlotted(t, pool, "LEGION-100", "A")
+			seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+			for i, fact := range tc.order {
+				applyFact(t, pool, admission, fmt.Sprintf("fact-%d", i), fact)
+			}
+			if root := issue(t, pool, "LEGION-100"); root.Phase != phase.Admitted {
+				t.Fatalf("root after the reads = %#v, want it still at admitted", root)
+			}
+			var reasons []string
+			for _, notice := range gateNotices(t, pool, "LEGION-100", "design-changes-requested") {
+				reasons = append(reasons, notice.Reason)
+			}
+			if !reflect.DeepEqual(reasons, tc.reasons) {
+				t.Fatalf("design-changes-requested reasons = %#v, want one per review: %#v", reasons, tc.reasons)
+			}
+		})
+	}
+}
+
+func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
+	t.Parallel()
+	reviewed := record.EventMark{Seq: 11, At: reviewedAt.Add(time.Minute)}
+	for _, tc := range []struct {
+		name  string
+		gate  record.DesignGate
+		open  bool
+		stops phase.Phase
+	}{
+		{
+			name: "a changes request the architect was told of",
+			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
+				ToldChangesVersion: new(4), ToldChangesReason: "name the rollback path", ToldChangesMark: reviewed},
+			stops: phase.Admitted,
+		},
+		{
+			name: "an approval that opened the gate",
+			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
+				ApprovedVersion: new(4), ApprovedMark: reviewed},
+			open:  true,
+			stops: phase.Planning,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			seedSlotted(t, pool, "LEGION-100", "A")
+			seedWaiting(t, pool, "LEGION-NEXT", "B")
+			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
+			seedGate(t, pool, tc.gate)
+
+			applyFact(t, pool, admission, "register-v4", intake.GateRegistered{
+				Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
+				ChangesRequestedVersion: 4, ChangesReason: "name the rollback path",
+				ChangesRequestedMark: record.EventMark{Seq: 9, At: reviewedAt.Add(-time.Minute)},
+				Since:                record.EventMark{Seq: 10},
+			})
+			tick(t, pool, admission, "the-reviews-pass")
+
+			if got := issue(t, pool, "LEGION-100"); got.Phase != tc.stops || got.Awaiting != nil {
+				t.Fatalf("root after a registration older than the review the gate holds = %#v, want it at %s with no wait", got, tc.stops)
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
+			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
+				t.Fatalf("design-changes-requested notices = %#v, want none: the architect already heard the review the gate holds", told)
+			}
+			if gate := storedGate(t, pool, "LEGION-100"); classify.DesignGateOpen(*gate) != tc.open {
+				t.Fatalf("gate after the registration = %#v, want open=%t", gate, tc.open)
+			}
+		})
+	}
+}
+
+func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
+	t.Parallel()
+	superseded := record.EventMark{Seq: 18, At: reviewedAt.Add(-time.Minute)}
+	newer := record.EventMark{Seq: 19, At: reviewedAt}
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		late intake.DispatchArtifact
+		open bool
+	}{
+		{
+			name: "an approval older than the changes request the gate records",
+			gate: record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 4,
+				ToldChangesVersion: new(4), ToldChangesReason: "name the rollback path", ToldChangesMark: newer},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: superseded, Actor: alice},
+		},
+		{
+			name: "a changes request older than the approval the gate records",
+			gate: record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 4,
+				ApprovedVersion: new(4), ApprovedMark: newer},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested,
+				Version: 4, Reason: "name the rollback path", Mark: superseded},
+			open: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			seedSlotted(t, pool, "LEGION-100", "A")
+			seedGate(t, pool, tc.gate)
+
+			applyFact(t, pool, admission, "superseded-review", tc.late)
+
+			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
+				t.Fatalf("design-changes-requested notices = %#v, want none for a superseded review", told)
+			}
+			if opened := gateNotices(t, pool, "LEGION-100", "design-approved"); len(opened) != 0 {
+				t.Fatalf("design-approved notices = %#v, want none for a superseded review", opened)
+			}
+			want := tc.gate
+			want.EverOpened = classify.DesignGateOpen(tc.gate)
+			if gate := storedGate(t, pool, "LEGION-100"); classify.DesignGateOpen(*gate) != tc.open || !reflect.DeepEqual(*gate, want) {
+				t.Fatalf("gate after the superseded review = %#v, want it unchanged: %#v", gate, want)
+			}
+		})
+		t.Run(tc.name+", the root waiting on its gate", func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: record.EventMark{Seq: 20, At: reviewedAt.Add(time.Minute)}})
+			seedGate(t, pool, tc.gate)
+			applyFact(t, pool, admission, "superseded-review", tc.late)
+			tick(t, pool, admission, "the-next-pass")
+			if tc.open {
+				assertResumed(t, pool)
+				return
+			}
+			if got := issue(t, pool, "LEGION-100"); got.Answered() {
+				t.Fatalf("root after a review the person had already followed with another = %#v, want it still waiting", got)
+			}
+		})
+	}
+}
+
+func TestAReviewOfAnOlderVersionChangesNoGateState(t *testing.T) {
+	t.Parallel()
+	reviewed := record.EventMark{Seq: 11, At: reviewedAt}
+	late := record.EventMark{Seq: 9, At: reviewedAt.Add(-time.Minute)}
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		late intake.DispatchArtifact
+		open bool
+	}{
+		{
+			name: "an approval of the older version after the newer one's told changes request",
+			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 2,
+				ToldChangesVersion: new(2), ToldChangesReason: "name the rollback path", ToldChangesMark: reviewed},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 1, Mark: late, Actor: alice},
+		},
+		{
+			name: "a changes request of the older version after the newer one's approval",
+			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 2, ApprovedVersion: new(2), ApprovedMark: reviewed},
+			late: intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested,
+				Version: 1, Reason: "name the rollback path", Mark: late},
+			open: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			seedSlotted(t, pool, "LEGION-100", "A")
+			seedGate(t, pool, tc.gate)
+
+			applyFact(t, pool, admission, "late-older-review", tc.late)
+
+			gate := storedGate(t, pool, "LEGION-100")
+			if classify.DesignGateOpen(*gate) != tc.open || gate.LatestVersion != 2 {
+				t.Fatalf("gate after a late review of version 1 = %#v, want it at version 2 with open=%t", gate, tc.open)
+			}
+			if !tc.open && (gate.ToldChangesVersion == nil || *gate.ToldChangesVersion != 2 || gate.ToldChangesMark != reviewed) {
+				t.Fatalf("gate after a late approval of version 1 = %#v, want the told changes request of version 2 kept", gate)
+			}
+			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
+				t.Fatalf("design-changes-requested notices = %#v, want none for a review of an older version", told)
+			}
+		})
+	}
+}
+
+func TestAnApprovalAtALaterVersionTellsTheArchitectThatVersion(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	applyFact(t, pool, admission, "register-v3-approved-v4", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 4})
+	if told := gateNotices(t, pool, "LEGION-100", "design-approved"); len(told) != 1 || told[0].Version != 4 {
+		t.Fatalf("design-approved notices = %#v, want one at version 4", told)
+	}
+}
+
+func TestAnArtifactEventChangesNoGateWhenTheDesignGateIsOff(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmissionWithGate(t, 1, config.DesignGateOff, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
+	applyFact(t, pool, admission, "register-v4", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
+		Since: record.EventMark{Seq: 10}, RequestAsk: "ask-approval"})
+	changes := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
+		Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 11, At: reviewedAt}}
+	applyFact(t, pool, admission, "changes-v4", changes)
+	applyFact(t, pool, admission, "seed-read", changes)
+	applyFact(t, pool, admission, "spec-v5", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
+		Kind: intake.DispatchArtifactVersion, Version: 5, Mark: record.EventMark{Seq: 12}})
+	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) {
+		t.Fatalf("gate after a changes request and a version with the design gate off = %#v, want it still open", gate)
+	}
+	if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 1 || told[0].Version != 4 || told[0].Reason != "name the rollback path" {
+		t.Fatalf("design-changes-requested notices with the design gate off = %#v, want the request told once", told)
+	}
+	if got := issue(t, pool, "LEGION-100"); got.AwaitingPerson() {
+		t.Fatalf("root with the design gate off = %#v, want it still admitted: no approval is asked for", got)
+	}
+}
+
+func TestARegistrationKeepsAnOlderApprovalALateRequestItAnswered(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+	applyFact(t, pool, admission, "live-approval", approvalOf(4, record.EventMark{Seq: 10, At: reviewedAt}))
+	applyFact(t, pool, admission, "spec-v5", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 5, Mark: record.EventMark{Seq: 11}})
+	applyFact(t, pool, admission, "register-v5", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 5, DispatchVersion: 5, Since: record.EventMark{Seq: 12}})
+	if gate := storedGate(t, pool, "LEGION-100"); gate.ApprovedVersion == nil || *gate.ApprovedVersion != 4 {
+		t.Fatalf("gate after registering version 5 = %#v, want the approval of version 4 kept", gate)
+	}
+	applyFact(t, pool, admission, "late-changes", changesOf(4, "name the rollback path", record.EventMark{Seq: 9, At: reviewedAt.Add(-time.Minute)}))
+	if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
+		t.Fatalf("design-changes-requested notices = %#v, want none for a request the approval answered", told)
+	}
+}
+
+func changesOf(version int, reason string, mark record.EventMark) intake.DispatchArtifact {
+	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested, Version: version, Reason: reason, Mark: mark}
+}
+
+func approvalOf(version int, mark record.EventMark) intake.DispatchArtifact {
+	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: version, Mark: mark, Actor: alice}
+}
+
+func TestTheLiveEventCompletesATimeOnlyToldRecord(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+	applyFact(t, pool, admission, "seed-read", changesOf(4, "name the rollback path", record.EventMark{At: reviewedAt}))
+	applyFact(t, pool, admission, "live-changes", changesOf(4, "name the rollback path", record.EventMark{Seq: 9, At: reviewedAt}))
+	if gate := storedGate(t, pool, "LEGION-100"); gate.ToldChangesMark != (record.EventMark{Seq: 9, At: reviewedAt}) {
+		t.Fatalf("told record after the live event = %#v, want it completed with the event's sequence", gate.ToldChangesMark)
+	}
+	applyFact(t, pool, admission, "live-approval", approvalOf(4, record.EventMark{Seq: 12, At: reviewedAt.Add(-time.Millisecond)}))
+	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) {
+		t.Fatalf("gate after an approval committed after the changes request = %#v, want it open", gate)
+	}
+	if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 1 {
+		t.Fatalf("design-changes-requested notices = %#v, want the request told once", told)
+	}
+}
+
+func TestAnApprovalReadAgainKeepsItsSequence(t *testing.T) {
+	t.Parallel()
+	t.Run("a superseded changes request delivered late", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, nil)
+		seedSlotted(t, pool, "LEGION-100", "A")
+		seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+		applyFact(t, pool, admission, "live-approval", approvalOf(4, record.EventMark{Seq: 12, At: reviewedAt}))
+		applyFact(t, pool, admission, "seed-read", approvalOf(4, record.EventMark{At: reviewedAt}))
+		applyFact(t, pool, admission, "late-changes", changesOf(4, "name the rollback path", record.EventMark{Seq: 11, At: reviewedAt.Add(time.Millisecond)}))
+		gate := storedGate(t, pool, "LEGION-100")
+		if !classify.DesignGateOpen(*gate) || gate.ApprovedMark != (record.EventMark{Seq: 12, At: reviewedAt}) {
+			t.Fatalf("gate after a late changes request the approval superseded = %#v, want it open with the approval's sequence", gate)
+		}
+		if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
+			t.Fatalf("design-changes-requested notices = %#v, want none for a request the approval superseded", told)
+		}
+	})
+	t.Run("a registration whose read began before the approval", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, nil)
+		seedSlotted(t, pool, "LEGION-100", "A")
+		seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+		requested := record.EventMark{Seq: 5, At: reviewedAt.Add(-2 * time.Second)}
+		applyFact(t, pool, admission, "live-changes", changesOf(4, "name the rollback path", requested))
+		applyFact(t, pool, admission, "live-approval", approvalOf(4, record.EventMark{Seq: 9, At: reviewedAt}))
+		applyFact(t, pool, admission, "seed-read", approvalOf(4, record.EventMark{At: reviewedAt}))
+		applyFact(t, pool, admission, "register-v4", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
+			ChangesRequestedVersion: 4, ChangesReason: "name the rollback path", ChangesRequestedMark: requested, Since: record.EventMark{Seq: 7}})
+		if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) {
+			t.Fatalf("gate after a registration older than the approval = %#v, want it still open", gate)
+		}
+		if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 1 {
+			t.Fatalf("design-changes-requested notices = %#v, want the request told once", told)
+		}
+	})
+}
+
+func TestARegistrationRebuildKeepsTheApprovalsSequence(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	approved := record.EventMark{Seq: 12, At: reviewedAt}
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4), ApprovedMark: approved})
+	applyFact(t, pool, admission, "register-v4", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
+		ApprovedVersion: 4, ApprovedMark: record.EventMark{At: reviewedAt}, Since: record.EventMark{Seq: 13}})
+	if gate := storedGate(t, pool, "LEGION-100"); gate.ApprovedMark != approved {
+		t.Fatalf("approval mark after a time-only registration read = %#v, want %#v", gate.ApprovedMark, approved)
+	}
+	applyFact(t, pool, admission, "late-changes", changesOf(4, "name the rollback path", record.EventMark{Seq: 11, At: reviewedAt.Add(time.Millisecond)}))
+	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) {
+		t.Fatalf("gate after a late changes request the approval superseded = %#v, want it open", gate)
+	}
+}
+
+func TestATimeOnlyReadOfANewerApprovalOpensTheGate(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+	applyFact(t, pool, admission, "live-changes", changesOf(4, "name the rollback path", record.EventMark{Seq: 9, At: reviewedAt}))
+	applyFact(t, pool, admission, "seed-read", approvalOf(4, record.EventMark{At: reviewedAt.Add(time.Minute)}))
+	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) {
+		t.Fatalf("gate after a time-only read of a later approval = %#v, want it open", gate)
+	}
+}
+
+func TestAStaleChangesRequestIsToldWithoutChangingTheGate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		gate   record.DesignGate
+		before []intake.Fact
+		late   intake.DispatchArtifact
+		told   []record.Notice
+	}{
+		{
+			name:   "an older version's request delivered after the next version",
+			gate:   record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4},
+			before: []intake.Fact{intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 5, Mark: record.EventMark{Seq: 21}}},
+			late:   changesOf(4, "name the rollback path", record.EventMark{Seq: 20}),
+			told: []record.Notice{{Kind: "design-changes-requested", Version: 4, Reason: "name the rollback path", Ref: "dispatch://LEGION-100/spec",
+				Review: record.EventMark{Seq: 20}, Artifact: "artifact-root"}},
+		},
+		{
+			name: "a request a newer request at that version superseded",
+			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
+				ToldChangesVersion: new(4), ToldChangesReason: "and name who runs the restore", ToldChangesMark: record.EventMark{Seq: 12}},
+			late: changesOf(4, "name the rollback path", record.EventMark{Seq: 11}),
+			told: []record.Notice{{Kind: "design-changes-requested", Version: 4, Reason: "name the rollback path", Ref: "dispatch://LEGION-100/spec",
+				Review: record.EventMark{Seq: 11}, Artifact: "artifact-root"}},
+		},
+		{
+			name: "an older version's request an approval followed",
+			gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 5, ApprovedVersion: new(4), ApprovedMark: record.EventMark{Seq: 15}},
+			late: changesOf(4, "name the rollback path", record.EventMark{Seq: 14}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, nil)
+			seedSlotted(t, pool, "LEGION-100", "A")
+			seedGate(t, pool, tc.gate)
+			for i, fact := range tc.before {
+				applyFact(t, pool, admission, fmt.Sprintf("before-%d", i), fact)
+			}
+			before := storedGate(t, pool, "LEGION-100")
+			applyFact(t, pool, admission, "late-changes", tc.late)
+			applyFact(t, pool, admission, "late-changes", tc.late)
+			if gate := storedGate(t, pool, "LEGION-100"); !reflect.DeepEqual(gate, before) {
+				t.Fatalf("gate after a stale changes request = %#v, want it unchanged: %#v", gate, before)
+			}
+			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); !reflect.DeepEqual(told, tc.told) {
+				t.Fatalf("design-changes-requested notices = %#v, want %#v", told, tc.told)
+			}
+		})
+	}
+}
+
+func TestARegistrationOfAGateAlreadyOpenAtItsVersionTellsNoApprovalAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 3})
+	approved := record.EventMark{Seq: 9, At: reviewedAt}
+	applyFact(t, pool, admission, "live-approval", approvalOf(4, approved))
+	applyFact(t, pool, admission, "register-v4", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
+		ApprovedVersion: 4, ApprovedMark: approved, Since: record.EventMark{Seq: 10}})
+	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) {
+		t.Fatalf("gate after the registration = %#v, want it open", gate)
+	}
+	if opened := gateNotices(t, pool, "LEGION-100", "design-approved"); len(opened) != 1 || opened[0].Version != 4 {
+		t.Fatalf("design-approved notices = %#v, want one at version 4", opened)
+	}
+}
+
+func TestARegistrationUnderTheGateOffApprovesWhateverTheGateHeld(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+	}{
+		{name: "a changes request told after the read began", gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
+			ToldChangesVersion: new(4), ToldChangesReason: "name the rollback path", ToldChangesMark: record.EventMark{Seq: 11}}},
+		{name: "a version above the read's", gate: record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmissionWithGate(t, 1, config.DesignGateOff, nil)
+			seedSlotted(t, pool, "LEGION-100", "A")
+			seedGate(t, pool, tc.gate)
+			applyFact(t, pool, admission, "register-v4", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
+				Since: record.EventMark{Seq: 10}})
+			if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) {
+				t.Fatalf("gate after a registration with the design gate off = %#v, want it open", gate)
+			}
+		})
+	}
+}
+
+func TestADesignDecisionsNoticeCarriesDispatchsMarkOfTheReview(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 1, nil)
+	seedSlotted(t, pool, "LEGION-100", "A")
+	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
+	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
+	changes := record.EventMark{Seq: 5, At: fixedNow.Add(-time.Minute)}
+	applyFact(t, pool, admission, "changes-v4", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
+		Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: changes, Actor: alice})
+	if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 1 || told[0].Review.Seq != changes.Seq ||
+		!told[0].Review.At.Equal(changes.At) {
+		t.Fatalf("design-changes-requested notices = %#v, want one carrying the review's mark %#v", told, changes)
+	}
+	approved := record.EventMark{Seq: 6, At: fixedNow}
+	applyFact(t, pool, admission, "approved-v4", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
+		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: approved, Actor: alice})
+	if opened := gateNotices(t, pool, "LEGION-100", "design-approved"); len(opened) != 1 || opened[0].Review.Seq != approved.Seq ||
+		!opened[0].Review.At.Equal(approved.At) {
+		t.Fatalf("design-approved notices = %#v, want one carrying the approval's mark %#v", opened, approved)
+	}
+}

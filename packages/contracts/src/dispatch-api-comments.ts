@@ -1,0 +1,198 @@
+import { z } from "zod";
+import { askFields } from "./dispatch-api-asks";
+import {
+  ASK_TURNS,
+  DELIVERY_ATTEMPT_STATES,
+  DELIVERY_CAPABILITIES,
+  SETTLED_DELIVERY_STATES,
+} from "./dispatch-api-constants";
+import {
+  ActorSchema,
+  AnchorSchema,
+  anchorFields,
+  anchorPositionFields,
+  InboundActorSchema,
+  InboundBySchema,
+} from "./dispatch-api-core";
+import {
+  carriedBodyFields,
+  ReplyBlockSchema,
+  referenceChangesFields,
+  threadLoginsFields,
+  WrittenReplyBlockSchema,
+} from "./dispatch-api-refs";
+
+export const commentMentionFields = {
+  target: z.string(),
+  delivery: z.enum(DELIVERY_CAPABILITIES),
+  session_id: z.string().nullable(),
+};
+
+export const WrittenCommentMentionSchema = z.strictObject(commentMentionFields).readonly();
+
+export const CommentMentionSchema = z.object(commentMentionFields);
+
+export const commentDeliveryFields = {
+  comment_id: z.string(),
+  target: z.string(),
+  attempt: z.number().int().positive(),
+  delivery: z.enum(DELIVERY_CAPABILITIES),
+  session_id: z.string().nullable(),
+  envelope_id: z.string().nullable(),
+  duplicate: z.boolean().optional(),
+  state: z.enum(DELIVERY_ATTEMPT_STATES),
+  error: z.string().nullable(),
+  resolve_error: z.string().nullable(),
+  reply_id: z.string().nullable(),
+  created_at: z.string(),
+};
+
+export const WrittenCommentDeliverySchema = z.strictObject(commentDeliveryFields).readonly();
+
+export const CommentDeliverySchema = z.object(commentDeliveryFields);
+
+export const suggestionFields = {
+  replace_with: z.string(),
+  accepted: z.boolean().nullable(),
+};
+
+export const SuggestionSchema = z.strictObject(suggestionFields).readonly();
+
+export type Suggestion = z.output<typeof SuggestionSchema>;
+
+export const commentFields = {
+  ...anchorPositionFields,
+  id: z.string(),
+  issue_key: z.string().nullable(),
+  artifact_id: z.string().nullable().optional(),
+  author: ActorSchema,
+  body: z.string(),
+  anchor: AnchorSchema.nullable(),
+  reply_to: z.string().nullable(),
+  answers: z.string().nullish(),
+  ask_id: z.string().nullable(),
+  turn: z.enum(ASK_TURNS).nullable(),
+  resolved: z.boolean(),
+  resolved_by: ActorSchema.nullable(),
+  resolved_at: z.string().nullable(),
+  edited_at: z.string().nullable(),
+  deleted_at: z.string().nullable(),
+  deleted_by: ActorSchema.nullable(),
+  suggestion: SuggestionSchema.nullable(),
+  created_at: z.string(),
+  mentions: z.array(WrittenCommentMentionSchema),
+  deliveries: z.array(WrittenCommentDeliverySchema),
+  reply_block: WrittenReplyBlockSchema.nullable().optional(),
+};
+
+export const CommentSchema = z.strictObject(commentFields).readonly();
+
+export const commentEventPayloadFields = {
+  ...commentFields,
+  mentions: z.array(WrittenCommentMentionSchema).optional(),
+  deliveries: z.array(WrittenCommentDeliverySchema).optional(),
+  body: commentFields.body.optional(),
+  suggestion: commentFields.suggestion.optional(),
+  deleted_at: commentFields.deleted_at.optional(),
+  deleted_by: commentFields.deleted_by.optional(),
+  artifact_name: z.string(),
+  project_key: z.string().optional(),
+  artifact_slug: z.string().optional(),
+  ask_question: z.string().optional(),
+  ask_state: askFields.state.optional(),
+  ask_waiting_on: z.enum(ASK_TURNS).optional(),
+  ask_sessions: z.array(z.string()).optional(),
+  thread_root_id: z.string().optional(),
+  reply_block_projects: z.array(z.string()).optional(),
+  renamed_version: z
+    .strictObject({
+      artifact_id: z.string(),
+      number: z.number().int().positive(),
+      summary: z.string(),
+    })
+    .readonly()
+    .optional(),
+  ...referenceChangesFields,
+  ...threadLoginsFields,
+  ...carriedBodyFields,
+};
+
+export const WrittenCommentEventPayloadSchema = z
+  .strictObject(commentEventPayloadFields)
+  .readonly();
+
+export type CommentEventPayload = z.output<typeof WrittenCommentEventPayloadSchema>;
+
+export const CommentEventPayloadSchema = z
+  .object({
+    id: commentFields.id.optional(),
+    artifact_id: commentFields.artifact_id,
+    artifact_name: commentEventPayloadFields.artifact_name.optional(),
+    project_key: commentEventPayloadFields.project_key,
+    artifact_slug: commentEventPayloadFields.artifact_slug,
+    body: commentFields.body.optional(),
+    reply_to: commentFields.reply_to.optional(),
+    ask_id: commentFields.ask_id.optional(),
+    ask_question: commentEventPayloadFields.ask_question,
+    ask_state: commentEventPayloadFields.ask_state,
+    ask_waiting_on: commentEventPayloadFields.ask_waiting_on,
+    ask_sessions: commentEventPayloadFields.ask_sessions,
+    turn: commentFields.turn.optional(),
+    anchor: z
+      .object({
+        artifact_id: anchorFields.artifact_id.optional(),
+        block_id: anchorFields.block_id.optional(),
+        mark_id: anchorFields.mark_id.optional(),
+        orphaned: anchorFields.orphaned.optional(),
+        quote: anchorFields.quote.optional(),
+        version: anchorFields.version.optional(),
+      })
+      .nullish(),
+    suggestion: z.object({ replace_with: suggestionFields.replace_with.optional() }).nullish(),
+    author: InboundActorSchema.optional(),
+    created_at: commentFields.created_at.optional(),
+    deleted_at: commentFields.deleted_at.optional(),
+    deleted_by: InboundActorSchema.nullish(),
+    mentions: z.array(CommentMentionSchema).optional(),
+    deliveries: z.array(CommentDeliverySchema).optional(),
+    reply_block: ReplyBlockSchema.nullish(),
+    thread_logins: threadLoginsFields.thread_logins,
+    body_truncated: carriedBodyFields.body_truncated,
+    payload_omitted: carriedBodyFields.payload_omitted,
+  })
+  .passthrough();
+
+export const CommentDeliveryEventPayloadSchema = z
+  .strictObject({
+    comment_id: z.string(),
+    ask_id: z.string().nullable().optional(),
+    target: z.string(),
+    attempt: z.number().int().positive(),
+    delivery: z.enum(DELIVERY_CAPABILITIES),
+    session_id: z.string().nullable(),
+    state: z.enum(SETTLED_DELIVERY_STATES),
+    duplicate: z.boolean().optional(),
+    error: z.string().optional(),
+    reply_id: z.string().nullable(),
+  })
+  .readonly();
+
+export type CommentDeliveryEventPayload = z.output<typeof CommentDeliveryEventPayloadSchema>;
+
+export const threadFollowerEventPayloadFields = {
+  comment_id: z.string(),
+  session_id: z.string(),
+  by: ActorSchema,
+};
+
+export const WrittenThreadFollowerEventPayloadSchema = z
+  .strictObject(threadFollowerEventPayloadFields)
+  .readonly();
+
+export type ThreadFollowerEventPayload = z.output<typeof WrittenThreadFollowerEventPayloadSchema>;
+
+export const ThreadFollowerEventPayloadSchema = z.object({
+  comment_id: threadFollowerEventPayloadFields.comment_id.optional(),
+  session_id: threadFollowerEventPayloadFields.session_id.optional(),
+  by: InboundBySchema.optional(),
+});

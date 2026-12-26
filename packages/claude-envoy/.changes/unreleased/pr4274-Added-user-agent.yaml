@@ -1,0 +1,6 @@
+kind: Added
+custom:
+  Issue: pr4274
+body: |-
+  The plugin's Dispatch requests name it in their `User-Agent`.
+  The calls still go to `/api/v1`, which Dispatch now marks deprecated.

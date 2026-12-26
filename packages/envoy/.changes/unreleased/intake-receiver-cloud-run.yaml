@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The webhook intake receiver serves HTTP/1.1 and cleartext HTTP/2 on its public port, including
+  Cloud Run's startup and liveness probes. It waits for its first NATS connection without becoming
+  ready, then checks its stores before taking deliveries. Shutdown starts draining immediately and
+  is bounded by eight seconds. Only stored or duplicate GitHub deliveries log the hook installation
+  target ID. The stored receipt and application metric names and labels are unchanged. Use Cloud
+  Run request logs and counts for Go's native HTTP/2 400 and 431 before the receiver handler.
+time: 2026-12-21T13:12:02Z

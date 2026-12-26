@@ -1,0 +1,358 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+type writeRouteRig struct {
+	relay     *listenerRelay
+	registry  *store.Registry
+	sessions  *session.SessionRegistry
+	consumers *sessionDelivery
+	mux       *http.ServeMux
+}
+
+func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
+	t.Helper()
+	relay := startListenerRelay(t, testnats.URL(t))
+	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener's bus through the relay: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
+	stores := openStampRig(t, client)
+	mux := http.NewServeMux()
+	consumers := setupSessionConsumers(t, client)
+	consumers.clock = clk
+	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{
+		client: client, registry: stores.registry, sessions: stores.sessions, consumers: consumers, clock: clk,
+	}), "test-machine", logging.New("test"))
+	return &writeRouteRig{relay: relay, registry: stores.registry, sessions: stores.sessions, consumers: consumers, mux: mux}
+}
+
+type observedSessionLeaderRead struct {
+	nats.KeyValue
+	leader  bus.KeyValue
+	key     string
+	started chan<- context.Context
+}
+
+func (kv observedSessionLeaderRead) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key == kv.key {
+		select {
+		case kv.started <- ctx:
+		default:
+		}
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func observeSessionLeaderRead(t *testing.T, delivery *sessionDelivery, sessions *session.SessionRegistry, key string) <-chan context.Context {
+	t.Helper()
+	started := make(chan context.Context, 1)
+	swapSessionHandle(t, delivery, sessions, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, key, started}, old.WatchHandle(), old.Streams())
+	})
+	return started
+}
+
+func (rig *writeRouteRig) register(t *testing.T, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if err := rig.sessions.Put(id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}); err != nil {
+			t.Fatalf("register %s: %v", id, err)
+		}
+		if _, err := rig.sessions.Get(id); err != nil {
+			t.Fatalf("the listener's session cache does not hold %s (%v)", id, err)
+		}
+	}
+}
+
+func (rig *writeRouteRig) answer(t *testing.T, method, path, body string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return routeAnswer(t, rig.mux.ServeHTTP, httptest.NewRequest(method, path, strings.NewReader(body)))
+}
+
+func startBudgetAnswer(fake *clocktest.Fake, handler http.HandlerFunc, req *http.Request) <-chan *roleBudgetResponse {
+	answered := make(chan *roleBudgetResponse, 1)
+	go func() {
+		recorder := &roleBudgetResponse{ResponseRecorder: httptest.NewRecorder(), now: fake.Now}
+		handler.ServeHTTP(recorder, req)
+		answered <- recorder
+	}()
+	return answered
+}
+
+func markBeforeBudget(t *testing.T, fake *clocktest.Fake, what string, deadline time.Time) {
+	t.Helper()
+	before := deadline.Add(-time.Nanosecond)
+	marker := fake.After(before.Sub(fake.Now()))
+	fake.Set(before)
+	testwait.Receive(t, "the marker just before "+what+" expires", marker)
+}
+
+func wantAnswerAtBudget(t *testing.T, what string, deadline time.Time, answer *roleBudgetResponse) {
+	t.Helper()
+	if !answer.writtenAt.Equal(deadline) {
+		t.Fatalf("%s wrote status %d at %s, want %s: %s", what, answer.Code, answer.writtenAt, deadline, answer.Body)
+	}
+}
+
+func expireFrozenRoute(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, route string, deadline time.Time) {
+	t.Helper()
+	fake.AwaitArmedAt(t, route+" budget", deadline)
+	testwait.Receive(t, "the relay to swallow the bus call for "+route, relay.swallowed)
+	fake.Set(deadline)
+}
+
+func answerFrozenRouteAtBudget(t *testing.T, fake *clocktest.Fake, relay *listenerRelay, handler http.HandlerFunc, req *http.Request, budget time.Duration, alsoArmed ...time.Time) string {
+	t.Helper()
+	route := req.Method + " " + req.URL.Path
+	if limit := min(4*time.Second, contracts.ListenerCallTimeout); budget <= 0 || budget >= limit {
+		t.Fatalf("%s budget = %s, want a positive budget below %s", route, budget, limit)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	deadline := fake.Now().Add(budget)
+	answered := startBudgetAnswer(fake, handler, req.WithContext(ctx))
+	for _, at := range alsoArmed {
+		fake.AwaitArmedAt(t, route+" request budget", at)
+	}
+	expireFrozenRoute(t, fake, relay, route, deadline)
+	cancel()
+	answer := testwait.Receive(t, route+" to refuse the silent bus at its budget", answered)
+	wantAnswerAtBudget(t, route, deadline, answer)
+	refusal := wantWriteBusUnanswered(t, route+" with the bus silent", answer.ResponseRecorder)
+	if !strings.HasSuffix(refusal, ": "+context.DeadlineExceeded.Error()) {
+		t.Fatalf("%s refusal = %q, want the route's deadline (%s) to end the frozen store call", route, refusal, context.DeadlineExceeded)
+	}
+	return refusal
+}
+
+func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.ResponseRecorder) string {
+	t.Helper()
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%s: status %d, body %s; want 503", route, recorder.Code, recorder.Body.String())
+	}
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode the refusal %s: %v", recorder.Body.String(), err)
+	}
+	if !strings.HasPrefix(refusal.Error, busUnansweredPrefix) {
+		t.Fatalf("the refusal reads %q, want it to begin %q", refusal.Error, busUnansweredPrefix)
+	}
+	if got := recorder.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q, want 1", got)
+	}
+	t.Logf("%s: 503: %s", route, refusal.Error)
+	return refusal.Error
+}
+
+func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.T) {
+	t.Parallel()
+	const (
+		topic      = "notifications.team.write-routes"
+		otherTopic = "notifications.team.write-routes-other"
+		control    = "ses_write_routes_control"
+		target     = "ses_write_routes_frozen"
+	)
+	subscribe := func(id, topic string) string {
+		return `{"session_id":"` + id + `","topics":["` + topic + `"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"e"}}`
+	}
+	unsubscribe := func(id, topic string) string {
+		return `{"session_id":"` + id + `","topics":["` + topic + `"]}`
+	}
+
+	interest := func(id string) string { return "/v1/interests/" + id }
+	sessionPath := func(id string) string { return "/v1/sessions/" + id }
+	claim := func(id string) string { return `{"session_id":"` + id + `","role":"write-routes"}` }
+	t.Run("frozen", func(t *testing.T) {
+		for _, row := range []struct {
+			name, method string
+			path, body   func(string) string
+			want         int
+			registered   bool
+			cached       bool
+		}{
+			{"subscribe", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, topic) }, http.StatusOK, false, false},
+			{"subscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, "notifications.team.write-routes-new") }, http.StatusOK, false, true},
+			{"unsubscribe", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, topic) }, http.StatusOK, false, false},
+			{"unsubscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, otherTopic) }, http.StatusOK, false, true},
+			{"delete interests", http.MethodDelete, interest, func(string) string { return "" }, http.StatusNoContent, false, false},
+			{"claim a role", http.MethodPost, func(string) string { return "/v1/roles/set" }, claim, http.StatusOK, true, false},
+			{"delete a session", http.MethodDelete, sessionPath, func(string) string { return "" }, http.StatusOK, true, false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				fake := clocktest.New(time.Unix(0, 0))
+				rig := newWriteRouteRig(t, fake)
+				rig.register(t, control)
+				if row.registered {
+					rig.register(t, target)
+				}
+				seed := func(id string) {
+					t.Helper()
+					if _, err := rig.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/test/" + id}, []string{contracts.LegacyAgentSubject(id), topic, otherTopic}); err != nil {
+						t.Fatalf("write %s's interest record: %v", id, err)
+					}
+				}
+				seed(control)
+				if row.cached {
+					seed(target)
+				}
+				var leaderRead <-chan context.Context
+				if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
+					leaderRead = observeSessionLeaderRead(t, rig.consumers, rig.sessions, target)
+				}
+				if recorder := testwait.Receive(t, "the control "+row.name+" to answer", rig.answer(t, row.method, row.path(control), row.body(control))); recorder.Code != row.want {
+					t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", row.method, row.path(control), recorder.Code, recorder.Body.String(), row.want)
+				}
+				if _, cached := rig.registry.Cached(target); cached != row.cached {
+					t.Fatalf("%s's interest record cached = %t, want %t", target, cached, row.cached)
+				}
+				awaitConsumerDeletes(t, rig.consumers, "the relay freezes")
+
+				rig.relay.arm(target, 1)
+				req := httptest.NewRequest(row.method, row.path(target), strings.NewReader(row.body(target)))
+				answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, req, sendRequestBudget)
+				if leaderRead != nil {
+					readCtx := testwait.Receive(t, "the frozen session leader read's context", leaderRead)
+					if err := readCtx.Err(); err != context.DeadlineExceeded {
+						t.Fatalf("the frozen session leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {
+	t.Parallel()
+	const (
+		claimant     = "ses_role_store_claimant"
+		path         = "/v1/roles/set"
+		callerBudget = 500 * time.Millisecond
+		writeTrigger = "PUB $KV." + bus.RoleClaimBucket + ".role-store-write"
+		writeBody    = `{"session_id":"` + claimant + `","role":"role-store-write"}`
+		route        = "POST " + path
+	)
+	newRig := func(t *testing.T, clk clock.Clock) *writeRouteRig {
+		t.Helper()
+		rig := newWriteRouteRig(t, clk)
+		rig.register(t, claimant)
+		if recorder := testwait.Receive(t, "the control role claim to answer", rig.answer(t, http.MethodPost, path, `{"session_id":"`+claimant+`","role":"role-store-control"}`)); recorder.Code != http.StatusOK {
+			t.Fatalf("POST /v1/roles/set with the bus answering: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
+		}
+		return rig
+	}
+	for _, freeze := range []struct {
+		name, trigger, body string
+		callerEndsWrite     bool
+	}{
+		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false},
+		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false},
+		{"the claim's write", writeTrigger, writeBody, true},
+	} {
+		t.Run(freeze.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Unix(0, 0))
+			var clk clock.Clock = fake
+			if freeze.callerEndsWrite {
+				clk = clock.Real()
+			}
+			rig := newRig(t, clk)
+			rig.relay.arm(freeze.trigger, 1)
+			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
+			if !freeze.callerEndsWrite {
+				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
+				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
+				if !strings.HasSuffix(refusal, want) {
+					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				}
+				return
+			}
+			answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
+				ctx, cancel := clock.WithShownTimeout(clk, r.Context(), callerBudget)
+				defer cancel()
+				rig.mux.ServeHTTP(w, r.WithContext(ctx))
+			}, request)
+			recorder := testwait.Receive(t, "the hard claim to refuse the unanswered role store", answered)
+			wantWriteBusUnanswered(t, route+" with the role store silent", recorder)
+			select {
+			case <-rig.relay.swallowed:
+				t.Logf("%s: the relay swallowed the write", freeze.name)
+			default:
+				t.Logf("%s: the caller deadline expired before the relay reported swallowing the write", freeze.name)
+			}
+		})
+	}
+	t.Run("the claim's write, with the caller's deadline gone before it", func(t *testing.T) {
+		t.Parallel()
+		rig := newRig(t, clock.Real())
+		rig.relay.arm(writeTrigger, 1)
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(writeBody))
+		answered := routeAnswer(t, func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithDeadline(r.Context(), time.Unix(0, 0))
+			defer cancel()
+			rig.mux.ServeHTTP(w, r.WithContext(ctx))
+		}, request)
+		wantWriteBusUnanswered(t, route+" with the role store silent", testwait.Receive(t, "the claim with an already expired caller deadline to answer", answered))
+	})
+}
+
+func TestAJoinedStoreErrorIsTheStoresAnswerOnlyWhenEveryPartIs(t *testing.T) {
+	t.Parallel()
+	dropped := &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}
+	for _, c := range []struct {
+		name     string
+		err      error
+		answered bool
+	}{
+		{"a lost claim joined with a dropped connection", errors.Join(nats.ErrKeyExists, dropped), false},
+		{"a lost claim joined with no responders", errors.Join(nats.ErrKeyExists, nats.ErrNoResponders), false},
+		{"a lost claim joined with a join that holds no responders", errors.Join(nats.ErrKeyExists, errors.Join(nats.ErrKeyNotFound, nats.ErrNoResponders)), false},
+		{"a wrapped join of a lost claim and a dropped connection", fmt.Errorf("claim: %w", errors.Join(nats.ErrKeyExists, dropped)), false},
+		{"a dropped connection alone", dropped, false},
+		{"a lost claim joined with no key", errors.Join(nats.ErrKeyExists, nats.ErrKeyNotFound), true},
+		{"a lost claim alone", fmt.Errorf("write role r's claim: %w", nats.ErrKeyExists), true},
+		{"an unreadable record and its decode error", fmt.Errorf("%w: %w", store.ErrMalformedInterest, errors.New("unexpected end of JSON input")), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := storeAnswered(context.Background(), c.err); got != c.answered {
+				t.Fatalf("storeAnswered(%q) = %t, want %t", c.err, got, c.answered)
+			}
+			recorder := httptest.NewRecorder()
+			writeStoreError(context.Background(), recorder, c.err, http.StatusInternalServerError)
+			code, retry := recorder.Code, recorder.Header().Get("Retry-After")
+			if c.answered && (code == http.StatusServiceUnavailable || retry != "") {
+				t.Fatalf("the store's answer %q was answered %d with Retry-After %q, want the route's own status", c.err, code, retry)
+			}
+			if !c.answered && (code != http.StatusServiceUnavailable || retry != "1") {
+				t.Fatalf("%q was answered %d with Retry-After %q (%s), want 503 with Retry-After: 1", c.err, code, retry, recorder.Body.String())
+			}
+		})
+	}
+}

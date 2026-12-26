@@ -1,0 +1,458 @@
+import { describe, expect, jest, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
+import type { DispatchEvent } from "../../../packages/contracts/src/dispatch-api";
+import { bearerCredential } from "../../../packages/envoy-client/src/bearer.ts";
+import {
+  DISPATCH_TOOL_DEADLINE_MS,
+  DispatchClient,
+} from "../../../packages/envoy-client/src/dispatch-http.ts";
+import {
+  applyCodes,
+  censusIssues,
+  excludeSessionAsks,
+  fetchIssueEvents,
+  filterAsksInWindow,
+  get,
+  ISSUE_CONCURRENCY,
+  parseCodes,
+  summarizeApprovalRounds,
+  summarizeAsks,
+  summarizeSessions,
+} from "../ask-census.ts";
+import {
+  type ApprovalHistoryEvent,
+  ARTIFACT,
+  approvalAsk,
+  approved,
+  blockAnswered,
+  blockAsk,
+  edited,
+  followed,
+  handedBack,
+  ISSUE,
+  opened,
+  recorded,
+  recordedAt,
+  recordedRounds,
+  reply,
+} from "./approval-events.ts";
+import { holdDeadlines } from "./held-deadlines.ts";
+
+const since1671: ApprovalHistoryEvent[] = [
+  opened(1, 1),
+  edited(2, 2, 1, { version: 1 }),
+  edited(3, 2, 1, { version: 2 }, "Proposes an hourly export."),
+  handedBack(4, 2, "Proposes an hourly export."),
+  reply(5, "human"),
+  handedBack(6, 2, "Proposes an hourly export."),
+  ...approved(7, 2),
+];
+
+const from = "2026-10-01T00:00:00.000Z";
+const to = "2026-10-02T00:00:00.000Z";
+const human = { kind: "user", id: "alice" } as const;
+
+type PostCorrection = Extract<
+  DispatchEvent,
+  { readonly type: "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted" }
+>;
+
+function humanReply(seq: number) {
+  const written = reply(seq, "human");
+  if (written.type !== "comment.created") throw new Error(`reply ${seq} is a ${written.type}`);
+  return written;
+}
+
+function withdrawnReply(seq: number, at: number) {
+  const { body: _withdrawn, ...routing } = humanReply(seq).payload;
+  return { ...routing, deleted_at: recordedAt(at), deleted_by: human };
+}
+
+const withdrawnMessage = {
+  id: "message-1",
+  issue_key: ISSUE,
+  author: human,
+  target: null,
+  in_reply_to: null,
+  deliveries: [],
+  created_at: recordedAt(1),
+  edited_at: recordedAt(8),
+  deleted_at: recordedAt(9),
+  deleted_by: human,
+};
+
+const asks = [
+  {
+    id: "before-window",
+    created_at: "2026-09-30T23:59:59.999Z",
+    kind: "question",
+    block_id: null,
+    author: human,
+  },
+  {
+    id: "decision-block",
+    created_at: "2026-10-01T01:00:00.000Z",
+    kind: "question",
+    block_id: "block-1",
+    author: {
+      kind: "session",
+      id: "session-a",
+      origin: { machine: "agent-box", session_title: "Write a spec" },
+    },
+  },
+  {
+    id: "standalone-question",
+    created_at: "2026-10-01T02:00:00.000Z",
+    kind: "question",
+    block_id: null,
+    author: {
+      kind: "session",
+      id: "session-b",
+      origin: { machine: "devbox", session_title: "Implement a change" },
+    },
+  },
+  {
+    id: "approval-request",
+    created_at: "2026-10-01T03:00:00.000Z",
+    kind: "approval",
+    block_id: null,
+    author: human,
+  },
+  {
+    id: "at-window-end",
+    created_at: "2026-10-02T00:00:00.000Z",
+    kind: "question",
+    block_id: null,
+    author: human,
+  },
+] as const;
+
+describe("ask census", () => {
+  test("keeps the half-open window and separates blocks, standalone questions, and approvals", () => {
+    const inWindow = filterAsksInWindow(asks, from, to);
+
+    expect(inWindow.map((ask) => ask.id)).toEqual([
+      "decision-block",
+      "standalone-question",
+      "approval-request",
+    ]);
+    expect(summarizeAsks(inWindow)).toEqual({
+      asks: 3,
+      decisionBlocks: 1,
+      standaloneQuestions: 1,
+      approvalRequests: 1,
+    });
+  });
+
+  test("reproduces the live census's approval rounds from the recorded events", () => {
+    const recordedAsks = recordedRounds.issues.flatMap((issue) => issue.asks);
+    expect(summarizeAsks(recordedAsks)).toEqual({
+      asks: 12,
+      decisionBlocks: 3,
+      standaloneQuestions: 0,
+      approvalRequests: 9,
+    });
+    expect(
+      recordedRounds.issues.flatMap((issue) =>
+        summarizeApprovalRounds(issue.events, issue.asks).map((round) => ({
+          issue: issue.key,
+          ...round,
+        }))
+      )
+    ).toEqual([
+      {
+        issue: "LEGION-464",
+        artifactId: "83feb774-59a9-4a3d-bf6b-ce583ac5aebf",
+        inboxRows: 4,
+        arrivals: 4,
+        humanTurns: 2,
+        exceedsHumanTurnBudget: true,
+      },
+      {
+        issue: "ACME-418",
+        artifactId: "4bd9cfed-2e6e-4d79-83a4-ef99173d088d",
+        inboxRows: 3,
+        arrivals: 3,
+        humanTurns: 4,
+        exceedsHumanTurnBudget: false,
+      },
+      {
+        issue: "LEGION-462",
+        artifactId: "9ca2a4e4-515e-4dd9-a1a3-2f68b296d9bf",
+        inboxRows: 2,
+        arrivals: 2,
+        humanTurns: 2,
+        exceedsHumanTurnBudget: false,
+      },
+    ]);
+  });
+
+  test("counts the opening request and each hand-back since #1671, but no rewording", () => {
+    expect(summarizeApprovalRounds(since1671, [])).toEqual([
+      {
+        artifactId: ARTIFACT,
+        inboxRows: 1,
+        arrivals: 3,
+        humanTurns: 2,
+        exceedsHumanTurnBudget: false,
+      },
+    ]);
+  });
+
+  test("reads every event page before counting approval rounds", async () => {
+    const events: ApprovalHistoryEvent[] = Array.from({ length: 201 }, (_, index) =>
+      followed(index + 1)
+    );
+    events[0] = opened(1, 1);
+    events[200] = reply(201, "human");
+    const requests: string[] = [];
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = new URL(String(input));
+      requests.push(`${url.pathname}${url.search}`);
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer token");
+      const after = Number(url.searchParams.get("after"));
+      return Response.json(events.filter((event) => event.seq > after).slice(0, 200));
+    };
+
+    const fetched = await fetchIssueEvents(
+      new DispatchClient(
+        "https://dispatch.example",
+        bearerCredential("token"),
+        fetchImpl as typeof fetch
+      ),
+      "LEGION-470"
+    );
+
+    expect(requests).toEqual([
+      "/api/v1/issues/LEGION-470/events?after=0&limit=200",
+      "/api/v1/issues/LEGION-470/events?after=200&limit=200",
+    ]);
+    expect(summarizeApprovalRounds(fetched, [])).toEqual([
+      {
+        artifactId: ARTIFACT,
+        inboxRows: 1,
+        arrivals: 1,
+        humanTurns: 1,
+        exceedsHumanTurnBudget: false,
+      },
+    ]);
+  });
+
+  test("totals supplied judgment codes and excludes known old-plugin sessions", () => {
+    const inWindow = filterAsksInWindow(asks, from, to);
+
+    expect(applyCodes(inWindow, { "standalone-question": "to-do" })).toEqual({
+      design: 0,
+      "to-do": 1,
+      "may-I-proceed": 0,
+      operations: 0,
+      uncoded: 0,
+    });
+    expect(parseCodes("# ask-id,code\nstandalone-question,to-do\n")).toEqual({
+      "standalone-question": "to-do",
+    });
+    expect(excludeSessionAsks(inWindow, new Set(["session-a"])).map((ask) => ask.id)).toEqual([
+      "standalone-question",
+      "approval-request",
+    ]);
+    expect(summarizeSessions(inWindow, new Set(["session-a"]))).toEqual({
+      dropped: 1,
+      sessions: [
+        {
+          sessionId: "session-b",
+          machine: "devbox",
+          title: "Implement a change",
+          firstAsk: "2026-10-01T02:00:00.000Z",
+          lastAsk: "2026-10-01T02:00:00.000Z",
+          asks: 1,
+        },
+      ],
+    });
+  });
+
+  test("flags two Inbox arrivals with no human turn, before and since #1671", () => {
+    const recorded = recordedRounds.issues.find((issue) => issue.key === "LEGION-464");
+    expect(recorded?.events.slice(0, 3).map((event) => event.type)).toEqual([
+      "ask.opened",
+      "ask.resolved",
+      "ask.opened",
+    ]);
+    const before1671 = summarizeApprovalRounds(
+      recorded?.events.slice(0, 3) ?? [],
+      recorded?.asks ?? []
+    );
+    const following = summarizeApprovalRounds(
+      [opened(1, 1), edited(2, 2, 1, { version: 1 }), handedBack(3, 2)],
+      []
+    );
+
+    expect(before1671[0]?.arrivals).toBe(2);
+    expect(before1671[0]?.exceedsHumanTurnBudget).toBe(true);
+    expect(following[0]?.arrivals).toBe(2);
+    expect(following[0]?.exceedsHumanTurnBudget).toBe(true);
+  });
+
+  test("a hand-back after the human answers a decision block in the requested document is within budget", () => {
+    const events = [
+      opened(1, 1),
+      edited(2, 2, 1, { version: 1 }),
+      blockAnswered(3, "q1"),
+      edited(4, 4, 1, { version: 2 }),
+      handedBack(5, 4),
+      edited(6, 5, 4, { version: 4 }),
+      blockAnswered(7, "q2"),
+      edited(8, 7, 4, { version: 5 }),
+      handedBack(9, 7),
+    ];
+    expect(summarizeApprovalRounds(events, [blockAsk("q1"), blockAsk("q2")])).toEqual([
+      {
+        artifactId: ARTIFACT,
+        inboxRows: 1,
+        arrivals: 3,
+        humanTurns: 2,
+        exceedsHumanTurnBudget: false,
+      },
+    ]);
+  });
+
+  test("a reply on a decision block is a turn once the round begins, and only in the requested document", () => {
+    const notes = blockAsk("notes", "artifact-2");
+    const events = [
+      blockAnswered(1, "q0"),
+      opened(2, 1),
+      reply(3, "human", notes),
+      edited(4, 2, 1, { version: 1 }),
+      reply(5, "human", blockAsk("q1")),
+      handedBack(6, 2),
+      edited(7, 3, 2, { version: 2 }),
+      handedBack(8, 3),
+    ];
+
+    expect(summarizeApprovalRounds(events, [blockAsk("q0"), blockAsk("q1"), notes])).toEqual([
+      {
+        artifactId: ARTIFACT,
+        inboxRows: 1,
+        arrivals: 3,
+        humanTurns: 1,
+        exceedsHumanTurnBudget: true,
+      },
+    ]);
+  });
+
+  test("a reply its author deleted is still a turn, and no edit or delete is one", () => {
+    const asWritten = [
+      opened(1, 1),
+      reply(2, "human"),
+      handedBack(3, 1),
+      reply(4, "human"),
+      handedBack(5, 1),
+    ];
+    const edited = humanReply(4);
+    const corrections: PostCorrection[] = [
+      {
+        ...recorded(6, human),
+        type: "comment.edited",
+        payload: { ...edited.payload, body: "Why not hourly?", edited_at: recordedAt(6) },
+      },
+      { ...recorded(7, human), type: "comment.deleted", payload: withdrawnReply(2, 7) },
+      { ...recorded(8, human), type: "message.edited", payload: withdrawnMessage },
+      { ...recorded(9, human), type: "message.deleted", payload: withdrawnMessage },
+    ];
+    const asRead = [
+      opened(1, 1),
+      { ...humanReply(2), payload: withdrawnReply(2, 7) },
+      handedBack(3, 1),
+      { ...edited, payload: { ...edited.payload, edited_at: recordedAt(6) } },
+      handedBack(5, 1),
+      ...corrections,
+    ];
+    expect(asRead[1]?.payload).not.toHaveProperty("body");
+
+    const round = {
+      artifactId: ARTIFACT,
+      inboxRows: 1,
+      arrivals: 3,
+      humanTurns: 2,
+      exceedsHumanTurnBudget: false,
+    };
+    expect(summarizeApprovalRounds(asRead, [])).toEqual([round]);
+    expect(summarizeApprovalRounds(asWritten, [])).toEqual([round]);
+  });
+
+  test("reads every issue when the whole run outlasts one client's deadline", async () => {
+    const stepMs = 6_500;
+    const read: string[] = [];
+    const pending: (() => void)[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const answer = Promise.withResolvers<void>();
+        pending.push(answer.resolve);
+        await answer.promise;
+        const { pathname } = new URL(request.url);
+        read.push(pathname);
+        if (pathname.endsWith("/asks")) return Response.json([approvalAsk(1, 1)]);
+        if (pathname.endsWith("/events")) return Response.json([]);
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const issues = Array.from({ length: 6 * ISSUE_CONCURRENCY }, (_, index) => `TEST-${index + 1}`);
+
+    jest.useFakeTimers();
+    try {
+      const started = performance.now();
+      const running = censusIssues(
+        { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential("token") },
+        issues,
+        {
+          from: recordedAt(0),
+          to: recordedAt(60),
+          projects: ["TEST"],
+          excludedSessionIds: new Set(),
+        }
+      );
+      let done = false;
+      running.then(
+        () => {
+          done = true;
+        },
+        () => {
+          done = true;
+        }
+      );
+      while (!done) {
+        await turnsUntil(
+          "a wave of ISSUE_CONCURRENCY requests held at the stub",
+          () => done || pending.length === ISSUE_CONCURRENCY,
+          { state: () => `${pending.length} held, ${read.length} answered` }
+        );
+        if (done) break;
+        jest.advanceTimersByTime(stepMs);
+        for (const release of pending.splice(0)) release();
+      }
+      const census = await running;
+
+      expect(performance.now() - started).toBe(12 * stepMs);
+      expect(performance.now() - started).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
+      expect(census.map((issue) => issue.issueRow?.issue)).toEqual(issues);
+      expect(read).toHaveLength(2 * issues.length);
+    } finally {
+      jest.useRealTimers();
+      server.stop(true);
+    }
+  });
+});
+
+test("ask-census's own read hands its credential the request's deadline", async () => {
+  const held = holdDeadlines(() => Response.json([]));
+  try {
+    await get(
+      { url: "http://dispatch.test", credential: held.credential },
+      "/api/v1/issues?project=ACME"
+    );
+    held.expectEachRequestBoundByItsDeadline("ask-census's read");
+  } finally {
+    held.restore();
+  }
+});

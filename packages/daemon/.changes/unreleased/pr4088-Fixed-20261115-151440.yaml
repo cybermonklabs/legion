@@ -1,0 +1,5 @@
+kind: Fixed
+body: A suspension that stops a role's agent process now deletes the Envoy session registration of that role, as the daemon already did for a process that died. A stop that the runtime refused deletes nothing. Phase-ended messages and hook prompts publish with Envoy's keep flag set; when the listener refuses to keep a prompt with no source session, the daemon's outbox retries until a session holds the role or the prompt's bound ends.
+time: 2026-11-15T15:14:40.313269864Z
+custom:
+    Issue: pr4088

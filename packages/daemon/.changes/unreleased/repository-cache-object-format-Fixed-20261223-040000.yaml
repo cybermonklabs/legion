@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The repository cache and an issue pod's clone are made in the object format GitHub lists the
+  repository in, so a SHA-256 repository is cached and cloned: the cache's first fill no longer
+  fails with git's `mismatched algorithms`, a published SHA-256 cache is no longer refused as one
+  no fetch wrote on its next refresh, a cache in the other format than GitHub's is replaced and
+  filled afresh, and an issue pod's `.git` takes its origin's format.
+time: 2026-12-23T04:00:00Z
+custom:
+  Issue: INFRA-9239

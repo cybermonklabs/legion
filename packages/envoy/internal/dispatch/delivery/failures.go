@@ -1,0 +1,89 @@
+package delivery
+
+import (
+	"cmp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/cievidence"
+)
+
+func compareRunJobs(a, b DeliveryRunJob) int {
+	return compareOptionalTime(a.StartedAt, b.StartedAt, a.Name, b.Name)
+}
+
+func compareOptionalTime(aTime, bTime *time.Time, aName, bName string) int {
+	switch {
+	case aTime == nil && bTime != nil:
+		return 1
+	case aTime != nil && bTime == nil:
+		return -1
+	case aTime != nil && !aTime.Equal(*bTime):
+		return aTime.Compare(*bTime)
+	}
+	return cmp.Compare(aName, bName)
+}
+
+func FailedJobs(jobs []DeliveryRunJob) []DeliveryRunJob {
+	var failed []DeliveryRunJob
+	for _, job := range jobs {
+		if job.Conclusion != nil && cievidence.Conclusion(*job.Conclusion).Class() == cievidence.ClassFail {
+			failed = append(failed, job)
+		}
+	}
+	slices.SortFunc(failed, compareRunJobs)
+	return failed
+}
+
+func IsSummaryOrGuardJob(name string) bool {
+	lower := strings.ToLower(name)
+	segment := lower
+	if idx := strings.LastIndex(lower, "/"); idx >= 0 {
+		segment = strings.TrimSpace(lower[idx+1:])
+	}
+	for _, suffix := range []string{"verdict", "recovered", "rerun-refusal"} {
+		if strings.HasSuffix(segment, suffix) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"notify-", "page-"} {
+		if strings.HasPrefix(segment, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func earliestFinishing(jobs []DeliveryRunJob) *DeliveryRunJob {
+	var best *DeliveryRunJob
+	for i := range jobs {
+		if best == nil || finishesBefore(jobs[i], *best) {
+			best = &jobs[i]
+		}
+	}
+	return best
+}
+
+func finishesBefore(a, b DeliveryRunJob) bool {
+	return compareOptionalTime(a.CompletedAt, b.CompletedAt, a.Name, b.Name) < 0
+}
+
+func RootFailingJob(jobs []DeliveryRunJob) *DeliveryRunJob {
+	failed := FailedJobs(jobs)
+	if len(failed) == 0 {
+		return nil
+	}
+
+	var nonGuard []DeliveryRunJob
+	for _, job := range failed {
+		if !IsSummaryOrGuardJob(job.Name) {
+			nonGuard = append(nonGuard, job)
+		}
+	}
+
+	if len(nonGuard) > 0 {
+		return earliestFinishing(nonGuard)
+	}
+	return earliestFinishing(failed)
+}

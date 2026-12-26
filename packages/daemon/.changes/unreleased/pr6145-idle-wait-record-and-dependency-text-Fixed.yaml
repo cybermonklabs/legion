@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A task's first step names the needed tasks whose work it starts from without calling passed-but-unattested inputs done.
+time: 2026-12-10T05:12:45Z
+custom:
+  Issue: pr6145

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The comment a close of task pull requests writes, `Merged in #<n>.` or `Task <id> was removed
+  from the plan.`, and the merge of a task's join branch into its branch are each sent once when
+  GitHub's answer to them was lost. The close comment ends with a hidden `legion-key` marker: its
+  key is kept in the store's new `close_comments` table before it is sent, and a close that runs
+  again after a lost answer waits three minutes, then reads the pull request's comments for the
+  marker before it writes again. The join merge sends the join branch's head the row kept, not the
+  branch's name, so a resend merges nothing new.
+time: 2026-12-20T06:47:41Z
+custom:
+  Issue: INFRA-3663

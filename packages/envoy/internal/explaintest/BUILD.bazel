@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "explaintest",
+    srcs = [
+        "batch.go",
+        "explaintest.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/explaintest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "testdata/bitmap_recheck.json",
+        "testdata/verbose_buffers.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)

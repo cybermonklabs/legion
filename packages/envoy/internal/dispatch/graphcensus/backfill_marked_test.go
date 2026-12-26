@@ -1,0 +1,397 @@
+package graphcensus
+
+import (
+	"context"
+	"io"
+	"maps"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type markedSnapshot struct {
+	nodes, tuples, highest int64
+	marked                 map[string]int64
+	versions               map[string]string
+}
+
+func takeMarkedSnapshot(t *testing.T, database *store.Store) markedSnapshot {
+	t.Helper()
+	ctx := context.Background()
+	snapshot := markedSnapshot{marked: map[string]int64{}, versions: map[string]string{}}
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from graph_nodes), (select count(*) from graph_tuples),
+		       (select coalesce(max(seq), 0) from graph_tuples)
+	`).Scan(&snapshot.nodes, &snapshot.tuples, &snapshot.highest); err != nil {
+		t.Fatalf("count the store's rows: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select 'document_blocks', d.artifact_id::text || ' ' || d.block_id, d.node_kind is not null, d.xmin::text
+		from document_blocks d
+		union all
+		select 'block_refs', r.from_node || ' ' || r.kind || ' ' || r.to_kind || ' ' || r.to_id, r.node_kind is not null, r.xmin::text
+		from block_refs r
+		union all
+		select 'comments', c.id::text, c.node_kind is not null, c.xmin::text
+		from comments c
+		union all
+		select 'document_block_versions', v.artifact_id::text, false, v.xmin::text
+		from document_block_versions v
+		union all
+		select 'graph_nodes', n.kind || ' ' || n.id, false, n.xmin::text
+		from graph_nodes n
+	`)
+	if err != nil {
+		t.Fatalf("read the rows the backfill writes: %v", err)
+	}
+	type versioned struct {
+		table, key, version string
+		marked              bool
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (versioned, error) {
+		var v versioned
+		err := row.Scan(&v.table, &v.key, &v.marked, &v.version)
+		return v, err
+	})
+	if err != nil {
+		t.Fatalf("scan the rows the backfill writes: %v", err)
+	}
+	for _, v := range read {
+		if v.marked {
+			snapshot.marked[v.table]++
+		}
+		snapshot.versions[v.table+" "+v.key] = v.version
+	}
+	return snapshot
+}
+
+func TestASecondBackfillWritesNothingOverMarkedRows(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := seedPreStoreDocument(t, database, "first", "second", "third")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		values ($1::uuid, 'second', $2, 'issue', 'CORE-1', 'mentions', 1),
+		       ($1::uuid, 'third', $3, 'block', $4, 'serves', 1)
+	`, document.artifactID, document.refKey+"#second", document.refKey+"#third", document.refKey+"#first"); err != nil {
+		t.Fatalf("write the blocks' references: %v", err)
+	}
+	var owned string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (artifact_id, author, body)
+		values ($1::uuid, '{"kind":"user","id":"alice"}', 'owned by the spec')
+		returning id::text
+	`, document.artifactID).Scan(&owned); err != nil {
+		t.Fatalf("write the owned comment: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (issue_key, author, body, anchor)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'anchored on the spec', jsonb_build_object('artifact_id', $1::text));
+	`, document.artifactID); err != nil {
+		t.Fatalf("write the anchored comment: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (artifact_id, author, body, reply_to)
+		values ($1::uuid, '{"kind":"session","id":"ses_backfill_twice"}', 'a reply by a session', $2::uuid)
+	`, document.artifactID, owned); err != nil {
+		t.Fatalf("write the reply: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update issues set route = 'role:backfill-twice' where key = 'CORE-1'`); err != nil {
+		t.Fatalf("route the issue to a role: %v", err)
+	}
+
+	first, err := Backfill(ctx, database, io.Discard)
+	if err != nil {
+		t.Fatalf("backfill the store: %v", err)
+	}
+	for _, kind := range []string{refs.BlockNodeKind, "block_ref", graphstore.KindComment, graphstore.KindRole} {
+		if done := reportedKind(t, first, kind); done.Rows == 0 || !done.Complete {
+			t.Fatalf("the first run reports %#v for %s, want rows written and none remaining: the corpus holds no row of it to run over again", done, kind)
+		}
+	}
+	before := takeMarkedSnapshot(t, database)
+	for _, table := range []string{"document_blocks", "block_refs", "comments"} {
+		if before.marked[table] == 0 {
+			t.Fatalf("the first run marked no row of %s, so a second run over it would prove nothing: %v", table, before.marked)
+		}
+	}
+
+	second, err := Backfill(ctx, database, io.Discard)
+	if err != nil {
+		t.Fatalf("backfill the store again: %v", err)
+	}
+	for _, done := range second.Kinds {
+		if done.Rows != 0 || done.Nodes != 0 || done.Tuples != 0 || done.Owed != 0 || !done.Complete {
+			t.Errorf("the second run reports %#v for %s, want nothing written and nothing remaining", done, done.Kind)
+		}
+	}
+	after := takeMarkedSnapshot(t, database)
+	if after.nodes != before.nodes || after.tuples != before.tuples || after.highest != before.highest {
+		t.Errorf("the second run left %d nodes, %d tuples and the highest sequence %d, want the %d, %d and %d the first left",
+			after.nodes, after.tuples, after.highest, before.nodes, before.tuples, before.highest)
+	}
+	if !maps.Equal(after.marked, before.marked) {
+		t.Errorf("the second run left %v rows carrying their node, want the %v the first left", after.marked, before.marked)
+	}
+	for _, row := range slices.Sorted(maps.Keys(before.versions)) {
+		if version, held := after.versions[row]; !held || version != before.versions[row] {
+			t.Errorf("the second run wrote %s (row version %s, then %s): it reads and writes no marked row", row, before.versions[row], version)
+		}
+	}
+	for _, row := range slices.Sorted(maps.Keys(after.versions)) {
+		if _, held := before.versions[row]; !held {
+			t.Errorf("the second run wrote the row %s, which the first run left without", row)
+		}
+	}
+}
+
+func TestThePointerGuardRefusesAPairWhoseBlockNodeIsGone(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	document := seedPreStoreDocument(t, database, "target", "dropped", "rewritten")
+	if _, err := Backfill(ctx, database, io.Discard); err != nil {
+		t.Fatalf("backfill the blocks before their references exist: %v", err)
+	}
+	dropped, rewritten, target := document.refKey+"#dropped", document.refKey+"#rewritten", document.refKey+"#target"
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the drop: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
+		Kind: refs.BlockNodeKind, ID: dropped, Supertag: refs.BlockSupertag,
+		Visibility: graphstore.VisibilityProject, State: graphstore.StateGone,
+		MadeAt: time.Now(), MadeBy: backfillActor, SourceEvent: graphstore.NoEvent,
+	}}, nil); err != nil {
+		t.Fatalf("state the dropped block gone: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the drop: %v", err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `
+		update document_blocks set node_kind = null, node_address = null
+		where artifact_id = $1::uuid and block_id = 'rewritten'
+	`, document.artifactID); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write the rewritten block's row again with no node: %d rows, %v", tag.RowsAffected(), err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+		values ($1::uuid, 'dropped', $2, 'block', $4, 'serves', 1),
+		       ($1::uuid, 'rewritten', $3, 'block', $4, 'serves', 1)
+	`, document.artifactID, dropped, rewritten, target); err != nil {
+		t.Fatalf("write the two pointers: %v", err)
+	}
+	var droppedRow, droppedNode string
+	if err := database.Pool.QueryRow(ctx, `
+		select d.node_kind || ' ' || d.node_address, n.state
+		from document_blocks d join graph_nodes n on n.kind = d.node_kind and n.id = d.node_address
+		where d.artifact_id = $1::uuid and d.block_id = 'dropped'
+	`, document.artifactID).Scan(&droppedRow, &droppedNode); err != nil || droppedNode != graphstore.StateGone {
+		t.Fatalf("the dropped block's row names %q, whose node is %q (%v); want a row naming a gone node", droppedRow, droppedNode, err)
+	}
+	_, tuplesBefore := storeSize(t, database)
+
+	done, err := backfillBlockRefs(ctx, database)
+	if err != nil {
+		t.Fatalf("run the pointer pass: %v", err)
+	}
+	_, tuplesAfter := storeSize(t, database)
+	stamped := func(from string) bool {
+		var marked bool
+		if err := database.Pool.QueryRow(ctx, `
+			select node_kind is not null from block_refs where from_node = $1 and kind = 'serves'
+		`, from).Scan(&marked); err != nil {
+			t.Fatalf("read the pointer out of %s: %v", from, err)
+		}
+		return marked
+	}
+	if stamped(dropped) {
+		t.Errorf("the pointer pass stamped the pointer out of %s, whose node the store holds gone: neither arm of graph_edges answers it now", dropped)
+	}
+	if current, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, dropped, []string{"serves"}); err != nil || len(current) != 0 {
+		t.Errorf("the store holds %v out of the gone block %s (%v), want no pointer", current, dropped, err)
+	}
+	if !stamped(rewritten) {
+		t.Errorf("the pointer pass left the pointer out of %s owed, whose node stands though its row names none: the guard reads the store, not the row", rewritten)
+	}
+	if done.Rows != 1 || done.Tuples != 1 || done.Skipped != 1 || tuplesAfter-tuplesBefore != 1 {
+		t.Errorf("the pointer pass reports %#v and appended %d tuples, want the one pointer stamped, its one tuple and the one refused counted skipped",
+			done, tuplesAfter-tuplesBefore)
+	}
+}
+
+func TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U'),
+			('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V');
+	`); err != nil {
+		t.Fatalf("seed issues CORE-1 and CORE-2: %v", err)
+	}
+	documents := map[string]string{}
+	for _, issue := range []struct {
+		key    string
+		blocks int
+	}{{"CORE-1", backfillBatch}, {"CORE-2", 2}} {
+		var id, refKey string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ($1, 'CORE', 'spec', 'spec.md', 'doc', false, '{"kind":"user","id":"alice"}')
+			returning id::text, ref_key
+		`, issue.key).Scan(&id, &refKey); err != nil {
+			t.Fatalf("create the document of %s: %v", issue.key, err)
+		}
+		documents[issue.key] = id
+		if _, err := database.Pool.Exec(ctx, `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			values ($1, 1, 'Written before the store existed.', '[{"kind":"user","id":"alice"}]')
+		`, id); err != nil {
+			t.Fatalf("write version 1 of the document of %s: %v", issue.key, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select $1::uuid, 'b' || lpad(n::text, 3, '0'), $2 || '#b' || lpad(n::text, 3, '0'), 'paragraph', '', 'A block.', 1, now()
+			from generate_series(0, $3 - 1) n
+		`, id, refKey, issue.blocks); err != nil {
+			t.Fatalf("write the blocks of the document of %s: %v", issue.key, err)
+		}
+		if tag, err := database.Pool.Exec(ctx, `
+			update document_block_versions set version = 1 where artifact_id = $1::uuid
+		`, id); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("settle the block index of the document of %s: %d rows, %v", issue.key, tag.RowsAffected(), err)
+		}
+	}
+	owed := func(issue string) bool {
+		t.Helper()
+		var owes bool
+		if err := database.Pool.QueryRow(ctx, `
+			select store_owed_at is not null from document_block_versions where artifact_id = $1::uuid
+		`, documents[issue]).Scan(&owes); err != nil {
+			t.Fatalf("read whether the document of %s holds the backfill's mark: %v", issue, err)
+		}
+		return owes
+	}
+	named := func(issue string) int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from document_blocks where artifact_id = $1::uuid and node_kind is not null
+		`, documents[issue]).Scan(&count); err != nil {
+			t.Fatalf("count the blocks of %s that name their node: %v", issue, err)
+		}
+		return count
+	}
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-2")); err != nil {
+		t.Fatalf("hold issue CORE-2's owner lock: %v", err)
+	}
+	pid, answered := startBackfill(t, database)
+	if early, done := storetest.WaitForQueuedBehind(t, holder, pid, answered); done {
+		t.Fatalf("the backfill answered (report %#v, err %v) without waiting on its second batch's owner lock", early.report, early.err)
+	}
+	var terminated bool
+	if err := database.Pool.QueryRow(ctx, `select pg_terminate_backend($1)`, int64(pid)).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("terminate the backfill's backend %d: %t, %v", pid, terminated, err)
+	}
+	answer := testwait.Receive(t, "the backfill to answer once its backend was terminated", answered)
+	if answer.err == nil {
+		t.Fatalf("the backfill whose backend was terminated answered %#v and no error", answer.report)
+	}
+	t.Logf("the killed run answered: %v", answer.err)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("release issue CORE-2's row: %v", err)
+	}
+	if first, second := named("CORE-1"), named("CORE-2"); first != backfillBatch || second != 0 {
+		t.Fatalf("after the killed run %d of CORE-1's blocks and %d of CORE-2's name their node, want all %d and none: the run was not stopped after its first batch",
+			first, second, backfillBatch)
+	}
+	if !owed("CORE-1") {
+		t.Errorf("the killed run committed the batch of CORE-1's blocks and left its document unmarked: no later run marks it, since none reads those rows again")
+	}
+	if owed("CORE-2") {
+		t.Errorf("the killed run marked CORE-2's document, whose batch never committed")
+	}
+
+	report, err := Backfill(ctx, database, io.Discard)
+	if err != nil {
+		t.Fatalf("run the backfill again: %v", err)
+	}
+	if blocks := blockKind(t, report); blocks.Rows != 2 || blocks.Owed != 1 || !blocks.Complete {
+		t.Errorf("the second run reports %#v for blocks, want CORE-2's two rows, its one document owed and the cutover complete", blocks)
+	}
+	for _, issue := range []string{"CORE-1", "CORE-2"} {
+		if !owed(issue) {
+			t.Errorf("after the second run the document of %s is not owed a block index", issue)
+		}
+	}
+}
+
+func TestABackfillOfALowerMarkingRuleLeavesAHigherRulesHorizon(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	lower, higher := refs.BlockIndexMarkingRule, refs.BlockIndexMarkingRule+1
+	if _, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+	`); err != nil {
+		t.Fatalf("seed project CORE: %v", err)
+	}
+	appendHorizonEvent(t, database)
+	if _, err := backfillAt(ctx, database, io.Discard, higher); err != nil {
+		t.Fatalf("backfill at marking rule %d: %v", higher, err)
+	}
+	want := horizonOfRule(t, database, higher)
+	appended := appendHorizonEvent(t, database)
+	if _, err := backfillAt(ctx, database, io.Discard, lower); err != nil {
+		t.Fatalf("backfill at marking rule %d: %v", lower, err)
+	}
+	if got := horizonOfRule(t, database, higher); got != want {
+		t.Errorf("after a backfill of marking rule %d the horizon of rule %d is %d, want the %d the backfill of rule %d recorded",
+			lower, higher, got, want, higher)
+	}
+	if own := horizonOfRule(t, database, lower); own < appended {
+		t.Errorf("the backfill of marking rule %d recorded the horizon %d, below the event %d written before it began", lower, own, appended)
+	}
+}
+
+func appendHorizonEvent(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		with bumped as (update issues set last_seq = last_seq + 1 where key = 'CORE-1' returning last_seq)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'CORE-1', bumped.last_seq, 'issue.updated', '{"kind":"user","id":"alice"}', '{}', false from bumped
+		returning id
+	`).Scan(&id); err != nil {
+		t.Fatalf("append an event of CORE-1: %v", err)
+	}
+	return id
+}
+
+func horizonOfRule(t *testing.T, database *store.Store, rule int) int64 {
+	t.Helper()
+	var horizon int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select event_id from graph_backfill_horizon where marking_rule = $1
+	`, rule).Scan(&horizon); err != nil {
+		t.Fatalf("read the horizon of marking rule %d: %v", rule, err)
+	}
+	return horizon
+}

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The code-survival event job reads each commit's patch a line at a time and keeps none of its
+  text, so a commit with a very large patch no longer runs the job out of memory. With
+  GITHUB_TOKEN_FILE set, it reads the GitHub token from that file again before each repository
+  and at each GitHub request, so a run that outlives one installation token uses the next one.
+  It leaves EVENT_JOBS_GITHUB_RESERVE calls (default 5000) of the token's shared hourly rate
+  limit to its other users, waiting for the limit's reset when fewer are left.
+time: 2026-12-22T06:35:00Z
+custom:
+  Issue: code-survival

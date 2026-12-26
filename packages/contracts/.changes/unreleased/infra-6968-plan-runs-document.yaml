@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The issue steps API schemas include each task's plan document and each run's plan document
+  at its start, with the document's artifact ID and version or null.
+time: 2026-12-20T18:36:31Z
+custom:
+  Issue: INFRA-6968

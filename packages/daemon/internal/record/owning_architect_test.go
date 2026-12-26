@@ -1,0 +1,105 @@
+package record
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	root := "LEGION-1"
+	cases := []struct {
+		name        string
+		issue       string
+		state       supervise.ClaimState
+		session     string
+		start, news bool
+		released    bool
+		holds       bool
+	}{
+		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed, session: "ses-2"},
+		{name: "no claim", issue: "LEGION-4"},
+		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued, session: "ses-7"},
+		{name: "a claim whose session ended, a start of it queued", issue: "LEGION-11", state: supervise.StateQueued, session: "ses-11", start: true, holds: true},
+		{name: "a claim whose session ended, a start for news alone queued", issue: "LEGION-12", state: supervise.StateQueued, session: "ses-12", news: true},
+		{name: "a queued claim that never launched", issue: "LEGION-13", state: supervise.StateQueued, holds: true},
+		{name: "a claim the project release stopped", issue: "LEGION-14", state: supervise.StateQueued, session: "ses-14", released: true, holds: true},
+		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, session: "ses-8", holds: true},
+		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, session: "ses-9", holds: true},
+		{name: "a launching claim", issue: "LEGION-10", state: supervise.StateLaunching, holds: true},
+	}
+	tree := map[string]Issue{root: {Key: root, Tree: root, Generation: 1}}
+	for _, tc := range cases {
+		tree[tc.issue] = Issue{Key: tc.issue, Tree: root, Parent: &root, Generation: 1}
+		if tc.start || tc.news {
+			start := SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1, Task: "plan it"}
+			if tc.news {
+				start.Task, start.News = "", true
+			}
+			row, err := NewOutboxRow(tc.issue, start, time.Now().UTC())
+			must(t, err)
+			inTx(t, st, func(tx pgx.Tx) { must(t, records.Enqueue(ctx, tx, row)) })
+		}
+		if tc.state == "" {
+			continue
+		}
+		c := supervise.Claim{Token: architectToken(t, tc.issue), Project: "legion", Tree: root, Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1,
+			State: tc.state, Session: tc.session, ProjectReleaseStopped: tc.released}
+		if tc.session != "" {
+			c.SessionFile = "/sessions/" + tc.session + ".jsonl"
+		}
+		must(t, claimWritten(st.PutClaim(ctx, c)))
+	}
+	outside := "LEGION-50"
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, outside), Project: "legion", Tree: outside,
+		Issue: outside, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking})))
+
+	inTx(t, st, func(tx pgx.Tx) {
+		runs, err := ArchitectRuns(ctx, records, tx, "legion", tree)
+		if err != nil {
+			t.Fatalf("read the architect claims of the tree: %v", err)
+		}
+		for _, tc := range cases {
+			if got := runs(architectToken(t, tc.issue)); got != tc.holds {
+				t.Errorf("%s (%s, session %q) holds its role = %t, want %t", tc.name, tc.state, tc.session, got, tc.holds)
+			}
+		}
+		if runs(architectToken(t, outside)) {
+			t.Errorf("the working architect of %s, an issue outside the tree read, holds its role for the walk, want it not read", outside)
+		}
+	})
+}
+
+func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T) {
+	t.Parallel()
+	root, parent, keyless := "LEGION-1", "LEGION-2", "legion-3"
+	start := Issue{Key: keyless, Tree: root, Parent: &parent}
+	tree := TreeByKey([]Issue{{Key: root, Tree: root}, {Key: parent, Tree: root, Parent: &root}, start})
+	runs := func(token claim.Token) bool {
+		return token == architectToken(t, root) || token == architectToken(t, parent)
+	}
+	for _, fromParent := range []bool{false, true} {
+		got, err := OwningArchitect("legion", tree, start, fromParent, runs)
+		if want := architectToken(t, root); err != nil || got != want {
+			t.Errorf("the walk from %s (from its parent: %t) ends at %s, %v; want the tree root's %s", keyless, fromParent, got, err, want)
+		}
+	}
+}
+
+func architectToken(t *testing.T, issue string) claim.Token {
+	t.Helper()
+	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatalf("claim token of %s's architect: %v", issue, err)
+	}
+	return token
+}

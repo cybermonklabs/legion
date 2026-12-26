@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The merge bot's journal records each refusal's kind, one of `mergebot.RefusalKinds`
+  (`github_refused`, `stack_merge_failed` or `merged_outside_landing`), beside its words, when the
+  bot first recorded the refusal and its failure post, and when each layer landed (GitHub's
+  `merged_at`, or the committer date of the squash commit the bot's own merge call made, from reads
+  the bot already makes). `GET /api/v2/merge-bot/journal` answers each row's `id`, and these as
+  `refused_kind`, `refused_at`, `failure_posted_at` and each layer's `landed_at`, and also lists a
+  row on the day of each of those times and on each day it is open at that day's start (written
+  before it, and neither confirmed nor its failure posted). Migration `20261221010251` adds the row
+  columns and gives each row an earlier release refused its kind, read from the words that release
+  wrote; earlier rows keep null times.
+time: 2026-12-20T10:17:33Z
+custom:
+  Issue: pr11145

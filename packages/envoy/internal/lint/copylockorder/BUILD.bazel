@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "copylockorder",
+    srcs = ["copylockorder.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/copylockorder",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/program",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "copylockorder_test",
+    size = "small",
+    srcs = ["copylockorder_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":copylockorder",
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

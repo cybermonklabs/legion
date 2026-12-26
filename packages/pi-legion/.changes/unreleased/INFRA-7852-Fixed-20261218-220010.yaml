@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An Oh My Pi worker now reports a background job that has ended as background work until the
+  job's result has reached its conversation (`AsyncJobSnapshot.delivery.pendingJobIds`: queued, in
+  delivery, or waiting out a failed delivery's backoff), not only while the job runs, since that result starts a turn of the
+  worker's own.
+time: 2026-12-18T22:00:10Z
+custom:
+    Issue: INFRA-7852

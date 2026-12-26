@@ -1,0 +1,33 @@
+{
+  "answer": "200-holder",
+  "listener": "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7",
+  "base": "f50c3bb1d8ee10cb4f28fbd305cd37a8078f4f5e",
+  "command": "capture.sh e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7 200-holder 200-duplicate",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19020"
+    },
+    "body": {
+      "message": "owner-step on ACME-9001",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:106",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9001-architect",
+      "keep": false
+    },
+    "body_sha256": "5a3e706295f32fbc211fa9a6102cf8b4443a1effdd5ef8e2e9b5c22c912b7e0f"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Length": "855",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"event_id\":\"503875d554a8b462eb6c32386b327894\",\"source\":\"agent\",\"source_event_id\":\"ae82b63453f1345f1714603a50313494\",\"topic\":\"notifications.role.legion-acme-acme-9001-architect\",\"dedupe_key\":\"legion-outbox:106\",\"issued_at\":1796402593385,\"holder_epoch\":1796402592594312,\"payload_summary\":\"owner-step on ACME-9001\",\"payload\":\"{\\\"kind\\\":\\\"owner-step\\\",\\\"role\\\":\\\"architect\\\",\\\"phase\\\":\\\"accepting\\\",\\\"reason\\\":\\\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\\\",\\\"ownerStep\\\":{\\\"task\\\":\\\"default\\\",\\\"kind\\\":\\\"step\\\",\\\"place\\\":5,\\\"starts\\\":1}}\",\"trace_id\":\"6fa8932b0a6ed73052542c4d9abff150\",\"holder\":\"ses_capture_holder\",\"holder_state\":\"live\",\"warnings\":[\"legion-acme-acme-9001-architect is the old form of ACME.legion-acme-acme-9001-architect; name ACME.legion-acme-acme-9001-architect\"]}\n"
+  }
+}

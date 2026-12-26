@@ -1,0 +1,114 @@
+# `envoy-infra topology`
+
+[Envoy infrastructure](../README.md)
+
+`envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
+existing stores with their declared settings.
+The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, `ENVOY_CI_EVENTS` with `clickhouse-ci`, `ENVOY_CI_COPIES` with `dispatch-ci`, and `ENVOY_CI_RECEIPTS` with `dispatch-ci-receipts`.
+It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
+Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
+`apply` and `check` read only the stores the table declares. They do not report, change, or
+delete undeclared streams such as `ENVOY_CI_REVISIONS`.
+The CI evidence lane's copies and receipts use `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS`, and its
+repair answers `ENVOY_NOTIFICATIONS`; see
+[the CI copy stream purge procedure](nats-hub.md#purging-the-ci-copy-stream).
+
+`ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
+listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
+and each `workflow_run` delivery on `notifications.ci.<owner>.<repo>.workflow_run`, of every action,
+with `ENVOY_CI_LANE=on`.
+It uses limits retention, file storage, three replicas, discard old, a 72-hour age and a 2-minute
+duplicate window, so a reader reads up to 72 hours back.
+Its one declared consumer is ClickHouse's durable `clickhouse-ci`: a pull consumer of explicit
+acknowledgement over `notifications.ci.>`, from the first message, replayed at once, with no
+redelivery limit, at most 10,000 deliveries unacknowledged, a 60-second ack wait and no replica
+count of its own, so it keeps as many copies as the stream, also on a held stream of fewer copies
+than the row's.
+Its byte limit is summed over the two kinds: 72 hours of each kind's busiest-hour deliveries at
+that kind's message size, at 70%, from the readings `workflow_job.rate`, `workflow_job.size`,
+`workflow_run.rate` and `workflow_run.size` in `topology/testdata/ci-events-readings.json`; past it
+the oldest messages are dropped, sooner where the messages run larger than those readings or the
+rates higher.
+Three replicas need a hub of three or more servers.
+Until a provisioning Job runs `apply`, the webhook listener creates the stream and `clickhouse-ci`
+at its start when the hub lacks them, exactly as the table declares them, and never updates either:
+it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
+
+`ENVOY_CI_COPIES` holds the webhook listener's copy of each GitHub CI delivery on
+`envoy.ci.copies.>`, and `ENVOY_CI_RECEIPTS` its receipt of each copy on `envoy.ci.receipts.>`.
+Each uses limits retention, file storage, three replicas, discard new, no delete of one message,
+and an age limit and duplicate window of 12 hours for copies and 72 hours for receipts; at its byte
+limit it refuses new messages.
+Each has one declared consumer, Dispatch's `dispatch-ci` and `dispatch-ci-receipts`: a pull
+consumer of explicit acknowledgement over the stream's whole subject space, from the first
+message, replayed at once, with no redelivery limit, at most 1,000 deliveries unacknowledged and a
+2-minute ack wait.
+Dispatch binds them and creates neither.
+
+```sh
+envoy-infra topology apply --servers nats://hub.internal.example:4222 \
+  --token-file /var/run/secrets/topology/token --admit-wait 15m --placement-wait 15m
+envoy-infra topology check --servers nats://hub.internal.example:4222 \
+  --token-file /var/run/secrets/topology/token
+envoy-infra topology list --json
+```
+
+`list --json` prints one JSON object without connecting:
+`fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
+stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
+an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
+`maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`. The `kind` is `stream`, `bucket`
+(key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
+Without `--json` it is a usage error.
+
+For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
+To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
+service account as `topology/-/*=google:<service account email>`. Use the audience the broker
+verifies for NATS. On a hub without an auth callout, use `--seed-file <path>` and give the seeded
+user a copy of `natsgrant.Topology()` as its permissions. Choose exactly one credential flag.
+`apply` and `check` use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
+
+`check` reads the configuration of each declared stream and of each declared durable as nats-server returns it, and compares every key of it.
+A key the table declares differs from its declared value.
+Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
+The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
+`check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
+A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
+
+`apply` prints one line per item it creates and per key it changes.
+It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
+It changes nothing when the hub matches the table and never deletes a store or consumer.
+It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
+An unlimited byte, message or age limit counts as greater than a finite one.
+It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
+It prints each refusal on its own line and exits 1.
+
+Each create or update waits at most 10 seconds for the hub's answer.
+If a deadline, cancellation or connection failure leaves the outcome unknown, `apply` names the request and exits 1 without resending it.
+The hub may have applied the write. Inspect the hub before you run `apply` again.
+The warning can also appear if the connection closes or the caller cancels just before the client sends the request.
+
+`apply` runs again after each pause of 1 second, a chosen length, while every failure of a run is one of three:
+a stream create, or an update that raises a stream's replicas, answered `no suitable peers for placement, peer offline` (error code 10005), as a hub answers after a member's route pool registers again until that member's next STATSZ reaches the meta leader and while a member is down;
+a request answered `JetStream system temporarily unavailable` (error code 10008), as a hub answers while it elects a leader, which a member that comes back after more than one election timeout makes it do;
+or a read of a stream that no member answers within its bound of 5 seconds while `apply`'s own context lasts, which the same election can leave, since a member that still knows a leader and holds no assignment of the stream leaves the read to that leader.
+It runs again until a run is taken or fails another way, `--placement-wait` passes, or the command gets SIGINT or SIGTERM.
+It keeps no span of its own: the member's STATSZ comes when the member's load lets it, and the election ends when the members choose a leader; the topology user can read neither, nor cause the STATSZ, since its grant names no `$SYS` subject and no account but the system account imports nats-server's STATSZ ping.
+It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
+A member that knows no leader answers a create or an update `temporarily unavailable` while the leader chosen next can still make it, so `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
+"No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
+
+`--admit-wait <duration>` defaults to `0`.
+On an authorization refusal, the command logs the refusal and its time.
+With a positive wait, it retries every 10 seconds until admission or the wait expires.
+At the bound it exits with the last refusal.
+Any other connection error ends the command immediately, and cancellation ends an admission wait.
+
+`--placement-wait <duration>` bounds `apply`'s wait on those answers, from its first such answer, and defaults to `0`, no bound of its own, unlike `--admit-wait`'s `0`.
+With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
+`check` refuses the flag.
+
+If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
+Exit `0` means apply succeeded or check found no difference.
+Exit `1` means drift, a refused change, a failed request or failed admission.
+Exit `2` means a usage error, including both credential flags or neither credential flag.

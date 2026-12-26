@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:Dispatch` renders the merge bot runner's Kubernetes ServiceAccount,
+  `merge-bot-runner` in Dispatch's namespace, with no runner image, so that a deployment can grant
+  it a Google account before any runner runs. It automounts no token, and no pod of the component
+  runs as it. The new optional input `mergeBotRunnerGoogleServiceAccount`, a project-owned Google
+  IAM service account's email, sets `iam.gke.io/gcp-service-account` on it; empty, the account
+  carries no annotation. `clusterOnly` refuses the input. The component now refuses the hostname
+  `merge-bot-runner` in every mode, since the app's own ServiceAccount is `<hostname>`.
+time: 2026-12-21T12:25:00Z
+custom:
+  Issue: INFRA-9393

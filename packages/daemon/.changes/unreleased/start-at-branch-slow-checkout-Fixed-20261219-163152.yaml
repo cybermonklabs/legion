@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    The start of a next change's working copy at its branch now fits the checkout of a large
+    repository on a slow filesystem. Its first read, its fetch, its track of a recreated branch and
+    its `jj new` each snapshotted the working copy, which on such a checkout takes about a minute.
+    The fetch and the track now leave the working copy alone, so a start snapshots only to read the
+    working copy and, where it moves, to write it with `jj new`. The fetch also keeps the commits it
+    leaves unreachable whatever the clone's configuration says, so it never rewrites the
+    working-copy commit. A command that a budget ends now reports how much of the budget it ran
+    itself, beside how long the budget ran.
+time: 2026-12-19T16:31:52Z
+custom:
+    Issue: start-at-branch-slow-checkout

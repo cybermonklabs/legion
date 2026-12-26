@@ -1,0 +1,237 @@
+package gcp_test
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const clusteredTailnetName = "envoy-nats-tailnet"
+
+const (
+	clusteredTailnetClientID      = "example-client"
+	clusteredTailnetAudience      = "example-audience"
+	clusteredTailnetGoogleAccount = "example-hub@example-project.iam.gserviceaccount.com"
+)
+
+func clusteredTailnetIdentity() *gcp.TailnetIdentityArgs {
+	return &gcp.TailnetIdentityArgs{
+		ClientID: clusteredTailnetClientID, Audience: clusteredTailnetAudience, GoogleServiceAccount: clusteredTailnetGoogleAccount,
+	}
+}
+
+func useClusteredTailnetIdentity(args *gcp.ClusteredNatsHubArgs) *gcp.TailnetIdentityArgs {
+	args.TailnetAuthKey, args.TailnetIdentity = nil, clusteredTailnetIdentity()
+	return args.TailnetIdentity
+}
+
+func clusteredChildURN(typ, name string) string {
+	return "urn:pulumi:s::p::" + clusteredHubType + "$" + typ + "::" + name
+}
+
+func clusteredTailnetSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
+	t.Helper()
+	return m.Named(t, deploymentType, clusteredTailnetName).Inputs.Mappable()["spec"].(map[string]any)
+}
+
+func clusteredTailnetPodSpec(t *testing.T, m *pulumitest.Mocks) map[string]any {
+	t.Helper()
+	return deploymentPodTemplate(t, m, clusteredTailnetName)["spec"].(map[string]any)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubTailnetServeConfigMatchesGolden(t *testing.T) {
+	t.Parallel()
+	r := runClusteredHub(t, clusteredArgs()).Named(t, configMapType, clusteredTailnetName)
+	requireClusteredKubernetesChild(t, r)
+	inputs := r.Inputs.Mappable()
+	require.Equal(t, map[string]any{"name": clusteredTailnetName, "namespace": "envoy"}, inputs["metadata"])
+	require.Equal(t, map[string]any{"serve.json": readGolden(t, "clustered-hub-serve.golden")}, inputs["data"])
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubTailnetDeployment(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		replicas            *int
+		want, wantMinDomain float64
+	}{
+		{nil, 2, 2},
+		{pulumi.IntRef(3), 3, 3},
+		{pulumi.IntRef(5), 5, 3},
+	} {
+		t.Run(strconv.Itoa(int(row.want)), func(t *testing.T) {
+			args := clusteredArgs()
+			args.Tailnet.Replicas = row.replicas
+			m := runClusteredHub(t, args)
+			r := m.Named(t, deploymentType, clusteredTailnetName)
+			requireClusteredKubernetesChild(t, r)
+			require.Equal(t, map[string]any{"name": clusteredTailnetName, "namespace": "envoy"}, r.Inputs.Mappable()["metadata"])
+			spec := clusteredTailnetSpec(t, m)
+			require.Equal(t, row.want, spec["replicas"])
+			require.Equal(t, map[string]any{
+				"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": 0.0, "maxSurge": 1.0},
+			}, spec["strategy"])
+			require.Equal(t, map[string]any{"matchLabels": tailnetPodLabels}, spec["selector"])
+			require.Equal(t, map[string]any{"labels": tailnetPodLabels}, spec["template"].(map[string]any)["metadata"])
+
+			pod := clusteredTailnetPodSpec(t, m)
+			require.Equal(t, 60.0, pod["terminationGracePeriodSeconds"])
+			require.Equal(t, clusteredTailnetName, pod["serviceAccountName"])
+			require.NotContains(t, pod, "priorityClassName")
+			selector := map[string]any{"matchLabels": tailnetPodLabels}
+			require.Equal(t, []any{
+				map[string]any{
+					"topologyKey": "topology.kubernetes.io/zone", "maxSkew": 1.0, "whenUnsatisfiable": "DoNotSchedule",
+					"minDomains": row.wantMinDomain, "labelSelector": selector,
+				},
+				map[string]any{
+					"topologyKey": "kubernetes.io/hostname", "maxSkew": 1.0, "whenUnsatisfiable": "DoNotSchedule",
+					"labelSelector": selector,
+				},
+			}, pod["topologySpreadConstraints"])
+		})
+	}
+}
+
+func preStopSeconds(t *testing.T, container map[string]any) float64 {
+	t.Helper()
+	command := container["lifecycle"].(map[string]any)["preStop"].(map[string]any)["exec"].(map[string]any)["command"].([]any)
+	require.Len(t, command, 2)
+	require.Equal(t, "sleep", command[0])
+	seconds, err := strconv.Atoi(command[1].(string))
+	require.NoError(t, err)
+	return float64(seconds)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubTailnetShutdownFitsTheGrace(t *testing.T) {
+	t.Parallel()
+	m := runClusteredHub(t, clusteredArgs())
+	template := deploymentPodTemplate(t, m, clusteredTailnetName)
+	grace := template["spec"].(map[string]any)["terminationGracePeriodSeconds"].(float64)
+
+	require.Equal(t, 60.0, grace)
+	require.Equal(t, 55, gcp.TailnetShutdownSeconds)
+	require.LessOrEqual(t, float64(gcp.TailnetShutdownSeconds), grace, "the tailscale container's hook and containerboot's shutdown")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubTailnetHostJoinsWithTheTagsAndAdvertisesWithNoHealthGate(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	args.Tailnet.Tags = []string{"tag:envoy-hub-host", "tag:example"}
+	template := deploymentPodTemplate(t, runClusteredHub(t, args), clusteredTailnetName)
+	env := containerEnv(t, podContainer(t, template, "tailscale"))
+	require.Equal(t, "--advertise-tags=tag:envoy-hub-host,tag:example", env["TS_EXTRA_ARGS"])
+	require.Equal(t, "false", env["TS_EXPERIMENTAL_SERVICE_AUTO_ADVERTISEMENT"])
+	require.Equal(t, map[string]any{"name": "envoy-nats-tailnet-authkey", "key": "TS_AUTHKEY"}, env["TS_AUTHKEY"])
+	require.Equal(t, "/etc/tailscale/serve.json", env["TS_SERVE_CONFIG"])
+
+	command := podContainer(t, template, "advertiser")["command"].([]any)
+	require.Equal(t, []any{"/bin/sh", "-c"}, command[:2])
+	require.Contains(t, command[2], "\nservice=svc:envoy-hub\n")
+	require.Contains(t, command[2], "\ngrace=60\n")
+	t.Logf("%d host container(s) examined in the tailnet pod",
+		len(template["spec"].(map[string]any)["containers"].([]any)))
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubTailnetBudget(t *testing.T) {
+	t.Parallel()
+	r := runClusteredHub(t, clusteredArgs()).Named(t, podDisruptionBudgetType, clusteredTailnetName)
+	requireClusteredKubernetesChild(t, r)
+	require.Equal(t, map[string]any{
+		"apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+		"metadata": map[string]any{"name": clusteredTailnetName, "namespace": "envoy"},
+		"spec":     map[string]any{"maxUnavailable": 1.0, "selector": map[string]any{"matchLabels": tailnetPodLabels}},
+	}, r.Inputs.Mappable())
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubTailnetAuthKeyAndServiceAccount(t *testing.T) {
+	t.Parallel()
+	m := runClusteredHub(t, clusteredArgs())
+	secret := m.Named(t, kubeSecretType, "envoy-nats-tailnet-authkey")
+	requireClusteredKubernetesChild(t, secret)
+	require.Equal(t, map[string]any{"name": "envoy-nats-tailnet-authkey", "namespace": "envoy"}, secret.Inputs.Mappable()["metadata"])
+	data, isSecret := pulumitest.Plain(secret.Inputs["stringData"])
+	require.True(t, isSecret, "the auth key stays secret")
+	require.Equal(t, map[string]any{"TS_AUTHKEY": authKey}, normalizedProperty(data))
+
+	account := m.Named(t, serviceAccountType, clusteredTailnetName)
+	requireClusteredKubernetesChild(t, account)
+	require.Equal(t, map[string]any{
+		"apiVersion": "v1", "kind": "ServiceAccount",
+		"metadata":                     map[string]any{"name": clusteredTailnetName, "namespace": "envoy"},
+		"automountServiceAccountToken": false,
+	}, account.Inputs.Mappable())
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubTailnetIdentityServiceAccountAndNoSecret(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	useClusteredTailnetIdentity(args)
+	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	m := runClusteredHub(t, args)
+	require.NotContains(t, m.Types(), kubeSecretType)
+
+	account := m.Named(t, serviceAccountType, clusteredTailnetName)
+	requireClusteredKubernetesChild(t, account)
+	require.Equal(t, map[string]any{
+		"apiVersion": "v1", "kind": "ServiceAccount",
+		"metadata": map[string]any{
+			"name": clusteredTailnetName, "namespace": "envoy",
+			"annotations": map[string]any{"iam.gke.io/gcp-service-account": clusteredTailnetGoogleAccount},
+		},
+		"automountServiceAccountToken": false,
+	}, account.Inputs.Mappable())
+	require.Equal(t, "envoy-critical", clusteredTailnetPodSpec(t, m)["priorityClassName"])
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubWithoutTailnetRegistersNoTailnetHost(t *testing.T) {
+	t.Parallel()
+	m := runClusteredHub(t, withoutTailnet(clusteredArgs()))
+	for _, typ := range clusteredHubTailnetTypes {
+		require.Zero(t, countRegistrations(m, typ), typ)
+	}
+	require.ElementsMatch(t, clusteredHubBaseTypes, m.Types())
+}
+
+func TestConstructRefusesABlankOrSeededTailnetAuthKey(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, row := range []struct{ name, value, want string }{
+		{"blank", " \n\t", "tailnetAuthKey is blank, which no credential is"},
+		{"a seed", strings.ToLower(seed), "tailnetAuthKey holds an nkey seed (not echoed)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := clusteredPlainInputs()
+			inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+			inputs["tailnetAuthKey"] = property.New(row.value).WithSecret(true).WithDependencies([]resource.URN{upstream})
+			m, _, err := constructClustered(t, inputs, false)
+			require.ErrorContains(t, err, clusteredHubType+" example-clustered-hub: "+row.want)
+			require.NotContains(t, strings.ToUpper(err.Error()), seed)
+			require.NotContains(t, m.Types(), kubeSecretType, "no Secret holds it")
+			registrations := m.Registrations()
+			require.NotEmpty(t, registrations, "the hub registers its other children")
+			for _, r := range registrations {
+				require.False(t, r.Type == deploymentType && r.Name == clusteredTailnetName, "no host joins with it")
+				for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
+					require.NotContains(t, strings.ToUpper(s), seed, "%s %s holds the seed", r.Type, r.Name)
+				}
+			}
+		})
+	}
+}

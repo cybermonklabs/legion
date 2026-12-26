@@ -1,0 +1,5 @@
+kind: Added
+body: The public Go package checknames gives Envoy and Legion one list of Dispatch-written GitHub check names. Check names, writers and merge requirements are unchanged.
+time: 2026-12-21T08:49:54.667587996Z
+custom:
+    Issue: INFRA-3570

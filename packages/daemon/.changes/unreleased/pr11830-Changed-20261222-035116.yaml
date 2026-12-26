@@ -1,0 +1,5 @@
+kind: Changed
+body: Preview retirement of legacy project rules mounts before explicitly applying it.
+time: 2026-12-22T03:51:16.590241319Z
+custom:
+    Issue: pr11830

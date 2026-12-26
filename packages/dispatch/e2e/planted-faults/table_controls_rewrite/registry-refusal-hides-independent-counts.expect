@@ -1,0 +1,12 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_206",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › with the agent list refused, the project List's header filters draw each count the list does not decide once the issues answer, and none that it decides › chromium › ",
+        "assertion": "HELD, the registry's read refused: Assignee offers"
+      }
+    ]
+  }
+]

@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "include_verification": {
+      "type": "boolean"
+    },
+    "summary": {
+      "description": "The summary, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to.",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}

@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  The contracts of a context the native path cannot resolve and of a challenge's report:
+  `context_unknown` joins `SESSION_GAP_KINDS`, and its gap marker carries `Envoy-Gap-Context`, the
+  lost context's `ctx`, and `Envoy-Gap-Loss`, its loss identity, each 64 lowercase hexadecimal
+  characters (`isGapContextHeader`, `isGapLossHeader`), which `decodeFrame` gives as the gap's
+  `context` and `loss` and refuses on every other item. Its marker id derives from the loss
+  identity and the mailbox subject, and a registration marker's from its registration identity's
+  origin and positive revision, its pair and the ENVOY_NOTIFICATIONS identity it was resolved under
+  (`registrationMarkerDigest`, `REGISTRATION_MARKER_ID_TAG`), so `fanoutMarkerId` gives every
+  registration marker a new id and refuses one with no revision or revision 0. The context
+  operation gains the challenge answer (`encodeEnvoyContextChallenge`,
+  `decodeEnvoyContextChallenge`, at most 632 bytes), its binding (`encodeEnvoyContextBinding`,
+  `decodeEnvoyContextBinding`, at most 517 bytes, members in any order but none named twice, with
+  `envoyContextHistory`) and `acknowledges` on a registration's manifest, whose maximum
+  `ENVOY_CONTEXT_MANIFEST_MAX_BYTES` rises to 43,144 bytes. A binding in a challenge answer or a
+  manifest is read from its own text, under the binding's 517-byte bound. A gap report's record
+  key has two forms: `gapLossRecordKey`, over a marker's loss identity, and
+  `gapChallengeRecordKey`, over the canonical text of a decoded binding.
+  `fixtures/envoy-native/frames.json` and `context-records.json` hold the vectors both languages
+  run.
+time: 2026-12-19T19:30:00Z
+custom:
+    Issue: INFRA-8631

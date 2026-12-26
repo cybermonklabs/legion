@@ -1,0 +1,149 @@
+package outbox
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+type lapsedMention struct {
+	rig       *roleRig
+	commentID string
+	comment   model.Event
+	target    string
+	holder    string
+	claimant  *receiver
+}
+
+func unpinnedRoleMentionPastItsLease(ctx context.Context, t *testing.T) lapsedMention {
+	t.Helper()
+	const mentioned = "mentioned-and-pinned-only-once-its-lease-has-lapsed"
+	const holder = "ses_claims_the_issue_and_holds_the_mentioned_role"
+	const author = "ses_wrote_the_thread_root"
+	target := "role:" + mentioned
+
+	rig := newRoleRig(t)
+	rig.database, _ = frozenDatabaseClock(t, rig.database)
+	rig.claim(t, mentioned, holder, session.SessionEntry{SelfSubscribed: true})
+	claimant := rig.receiver(t, holder)
+	wrote := rig.receiver(t, author)
+
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedIssue(t, rig.database, "T-1", nil)
+	claimIssue(t, rig.database, "T-1", model.Actor{Kind: "session", ID: holder})
+	rootID := seedComment(t, rig.database, "T-1", model.Actor{Kind: "session", ID: author}, "Who is on this?", nil)
+	body := "@" + target + " are you there?"
+	commentID := seedComment(t, rig.database, "T-1", alice, body, &rootID)
+	comment := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{
+			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body, ReplyTo: &rootID,
+				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
+		},
+	})
+	seedDelivery(t, rig.database, commentID, target, "", "pending")
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+
+	if got := claimant.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("%s was sent %+v while its own mention of %s was live and unpinned, want nothing",
+			holder, got, target)
+	}
+	copies := wrote.receivedNow(t, rig.client)
+	if len(copies) != 1 || copies[0].DedupeKey != fmt.Sprintf("dispatch-%d", comment.ID) {
+		t.Fatalf("%s was sent %+v, want the author copy of event %d alone, under the event's own key: no attempt of this comment names that session",
+			author, copies, comment.ID)
+	}
+
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update comment_deliveries set created_at = now() - $2::interval, claimed_at = now() - $2::interval
+		where comment_id = $1 and target = $3
+	`, commentID, model.DeliveryClaimLapse+time.Minute, target); err != nil {
+		t.Fatalf("age the attempt of %s past its lease: %v", target, err)
+	}
+	dueNow(t, rig.database, comment.ID)
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+
+	if got := claimant.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("%s was sent %+v once the lease of its own mention of %s lapsed, want nothing: no attempt names that session while the sender has pinned none, so this copy carries the event's own key %s - one that host never claimed - and the mention lands beside it. The copy is the fallback pass's to key, from the attempts as they stand when it publishes them",
+			holder, got, target, fmt.Sprintf("dispatch-%d", comment.ID))
+	}
+	row := readHeldCopy(t, rig.database, commentID, contracts.LegacyAgentSubject(holder))
+	if row.settled || row.published || row.attempts != 0 {
+		t.Fatalf("the copy held for %s reads settled=%v published=%v attempt_count=%d, want an unsettled row no pass has decided yet",
+			holder, row.settled, row.published, row.attempts)
+	}
+	if publishedAt(t, rig.database, comment.ID) == nil {
+		attempts, failure, reached := eventState(t, rig.database, comment.ID)
+		t.Fatalf("the comment was not published once its mention's lease lapsed: attempt_count %d, publish_error %v, reached %v. The row holds the copy; the event waits for nothing",
+			attempts, failure, reached)
+	}
+	_, _, reached := eventState(t, rig.database, comment.ID)
+	if slices.Contains(reached, contracts.LegacyAgentSubject(holder)) {
+		t.Fatalf("the comment reached %v, want %s not among them: the copy bound for it is the fallback row's",
+			reached, contracts.LegacyAgentSubject(holder))
+	}
+	return lapsedMention{rig: rig, commentID: commentID, comment: comment, target: target, holder: holder, claimant: claimant}
+}
+
+func TestACopyKeptPastAnUnpinnedRoleMentionsLeaseIsKeyedByThatMention(t *testing.T) {
+	t.Parallel()
+	t.Run("a send that landed settles the copy with nothing sent", func(t *testing.T) {
+		t.Parallel()
+		ctx := poolguard.WithTransactionTracking(context.Background())
+		staged := unpinnedRoleMentionPastItsLease(ctx, t)
+
+		if _, err := staged.rig.database.Pool.Exec(ctx, `
+			update comment_deliveries set state = 'sent', session_id = $2 where comment_id = $1 and target = $3
+		`, staged.commentID, staged.holder, staged.target); err != nil {
+			t.Fatalf("settle the mention of %s sent: %v", staged.target, err)
+		}
+
+		bareOutbox(staged.rig.deps(), holdingProcess(t, staged.rig.database)).publishFallbackCopies(ctx, unfenced{})
+
+		row := readHeldCopy(t, staged.rig.database, staged.commentID, contracts.LegacyAgentSubject(staged.holder))
+		if !row.settled || row.published {
+			t.Fatalf("the copy held for %s reads settled=%v published=%v, want it settled with nothing published: the mention delivered the comment",
+				staged.holder, row.settled, row.published)
+		}
+		if got := staged.claimant.receivedNow(t, staged.rig.client); len(got) != 0 {
+			t.Fatalf("%s was sent %+v though its own mention of %s delivered the comment, want nothing",
+				staged.holder, got, staged.target)
+		}
+	})
+
+	t.Run("a send that failed publishes the copy under that mention's key", func(t *testing.T) {
+		t.Parallel()
+		ctx := poolguard.WithTransactionTracking(context.Background())
+		staged := unpinnedRoleMentionPastItsLease(ctx, t)
+
+		if _, err := staged.rig.database.Pool.Exec(ctx, `
+			update comment_deliveries set state = 'failed', session_id = $2 where comment_id = $1 and target = $3
+		`, staged.commentID, staged.holder, staged.target); err != nil {
+			t.Fatalf("settle the mention of %s failed: %v", staged.target, err)
+		}
+
+		bareOutbox(staged.rig.deps(), holdingProcess(t, staged.rig.database)).publishFallbackCopies(ctx, unfenced{})
+
+		row := readHeldCopy(t, staged.rig.database, staged.commentID, contracts.LegacyAgentSubject(staged.holder))
+		if !row.settled || !row.published {
+			t.Fatalf("the copy held for %s reads settled=%v published=%v, want it published: its mention failed, so the outbox owes that session the comment",
+				staged.holder, row.settled, row.published)
+		}
+		copies := staged.claimant.receivedNow(t, staged.rig.client)
+		want := contracts.AgentSendDedupeKey(
+			staged.holder, model.CommentMentionIdempotencyKey(staged.commentID, staged.target, "steer"))
+		if len(copies) != 1 || copies[0].DedupeKey != want {
+			t.Fatalf("%s was sent %+v, want one copy under %q, the key its mention's send went under: a send that landed before its attempt failed gave that host the comment already, and the event's own key %s is one it never claimed",
+				staged.holder, copies, want, fmt.Sprintf("dispatch-%d", staged.comment.ID))
+		}
+	})
+}

@@ -1,0 +1,218 @@
+package api
+
+import (
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/issues/%s/checks: status=%d body=%s", issue, response.Code, response.Body.String())
+	}
+	return issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
+}
+
+func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
+	t.Parallel()
+	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
+	linked := &linkedGitHub{
+		held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
+		pulls: map[string]string{"acme/tools#7": "open"},
+		heads: map[string]int{},
+	}
+	handler, database := linkedRepositoriesGitHub(t, linked)
+	issue := issueInRepository(t, handler, "RELV", "acme/widgets", "A linked result on /api/v2").Key
+	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+	linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
+	writeHead(t, database, "acme/widgets", 5, headCommit, "open", issue)
+	body := resultBody("k1", "pass", linkedCommit, nil)
+
+	dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
+	if dry.Code != http.StatusOK {
+		t.Fatalf("the /api/v2 dry run at the linked commit: status=%d body=%s, want 200", dry.Code, dry.Body.String())
+	}
+	recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
+	if recorded.Code != http.StatusCreated {
+		t.Fatalf("the /api/v2 record at the linked commit: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
+	}
+	result := decodeBody[recordedResult](t, recorded).Result
+	if repo := storedCommitRepo(t, database, result); repo == nil || *repo != "acme/tools" {
+		t.Fatalf("the /api/v2 record stored commit_repo %v, want acme/tools", repo)
+	}
+
+	linked.mu.Lock()
+	linked.heads["acme/tools@"+linkedCommit] = 7
+	linked.mu.Unlock()
+	read := readChecksV2(t, handler, issue)
+	stands := standsAt(t, read, "k1", result.ID, "a before_merge result at the linked pull request's head, read through /api/v2",
+		model.CommitAtBasis, false)
+	if basis := stands.Basis; basis == nil || basis.Kind != model.CheckBasisPullRequest || basis.Repo != "acme/tools" ||
+		basis.PullRequest == nil || *basis.PullRequest != 7 || basis.Commit != linkedCommit {
+		t.Fatalf("that result stands at %+v, want acme/tools#7 at %s", basis, linkedCommit)
+	}
+	compared := checkOf(t, read, "k1").ComparedWith
+	if len(compared) != 2 {
+		t.Fatalf("k1 compares with %+v on /api/v2, want the issue's own #5 and the linked acme/tools#7", compared)
+	}
+	for _, basis := range compared {
+		if want := map[int]string{5: "", 7: "acme/tools"}[*basis.PullRequest]; basis.Repo != want {
+			t.Errorf("k1 compares with %+v on /api/v2, want #%d to name the repository %q", basis, *basis.PullRequest, want)
+		}
+	}
+}
+
+func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
+	t.Parallel()
+	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
+	wait := strconv.Itoa(int(rateLimitWait / time.Second))
+	scope := githubapp.InstallationScope(77)
+	for _, row := range []struct {
+		name          string
+		github        func(*linkedGitHub)
+		status        int
+		dryRetryAfter string
+		heldLimit     bool
+	}{
+		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
+			http.StatusBadGateway, "", false},
+		{"a linked read GitHub rate-limited", func(linked *linkedGitHub) { linked.rateLimited = []string{"acme/tools"} },
+			http.StatusBadGateway, wait, true},
+		{"a linked read GitHub answered", func(*linkedGitHub) {}, http.StatusCreated, "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			linked := &linkedGitHub{
+				held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {linkedCommit}},
+				pulls: map[string]string{"acme/tools#7": "open"},
+			}
+			row.github(linked)
+			handler, database := linkedRepositoriesGitHub(t, linked)
+			issue := issueInRepository(t, handler, "RELU", "acme/widgets", "An unanswered linked read on /api/v2").Key
+			uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+			linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
+			body := resultBody("k1", "pass", linkedCommit, nil)
+
+			wholeSecondsUp := func(wait time.Duration) int { return int(math.Ceil(wait.Seconds())) }
+			t0 := databaseNow(t, database.Pool)
+			dry := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body, "alice")
+			beforeRecord := linked.requests()
+			recorded := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
+			t1, afterRecord := databaseNow(t, database.Pool), linked.requests()
+			if row.heldLimit {
+				if added := afterRecord[len(beforeRecord):]; len(added) > 0 {
+					t.Errorf("the /api/v2 record sent GitHub %q, want no request: the limit Dispatch holds refuses the record, which must send GitHub nothing", added)
+				}
+				if recordedWait := ratelimittest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
+					t.Errorf("the limit Dispatch holds on %s was recorded with a wait of %v where GitHub named %v", scope, recordedWait, rateLimitWait)
+				}
+			}
+			if recorded.Code != row.status {
+				t.Fatalf("the /api/v2 record: status=%d body=%s, want %d", recorded.Code, recorded.Body.String(), row.status)
+			}
+			if row.status == http.StatusCreated {
+				if dry.Code != http.StatusOK {
+					t.Fatalf("the /api/v2 dry run: status=%d body=%s, want 200 where the record is taken", dry.Code, dry.Body.String())
+				}
+				return
+			}
+			if dry.Code != row.status {
+				t.Fatalf("the /api/v2 dry run: status=%d body=%s, want the record's %d", dry.Code, dry.Body.String(), row.status)
+			}
+			dryCode, _ := refusalOf(t, dry)
+			code, _ := refusalOf(t, recorded)
+			if dryCode != "GITHUB_UNREADABLE" || code != "GITHUB_UNREADABLE" {
+				t.Errorf("the dry run refused %s and the record %s, want both GITHUB_UNREADABLE", dryCode, code)
+			}
+			for _, answer := range []struct {
+				name     string
+				response *httptest.ResponseRecorder
+				held     bool
+			}{{"dry run", dry, false}, {"record", recorded, row.heldLimit}} {
+				header := answer.response.Header().Get("Retry-After")
+				if answer.held {
+					least, most := wholeSecondsUp(rateLimitWait-t1.Sub(t0)), int(rateLimitWait/time.Second)
+					if seconds, err := strconv.Atoi(header); err != nil || seconds < least || seconds > most {
+						t.Errorf("the /api/v2 %s carries Retry-After %q, want whole seconds from %d to %d: GitHub's wait less the time the database's clock moved from before the dry run to after the record, rounded up, and GitHub's wait",
+							answer.name, header, least, most)
+					}
+				} else if header != row.dryRetryAfter {
+					t.Errorf("the /api/v2 %s carries Retry-After %q, want %q", answer.name, header, row.dryRetryAfter)
+				}
+			}
+			if rows := resultRowsOn(t, database, issue); rows != 0 {
+				t.Errorf("the refused /api/v2 record left %d check_results rows, want none", rows)
+			}
+		})
+	}
+}
+
+func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int32
+	handler := appInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	for _, path := range []string{"acme/...git", "acme/.git", "acme/.git.git", "acme/...git.git"} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/repositories/"+path+"/app-installation", nil, "alice")
+		if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_REPOSITORY" {
+			t.Errorf("GET /api/v2/repositories/%s/app-installation: status=%d body=%s, want 400 INVALID_REPOSITORY",
+				path, response.Code, response.Body.String())
+		}
+	}
+	if requests := asked.Load(); requests != 0 {
+		t.Fatalf("the refused paths sent GitHub %d requests, want none", requests)
+	}
+
+	read := dispatchRequest(t, handler, http.MethodGet, "/api/v2/repositories/acme/tools/app-installation", nil, "alice")
+	if read.Code != http.StatusOK || decodeBody[appInstallationResponse](t, read).Installed || asked.Load() == 0 {
+		t.Fatalf("GET /api/v2/repositories/acme/tools/app-installation: status=%d body=%s after %d GitHub requests, want 200 not installed, GitHub asked",
+			read.Code, read.Body.String(), asked.Load())
+	}
+}
+
+func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "MENV", "Mentions on /api/v2")
+	eleven := make([]map[string]any, 11)
+	for index := range eleven {
+		eleven[index] = map[string]any{"target": fmt.Sprintf("session:s%d", index)}
+	}
+	for _, row := range []struct {
+		name     string
+		mentions []map[string]any
+	}{
+		{"a target of another form", []map[string]any{{"target": "architect"}}},
+		{"a target named twice", []map[string]any{{"target": "role:architect"}, {"target": "role:architect"}}},
+		{"an eleventh target", eleven},
+	} {
+		body := map[string]any{"body": "Over to you.", "mentions": row.mentions}
+		v1 := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, "alice")
+		v2 := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", body, "alice")
+		v1Code, _ := refusalOf(t, v1)
+		v2Code, _ := refusalOf(t, v2)
+		if v1.Code != http.StatusBadRequest || v2.Code != http.StatusBadRequest || v1Code != "MENTION_INPUT" || v2Code != "MENTION_INPUT" {
+			t.Errorf("%s: /api/v1 %d %s, /api/v2 %d %s, want both 400 MENTION_INPUT",
+				row.name, v1.Code, v1Code, v2.Code, v2Code)
+		}
+	}
+	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/comments", nil, "alice")
+	if listed.Code != http.StatusOK || decodeBody[page[map[string]any]](t, listed).Total != 0 {
+		t.Fatalf("GET /api/v2/issues/%s/comments: status=%d body=%s, want no comment written", issue, listed.Code, listed.Body.String())
+	}
+}

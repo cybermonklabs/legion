@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  Dispatch no longer rejects startup when the retired
+  `DISPATCH_LEGION_STATUS_SCOPE` variable is present. The variable has no effect.
+time: 2026-12-21T22:21:33Z
+custom:
+  Issue: pr11727

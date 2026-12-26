@@ -1,0 +1,473 @@
+//go:build odatrace
+
+package consumernames
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/forcedorder"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	protocolMessages = 30
+	protocolAcked    = 20
+	protocolWindow   = 8 * time.Second
+)
+
+type protocolRig struct {
+	*forcedorder.Servers
+	live      *liveStore
+	whenUnled func(name string)
+}
+
+func newProtocolRig(t *testing.T, topo forcedorder.Topology) *protocolRig {
+	t.Helper()
+	servers := forcedorder.Start(t, topo)
+	live := newLiveStoreAt(t, servers.URL, &StoreState{Cutover: CutoverDone}, topo.Replicas)
+	if servers.Cluster != nil {
+		servers.Cluster.AwaitStreamApplied(t, "$G", "KV_"+SessionBucket)
+	}
+	return &protocolRig{Servers: servers, live: live}
+}
+
+func (r *protocolRig) publish(t *testing.T, subject string) []uint64 {
+	t.Helper()
+	seqs := make([]uint64, protocolMessages)
+	for i := range seqs {
+		ack, err := r.live.js.Publish(testwait.Context(t), subject, fmt.Appendf(nil, "m%d", i+1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		seqs[i] = ack.Sequence
+	}
+	return seqs
+}
+
+func (r *protocolRig) heldConsumer(t *testing.T, name string, seqs []uint64) forcedorder.Held {
+	t.Helper()
+	ctx := testwait.Context(t)
+	consumer := r.awaitLed(t, name)
+	batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(10*time.Second))
+	if err != nil {
+		t.Fatalf("%s (nats-server %s): fetch %s: %v", t.Name(), natsserver.VERSION, name, err)
+	}
+	var msgs []jetstream.Msg
+	for msg := range batch.Messages() {
+		msgs = append(msgs, msg)
+	}
+	if err := batch.Error(); err != nil {
+		t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered %d of %d)", t.Name(), natsserver.VERSION, name, err, len(msgs), protocolMessages)
+	}
+	if len(msgs) != protocolMessages {
+		t.Fatalf("%s delivered %d of %d", name, len(msgs), protocolMessages)
+	}
+	for _, msg := range msgs[:protocolAcked] {
+		if err := msg.DoubleAck(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.AwaitStoredFloor(t, r.live.conn, testStream, name, seqs[protocolAcked-1])
+	held := r.HoldWrites(t, r.live.conn, testnats.WritePreIO, testStream, name, seqs[protocolAcked])
+	if err := msgs[protocolAcked].DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	held.Reached(t)
+	return held
+}
+
+const preferredAnswersUnled = 10 * time.Second
+
+type pullReadiness struct {
+	Server   string
+	Leader   string
+	Exact    bool
+	Err      error
+	consumer jetstream.Consumer
+}
+
+func (r *protocolRig) awaitLed(t *testing.T, name string) jetstream.Consumer {
+	t.Helper()
+	ctx := testwait.Context(t)
+	reads := testnats.NewReadLimit()
+	subject := fmt.Sprintf("$JS.API.CONSUMER.MSG.NEXT.%s.%s", testStream, name)
+	what := fmt.Sprintf("%s (nats-server %s): consumer %s led, and the exact subscription of %s on the client's server",
+		t.Name(), natsserver.VERSION, name, subject)
+	return testwait.Until(t, what, func() (pullReadiness, bool) {
+		reading := pullReadiness{Server: r.live.conn.ConnectedServerName()}
+		reading.consumer, reading.Err = r.readConsumer(ctx, reads, name)
+		if reading.Err != nil {
+			return reading, false
+		}
+		info := reading.consumer.CachedInfo()
+		if info.Cluster != nil {
+			reading.Leader = info.Cluster.Leader
+		}
+		if !led(r.live.conn, info) {
+			if r.whenUnled != nil {
+				r.whenUnled(name)
+			}
+			return reading, false
+		}
+		reading.Exact = testnats.HasExactSubscription(t, r.live.conn, subject)
+		return reading, reading.Exact
+	}).consumer
+}
+
+func (r *protocolRig) readConsumer(ctx context.Context, reads *testnats.ReadLimit, name string) (jetstream.Consumer, error) {
+	return testnats.ReadAgain(ctx, reads, func(ctx context.Context) (jetstream.Consumer, error) {
+		return r.live.js.Consumer(ctx, testStream, name)
+	})
+}
+
+func (r *protocolRig) releaseAndRestart(t *testing.T, mark int, held forcedorder.Held) {
+	t.Helper()
+	r.AwaitNewerWrites(t, mark, testStream, held.Stores)
+	r.ReleaseAndLand(t, held)
+	r.Restart(t, testStream)
+	if r.Cluster != nil {
+		r.Cluster.AwaitStreamApplied(t, "$G", "KV_"+SessionBucket)
+	}
+	r.live = reconnectLiveStore(t, r.URL)
+}
+
+func (r *protocolRig) delivered(t *testing.T, name string, until []uint64) []uint64 {
+	t.Helper()
+	r.awaitLed(t, name)
+	ctx, cancel := context.WithTimeout(context.Background(), protocolWindow)
+	defer cancel()
+	var seqs []uint64
+	complete := func() bool {
+		for _, seq := range until {
+			if !slices.Contains(seqs, seq) {
+				return false
+			}
+		}
+		return true
+	}
+	reads := testnats.NewReadLimit()
+	for ctx.Err() == nil && !complete() {
+		consumer, err := r.readConsumer(ctx, reads, name)
+		if err != nil {
+			time.Sleep(100 * time.Millisecond)
+			continue
+		}
+		batch, err := consumer.Fetch(protocolMessages, jetstream.FetchMaxWait(time.Second))
+		if err != nil {
+			t.Fatalf("%s (nats-server %s): fetch %s: %v", t.Name(), natsserver.VERSION, name, err)
+		}
+		for msg := range batch.Messages() {
+			if meta, err := msg.Metadata(); err == nil {
+				seqs = append(seqs, meta.Sequence.Stream)
+			}
+			_ = msg.Ack()
+		}
+		if err := batch.Error(); err != nil {
+			t.Fatalf("%s (nats-server %s): fetch %s batch: %v (delivered sequences %v)", t.Name(), natsserver.VERSION, name, err, seqs)
+		}
+	}
+	slices.Sort(seqs)
+	return slices.Compact(seqs)
+}
+
+func (r *protocolRig) sameNameControl(t *testing.T) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	subject := "names.control"
+	seqs := r.publish(t, subject)
+	name := "control"
+	config := jetstream.ConsumerConfig{Durable: name, AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Minute, FilterSubject: subject,
+		DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: seqs[0]}
+	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+	if _, err := r.live.js.CreateConsumer(ctx, testStream, config); err != nil {
+		t.Fatal(err)
+	}
+	held := r.heldConsumer(t, name, seqs)
+	mark := r.Hooks.Mark()
+	if err := r.live.js.DeleteConsumer(ctx, testStream, name); err != nil {
+		t.Fatal(err)
+	}
+	config.OptStartSeq = seqs[protocolAcked+1]
+	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+	if _, err := r.live.js.CreateConsumer(ctx, testStream, config); err != nil {
+		t.Fatal(err)
+	}
+	r.releaseAndRestart(t, mark, held)
+	info, err := r.live.js.Consumer(ctx, testStream, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := info.CachedInfo()
+	if state.Delivered.Stream != seqs[protocolMessages-1] || state.AckFloor.Stream != seqs[protocolAcked] {
+		t.Fatalf("control: the same-name re-creation recovered delivered %d and ack floor %d; want the predecessor's delivered %d and ack floor %d, which lose the re-creation's first message %d",
+			state.Delivered.Stream, state.AckFloor.Stream, seqs[protocolMessages-1], seqs[protocolAcked], seqs[protocolAcked+1])
+	}
+	t.Logf("control: the same-name re-creation recovered delivered %d and ack floor %d, past its start %d", state.Delivered.Stream, state.AckFloor.Stream, seqs[protocolAcked+1])
+}
+
+func reconnectLiveStore(t *testing.T, uri string) *liveStore {
+	t.Helper()
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &liveStore{conn: conn, js: js, store: NewKVStore(connRequester{conn}), family: jsFamily{js}}
+}
+
+func requireEvery(t *testing.T, got, want []uint64, what string) {
+	t.Helper()
+	if len(want) == 0 {
+		t.Fatalf("%s: the expected message set is empty, so the row judges nothing", what)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s delivered %v after the restart; want every message it was created to deliver, %v", what, got, want)
+	}
+}
+
+func TestForcedOrderAReplacementThroughTheProtocolUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
+	for _, topo := range forcedorder.Topologies {
+		t.Run(topo.Name, func(t *testing.T) {
+			r := newProtocolRig(t, topo)
+			r.sameNameControl(t)
+			ctx := testwait.Context(t)
+			seqs := r.publish(t, "names.replace")
+			names := r.live.names("p1")
+			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+			sel, _, err := names.Ensure(ctx, "ses-replace", CreateRequest{Create: r.live.family.create("ses-replace"), First: first(seqs[0])})
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := r.heldConsumer(t, sel.Record.Current, seqs)
+			sel, err = names.Select(ctx, "ses-replace", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+			mark := r.Hooks.Mark()
+			replaced, err := names.Replace(ctx, sel, seqs[protocolAcked+1], r.live.family.create("ses-replace"))
+			if err != nil {
+				t.Fatalf("Replace: %v", err)
+			}
+			r.releaseAndRestart(t, mark, held)
+			want := seqs[protocolAcked+1:]
+			requireEvery(t, r.delivered(t, replaced.Record.Current, want), want, "the replacement")
+		})
+	}
+}
+
+func TestForcedOrderADeleteThenEnsureThroughTheProtocolUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
+	for _, topo := range forcedorder.Topologies {
+		t.Run(topo.Name, func(t *testing.T) {
+			r := newProtocolRig(t, topo)
+			r.sameNameControl(t)
+			ctx := testwait.Context(t)
+			seqs := r.publish(t, "names.delete")
+			names := r.live.names("p1")
+			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+			sel, _, err := names.Ensure(ctx, "ses-delete", CreateRequest{Create: r.live.family.create("ses-delete"), First: first(seqs[0])})
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := r.heldConsumer(t, sel.Record.Current, seqs)
+			deleted, err := names.Delete(ctx, "ses-delete", nil)
+			if err != nil || deleted.Floor != seqs[protocolAcked] {
+				t.Fatalf("Delete = %+v, %v; want the floor %d", deleted, err, seqs[protocolAcked])
+			}
+			r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+			mark := r.Hooks.Mark()
+			again, _, err := names.Ensure(ctx, "ses-delete", CreateRequest{Create: r.live.family.create("ses-delete"), First: first(seqs[0])})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.releaseAndRestart(t, mark, held)
+			want := seqs[protocolAcked+1:]
+			requireEvery(t, r.delivered(t, again.Record.Current, want), want, "the consumer created again")
+		})
+	}
+}
+
+func TestForcedOrderAConsumerEnsureAnsweredBeforeItIsLedIsFetchedOnceItIs(t *testing.T) {
+	r := newProtocolRig(t, forcedorder.Topologies[2])
+	ctx := testwait.Context(t)
+	seqs := r.publish(t, "names.unled")
+	fresh := testnats.Where("a fresh session consumer", func(e testnats.Event) bool {
+		return strings.HasPrefix(e.Consumer, "session~")
+	})
+	var holds []*testnats.Hold
+	for _, srv := range r.Servers.Servers {
+		holds = append(holds, r.Hooks.Hold(testnats.MetaApply, testnats.OnServer(srv), testnats.Stream(testStream), fresh))
+	}
+	if !forcedorder.InfoFindsAnUnappliedConsumer() {
+		anEnsureWhoseHeldCandidateReadsAbsent(t, r, seqs, holds)
+		return
+	}
+	names := r.live.names("p1")
+	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+	sel, _, err := names.Ensure(ctx, "ses-unled", CreateRequest{Create: r.live.family.create("ses-unled"), First: first(seqs[0])})
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	for _, hold := range holds {
+		t.Logf("held %s", hold.Reached(t))
+	}
+	if info, err := r.live.js.Consumer(ctx, testStream, sel.Record.Current); err != nil || led(r.live.conn, info.CachedInfo()) {
+		t.Fatalf("control: %s when Ensure answered = %v; want its info, with no leader", sel.Record.Current, err)
+	}
+	r.whenUnled = func(name string) {
+		if name != sel.Record.Current {
+			t.Fatalf("waiting for %s to lead, want the held candidate %s", name, sel.Record.Current)
+		}
+		r.whenUnled = nil
+		for _, hold := range holds {
+			hold.Release()
+		}
+	}
+	held := r.heldConsumer(t, sel.Record.Current, seqs)
+	if r.whenUnled != nil {
+		t.Fatal("the fetch did not read the held candidate without a leader")
+	}
+	r.ReleaseAndLand(t, held)
+}
+
+func anEnsureWhoseHeldCandidateReadsAbsent(t *testing.T, r *protocolRig, seqs []uint64, holds []*testnats.Hold) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	const logical = "ses-unled"
+	names := r.live.names("p1")
+	held, fresh := "", ""
+	var votes []*testnats.Hold
+	names.cfg.Reserved = func(ctx context.Context, _ string, op Op) error {
+		if held == "" {
+			held = op.Candidate
+			return nil
+		}
+		fresh = op.Candidate
+		group := ""
+		for _, hold := range holds {
+			event := hold.Reached(t)
+			t.Logf("held %s", event)
+			if event.Consumer != held {
+				t.Fatalf("a hold parked the apply of %s, want the first candidate %s's on every member", event.Consumer, held)
+			}
+			if group == "" {
+				group = event.Group
+			}
+			if event.Group == "" || event.Group != group {
+				t.Fatalf("the apply of %s gives it the Raft group %q, want the one group %q on every member", held, event.Group, group)
+			}
+		}
+		for range holds[1:] {
+			votes = append(votes, r.Hooks.Hold(testnats.VoteRequest, testnats.RaftGroup(group)))
+		}
+		if _, err := r.live.js.Consumer(ctx, testStream, held); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			t.Fatalf("control: the info of the held candidate %s when %s was reserved = %v, want %v", held, fresh, err, jetstream.ErrConsumerNotFound)
+		}
+		for _, hold := range holds {
+			hold.Release()
+		}
+		for _, vote := range votes {
+			t.Logf("held %s", vote.Reached(t))
+		}
+		answer, cancel := context.WithTimeout(ctx, preferredAnswersUnled)
+		defer cancel()
+		consumer, err := r.readConsumer(answer, testnats.NewReadLimit(), held)
+		if err != nil {
+			t.Fatalf("control: the info of the held candidate %s while its group's votes are held = %v, want an answer with no leader", held, err)
+		}
+		if info := consumer.CachedInfo(); led(r.live.conn, info) {
+			t.Fatalf("control: the held candidate %s answered led by %s while its group's votes are held, want no leader", held, info.Cluster.Leader)
+		}
+		t.Logf("control: the held candidate %s answered with no leader while its group's votes are held", held)
+		return nil
+	}
+	r.AwaitEveryCopyStored(t, r.live.conn, testStream)
+	create := r.live.family.create(logical)
+	sel, _, err := names.Ensure(ctx, logical, CreateRequest{Create: func(ctx context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
+		if name != held {
+			return create(ctx, name, start)
+		}
+		call, cancel := context.WithCancel(ctx)
+		defer cancel()
+		answered := make(chan error, 1)
+		go func() {
+			_, err := create(call, name, start)
+			answered <- err
+		}()
+		for _, hold := range holds {
+			hold.Reached(t)
+		}
+		cancel()
+		err := testwait.Receive(t, "the canceled create of the held candidate", answered)
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("create of held candidate %s = %v, want a canceled or expired wait with no outcome", name, err)
+		}
+		return nil, err
+	}, First: first(seqs[0])})
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if fresh == "" || sel.Record.Current != fresh {
+		t.Fatalf("Ensure answered %s, want a fresh candidate reserved in place of the held %s (reserved %q)", sel.Record.Current, held, fresh)
+	}
+	for _, vote := range votes {
+		vote.Release()
+	}
+	r.awaitLed(t, held)
+	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || !slices.Contains(record.Retired, held) {
+		t.Fatalf("the record while the server holds %s = %+v, %v; want current %s and %s retired", held, record, err, fresh, held)
+	}
+	if deleted, err := names.Cleanup(ctx, logical); err != nil || deleted != 1 {
+		t.Fatalf("Cleanup = %d, %v; want the held candidate %s deleted", deleted, err, held)
+	}
+	if record, _, err := r.live.store.Read(ctx, logical); err != nil || record.Current != fresh || slices.Contains(record.Retired, held) {
+		t.Fatalf("the record after the cleanup = %+v, %v; want current %s and %s dropped", record, err, fresh, held)
+	}
+	if got := r.consumersOf(t, logical); !slices.Equal(got, []string{fresh}) {
+		t.Fatalf("after the cleanup the stream holds %v for %s, want only the current %s", got, logical, fresh)
+	}
+	r.awaitLed(t, fresh)
+	if got := r.delivered(t, fresh, seqs); !slices.Equal(got, seqs) {
+		t.Fatalf("the fresh candidate %s delivered %v; want every message from the first create's start, %v", fresh, got, seqs)
+	}
+}
+
+func (r *protocolRig) consumersOf(t *testing.T, logical string) []string {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := r.live.js.Stream(ctx, testStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lister := stream.ListConsumers(ctx)
+	var names []string
+	for info := range lister.Info() {
+		if info.Config.Metadata[LogicalMetadataKey] == logical {
+			names = append(names, info.Name)
+		}
+	}
+	if err := lister.Err(); err != nil {
+		t.Fatalf("list the consumers of %s: %v", testStream, err)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func led(conn *natsgo.Conn, info *jetstream.ConsumerInfo) bool {
+	if conn.ConnectedClusterName() == "" {
+		return true
+	}
+	return info.Cluster != nil && info.Cluster.Leader != ""
+}

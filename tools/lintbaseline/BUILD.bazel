@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+exports_files(
+    ["testdata/shellcheck.stdout"],
+    visibility = ["//bazel/lint:__pkg__"],
+)
+
+go_test(
+    name = "lintbaseline_test",
+    size = "small",  # keep
+    srcs = [
+        "baseline_test.go",
+        "parse_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":lintbaseline"],
+)
+
+go_library(
+    name = "lintbaseline",
+    srcs = [
+        "baseline.go",
+        "compare.go",
+        "finding.go",
+        "go_packages.go",
+        "parse_biome.go",
+        "parse_depcruise.go",
+        "parse_golangci.go",
+        "parse_knip.go",
+        "parse_markdownlint.go",
+        "parse_ryl.go",
+        "parse_shellcheck.go",
+        "parse_sqruff.go",
+        "parse_tsc.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/lintbaseline",
+    visibility = ["//visibility:public"],
+    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+)

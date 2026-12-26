@@ -1,0 +1,458 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const prepushRecordEnv = "PREPUSH_TEST_RECORD"
+
+const prepushStandInStatus = 41
+
+const prepushStepStarted = "prepush-check: the push step started"
+
+var prepushStandIn = `#!/bin/sh
+printf '%s\0' "$0" "$@" >"$` + prepushRecordEnv + `/args"
+echo "$PPID" >"$` + prepushRecordEnv + `/ppid"
+cat >"$` + prepushRecordEnv + `/stdin" || exit 1
+echo "the stand-in ran" >&2
+exit ` + strconv.Itoa(prepushStandInStatus) + `
+`
+
+// If this test fails because it is brittle, delete it.
+func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
+	t.Parallel()
+	if builtPrepushCheckPath != "/opt/legion/githooks/prepush-check" {
+		t.Fatalf("the push step's path is %s, want the worker image's /opt/legion/githooks/prepush-check", builtPrepushCheckPath)
+	}
+	dir := t.TempDir()
+	script, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
+	writeStandIn := func(t *testing.T) {
+		t.Helper()
+		if err := execfile.Write(script, []byte(prepushStandIn), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStandIn(t)
+	bin := prepushBin(t)
+	failingBin := gitOnRemote(t, "echo \"fatal: the stand-in git refuses git remote\" >&2\nexit 1")
+
+	type repo struct {
+		dir, dest, other, lines string
+		fixture                 fixturegit.Runner
+	}
+	remotes := func(r repo, pairs ...string) {
+		for i := 0; i < len(pairs); i += 2 {
+			r.fixture.Run(r.dir, "git", "remote", "add", pairs[i], pairs[i+1])
+		}
+	}
+	byName := func(_ *testing.T, r repo) (string, string, []string) {
+		remotes(r, "origin", r.dest, "upstream", hostURL)
+		return "origin", r.dest, []string{r.dest}
+	}
+	for _, tc := range []struct {
+		name          string
+		push          func(t *testing.T, r repo) (remote, url string, listed []string)
+		unreadable    bool
+		refuses       bool
+		noScript      bool
+		noTemp        bool
+		failingRemote bool
+		ran           bool
+		ref           string
+		code          int
+		printed       string
+	}{
+		{name: "a push by a remote's name", push: byName, ran: true, ref: "refs/remotes/origin/HEAD"},
+		{
+			name: "a push to the URL of configured remotes, the first of them in git remote order",
+			push: func(_ *testing.T, r repo) (string, string, []string) {
+				remotes(r, "origin", r.dest, "mirror", r.dest, "backup", r.other, "upstream", hostURL)
+				return r.dest, r.dest, []string{r.other + ".unlisted", r.dest}
+			},
+			ran: true, ref: "refs/remotes/mirror/HEAD",
+		},
+		{
+			name: "a push to a URL no remote has",
+			push: func(_ *testing.T, r repo) (string, string, []string) {
+				remotes(r, "backup", r.other, "upstream", hostURL)
+				return r.dest, r.dest, []string{r.dest}
+			},
+			ran: true, ref: "",
+		},
+		{
+			name: "a push whose git remote fails below the bound", push: byName, failingRemote: true,
+			ran: true, ref: "",
+			printed: regexp.QuoteMeta("prepush: the default branch's remote-tracking ref could not be read: ") +
+				`[^\n]*` + regexp.QuoteMeta("fatal: the stand-in git refuses git remote") + `\n`,
+		},
+		{
+			name: "a destination the list does not hold",
+			push: func(_ *testing.T, r repo) (string, string, []string) {
+				remotes(r, "origin", r.dest, "upstream", hostURL)
+				return "origin", r.dest, []string{r.other}
+			},
+		},
+		{
+			name: "a push the leak check refuses", push: byName, refuses: true, code: leakguard.StatusRefused,
+			printed: regexp.QuoteMeta("LEAK CHECK: refusing the push to origin: the deployment's private-name rules match it\n" +
+				"  " + leakguardtest.ReportLine(refusedFile, leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, refusedLine) + "\n"),
+		},
+		{
+			name: "a push the leak check clears as local",
+			push: func(_ *testing.T, r repo) (string, string, []string) {
+				remotes(r, "origin", r.dest)
+				return "origin", r.dest, []string{r.dest}
+			},
+		},
+		{
+			name: "a list that cannot be read", push: byName, unreadable: true,
+			printed: regexp.QuoteMeta("prepush: the trusted list could not be read, so no repository is trusted: "+list) + ` .+\n`,
+		},
+		{
+			name: "a TMPDIR that names no directory, where the update lines cannot be kept for the step", push: byName, noTemp: true,
+			printed: regexp.QuoteMeta("prepush: the push step could not start (keep git's update lines for it: open /nonexistent/legion-test-no-tmpdir/") +
+				`[^ ]+: no such file or directory\), not checked\n`,
+		},
+		{
+			name: "a step that names no file", push: byName, noScript: true,
+			printed: regexp.QuoteMeta("prepush: the push step could not start (run " + script + ": no such file or directory), not checked\n"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			fixture, repoDir, line := aPushOfARefusedLine(t, root)
+			fixture.Run(repoDir, "git", "tag", "v1")
+			r := repo{dir: repoDir, dest: filepath.Join(root, "dest.git"), other: filepath.Join(root, "other.git"), fixture: fixture,
+				lines: line + "refs/tags/v1 " + strings.Fields(line)[1] + " refs/tags/v1 " + noSHA + "\n"}
+			fixture.Run(root, fixturegit.InitBare(r.dest, "main")...)
+			remote, url, listed := tc.push(t, r)
+			if err := os.RemoveAll(list); err != nil {
+				t.Fatal(err)
+			}
+			if tc.unreadable {
+				if err := os.Mkdir(list, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(list, []byte(strings.Join(listed, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.noScript {
+				if err := os.Remove(script); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { writeStandIn(t) })
+			}
+			record, tmp := t.TempDir(), t.TempDir()
+			if tc.noTemp {
+				tmp = "/nonexistent/legion-test-no-tmpdir"
+			}
+			path := bin
+			if tc.failingRemote {
+				path = failingBin + string(os.PathListSeparator) + bin
+			}
+			cmd := legionCommand(t, r.dir, map[string]string{
+				"PATH": path, "TMPDIR": tmp, "GIT_ALLOW_PROTOCOL": "file", prepushRecordEnv: record,
+				testPrepushListEnv: list, testPrepushCheckEnv: script,
+			}, "leak-check", "pre-push", remote, url)
+			cmd.Env = append(cmd.Env, fixtureenv.Home(t.TempDir())...)
+			if tc.refuses {
+				cmd.Env = append(cmd.Env, leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+			}
+			code, stdout, stderr := runLegionCommand(t, cmd, r.lines)
+			if stdout != "" {
+				t.Errorf("printed %q on standard output, want nothing", stdout)
+			}
+			args, ppid, stdin := readRecord(t, filepath.Join(record, "args")), readRecord(t, filepath.Join(record, "ppid")), readRecord(t, filepath.Join(record, "stdin"))
+			if !tc.ran {
+				if args != "" || ppid != "" || stdin != "" {
+					t.Errorf("the push step ran: argv %q, standard input %q", args, stdin)
+				}
+				if code != tc.code || !regexp.MustCompile(`^(?s:`+tc.printed+`)$`).MatchString(stderr) {
+					t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want exit %d and stderr matching %q", remote, url, code, stderr, tc.code, tc.printed)
+				}
+				return
+			}
+			if code != prepushStandInStatus || !regexp.MustCompile(`^(?s:`+tc.printed+regexp.QuoteMeta("the stand-in ran\n")+`)$`).MatchString(stderr) {
+				t.Errorf("legion leak-check pre-push %s %s = exit %d, stderr %q; want the step's exit %d and its line after stderr matching %q", remote, url, code, stderr, prepushStandInStatus, tc.printed)
+			}
+			if want := strings.Join([]string{script, remote, url, tc.ref}, "\x00") + "\x00"; args != want {
+				t.Errorf("the push step got argv %q, want %q", args, want)
+			}
+			if stdin != r.lines {
+				t.Errorf("the push step read %q on its standard input, want git's update lines %q", stdin, r.lines)
+			}
+			if want := strconv.Itoa(cmd.Process.Pid) + "\n"; ppid != want {
+				t.Errorf("the push step's parent was process %q, want the command's own %q: the command starts it as a child and rereads after it", ppid, want)
+			}
+		})
+	}
+}
+
+func prepushBin(t *testing.T) string {
+	t.Helper()
+	bin := t.TempDir()
+	links := map[string]string{"git": fixturegit.CompiledGit(t)}
+	for _, name := range []string{"cat", "sleep"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links[name] = path
+	}
+	for name, path := range links {
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
+}
+
+func gitOnRemote(t *testing.T, onRemote string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := execfile.Write(filepath.Join(dir, "git"), []byte(`#!/bin/sh
+n=0 skip=
+for a do
+	n=$((n + 1))
+	if [ -n "$skip" ]; then
+		skip=
+		continue
+	fi
+	case $a in
+	-c) skip=1 ;;
+	-*) ;;
+	*)
+		if [ "$a" = remote ] && [ "$n" -eq "$#" ]; then
+`+onRemote+`
+		fi
+		break
+		;;
+	esac
+done
+exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+var prepushHoldingStandIn = `#!/bin/sh
+record=$` + prepushRecordEnv + `
+stop() {
+	echo "$1" >"$record/signal"
+	echo "step ended" >>"$record/order"
+	[ -f "$record/exit-zero" ] && exit 0
+	exit "$2"
+}
+trap 'stop INT 130' INT
+trap 'stop TERM 143' TERM
+trap 'stop HUP 129' HUP
+echo "$PPID" >"$record/ppid"
+while [ ! -f "$record/release" ]; do sleep 0.05; done
+`
+
+func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	script, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
+	if err := execfile.Write(script, []byte(prepushHoldingStandIn), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(list, []byte(hostURL+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := prepushBin(t)
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(t *testing.T, path, record string) (cmd *exec.Cmd, ended <-chan struct{}, code func() int) {
+		t.Helper()
+		root := t.TempDir()
+		fixture, repo, line := aPushOfARefusedLine(t, root)
+		fixture.Run(repo, "git", "remote", "add", "origin", hostURL)
+		cmd = legionCommand(t, repo, map[string]string{
+			"PATH": path, "TMPDIR": t.TempDir(), "GIT_ALLOW_PROTOCOL": "file", prepushRecordEnv: record,
+			testPrepushListEnv: list, testPrepushCheckEnv: script,
+		}, "leak-check", "pre-push", "origin", hostURL)
+		cmd.Env = append(cmd.Env, fixtureenv.Home(t.TempDir())...)
+		cmd.Stdin = strings.NewReader(line)
+		printed, err := os.Create(filepath.Join(t.TempDir(), "printed"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { printed.Close() })
+		cmd.Stdout, cmd.Stderr = printed, printed
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		var waited error
+		go func() {
+			waited = cmd.Wait()
+			close(done)
+		}()
+		t.Cleanup(func() {
+			_ = os.WriteFile(filepath.Join(record, "release"), nil, 0o600)
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+			}
+			t.Logf("the command printed: %s", readRecord(t, printed.Name()))
+		})
+		return cmd, done, func() int {
+			if exit, ok := waited.(*exec.ExitError); ok {
+				return exit.ExitCode()
+			}
+			if waited != nil {
+				t.Fatalf("legion leak-check pre-push: %v", waited)
+			}
+			return 0
+		}
+	}
+
+	t.Run("a SIGINT while the command reads the default branch's ref starts no step", func(t *testing.T) {
+		record := t.TempDir()
+		if err := os.WriteFile(filepath.Join(record, "release"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		reading := filepath.Join(t.TempDir(), "reading")
+		holding := gitOnRemote(t, ": >"+shellprefix.Literal(reading)+"\nexec "+shellprefix.Literal(sleep)+" 600")
+		cmd, ended, code := start(t, holding+string(os.PathListSeparator)+bin, record)
+		testwait.Eventually(t, "the command to read the remotes for the default branch's ref", func() bool {
+			_, err := os.Stat(reading)
+			return err == nil
+		})
+		if err := syscall.Kill(cmd.Process.Pid, syscall.SIGINT); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the command to end after its SIGINT", ended)
+		if got := code(); got != 128+int(syscall.SIGINT) {
+			t.Errorf("the command ended with %d after a SIGINT during its ref read, want %d", got, 128+int(syscall.SIGINT))
+		}
+		if ppid := readRecord(t, filepath.Join(record, "ppid")); ppid != "" {
+			t.Errorf("the push step ran, as a child of %q, after a SIGINT during the command's ref read; want no step", ppid)
+		}
+	})
+
+	t.Run("a SIGTERM to the command alone during the step stops the step", func(t *testing.T) {
+		record := t.TempDir()
+		cmd, ended, code := start(t, bin, record)
+		ppid := testwait.Until(t, "the push step to start", func() (string, bool) {
+			ppid := readRecord(t, filepath.Join(record, "ppid"))
+			return ppid, strings.HasSuffix(ppid, "\n")
+		})
+		if want := strconv.Itoa(cmd.Process.Pid) + "\n"; ppid != want {
+			t.Errorf("the push step's parent was process %q, want the command's own %q", ppid, want)
+		}
+		if err := syscall.Kill(cmd.Process.Pid, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		signal := filepath.Join(record, "signal")
+		if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return readRecord(t, signal) == "TERM\n" }) {
+			t.Errorf("the push step had %q, not TERM, 10 s after the command got a SIGTERM: want the command to pass the signal on", readRecord(t, signal))
+		}
+		if err := os.WriteFile(filepath.Join(record, "release"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the command to end after its SIGTERM", ended)
+		if got := code(); got != 128+int(syscall.SIGTERM) {
+			t.Errorf("the command ended with %d after a SIGTERM during its step, want the step's %d", got, 128+int(syscall.SIGTERM))
+		}
+	})
+
+	t.Run("a SIGTERM during a step that exits 0 on it ends the command with the signal and starts no git after the step", func(t *testing.T) {
+		record := t.TempDir()
+		if err := os.WriteFile(filepath.Join(record, "exit-zero"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		order := filepath.Join(record, "order")
+		noting := t.TempDir()
+		if err := execfile.Write(filepath.Join(noting, "git"), []byte("#!/bin/sh\necho git >>"+shellprefix.Literal(order)+"\nexec "+shellprefix.Literal(fixturegit.CompiledGit(t))+" \"$@\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cmd, ended, code := start(t, noting+string(os.PathListSeparator)+bin, record)
+		testwait.Eventually(t, "the push step to start", func() bool {
+			return strings.HasSuffix(readRecord(t, filepath.Join(record, "ppid")), "\n")
+		})
+		if err := syscall.Kill(cmd.Process.Pid, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Receive(t, "the command to end after its SIGTERM", ended)
+		if got := code(); got != 128+int(syscall.SIGTERM) {
+			t.Errorf("the command ended with %d after a SIGTERM during a step that exits 0 on it, want %d", got, 128+int(syscall.SIGTERM))
+		}
+		lines := strings.Split(strings.TrimSuffix(readRecord(t, order), "\n"), "\n")
+		if at := slices.Index(lines, "step ended"); at < 1 || at != len(lines)-1 || lines[0] != "git" {
+			t.Errorf("the command's gits and the step's end came in the order %q; want gits, then the step's end last", lines)
+		}
+	})
+}
+
+func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cancel(errHangup)
+	var stderr strings.Builder
+	step := &prepushStep{lines: []byte("refs/heads/main " + noSHA + " refs/heads/main " + noSHA + "\n"), remote: "origin", url: hostURL}
+	if got, want := step.run(ctx, &stderr), 128+int(syscall.SIGHUP); got != want || stderr.String() != "" {
+		t.Errorf("the push step's run under a context a SIGHUP ended = %d, printing %q; want %d and nothing printed", got, stderr.String(), want)
+	}
+}
+
+func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	env[leakguard.RulesFileVar] = leakguardtest.WriteRules(t, t.TempDir())
+	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
+	dir := t.TempDir()
+	step, list := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "prepush-repositories.txt")
+	if err := execfile.Write(step, []byte("#!/bin/sh\necho '"+prepushStepStarted+"' >/proc/$"+testGhShimPIDEnv+"/fd/2\nexit "+strconv.Itoa(prepushStandInStatus)+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(list, []byte("https://github.com/acme/widgets.git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env[testPrepushListEnv], env[testPrepushCheckEnv] = list, step
+	repo, _, line := aPushFixture(t, "a fixture commit")
+	env["PATH"] = gitWithNoAdvertisedTips(t) + ":" + ghWrapperDir(t) + ":" + os.Getenv("PATH")
+	run := ghRelayPrePushRun(t, repo, env, line)
+	if run.code != prepushStandInStatus {
+		t.Fatalf("legion leak-check pre-push = exit %d, stderr %q; want the push step's %d", run.code, run.stderr, prepushStandInStatus)
+	}
+	before, after, started := strings.Cut(run.log.String(), prepushStepStarted+"\n")
+	if !started {
+		t.Fatalf("the push step wrote no line to the container's log: %q", run.log.String())
+	}
+	lines := ghCallLines(t, before)
+	if len(lines) == 0 {
+		t.Fatalf("no legion_gh_calls line before the push step started: %q", run.log.String())
+	}
+	last := lines[len(lines)-1]
+	if status, ok := last["status"].(float64); last["final"] != true || !ok || int(status) != leakguard.StatusClean {
+		t.Errorf("the call's last line before the push step started has final %v and status %v; want the final line with the guard's status, %d", last["final"], last["status"], leakguard.StatusClean)
+	}
+	if later := ghCallLines(t, after); len(later) != 0 {
+		t.Errorf("the container's log holds %d legion_gh_calls lines after the push step started, want none: the record takes in the step: %v", len(later), later)
+	}
+}

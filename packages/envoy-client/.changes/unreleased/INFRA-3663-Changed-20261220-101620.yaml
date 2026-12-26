@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A session's GitHub wildcard follows no Event Streams event (`notifications.github.<owner>.<repo>.stream.>`),
+  as it follows no CI copy: a frame of either kind is handed over only for a topic that names it.
+time: 2026-12-20T10:16:20Z
+custom:
+  Issue: INFRA-3663

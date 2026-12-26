@@ -1,0 +1,442 @@
+import { beforeAll, expect, spyOn, test } from "bun:test";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { holdNotifications } from "../../__tests__/commits";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerAgentStates } from "../../__tests__/send-answers";
+import { wholeText } from "../../__tests__/whole-text";
+import { api } from "../../api/client";
+import type {
+  Agent,
+  BroadcastExclusion,
+  BroadcastRead,
+  Message,
+  MessageDelivery,
+  UserAgentStates,
+} from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { BroadcastPage } from "./BroadcastPage";
+import { messageDeliveryFields } from "./delivery-fixture";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+const agents: Agent[] = [
+  {
+    capabilities: ["aside", "btw", "steer"],
+    dir: "/workspaces/planner",
+    host: "build-host",
+    last_activity: null,
+    last_seen: Date.now(),
+    machine_id: "build-host",
+    open_asks: 0,
+    roles: [],
+    session_id: "planner-session",
+    state: "live",
+    title: "Planner",
+  },
+];
+
+function attempt(overrides: Partial<MessageDelivery>): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: new Date().toISOString(),
+    delivery: "steer",
+    envelope_id: null,
+    error: null,
+    message_id: "message-1",
+    reply_id: null,
+    session_id: "planner-session",
+    state: "pending",
+    ...overrides,
+  };
+}
+
+function broadcast(deliveries: MessageDelivery[]): BroadcastRead {
+  return {
+    author: { id: "alice", kind: "user" },
+    body: "Report status.",
+    created_at: new Date().toISOString(),
+    delivery: "steer",
+    id: "broadcast-1",
+    recipients: [
+      {
+        message: {
+          author: { id: "alice", kind: "user" },
+          body: "Report status.",
+          broadcast_id: "broadcast-1",
+          created_at: new Date().toISOString(),
+          deliveries,
+          ...messageCorrectionFields(),
+          id: "message-1",
+          in_reply_to: null,
+          issue_key: null,
+          reply_block: null,
+          target: "session:planner-session",
+        },
+        replies: [],
+        session_id: "planner-session",
+      },
+    ],
+  };
+}
+
+function renderBroadcast(
+  read: BroadcastRead,
+  state?: { excluded: readonly BroadcastExclusion[] },
+  agentState: UserAgentStates = {},
+  listed: Agent[] = agents
+) {
+  const getBroadcast = spyOn(api, "getBroadcast").mockResolvedValue(read);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue(listed);
+  const createMessageDelivery = spyOn(api, "createMessageDelivery").mockResolvedValue(
+    attempt({ attempt: 2, state: "sent" })
+  );
+  const getMyAgentState = spyOn(api, "getMyAgentState").mockResolvedValue(agentState);
+  const putAgentState = answerAgentStates().mockResolvedValue({ unread_replies: 0 });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[{ pathname: "/agents/broadcasts/broadcast-1", state }]}>
+      <QueryClientProvider client={queryClient}>
+        <Routes>
+          {}
+          <Route
+            element={
+              <main>
+                <BroadcastPage />
+              </main>
+            }
+            path="/agents/broadcasts/:id"
+          />
+        </Routes>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    createMessageDelivery,
+    getBroadcast,
+    putAgentState,
+    restore: () => {
+      putAgentState.mockRestore();
+      getMyAgentState.mockRestore();
+      createMessageDelivery.mockRestore();
+      listAgents.mockRestore();
+      getBroadcast.mockRestore();
+    },
+    view,
+  };
+}
+
+function threadMessage(id: string, author: Message["author"], body: string): Message {
+  return {
+    author,
+    body,
+    broadcast_id: null,
+    created_at: new Date().toISOString(),
+    deliveries: [],
+    ...messageCorrectionFields(),
+    id,
+    in_reply_to: "message-1",
+    issue_key: null,
+    reply_block: null,
+    target: null,
+  };
+}
+
+function answeredBroadcast(): BroadcastRead {
+  const read = broadcast([attempt({ envelope_id: "e1", state: "sent" })]);
+  const [recipient] = read.recipients ?? [];
+  if (recipient === undefined) throw new Error("the fixture has no recipient");
+  const session = { id: "planner-session", kind: "session" } as const;
+  return {
+    ...read,
+    recipients: [
+      {
+        ...recipient,
+        replies: [
+          threadMessage("answer-1", session, "Standing down."),
+          threadMessage("follow-up", { id: "alice", kind: "user" }, "And the build?"),
+          threadMessage("answer-2", session, "Green."),
+        ],
+      },
+    ],
+  };
+}
+
+test("opening a broadcast marks the recipient's answers read by id, and only the session's own", async () => {
+  const page = renderBroadcast(answeredBroadcast(), undefined, {
+    "planner-session": { unread_replies: 2 },
+  });
+  try {
+    await waitFor(() =>
+      expect(page.putAgentState).toHaveBeenCalledWith(
+        "planner-session",
+        { read_replies: ["answer-1", "answer-2"] },
+        expect.objectContaining({ key: expect.any(String) })
+      )
+    );
+    expect(page.putAgentState).toHaveBeenCalledTimes(1);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a broadcast page keeps the server exclusion reason as written", async () => {
+  const serverExcluded = [
+    {
+      reason: "does not advertise btw",
+      session_id: "reviewer-session",
+      title: "Reviewer",
+    },
+  ] satisfies BroadcastExclusion[];
+  const page = renderBroadcast(broadcast([attempt({ state: "sent" })]), {
+    excluded: serverExcluded,
+  });
+
+  try {
+    expect(
+      await screen.findByText(
+        (_, element) =>
+          element?.textContent ===
+          "Excluded: Reviewer (does not advertise btw). Nothing was sent to them."
+      )
+    ).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a recipient whose send is still outstanding offers no retry at all", async () => {
+  const page = renderBroadcast(broadcast([attempt({})]));
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    expect(within(row).getByText(wholeText("Sending to Planner (Send)"))).toBeTruthy();
+    expect(
+      within(row)
+        .queryAllByRole("button")
+        .map((button) => button.textContent)
+    ).toEqual([]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a pending attempt nobody is carrying offers a same-mode retry and no mode change", async () => {
+  const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
+  const page = renderBroadcast(broadcast([stranded]));
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    const buttons = within(row)
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+    expect(buttons).toEqual(["Retry"]);
+    expect(
+      within(row).getByText(
+        (_, element) =>
+          element?.textContent ===
+          "Nobody is carrying this send. Retry uses Send again, which cannot deliver it twice unless the session restarted since it was sent."
+      )
+    ).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(within(row).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
+    );
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a stranded recipient's Retry keeps the keyboard focus while its retry is out, and a second press sends nothing", async () => {
+  const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
+  const page = renderBroadcast(broadcast([stranded]));
+  const delivered = Promise.withResolvers<MessageDelivery>();
+  page.createMessageDelivery.mockImplementation(() => delivered.promise);
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    const retry = within(row).getByRole("button", { name: "Retry" });
+    await pressHeld(userEvent.setup(), retry, {
+      name: "Retry",
+      sent: () => page.createMessageDelivery.mock.calls.length,
+    });
+    expect(retry).toBeEnabled();
+    await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a stranded send older than the duplicate window is not promised a single delivery", async () => {
+  const aged = attempt({
+    created_at: new Date(Date.now() - DELIVERY_DUPLICATE_WINDOW_MS - 60_000).toISOString(),
+  });
+  const page = renderBroadcast(broadcast([aged]));
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    expect(within(row).queryByText(/cannot deliver it twice/)).not.toBeInTheDocument();
+    expect(within(row).getByText(/may deliver it twice/)).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a failed attempt offers the same-mode retry and the mode changes", async () => {
+  const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
+  const page = renderBroadcast(broadcast([failed]));
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    const buttons = within(row)
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+    expect(buttons).toEqual(["Retry", "Use BTW instead"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test.each([
+  ["Retry", "steer", "failed"],
+  ["Use BTW instead", "steer", "failed"],
+  ["Use Send instead", "btw", "failed"],
+  ["Retry", "steer", "pending"],
+] as const)("%s hands the focus on once its write lands", async (label, delivery, state) => {
+  const user = userEvent.setup();
+  const first = attempt({
+    created_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+    delivery,
+    error: state === "failed" ? "no live session" : null,
+    state,
+  });
+  const page = renderBroadcast(broadcast([first]));
+  const read = Promise.withResolvers<BroadcastRead>();
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const button = await screen.findByRole("button", { name: label });
+    page.getBroadcast.mockImplementation(() => read.promise);
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(page.getBroadcast).toHaveBeenCalledTimes(2));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(button);
+
+    const refresh = holdNotifications();
+    try {
+      await act(async () => {
+        read.resolve(broadcast([first, attempt({ attempt: 2, envelope_id: "e2", state: "sent" })]));
+      });
+      await afterFrameAndTasks();
+      refresh.tell();
+      await waitFor(() => expect(button).not.toBeInTheDocument());
+    } finally {
+      refresh.tell();
+    }
+    await afterFrameAndTasks();
+    expect(screen.getAllByRole("link", { name: "Planner" }).at(-1)).toHaveFocus();
+  } finally {
+    stopFixup();
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a failed attempt's retry row holds a mode the recipient does not take, and says why", async () => {
+  const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
+  const page = renderBroadcast(broadcast([failed]), undefined, {}, [
+    { ...(agents[0] as Agent), capabilities: ["aside", "steer"] },
+  ]);
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: "Use BTW instead" })).toBeDisabled()
+    );
+    expect(within(row).getByText(wholeText("Planner does not support BTW."))).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Retry" })).toBeEnabled();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a delivered recipient offers nothing", async () => {
+  const page = renderBroadcast(broadcast([attempt({ envelope_id: "e1", state: "sent" })]));
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    expect(within(row).getByText(wholeText("Sent to Planner (Send)"))).toBeTruthy();
+    const heading = within(row).getByRole("heading", { level: 3 });
+    const recipient = heading.querySelector('[data-agent-name="planner-session"]');
+    expect(recipient?.getAttribute("data-agent-state")).toBe("running");
+    expect(within(heading).getByRole("link", { name: "Planner" })).toHaveAttribute(
+      "href",
+      "/agents/planner-session/live"
+    );
+    expect(
+      within(row)
+        .queryAllByRole("button")
+        .map((button) => button.textContent)
+    ).toEqual([]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test("the broadcast's body and a recipient's answer render as Markdown blocks, lists included", async () => {
+  const read = answeredBroadcast();
+  const session = { id: "planner-session", kind: "session" } as const;
+  const listed: BroadcastRead = {
+    ...read,
+    body: "Three things:\n\n1. **Stop** the deploy\n2. Check `deploy.yml`",
+    recipients: (read.recipients ?? []).map((recipient) => ({
+      ...recipient,
+      replies: [threadMessage("answer-1", session, "Done:\n\n- stopped\n- *green*")],
+    })),
+  };
+  const page = renderBroadcast(listed);
+  try {
+    const heading = await screen.findByRole("heading", { name: "Broadcast to 1 agent" });
+    const header = heading.closest("header");
+    if (header === null) throw new Error("the broadcast has no header");
+    await waitFor(() =>
+      expect(Array.from(header.querySelectorAll("ol > li"), (item) => item.textContent)).toEqual([
+        "Stop the deploy",
+        "Check deploy.yml",
+      ])
+    );
+    expect(header.querySelector("ol > li > strong")?.textContent).toBe("Stop");
+    expect(header.querySelector("ol > li > code")?.textContent).toBe("deploy.yml");
+    expect(header.textContent).not.toContain("**");
+
+    const row = await screen.findByRole("article", { name: "Planner" });
+    await waitFor(() =>
+      expect(Array.from(row.querySelectorAll("ul > li"), (item) => item.textContent)).toEqual([
+        "stopped",
+        "green",
+      ])
+    );
+    expect(row.querySelector("ul > li > em")?.textContent).toBe("green");
+    expect(row.textContent).not.toContain("- stopped");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});

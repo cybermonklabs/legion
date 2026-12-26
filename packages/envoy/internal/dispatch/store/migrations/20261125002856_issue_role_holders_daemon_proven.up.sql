@@ -1,0 +1,36 @@
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:bfea9dfa519bfb71eefe81c3dd171ae5492a57917c8cbea30c309494eb87f244
+--
+-- 20261125002856_issue_role_holders_daemon_proven.up.sql — whether the Legion daemon's own token
+-- wrote each role holder pair.
+--
+-- Before the release that stopped judging a Legion issue's writer by its role and its scope,
+-- DISPATCH_LEGION_STATUS_SCOPE let the architect that owned a Legion issue write its status only
+-- where a daemon-proven role-holder pair named that architect. A credential that proves no
+-- session can name the daemon's session in the body, so the pair recorded which credential wrote it.
+--
+-- daemon_proven recorded whether the credential that last published the pair proved a daemon's
+-- session and held legion-status: the daemon's own broker token. The session was
+-- legion-daemon:<project> of the issue's project, or legion-daemon:<P> of another project's daemon
+-- whose token named P. In those releases each publication wrote the flag on each pair it stored,
+-- a pair it kept unchanged included, with DISPATCH_LEGION_STATUS_SCOPE on or off. A row stored
+-- before this migration read false until the daemon's own token published its issue again.
+--
+-- Adding a column with a constant default writes the catalog alone, so it rewrites no row. The
+-- ALTER takes ACCESS EXCLUSIVE on issue_role_holders, which each publication writes and each read
+-- of an issue's role holders reads, and holds it for the catalog write alone. It must first wait
+-- for each transaction that holds the table: the runner bounds that wait at pgmigrate.LockTimeout
+-- and retries within the run's shared budget (`internal/pgmigrate/doc.go`).
+--
+-- The release before this one neither reads nor writes the column, so the two roll side by side
+-- (`internal/dispatch/store/README.md`): a pair that release inserts
+-- names its own columns alone and takes the default, unmarked, and a pair it keeps keeps its
+-- mark. Rolling back past this migration is an image rollback alone; the column is read by nothing.
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:acd172f60615186d8df54b0b9ceec3669e4d5f6f80e971883213dc6a0c6c026b
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:af0902b06bbb6fa2203cd811c1f8c745186750e4eb4f3b18e09261f951871650
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:847f6df61dc38be6cd15d9ac1ee640ebb147c30a7f4e2600ca41a9533d3ee84c
+--
+-- `issue_role_holders.daemon_proven` is `boolean not null default false`.
+-- A later release's role-holder route neither wrote nor read this column
+-- (api/issue_role_holders.go, putIssueRoleHoldersFrom), so a pair it inserted took the default.
+-- The column stayed in the schema for a later release to drop.
+alter table issue_role_holders add column daemon_proven boolean not null default false;

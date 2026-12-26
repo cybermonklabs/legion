@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The `register_plan` tool no longer tells owners that Legion refuses a plan because a task has no tester or reviewer.
+time: 2026-12-22T06:06:51Z
+custom:
+  Issue: INFRA-6532

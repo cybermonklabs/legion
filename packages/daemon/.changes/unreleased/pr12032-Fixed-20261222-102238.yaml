@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+    When Dispatch refuses an architect's close because a required check has not passed,
+    Legion returns 409 CLOSE_CHECKS_NOT_PASSING instead of a gateway error. The response
+    names the checks and tells the architect what to do before trying again.
+time: 2026-12-22T10:22:38Z
+custom:
+    Issue: pr12032

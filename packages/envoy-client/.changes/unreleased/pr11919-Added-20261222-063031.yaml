@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Add `dispatch config list`, `get`, `set` and `unset` to read and change Dispatch settings.
+  Project settings take `--project`; each write names the acting session, needs the `settings`
+  scope, prints one JSON value and keeps Dispatch's refusals. `dispatch project-update` and the
+  `--action add` and `--action remove` of `dispatch architecture-source` and
+  `dispatch spec-source` are retired: `dispatch config` makes those writes.
+time: 2026-12-22T06:30:31Z
+custom:
+  Issue: pr11919

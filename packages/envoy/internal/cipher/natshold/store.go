@@ -1,0 +1,565 @@
+package natshold
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+var (
+	ErrNoRow         = errors.New("natshold: there is no hold row; the operator restores it")
+	ErrGenMismatch   = errors.New("natshold: the gen named is not the one stored")
+	ErrHoldMismatch  = errors.New("natshold: the hold id named is not the current hold row's")
+	ErrBadTransition = errors.New("natshold: the hold row may not move to that phase with that hold id")
+	ErrRowExists     = errors.New("natshold: the hold row exists, so there is nothing to restore")
+	ErrGenLogged     = errors.New("natshold: the log already holds the gen the write would store")
+)
+
+type Conflict struct {
+	Err        error
+	Current    *Row
+	RestoreGen uint64
+	HoldID     string
+}
+
+func (c *Conflict) Error() string { return c.Err.Error() }
+func (c *Conflict) Unwrap() error { return c.Err }
+
+type Row struct {
+	Gen       uint64
+	Phase     string
+	HoldID    string
+	Reason    string
+	UpdatedAt time.Time
+	UpdatedBy string
+	SignedAt  time.Time
+	Sig       string
+}
+
+const (
+	KindCohort    = "cohort"
+	KindConvert   = "convert"
+	KindDone      = "done"
+	KindSelection = "selection"
+)
+
+func RecordKind(kind string) bool {
+	switch kind {
+	case KindCohort, KindConvert, KindDone, KindSelection:
+		return true
+	}
+	return false
+}
+
+const (
+	CutoverDone       = "done"
+	CutoverRolledBack = "rolled_back"
+)
+
+type Record struct {
+	HoldID, Kind, Key string
+	Value             json.RawMessage
+	Gen               uint64
+	WrittenAt         time.Time
+	Sig               string
+}
+
+type Deletion struct {
+	HoldID, Kind, Key string
+	Gen               uint64
+	DeletedAt         time.Time
+	Sig               string
+}
+
+type Cutover struct {
+	Family, State, HoldID string
+	HoldGen               uint64
+	WrittenAt             time.Time
+	WrittenBy             string
+	Sig                   string
+}
+
+type Store struct {
+	Pool   *pgxpool.Pool
+	Schema string
+}
+
+const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig`
+
+func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
+
+func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) error) error {
+	return s.inTx(ctx, pgx.TxOptions{AccessMode: access}, fn)
+}
+
+func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) error) error {
+	tx, err := s.Pool.BeginTx(ctx, options)
+	if err != nil {
+		return fmt.Errorf("natshold: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
+		return fmt.Errorf("natshold: set the search path: %w", err)
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func scanRow(row pgx.Row) (Row, error) {
+	var out Row
+	var gen int64
+	if err := row.Scan(&gen, &out.Phase, &out.HoldID, &out.Reason, &out.UpdatedAt, &out.UpdatedBy, &out.SignedAt, &out.Sig); err != nil {
+		return Row{}, err
+	}
+	if gen < 0 {
+		return Row{}, fmt.Errorf("natshold: the hold row's gen is %d", gen)
+	}
+	out.Gen = uint64(gen)
+	return out, nil
+}
+
+func (s Store) currentRow(ctx context.Context, tx pgx.Tx, lock string) (Row, bool, error) {
+	row, err := scanRow(tx.QueryRow(ctx, `select `+rowColumns+` from `+s.table("nats_hold")+` where id = 1 `+lock))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Row{}, false, nil
+	case err != nil:
+		return Row{}, false, fmt.Errorf("natshold: read the hold row: %w", err)
+	}
+	return row, true, nil
+}
+
+func (s Store) Row(ctx context.Context) (Row, bool, error) {
+	var row Row
+	var found bool
+	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
+		var err error
+		row, found, err = s.currentRow(ctx, tx, "")
+		return err
+	})
+	return row, found, err
+}
+
+func moveRefusal(current Row, phase, holdID string, used bool) error {
+	released, prepare, held := string(natsgrant.OperatorPhaseReleased), string(natsgrant.OperatorPhasePrepare), string(natsgrant.OperatorPhaseHeld)
+	switch {
+	case current.Phase == released && phase == prepare:
+		if holdID == "" || holdID == current.HoldID || used {
+			return fmt.Errorf("%w: a hold begins with a new hold id, never empty and never one an earlier hold held", ErrBadTransition)
+		}
+		return nil
+	case current.Phase == prepare && phase == held, (current.Phase == prepare || current.Phase == held) && phase == released:
+		if holdID != current.HoldID {
+			return ErrHoldMismatch
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: %s may not move to %q", ErrBadTransition, current.Phase, phase)
+}
+
+func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept func(current Row, log []LogEntry) error) (Row, error) {
+	var moved Row
+	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
+		current, found, err := s.currentRow(ctx, tx, "for update")
+		switch {
+		case err != nil:
+			return err
+		case !found:
+			return &Conflict{Err: ErrNoRow}
+		}
+		log, err := s.logIn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := accept(current, log); err != nil {
+			return err
+		}
+		if current.Gen != expectedGen {
+			return &Conflict{Err: ErrGenMismatch, Current: &current}
+		}
+		used := false
+		if current.Phase == string(natsgrant.OperatorPhaseReleased) && next.Phase == string(natsgrant.OperatorPhasePrepare) && next.HoldID != "" {
+			if err := tx.QueryRow(ctx, `select exists (select 1 from `+s.table("nats_hold_log")+` where hold_id = $1)`, next.HoldID).Scan(&used); err != nil {
+				return fmt.Errorf("natshold: read the log's hold ids: %w", err)
+			}
+		}
+		if err := moveRefusal(current, next.Phase, next.HoldID, used); err != nil {
+			conflict := &Conflict{Err: err, Current: &current}
+			if errors.Is(err, ErrHoldMismatch) {
+				conflict.HoldID = current.HoldID
+			}
+			return conflict
+		}
+		moved, err = scanRow(tx.QueryRow(ctx, `with moved as (
+				update `+s.table("nats_hold")+` set gen = gen + 1, phase = $2, hold_id = $3, reason = $4, updated_at = now(),
+					updated_by = $5, signed_at = $6, sig = $7
+				where id = 1 and gen = $1
+				returning `+rowColumns+`
+			), logged as (
+				insert into `+s.table("nats_hold_log")+` (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig)
+				select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from moved
+			)
+			select `+rowColumns+` from moved`,
+			int64(expectedGen), next.Phase, next.HoldID, next.Reason, next.UpdatedBy, next.SignedAt, next.Sig))
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return &Conflict{Err: ErrGenMismatch, Current: &current}
+		case store.IsUniqueViolation(err):
+			return &Conflict{Err: fmt.Errorf("%w: gen %d", ErrGenLogged, expectedGen+1)}
+		}
+		return err
+	})
+	return moved, err
+}
+
+type LogEntry struct {
+	Gen      uint64
+	Phase    string
+	HoldID   string
+	SignedAt time.Time
+	Sig      string
+}
+
+type RestoreJudge struct {
+	Trust func(latest *LogEntry) error
+	Admit func(log []LogEntry, journals []Record, next Row) error
+}
+
+const journalKey = "hold"
+
+func (s Store) journalIn(ctx context.Context, tx pgx.Tx, holdID string) (*Record, error) {
+	rec, err := scanRecord(tx.QueryRow(ctx, `select `+recordColumns+` from `+s.table("nats_hold_records")+` where hold_id = $1 and kind = $2 and key = $3`,
+		holdID, KindDone, journalKey), holdID, KindDone)
+	switch {
+	case err == nil:
+		return &rec, nil
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	}
+	return nil, fmt.Errorf("natshold: read the journal of hold %s: %w", holdID, err)
+}
+
+func (s Store) journalsIn(ctx context.Context, tx pgx.Tx) ([]Record, error) {
+	rows, err := tx.Query(ctx, `select hold_id, `+recordColumns+` from `+s.table("nats_hold_records")+` where kind = $1 and key = $2 order by hold_id`,
+		KindDone, journalKey)
+	if err != nil {
+		return nil, fmt.Errorf("natshold: read the journals: %w", err)
+	}
+	journals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Record, error) {
+		var holdID string
+		var value string
+		var gen int64
+		out := Record{Kind: KindDone}
+		if err := row.Scan(&holdID, &out.Key, &value, &gen, &out.WrittenAt, &out.Sig); err != nil {
+			return Record{}, err
+		}
+		if gen < 1 {
+			return Record{}, fmt.Errorf("natshold: a hold record's gen is %d", gen)
+		}
+		out.HoldID, out.Value, out.Gen = holdID, json.RawMessage(value), uint64(gen)
+		return out, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("natshold: read the journals: %w", err)
+	}
+	return journals, nil
+}
+
+func (s Store) Restore(ctx context.Context, next Row, judge RestoreJudge) (Row, error) {
+	switch next.Phase {
+	case string(natsgrant.OperatorPhaseReleased):
+	case string(natsgrant.OperatorPhaseHeld):
+		if next.HoldID == "" {
+			return Row{}, &Conflict{Err: fmt.Errorf("%w: a held row names its hold", ErrBadTransition)}
+		}
+	default:
+		return Row{}, &Conflict{Err: fmt.Errorf("%w: a restore writes released or held", ErrBadTransition)}
+	}
+	var restored Row
+	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
+		current, found, err := s.currentRow(ctx, tx, "")
+		switch {
+		case err != nil:
+			return err
+		case found:
+			return &Conflict{Err: ErrRowExists, Current: &current}
+		}
+		log, err := s.logIn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var latest *LogEntry
+		if len(log) > 0 {
+			latest = &log[len(log)-1]
+		}
+		if err := judge.Trust(latest); err != nil {
+			return err
+		}
+		want := uint64(1)
+		if latest != nil {
+			want = latest.Gen + 1
+		}
+		if want != next.Gen {
+			return &Conflict{Err: ErrGenMismatch, RestoreGen: want}
+		}
+		journals, err := s.journalsIn(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := judge.Admit(log, journals, next); err != nil {
+			return err
+		}
+		restored, err = scanRow(tx.QueryRow(ctx, `with restored as (
+				insert into `+s.table("nats_hold")+` (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
+				values (1, $1, $2, $3, $4, now(), $5, $6, $7)
+				on conflict (id) do nothing
+				returning `+rowColumns+`
+			), logged as (
+				insert into `+s.table("nats_hold_log")+` (gen, phase, hold_id, reason, written_at, written_by, signed_at, sig)
+				select gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig from restored
+			)
+			select `+rowColumns+` from restored`,
+			int64(next.Gen), next.Phase, next.HoldID, next.Reason, next.UpdatedBy, next.SignedAt, next.Sig))
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return &Conflict{Err: ErrRowExists}
+		case store.IsUniqueViolation(err):
+			return &Conflict{Err: fmt.Errorf("%w: gen %d", ErrGenLogged, next.Gen)}
+		}
+		return err
+	})
+	return restored, err
+}
+
+func (s Store) logIn(ctx context.Context, tx pgx.Tx) ([]LogEntry, error) {
+	rows, err := tx.Query(ctx, `select gen, phase, hold_id, signed_at, sig from `+s.table("nats_hold_log")+` order by gen`)
+	if err != nil {
+		return nil, fmt.Errorf("natshold: read the log: %w", err)
+	}
+	log, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (LogEntry, error) {
+		var e LogEntry
+		var gen int64
+		if err := row.Scan(&gen, &e.Phase, &e.HoldID, &e.SignedAt, &e.Sig); err != nil {
+			return LogEntry{}, err
+		}
+		if gen < 1 {
+			return LogEntry{}, fmt.Errorf("natshold: a log entry is at gen %d", gen)
+		}
+		e.Gen = uint64(gen)
+		return e, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("natshold: read the log: %w", err)
+	}
+	return log, nil
+}
+
+func (s Store) heldBy(ctx context.Context, tx pgx.Tx, holdID, phase string) (Row, error) {
+	current, found, err := s.currentRow(ctx, tx, "for share")
+	switch {
+	case err != nil:
+		return Row{}, err
+	case !found:
+		return Row{}, &Conflict{Err: ErrHoldMismatch}
+	case current.HoldID != holdID || (phase != "" && current.Phase != phase):
+		return Row{}, &Conflict{Err: ErrHoldMismatch, Current: &current, HoldID: current.HoldID}
+	}
+	return current, nil
+}
+
+const recordColumns = `key, value::text, gen, written_at, sig`
+
+func scanRecord(row pgx.Row, holdID, kind string) (Record, error) {
+	out := Record{HoldID: holdID, Kind: kind}
+	var value string
+	var gen int64
+	if err := row.Scan(&out.Key, &value, &gen, &out.WrittenAt, &out.Sig); err != nil {
+		return Record{}, err
+	}
+	if gen < 1 {
+		return Record{}, fmt.Errorf("natshold: a hold record's gen is %d", gen)
+	}
+	out.Value, out.Gen = json.RawMessage(value), uint64(gen)
+	return out, nil
+}
+
+func (s Store) PutRecord(ctx context.Context, rec Record, expectedGen uint64, deleted func(Deletion) bool) (Record, error) {
+	var stored Record
+	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
+		current, err := s.heldBy(ctx, tx, rec.HoldID, "")
+		if err != nil {
+			return err
+		}
+		if expectedGen == 0 {
+			d := Deletion{HoldID: rec.HoldID, Kind: rec.Kind, Key: rec.Key}
+			var gen int64
+			err := tx.QueryRow(ctx, `select gen, deleted_at, sig from `+s.table("nats_hold_record_deletes")+` where hold_id = $1 and kind = $2 and key = $3`,
+				rec.HoldID, rec.Kind, rec.Key).Scan(&gen, &d.DeletedAt, &d.Sig)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+			case err != nil:
+				return fmt.Errorf("natshold: read the record's delete: %w", err)
+			case gen >= 1:
+				d.Gen = uint64(gen)
+				if deleted(d) {
+					return &Conflict{Err: fmt.Errorf("%w: the routes deleted the record at gen %d", ErrGenMismatch, d.Gen), Current: &current}
+				}
+			}
+		}
+		statement := `insert into ` + s.table("nats_hold_records") + ` (hold_id, kind, key, value, gen, written_at, sig)
+			values ($1, $2, $3, $4::jsonb, 1, now(), $5)
+			on conflict (hold_id, kind, key) do nothing
+			returning ` + recordColumns
+		args := []any{rec.HoldID, rec.Kind, rec.Key, string(rec.Value), rec.Sig}
+		if expectedGen != 0 {
+			statement = `update ` + s.table("nats_hold_records") + ` set value = $4::jsonb, gen = gen + 1, written_at = now(), sig = $5
+				where hold_id = $1 and kind = $2 and key = $3 and gen = $6
+				returning ` + recordColumns
+			args = append(args, int64(expectedGen))
+		}
+		stored, err = scanRecord(tx.QueryRow(ctx, statement, args...), rec.HoldID, rec.Kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return &Conflict{Err: ErrGenMismatch, Current: &current}
+		}
+		return err
+	})
+	return stored, err
+}
+
+func (s Store) Records(ctx context.Context, holdID, kind string) ([]Record, []Deletion, error) {
+	var records []Record
+	var deletions []Deletion
+	err := s.inTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select `+recordColumns+` from `+s.table("nats_hold_records")+` where hold_id = $1 and kind = $2 order by key`, holdID, kind)
+		if err != nil {
+			return fmt.Errorf("natshold: read the records: %w", err)
+		}
+		records, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Record, error) { return scanRecord(row, holdID, kind) })
+		if err != nil {
+			return fmt.Errorf("natshold: read the records: %w", err)
+		}
+		rows, err = tx.Query(ctx, `select key, gen, deleted_at, sig from `+s.table("nats_hold_record_deletes")+` where hold_id = $1 and kind = $2 order by key`, holdID, kind)
+		if err != nil {
+			return fmt.Errorf("natshold: read the record deletes: %w", err)
+		}
+		deletions, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Deletion, error) {
+			d := Deletion{HoldID: holdID, Kind: kind}
+			var gen int64
+			if err := row.Scan(&d.Key, &gen, &d.DeletedAt, &d.Sig); err != nil {
+				return Deletion{}, err
+			}
+			if gen < 1 {
+				return Deletion{}, fmt.Errorf("natshold: a hold record delete's gen is %d", gen)
+			}
+			d.Gen = uint64(gen)
+			return d, nil
+		})
+		if err != nil {
+			return fmt.Errorf("natshold: read the record deletes: %w", err)
+		}
+		return nil
+	})
+	return records, deletions, err
+}
+
+func (s Store) DeleteCohort(ctx context.Context, holdID, key string, gen uint64, sig string, released func(journal *Record) error) error {
+	return s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
+		current, err := s.heldBy(ctx, tx, holdID, "")
+		if err != nil {
+			return err
+		}
+		switch current.Phase {
+		case string(natsgrant.OperatorPhasePrepare):
+		case string(natsgrant.OperatorPhaseReleased):
+			journal, err := s.journalIn(ctx, tx, holdID)
+			if err != nil {
+				return err
+			}
+			if err := released(journal); err != nil {
+				return err
+			}
+		default:
+			return &Conflict{Err: ErrHoldMismatch, Current: &current, HoldID: current.HoldID}
+		}
+		deleted, err := tx.Exec(ctx, `with deleted as (
+				delete from `+s.table("nats_hold_records")+` where hold_id = $1 and kind = $2 and key = $3 and gen = $4
+				returning hold_id, kind, key, gen
+			)
+			insert into `+s.table("nats_hold_record_deletes")+` (hold_id, kind, key, gen, deleted_at, sig)
+			select hold_id, kind, key, gen, now(), $5 from deleted
+			on conflict (hold_id, kind, key) do update set gen = excluded.gen, deleted_at = excluded.deleted_at, sig = excluded.sig`,
+			holdID, KindCohort, key, int64(gen), sig)
+		if err != nil {
+			return fmt.Errorf("natshold: delete the cohort: %w", err)
+		}
+		if deleted.RowsAffected() == 0 {
+			return &Conflict{Err: ErrGenMismatch, Current: &current}
+		}
+		return nil
+	})
+}
+
+const cutoverColumns = `family, state, hold_id, hold_gen, written_at, written_by, sig`
+
+func scanCutover(row pgx.Row) (Cutover, error) {
+	var out Cutover
+	var holdGen int64
+	if err := row.Scan(&out.Family, &out.State, &out.HoldID, &holdGen, &out.WrittenAt, &out.WrittenBy, &out.Sig); err != nil {
+		return Cutover{}, err
+	}
+	if holdGen < 0 {
+		return Cutover{}, fmt.Errorf("natshold: a cutover row's hold gen is %d", holdGen)
+	}
+	out.HoldGen = uint64(holdGen)
+	return out, nil
+}
+
+func (s Store) PutCutover(ctx context.Context, c Cutover, verify func(holdGen uint64) error) (Cutover, error) {
+	var stored Cutover
+	err := s.in(ctx, pgx.ReadWrite, func(tx pgx.Tx) error {
+		current, err := s.heldBy(ctx, tx, c.HoldID, string(natsgrant.OperatorPhaseHeld))
+		if err != nil {
+			return err
+		}
+		if err := verify(current.Gen); err != nil {
+			return err
+		}
+		stored, err = scanCutover(tx.QueryRow(ctx, `insert into `+s.table("nats_cutover")+` (family, state, hold_id, hold_gen, written_at, written_by, sig)
+			values ($1, $2, $3, $4, now(), $5, $6)
+			on conflict (family) do update set state = excluded.state, hold_id = excluded.hold_id, hold_gen = excluded.hold_gen,
+				written_at = excluded.written_at, written_by = excluded.written_by, sig = excluded.sig
+			returning `+cutoverColumns, c.Family, c.State, c.HoldID, int64(current.Gen), c.WrittenBy, c.Sig))
+		return err
+	})
+	return stored, err
+}
+
+func (s Store) Cutovers(ctx context.Context) ([]Cutover, error) {
+	var out []Cutover
+	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select `+cutoverColumns+` from `+s.table("nats_cutover")+` order by family`)
+		if err != nil {
+			return fmt.Errorf("natshold: read the cutover rows: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			c, err := scanCutover(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, c)
+		}
+		return rows.Err()
+	})
+	return out, err
+}

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `legion project release` drains a Kubernetes project before a cluster move.
+  It asks roles to push work, waits for their answers and turns to end or for the bound,
+  and deletes the eligible Sandboxes without saving a workspace.
+  The report lists deleted and held Sandboxes, work lost or unread, and stopped claims.
+  `--dry-run` reports what would happen without sending asks or stopping anything.
+  The daemon starts nothing while released. Its next boot starts eligible claims on
+  their existing sessions, except when the controller's ordinary replacement rules apply.
+  A running release and a project pause refuse each other; a pause's outstanding pod
+  holds also prevent a new release. See `docs/kubernetes.md` for the move and recovery steps.

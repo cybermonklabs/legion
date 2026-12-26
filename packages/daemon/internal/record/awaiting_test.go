@@ -1,0 +1,218 @@
+package record_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		putRoot(t, ctx, records, tx, "LEGION-1")
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: "LEGION-1", Project: "LEGION", Seq: 3,
+			Status: Carry("in_progress"), Parent: Carry(""), Blockers: Carry[[]string](nil),
+			ClaimedBy: "session:ses_architect", ClaimSeq: 9}))
+		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-q", Kind: AskQuestion, Open: true, Seq: 11,
+			WaitingOn: "human", WaitingOnSeq: 11, ByTree: true}))
+		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-approval", Kind: AskApproval, Artifact: "artifact-1",
+			WaitingOn: "agent", WaitingOnSeq: 12}))
+
+		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 11, At: at}))
+		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 7, At: at.Add(-time.Hour)}))
+		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 11}))
+		stored, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if stored.DeclaredSeq != 11 || !stored.DeclaredAt.Equal(at) {
+			t.Fatalf("declared = %d at %s, want the newest hand-back 11 at %s", stored.DeclaredSeq, stored.DeclaredAt, at)
+		}
+
+		waiting := *stored
+		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q",
+			Since: EventMark{Seq: 11, At: at}}
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
+		read, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if read.Awaiting == nil || read.Awaiting.Ask != "ask-q" || read.Awaiting.AnsweredBy != AnsweredByAsk ||
+			read.Awaiting.AnsweredDetail != "ask-q" || read.Awaiting.Since.Seq != 11 {
+			t.Fatalf("awaiting = %+v, want the wait as it was written", read.Awaiting)
+		}
+		if read.Awaiting.AnsweredAt == nil || !read.Awaiting.AnsweredAt.Equal(at) || !read.Awaiting.Since.At.Equal(at) {
+			t.Fatalf("awaiting times = %+v, want %s", read.Awaiting, at)
+		}
+		if !read.AwaitingPerson() || !read.Answered() {
+			t.Fatalf("issue %+v, want it an answered awaiting root", read)
+		}
+
+		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
+		after, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if after.HandoutSeq != 12 || after.DeclaredSeq != 0 {
+			t.Fatalf("handout_seq = %d, declared_seq = %d, want 12 and nothing declared", after.HandoutSeq, after.DeclaredSeq)
+		}
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
+		kept, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if kept.HandoutSeq != 12 || kept.DeclaredSeq != 0 {
+			t.Fatalf("handout_seq = %d, declared_seq = %d after a stale copy, want them kept", kept.HandoutSeq, kept.DeclaredSeq)
+		}
+		must(t, records.PutDispatchClaim(ctx, tx, "LEGION-1", "user:alice", 15))
+		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
+		if claimed, err := records.Issue(ctx, tx, "LEGION-1"); err != nil || claimed.HandoutSeq != 15 {
+			t.Fatalf("handout after a claim at 15 = %+v, %v; want 15", claimed, err)
+		}
+		must(t, records.PutDispatchClaim(ctx, tx, "LEGION-2", "user:alice", 4))
+		if holder, err := records.DispatchClaim(ctx, tx, "LEGION-2"); err != nil || holder != "user:alice" {
+			t.Fatalf("claim of an issue with no mirrored row = %q, %v; want user:alice", holder, err)
+		}
+
+		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 13, At: at}))
+		must(t, records.ClearDeclared(ctx, tx, "LEGION-1"))
+		cleared, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if cleared.DeclaredSeq != 0 || !cleared.DeclaredAt.IsZero() {
+			t.Fatalf("declared = %d at %s, want it cleared", cleared.DeclaredSeq, cleared.DeclaredAt)
+		}
+
+		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 20, At: at}))
+		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 18))
+		kept20, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if kept20.DeclaredSeq != 20 || !kept20.DeclaredAt.Equal(at) || kept20.HandoutSeq != 18 {
+			t.Fatalf("after a notice of a review at 18: declared %d at %s, handout %d; want 20 kept, handout 18",
+				kept20.DeclaredSeq, kept20.DeclaredAt, kept20.HandoutSeq)
+		}
+		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 20))
+		if taken, err := records.Issue(ctx, tx, "LEGION-1"); err != nil || taken.DeclaredSeq != 0 || !taken.DeclaredAt.IsZero() || taken.HandoutSeq != 20 {
+			t.Fatalf("after a notice of a review at 20: %+v, %v; want nothing declared and handout 20", taken, err)
+		}
+		must(t, records.ClearDeclared(ctx, tx, "LEGION-1"))
+
+		admitted := *cleared
+		admitted.Awaiting = nil
+		seedAt(t, tx, admitted, phase.Admitted)
+		gone, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if gone.Awaiting != nil || gone.AwaitingPerson() {
+			t.Fatalf("awaiting = %+v, want it gone with the phase", gone.Awaiting)
+		}
+	})
+}
+
+func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 13, 9, 0, 0, 123456789, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		putRoot(t, ctx, records, tx, "LEGION-1")
+		stored, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		waiting := *stored
+		reviewed := AnsweredDocument{Version: 3, Artifact: "artifact-1", Step: DesignStepCriteria}
+		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByChanges, AnsweredDetail: `version 3: "say more"`,
+			AnsweredDocument: &reviewed, Since: EventMark{Seq: 11, At: at}}
+		waiting = seedAt(t, tx, waiting, phase.AwaitingPerson)
+		read, err := records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if read.Awaiting == nil || read.Awaiting.AnsweredDocument == nil || *read.Awaiting.AnsweredDocument != reviewed {
+			t.Fatalf("awaiting = %+v, want the reviewed version 3 of artifact-1 on the criteria step read back", read.Awaiting)
+		}
+
+		_, err = tx.Exec(ctx, `update issues set awaiting_answered_at = $2, awaiting_answered_detail = 'version 5: "again"' where key = $1`,
+			"LEGION-1", at.Add(time.Hour))
+		must(t, err)
+		read, err = records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {
+			t.Fatalf("awaiting after an earlier release's answer = %+v, want no document: the stored one is the answer before it", read.Awaiting)
+		}
+
+		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q", Since: EventMark{Seq: 11, At: at}}
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
+		read, err = records.Issue(ctx, tx, "LEGION-1")
+		must(t, err)
+		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {
+			t.Fatalf("awaiting answered by an ask = %+v, want no document", read.Awaiting)
+		}
+	})
+}
+
+func TestDeclareRefusesAHandBackWithNoSequence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		putRoot(t, ctx, records, tx, "LEGION-1")
+		if err := records.Declare(ctx, tx, "LEGION-1", EventMark{At: time.Now()}); err == nil {
+			t.Fatal("a hand-back with no sequence was recorded, want it refused")
+		}
+	})
+}
+
+func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
+	t.Parallel()
+	early := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
+	late := early.Add(time.Hour)
+	waiting := func(key, rank string, answered *time.Time, awaiting bool) Issue {
+		issue := Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Admitted, Generation: 1,
+			Status: "todo", Rank: rank, HandedOver: true}
+		if awaiting {
+			issue.Phase, issue.Status = phase.AwaitingPerson, "in_progress"
+			issue.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: answered, Since: EventMark{Seq: 5}}
+		}
+		return issue
+	}
+	issues := []Issue{
+		waiting("LEGION-1", "A", nil, false),
+		waiting("LEGION-2", "B", &late, true),
+		waiting("LEGION-3", "C", &early, true),
+		waiting("LEGION-4", "D", nil, true),
+	}
+	var got []string
+	line, _ := Waiting(issues, nil, LineFacts{})
+	for _, issue := range WaitingIssues(line) {
+		got = append(got, issue.Key)
+	}
+	want := []string{"LEGION-3", "LEGION-2", "LEGION-1"}
+	if len(got) != len(want) {
+		t.Fatalf("waiting = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("waiting = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestARootWaitingOnAPersonKeepsTheAncestryHold(t *testing.T) {
+	t.Parallel()
+	awaiting := Issue{Key: "LEGION-4", Tree: "LEGION-4", Project: "LEGION", Title: "LEGION-4", Phase: phase.AwaitingPerson, Generation: 1,
+		Status: "in_progress", Rank: "A", HandedOver: true, Awaiting: &Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5}}}
+	parent := "LEGION-5"
+	held := Issue{Key: "LEGION-6", Tree: "LEGION-6", Project: "LEGION", Title: "LEGION-6", Phase: phase.Admitted, Generation: 1,
+		Status: "todo", Rank: "B", HandedOver: true, Parent: &parent, Ancestry: []string{parent, awaiting.Key}}
+	issues := []Issue{awaiting, held}
+	if _, live := LiveRoots(issues, LineFacts{})[awaiting.Key]; !live {
+		t.Fatalf("live roots = %v, want %s's tree live while it waits on a person", LiveRoots(issues, LineFacts{}), awaiting.Key)
+	}
+	if waiting, _ := Waiting(issues, nil, LineFacts{}); len(waiting) != 0 {
+		t.Fatalf("waiting = %v, want %s held under the tree of %s", waiting, held.Key, awaiting.Key)
+	}
+	until := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
+	awaiting.LingerUntil = &until
+	if _, live := LiveRoots([]Issue{awaiting}, LineFacts{})[awaiting.Key]; live {
+		t.Fatalf("a lingering root waiting on a person is live, want it not live, as TreeLive reads it")
+	}
+}

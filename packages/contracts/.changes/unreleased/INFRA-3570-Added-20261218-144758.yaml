@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The envelope gains an optional `source_dedupe_key`: the dedupe key a sender gave the message an
+  Envoy report is about. Envoy sets it only on its reports to a sender that asked for receipts, a
+  Legion daemon's role publish under its own session: the dead letter of a kept copy no session took,
+  and the receipt that a holder's session took the message, which Envoy sends when that session
+  answers the frame done, whether the publish route or a kept lane forwarded it. Both go on the
+  daemon's report subject, `notifications.legion.<project>.reports`, so the daemon maps either report
+  to the message it published by a field, not by the report's text. Every reader of a delivered
+  envelope takes a field it does not know, so an older plugin or daemon reads its messages as before.
+time: 2026-12-18T14:47:58Z
+custom:
+    Issue: INFRA-3570

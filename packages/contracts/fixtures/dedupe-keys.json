@@ -1,0 +1,189 @@
+{
+  "keys": [
+    {
+      "name": "a Dispatch key",
+      "envelope": { "source": "dispatch", "dedupe_key": "agent.ses_a.m1:aside" },
+      "names": true
+    },
+    {
+      "name": "the key Dispatch's outbox gives every copy of one event",
+      "envelope": { "source": "dispatch", "dedupe_key": "dispatch-42" },
+      "names": true
+    },
+    {
+      "name": "the key of the outbox's role forward of that event",
+      "envelope": { "source": "dispatch", "dedupe_key": "envoy.role.forward.dispatch-42" },
+      "names": true
+    },
+    {
+      "name": "a webhook key of its delivery id",
+      "envelope": {
+        "source": "github",
+        "source_event_id": "delivery-7",
+        "dedupe_key": "github.delivery-7"
+      },
+      "names": true
+    },
+    {
+      "name": "a GitHub CI copy key of its delivery id",
+      "envelope": {
+        "source": "github",
+        "source_event_id": "delivery-7",
+        "dedupe_key": "github-ci.delivery-7"
+      },
+      "names": true
+    },
+    {
+      "name": "a GitHub CI key for a different delivery",
+      "envelope": {
+        "source": "github",
+        "source_event_id": "delivery-7",
+        "dedupe_key": "github-ci.delivery-8"
+      },
+      "names": false
+    },
+    {
+      "name": "a ghostwispr.<delivery> key, which does not name its event",
+      "envelope": {
+        "source": "ghostwispr",
+        "source_event_id": "delivery-8",
+        "dedupe_key": "ghostwispr.delivery-8"
+      },
+      "names": false
+    },
+    {
+      "name": "a publish key the listener minted",
+      "envelope": { "source": "agent", "dedupe_key": "publish.0123456789abcdef0123456789abcdef" },
+      "names": true
+    },
+    {
+      "name": "a send key the listener minted",
+      "envelope": {
+        "source": "agent",
+        "dedupe_key": "agent.ses_a.0123456789abcdef0123456789abcdef"
+      },
+      "names": true
+    },
+    {
+      "name": "a key around the transport's idempotency key",
+      "envelope": {
+        "source": "agent",
+        "dedupe_key": "agent.ses_a.3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b"
+      },
+      "names": true
+    },
+    {
+      "name": "a minted key the role arbiter forwarded",
+      "envelope": {
+        "source": "agent",
+        "dedupe_key": "envoy.role.forward.publish.0123456789abcdef0123456789abcdef"
+      },
+      "names": true
+    },
+    {
+      "name": "the MCP bridge's content hash",
+      "envelope": {
+        "source": "github",
+        "source_event_id": "mcp://acme/alerts",
+        "dedupe_key": "github.3f2a"
+      },
+      "names": false
+    },
+    {
+      "name": "the Go daemon's outbox row",
+      "envelope": { "source": "agent", "dedupe_key": "legion-outbox:1" },
+      "names": false
+    },
+    {
+      "name": "a caller's own idempotency key",
+      "envelope": { "source": "agent", "dedupe_key": "agent.ses_a.retry-abc" },
+      "names": false
+    },
+    {
+      "name": "a publish key of another shape",
+      "envelope": { "source": "agent", "dedupe_key": "publish.abc" },
+      "names": false
+    }
+  ],
+  "outbox_keys": [
+    {
+      "name": "the daemon's first outbox row",
+      "key": "legion-outbox:1",
+      "daemon_row": 1,
+      "listener_hashes": true
+    },
+    {
+      "name": "a later outbox row",
+      "key": "legion-outbox:41",
+      "daemon_row": 41,
+      "listener_hashes": true
+    },
+    {
+      "name": "a role forward of an outbox row",
+      "key": "envoy.role.forward.legion-outbox:41",
+      "listener_hashes": true
+    },
+    {
+      "name": "row 0, which the daemon never writes",
+      "key": "legion-outbox:0",
+      "listener_hashes": true
+    },
+    {
+      "name": "a row id with a leading zero",
+      "key": "legion-outbox:01",
+      "listener_hashes": true
+    },
+    {
+      "name": "a caller's key that is no row id",
+      "key": "legion-outbox:4a",
+      "listener_hashes": true
+    },
+    {
+      "name": "the prefix alone",
+      "key": "legion-outbox:",
+      "listener_hashes": true
+    },
+    {
+      "name": "the prefix alone behind the role forward's",
+      "key": "envoy.role.forward.legion-outbox:",
+      "listener_hashes": true
+    },
+    {
+      "name": "a caller's key spelled as a row's content key",
+      "key": "legion-outbox:3#abababababababababababababababababababababababababababababababab",
+      "listener_hashes": true
+    },
+    {
+      "name": "a row key followed by the role forward's prefix",
+      "key": "legion-outbox:4envoy.role.forward.",
+      "listener_hashes": true
+    },
+    {
+      "name": "a key with text before the prefix",
+      "key": "xlegion-outbox:4",
+      "listener_hashes": false
+    },
+    {
+      "name": "a publish key that holds the prefix's text",
+      "key": "publish.legion-outbox:4",
+      "listener_hashes": false
+    },
+    {
+      "name": "the prefix without its colon",
+      "key": "legion-outbox",
+      "listener_hashes": false
+    },
+    {
+      "name": "no key",
+      "key": "",
+      "listener_hashes": false
+    },
+    {
+      "name": "an outbox row with its stored creation time",
+      "key": "legion-outbox:7:1797665400123456",
+      "daemon_row": 7,
+      "daemon_created_at_micros": 1797665400123456,
+      "listener_hashes": true
+    }
+  ]
+}

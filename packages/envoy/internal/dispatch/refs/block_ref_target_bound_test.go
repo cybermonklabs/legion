@@ -1,0 +1,97 @@
+package refs
+
+import (
+	"context"
+	crand "crypto/rand"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+
+	const server = "https://dispatch.example"
+	target := randText(text.MaxTargetBytes - len("CORE-1/#x"))
+	markdown := "See dispatch://CORE-1/artifact/" + target + "#b-x.\n"
+	located := text.ExtractAt(markdown, text.NewOrigins(server))
+	if len(located) != 1 || located[0].Kind != "block" {
+		t.Fatalf("the reference at the bound parsed as %#v, want one block", located)
+	}
+	if id := text.TargetID(located[0].Ref); len(id) != text.MaxTargetBytes {
+		t.Fatalf("the target is %d bytes, want the bound %d", len(id), text.MaxTargetBytes)
+	}
+
+	createReferenceProject(t, tx, "ACME")
+	citer, refKey := createReferenceArtifact(t, tx, "", "ACME", randText(800))
+	blockID := randText(graphstore.MaxAddressBytes - len(refKey) - len("#"))
+	if len(blockID) > text.MaxBlockIDBytes {
+		t.Fatalf("the citing block id is %d bytes, past the block-id bound %d: shorten the ref_key", len(blockID), text.MaxBlockIDBytes)
+	}
+	address := refKey + "#" + blockID
+	if len(address) != graphstore.MaxAddressBytes {
+		t.Fatalf("the citing block's address is %d bytes, want the bound %d", len(address), graphstore.MaxAddressBytes)
+	}
+
+	blocks := []model.ArtifactBlock{{ID: blockID, Type: "paragraph", From: 0, To: len(markdown)}}
+	_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
+	if err != nil || !won {
+		t.Fatalf("index the version (won %v): %v", won, err)
+	}
+	if err := graphstore.Caused(ctx, tx, write, graphstore.NoEvent); err != nil {
+		t.Fatalf("append what the version stated: %v", err)
+	}
+
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, BlockNodeKind, address); err != nil || !held {
+		t.Fatalf("the store holds the citing block's node %t (err %v), want it", held, err)
+	}
+	inDocument, err := graphstore.History(ctx, tx, BlockNodeKind, address, TupleInDocument)
+	if err != nil {
+		t.Fatalf("read the block's in_document tuples: %v", err)
+	}
+	if len(inDocument) == 0 {
+		t.Fatalf("the block states no in_document tuple, want one")
+	}
+	var mentions int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from graph_tuples where from_kind = $1 and from_id = $2 and to_kind = 'block'
+	`, BlockNodeKind, address).Scan(&mentions); err != nil {
+		t.Fatalf("count the block's mention tuples: %v", err)
+	}
+	if mentions != 0 {
+		t.Fatalf("the block states %d mention tuple(s), want none: the far end is past the bound", mentions)
+	}
+	var nodeKind, nodeAddress *string
+	if err := tx.QueryRow(ctx, `
+		select node_kind, node_address from block_refs where artifact_id = $1::uuid and to_kind = 'block'
+	`, citer).Scan(&nodeKind, &nodeAddress); err != nil {
+		t.Fatalf("read the block_refs row: %v", err)
+	}
+	if nodeKind != nil || nodeAddress != nil {
+		t.Fatalf("the block_refs row names node (%v, %v), want null columns", nodeKind, nodeAddress)
+	}
+}
+
+func randText(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, n)
+	if _, err := crand.Read(b); err != nil {
+		panic(err)
+	}
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
+}

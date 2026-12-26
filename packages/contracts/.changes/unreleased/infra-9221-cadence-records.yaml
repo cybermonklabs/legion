@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  Dispatch write advice may omit `session_writes_since_human` for a merge train acceptance record; other writes still receive the count.
+time: 2026-12-20T21:44:30Z

@@ -1,0 +1,61 @@
+package delivery
+
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type UnownedIssue struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
+}
+
+const (
+	openP0Predicate = `priority = 0 and status <> 'done'`
+
+	doneP0Predicate = `priority = 0 and status = 'done'`
+
+	openP0Rule = `status <> 'done'`
+
+	unownedP0Rule = openP0Rule + ` and claimed_by is null and route is null`
+)
+
+var openP0Descent = `with recursive ` + refs.IssueInheritingDescent("p0",
+	`c.project_key, c.number, c.title, c.status, c.claimed_by, c.route`,
+	openP0Predicate, doneP0Predicate) + `
+	`
+
+var (
+	unownedP0Query             = openP0Descent + `select key, title from p0 where ` + unownedP0Rule + ` order by project_key, number`
+	projectUnownedP0Query      = openP0Descent + `select key, title from p0 where project_key = $1 and ` + unownedP0Rule + ` order by number`
+	projectUnownedP0CountQuery = openP0Descent + `select count(*) from p0 where project_key = $1 and ` + unownedP0Rule
+)
+
+func ListUnownedP0(ctx context.Context, q store.Queryer, project string) ([]UnownedIssue, error) {
+	query, arguments := unownedP0Query, []any{}
+	if project != "" {
+		query, arguments = projectUnownedP0Query, []any{project}
+	}
+	rows, err := q.Query(ctx, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	issues := []UnownedIssue{}
+	for rows.Next() {
+		var issue UnownedIssue
+		if err := rows.Scan(&issue.Key, &issue.Title); err != nil {
+			return nil, err
+		}
+		issues = append(issues, issue)
+	}
+	return issues, rows.Err()
+}
+
+func CountUnownedP0(ctx context.Context, q store.Queryer, project string) (int, error) {
+	var count int
+	err := q.QueryRow(ctx, projectUnownedP0CountQuery, project).Scan(&count)
+	return count, err
+}

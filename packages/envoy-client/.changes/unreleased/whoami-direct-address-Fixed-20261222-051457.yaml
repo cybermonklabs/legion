@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The envoy_whoami description identifies session_id as the direct-message address without assuming a task subagent shares its parent's address.
+time: 2026-12-22T05:14:57Z
+custom:
+    Issue: INFRA-9440

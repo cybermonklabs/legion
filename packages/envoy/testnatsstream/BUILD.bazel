@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testnatsstream",
+    srcs = [
+        "eventstore.go",
+        "stream.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testnatsstream",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

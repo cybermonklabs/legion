@@ -1,0 +1,53 @@
+{
+  "about": "GitHub's check runs on one head where two Apps post runs of one check name, and the settlement Envoy's listener publishes for them. A base branch's rules can take a required check from one App alone (integration_id), here ci-ok from GitHub Actions, App 15368. Another App, 5341240, posts a newer run of ci-ok, which fails and arrives first; Actions' run, which passed, arrives after it, and an older run of Actions' arrives last. check_runs, the groups and failing_checks name each check once, by its highest-id run, as for every other head, so ci-ok is the other App's run and in the failed group. check_runs_by_app names the newest run of each check name by each App, Actions' run of ci-ok that passed among them, and not the older run of Actions'. A consumer that judges a check pinned to an App reads that App's run here.",
+  "verdictAppId": "271000",
+  "checkRuns": [
+    {
+      "id": 110,
+      "name": "lint",
+      "status": "completed",
+      "conclusion": "success",
+      "completed_at": "2026-12-20T09:00:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 200,
+      "name": "ci-ok",
+      "status": "completed",
+      "conclusion": "failure",
+      "completed_at": "2026-12-20T09:05:00Z",
+      "app": { "id": 5341240 }
+    },
+    {
+      "id": 100,
+      "name": "ci-ok",
+      "status": "completed",
+      "conclusion": "success",
+      "completed_at": "2026-12-20T09:04:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 90,
+      "name": "ci-ok",
+      "status": "completed",
+      "conclusion": "failure",
+      "completed_at": "2026-12-20T09:01:00Z",
+      "app": { "id": 15368 }
+    }
+  ],
+  "settlement": {
+    "check_runs": [
+      { "name": "ci-ok", "id": 200, "conclusion": "failure", "app_id": 5341240 },
+      { "name": "lint", "id": 110, "conclusion": "success", "app_id": 15368 }
+    ],
+    "failed": ["ci-ok"],
+    "cancelled": [],
+    "skipped": [],
+    "passed": ["lint"],
+    "check_runs_by_app": [
+      { "name": "ci-ok", "id": 100, "conclusion": "success", "app_id": 15368 },
+      { "name": "ci-ok", "id": 200, "conclusion": "failure", "app_id": 5341240 },
+      { "name": "lint", "id": 110, "conclusion": "success", "app_id": 15368 }
+    ]
+  }
+}

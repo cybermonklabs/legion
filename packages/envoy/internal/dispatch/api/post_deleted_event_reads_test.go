@@ -1,0 +1,283 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func TestEveryKindOfADeletedPostsOwnEventReadsWithTheMarkAndNoBody(t *testing.T) {
+	t.Parallel()
+	live := true
+	sent := []map[string]any{}
+	listener := sessionListener(t, &live, &sent)
+	defer listener.Close()
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	createInteractionIssue(t, handler, "TEST", "The project's first issue", "before")
+	comment := func(t *testing.T, issue string, input map[string]any) (model.Comment, func()) {
+		created := createThreadComment(t, handler, issue, input, "alice")
+		return created, func() { deleteThreadComment(t, handler, created.ID, "alice") }
+	}
+	act := func(t *testing.T, id, action string) {
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+id+"/"+action, map[string]any{}, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("%s comment %s: status=%d body=%s", action, id, response.Code, response.Body.String())
+		}
+	}
+
+	rows := []struct {
+		kind    string
+		carried []string
+		keeps   int
+		write   func(t *testing.T, issue, phrase string) (id, by string, withdraw func())
+	}{
+		{kind: "comment.edited", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+			created, withdraw := comment(t, issue, map[string]any{"body": "The comment as first written."})
+			editThreadComment(t, handler, created.ID, phrase+" as corrected.", "alice")
+			return created.ID, "alice", withdraw
+		}},
+		{kind: "comment.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+			mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue, map[string]any{
+				"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:s1"}},
+			}))
+			settledCommentDeliveries(t, database, mentioned.ID)
+			session := map[string]any{"kind": "session", "id": "s1"}
+			answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{
+				"actor": session, "attempt": 1, "body": phrase + ", it can ship.",
+			})
+			if answered.Code != http.StatusCreated {
+				t.Fatalf("the session's answer: status=%d body=%s", answered.Code, answered.Body.String())
+			}
+			reply := decodeBody[model.Comment](t, answered)
+			return reply.ID, "s1", func() {
+				if deleted := bearerRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+reply.ID, map[string]any{"actor": session}); deleted.Code != http.StatusOK {
+					t.Fatalf("the session deletes its answer: status=%d body=%s", deleted.Code, deleted.Body.String())
+				}
+			}
+		}},
+		{kind: "comment.reopened", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+			created, withdraw := comment(t, issue, map[string]any{"body": phrase + " to reopen."})
+			act(t, created.ID, "resolve")
+			act(t, created.ID, "reopen")
+			return created.ID, "alice", withdraw
+		}},
+		{kind: "comment.anchor_refreshed", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+			created, withdraw := comment(t, issue, map[string]any{
+				"body": phrase + " on the fox.", "anchor": map[string]any{"artifact": "spec", "quote": "fox"},
+			})
+			competing, _ := comment(t, issue, map[string]any{
+				"body": "Rename the animal.", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
+				"suggestion": map[string]string{"replace_with": "brown dog"},
+			})
+			act(t, competing.ID, "accept")
+			return created.ID, "alice", withdraw
+		}},
+		{kind: "suggestion.accepted", carried: []string{"suggestion"}, keeps: 1, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+			created, withdraw := comment(t, issue, map[string]any{
+				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
+				"suggestion": map[string]string{"replace_with": "slow"},
+			})
+			act(t, created.ID, "accept")
+			return created.ID, "alice", withdraw
+		}},
+		{kind: "suggestion.rejected", carried: []string{"suggestion"}, write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+			created, withdraw := comment(t, issue, map[string]any{
+				"body": "Say this instead, " + phrase + ".", "anchor": map[string]any{"artifact": "spec", "quote": "quick"},
+				"suggestion": map[string]string{"replace_with": "slow"},
+			})
+			act(t, created.ID, "reject")
+			return created.ID, "alice", withdraw
+		}},
+		{kind: "message.answered", write: func(t *testing.T, issue, phrase string) (string, string, func()) {
+			root := createIssueMessage(t, handler, issue, map[string]any{"body": "Is the build green?"}, "bob")
+			reply := createIssueMessage(t, handler, issue, map[string]any{"body": phrase + ", it is green.", "in_reply_to": root.ID}, "alice")
+			return reply.ID, "alice", func() { deleteIssueMessage(t, handler, reply.ID, "alice") }
+		}},
+	}
+	for index, row := range rows {
+		t.Run(row.kind, func(t *testing.T) {
+			issue := createProjectIssue(t, handler, "TEST", row.kind, "The quick brown fox")
+			phrase := "zarquonkind" + string(rune('a'+index))
+			id, by, withdraw := row.write(t, issue, phrase)
+			written := 0
+			for _, event := range decodedIssueEvents(t, handler, issue) {
+				if event.Type != row.kind || event.Payload["id"] != id {
+					continue
+				}
+				written++
+				if encoded, _ := json.Marshal(event.Payload); !strings.Contains(string(encoded), phrase) {
+					t.Fatalf("the %s event of %s before the delete gives no %q, so the read after it cannot fail: %s", row.kind, id, phrase, encoded)
+				}
+			}
+			if written == 0 {
+				t.Fatalf("the issue holds no %s event of %s before the delete", row.kind, id)
+			}
+
+			withdraw()
+
+			kept, read := 0, 0
+			for _, event := range issueEvents(t, handler, issue) {
+				payload := map[string]any{}
+				if err := json.Unmarshal(event.Payload, &payload); err != nil {
+					t.Fatalf("decode the %s payload %s: %v", event.Type, event.Payload, err)
+				}
+				if payload["id"] == id {
+					if event.Type == row.kind {
+						read++
+					}
+					if strings.Contains(string(event.Payload), phrase) {
+						t.Fatalf("the %s event of %s after the delete gives the deleted text %q: %s", event.Type, id, phrase, event.Payload)
+					}
+					requireNoBody(t, event.Type, payload, row.carried...)
+					requireDeletedMark(t, event.Type, payload, by)
+					continue
+				}
+				if strings.Contains(string(event.Payload), phrase) {
+					kept++
+				}
+			}
+			if read != written {
+				t.Fatalf("the issue holds %d %s events of %s after the delete, want the %d it held before, each kept in its place", read, row.kind, id, written)
+			}
+			if kept != row.keeps {
+				t.Fatalf("%d events of the issue keep the deleted text %q, want %d: only an event of no post keeps its payload as written", kept, phrase, row.keeps)
+			}
+		})
+	}
+}
+
+func TestEveryReadOfTheEventLogGivesADeletedPostsEventsWithTheMarkAndNoBody(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	handler, database := rig.handler, rig.database
+	issue := createInteractionIssue(t, handler, "TEST", "Posts the log carries", "A spec")
+	document := createProjectDocument(t, handler, "TEST", "Logged notes", "# Logged notes\n\nAlpha.\n")
+	since := eventHead(t, database)
+	type logged struct {
+		post   postCopies
+		phrase string
+	}
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+		map[string]any{"body": "zarquonloggedcomment on the document."}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("comment on the document: status=%d body=%s", created.Code, created.Body.String())
+	}
+	comment := logged{
+		post:   postCopies{kind: "comment", id: decodeBody[model.Comment](t, created).ID, by: "alice", posts: 1},
+		phrase: "zarquonloggedcomment",
+	}
+	message := logged{
+		post:   postCopies{kind: "message", id: createIssueMessage(t, handler, issue.Key, map[string]any{"body": "zarquonloggedmessage on the issue."}, "alice").ID, by: "alice", posts: 1},
+		phrase: "zarquonloggedmessage",
+	}
+
+	socketReplay := func(t *testing.T, sub string, want ...string) []byte {
+		t.Helper()
+		client := rig.dialBuild(t, "dev", asUser("alice"))
+		subscribeEvents(t, client, sub, &since)
+		missing := map[string]bool{}
+		for _, kind := range want {
+			missing[kind] = true
+		}
+		events := []json.RawMessage{}
+		for len(missing) > 0 {
+			frame, event := nextEvent(t, client, sub)
+			events = append(events, frame.Event)
+			delete(missing, event.Type)
+		}
+		encoded, err := json.Marshal(events)
+		if err != nil {
+			t.Fatalf("encode the replayed events: %v", err)
+		}
+		return encoded
+	}
+	logRead := func(t *testing.T, want ...string) []byte {
+		t.Helper()
+		rows, byID := readEventLogBehindHorizon(t, handler, database, "the event log holding "+strings.Join(want, " and "), func(rows []eventLogRow) bool {
+			seen := map[string]bool{}
+			for _, row := range rows {
+				seen[row.Type] = true
+			}
+			for _, kind := range want {
+				if !seen[kind] {
+					return false
+				}
+			}
+			return true
+		})
+		events := make([]json.RawMessage, len(rows))
+		for index, row := range rows {
+			events[index] = byID[row.ID]
+		}
+		encoded, err := json.Marshal(events)
+		if err != nil {
+			t.Fatalf("encode the event log: %v", err)
+		}
+		return encoded
+	}
+	var feedETag string
+	feedRead := func(t *testing.T, deleted bool) []byte {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil)
+		request.Header.Set("X-Dispatch-User", "alice")
+		if deleted {
+			request.Header.Set("If-None-Match", feedETag)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		etag := response.Header().Get("ETag")
+		if response.Code != http.StatusOK || etag == "" || (deleted && etag == feedETag) {
+			t.Fatalf("the issue's feed (after the delete: %t, under %q): status=%d ETag=%q, want 200 under a new ETag", deleted, feedETag, response.Code, etag)
+		}
+		feedETag = etag
+		return response.Body.Bytes()
+	}
+
+	rows := []struct {
+		read   string
+		posts  []logged
+		answer func(t *testing.T, deleted bool) []byte
+	}{
+		{"1.26 GET /api/v1/artifacts/{id}/events", []logged{comment}, func(t *testing.T, _ bool) []byte {
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/events", nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("the document's feed: status=%d body=%s", response.Code, response.Body.String())
+			}
+			return response.Body.Bytes()
+		}},
+		{"1.27 GET /api/v1/events/log", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
+			if deleted {
+				return logRead(t, "comment.deleted", "message.deleted")
+			}
+			return logRead(t, "comment.created", "message.created")
+		}},
+		{"1.28 GET /ws/live, the events view's replay", []logged{comment, message}, func(t *testing.T, deleted bool) []byte {
+			if deleted {
+				return socketReplay(t, "after", "comment.deleted", "message.deleted")
+			}
+			return socketReplay(t, "before", "comment.created", "message.created")
+		}},
+		{"2.3 GET /api/v1/issues/{key}/events under the ETag given before a message's delete", []logged{message}, feedRead},
+	}
+	for _, row := range rows {
+		answer := row.answer(t, false)
+		for _, post := range row.posts {
+			requireStandingPostRead(t, row.read, answer, post.phrase, post.post)
+		}
+	}
+
+	deleteThreadComment(t, handler, comment.post.id, "alice")
+	deleteIssueMessage(t, handler, message.post.id, "alice")
+
+	for _, row := range rows {
+		t.Run(row.read, func(t *testing.T) {
+			answer := row.answer(t, true)
+			for _, post := range row.posts {
+				requireDeletedPostRead(t, row.read, answer, post.phrase, post.post)
+			}
+		})
+	}
+}

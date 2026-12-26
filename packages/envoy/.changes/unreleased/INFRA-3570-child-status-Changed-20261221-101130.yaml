@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch checks who changes a Legion child's status in a listed project. Only the current
+  managing architect can set an unstarted, unpaused child to `todo` without person or controller
+  authority. The controller does not need P0. The daemon records work but cannot unpause the child.
+  The issue read shows why a `todo` child has not started, including the daemon's reason for a hold.
+  Removing the `legion` label requires a person or the issue's project controller.
+time: 2026-12-21T10:11:30Z
+custom:
+  Issue: INFRA-3570

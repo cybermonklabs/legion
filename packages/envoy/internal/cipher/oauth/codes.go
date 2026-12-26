@@ -1,0 +1,99 @@
+package oauth
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"strings"
+
+	hoauth2 "authelia.com/provider/oauth2/handler/oauth2"
+	"authelia.com/provider/oauth2/token/jose"
+	"authelia.com/provider/oauth2/token/jwt"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+)
+
+const userCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+func NewUserCode() (string, error) {
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	code := make([]byte, 0, 9)
+	for i, b := range raw {
+		if i == 4 {
+			code = append(code, '-')
+		}
+		code = append(code, userCodeAlphabet[int(b)%len(userCodeAlphabet)])
+	}
+	return string(code), nil
+}
+
+func NormalizeUserCode(s string) string {
+	s = strings.ToUpper(strings.NewReplacer(" ", "", "-", "").Replace(s))
+	if len(s) != 8 {
+		return s
+	}
+	return s[:4] + "-" + s[4:]
+}
+
+type codeStrategy struct {
+	*hoauth2.HMACCoreStrategy
+	// store reserves each new user code across every key of the ring (ReserveUserCode).
+	store *oauthstore.Store
+	// testNewUserCode, where a test sets it (export_test.go), draws user codes in place of
+	// NewUserCode, so the test can draw one already held.
+	testNewUserCode func() (string, error)
+}
+
+var errNoJWT = errors.New("oauth: the broker's OAuth provider issues no JSON Web Tokens")
+
+func (s *codeStrategy) Encode(context.Context, jwt.Claims, ...jwt.StrategyOpt) (string, string, error) {
+	return "", "", errNoJWT
+}
+
+func (s *codeStrategy) Decrypt(context.Context, string, ...jwt.StrategyOpt) (string, string, *jose.JSONWebEncryption, error) {
+	return "", "", nil, errNoJWT
+}
+
+func (s *codeStrategy) Decode(context.Context, string, ...jwt.StrategyOpt) (*jwt.Token, error) {
+	return nil, errNoJWT
+}
+
+func (s *codeStrategy) Validate(context.Context, *jwt.Token, ...jwt.StrategyOpt) error {
+	return errNoJWT
+}
+
+const userCodeAttempts = 8
+
+func (s *codeStrategy) GenerateRFC8628UserCode(ctx context.Context) (string, string, error) {
+	generate := NewUserCode
+	if s.testNewUserCode != nil {
+		generate = s.testNewUserCode
+	}
+	for range userCodeAttempts {
+		code, err := generate()
+		if err != nil {
+			return "", "", err
+		}
+		signatures, err := s.userCodeSignatures(ctx, code)
+		if err != nil {
+			return "", "", err
+		}
+		free, err := s.store.ReserveUserCode(ctx, code, signatures)
+		if err != nil {
+			return "", "", err
+		}
+		if !free {
+			continue
+		}
+		signature, err := s.RFC8628UserCodeSignature(ctx, code)
+		if err != nil {
+			return "", "", err
+		}
+		return code, signature, nil
+	}
+	return "", "", fmt.Errorf("oauth: each of %d user codes drawn in a row is already held by a stored device code, so the device authorization is refused rather than drawing more", userCodeAttempts)
+}

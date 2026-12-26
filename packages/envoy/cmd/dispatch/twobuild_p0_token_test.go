@@ -1,0 +1,110 @@
+//go:build twobuild
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type twobuildToken struct {
+	name, id, token string
+}
+
+type twobuildListedToken struct {
+	ID string `json:"id"`
+}
+
+func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	var versions []string
+	if err := builds.database.Pool.QueryRow(context.Background(),
+		"select coalesce(array_agg(version::text order by version), '{}') from schema_migrations").Scan(&versions); err != nil {
+		t.Fatalf("read the migration versions the shared database holds: %v", err)
+	}
+	t.Logf("the database both builds share holds %d migration versions (schema_migrations): %v", len(versions), versions)
+	project := uniqueProjectKey(t, "P0")
+	current.createProject(t, project, "Tokens holding p0")
+
+	processes := []struct {
+		name    string
+		process *dispatchProcess
+	}{
+		{builds.currentName(), current},
+		{builds.previousName(), previous},
+	}
+	var tokens []twobuildToken
+	for _, minter := range []struct {
+		process *dispatchProcess
+		name    string
+		scopes  []string
+	}{
+		{current, "a token the " + builds.currentName() + " mints holding person, approve and p0",
+			[]string{model.ScopePerson, model.ScopeApprove, model.ScopeP0}},
+		{previous, "a token the " + builds.previousName() + " mints holding person and approve",
+			[]string{model.ScopePerson, model.ScopeApprove}},
+	} {
+		var minted struct {
+			ID     string   `json:"id"`
+			Token  string   `json:"token"`
+			Scopes []string `json:"scopes"`
+		}
+		answer := minter.process.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+			jsonBody(t, map[string]any{"name": minter.name, "scopes": minter.scopes}), http.StatusCreated)
+		if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" || minted.Token == "" {
+			t.Fatalf("decode %s: %v: %s", minter.name, err, answer)
+		}
+		if !slices.Equal(minted.Scopes, minter.scopes) {
+			t.Fatalf("%s holds %q, want %q", minter.name, minted.Scopes, minter.scopes)
+		}
+		tokens = append(tokens, twobuildToken{name: minter.name, id: minted.ID, token: minted.Token})
+	}
+	documents := map[string]string{}
+	for _, process := range processes {
+		for _, token := range tokens {
+			_, documents[process.name+"\x00"+token.id] = current.createIssueIn(t, project,
+				fmt.Sprintf("Reviewed with %s on the %s", token.name, process.name), "A spec of its own to review.")
+		}
+	}
+
+	for _, process := range processes {
+		for _, token := range tokens {
+			t.Run(fmt.Sprintf("%s, on the %s", token.name, process.name), func(t *testing.T) {
+				bearer := http.Header{"Authorization": {"Bearer " + token.token}}
+				for _, request := range []struct {
+					method, path, body string
+					status             int
+				}{
+					{http.MethodGet, "/api/v1/inbox", "", http.StatusOK},
+					{http.MethodPost, "/api/v1/artifacts/" + documents[process.name+"\x00"+token.id] + "/reviews", `{"state":"approved"}`, http.StatusCreated},
+					{http.MethodGet, "/api/v1/whoami", "", http.StatusOK},
+				} {
+					if answer := process.process.send(t, request.method, request.path, request.body, bearer); answer.status != request.status {
+						t.Errorf("%s %s: %s, want %d", request.method, request.path, answer, request.status)
+					}
+				}
+				listed := process.process.send(t, http.MethodGet, "/api/v1/me/agent-tokens", "", bearer)
+				if listed.status != http.StatusOK {
+					t.Fatalf("GET /api/v1/me/agent-tokens: %s, want 200", listed)
+				}
+				var rows []twobuildListedToken
+				if err := json.Unmarshal(listed.body, &rows); err != nil {
+					t.Fatalf("decode the token list: %v: %s", err, listed.body)
+				}
+				if !slices.Contains(rows, twobuildListedToken{ID: token.id}) {
+					t.Errorf("GET /api/v1/me/agent-tokens answered %s, which does not list the token %s", listed.body, token.id)
+				}
+			})
+		}
+	}
+}
