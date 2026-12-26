@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch records workspace_unopenable as the first authenticated result when a confirmed task workspace cannot be opened.
+time: 2026-12-26T09:51:40.907125618Z
+custom:
+    Issue: INFRA-3570

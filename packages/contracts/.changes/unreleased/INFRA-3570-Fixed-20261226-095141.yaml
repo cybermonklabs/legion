@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch task launch retirement schema includes workspace_unopenable for a workspace that cannot be opened.
+time: 2026-12-26T09:51:41.02615096Z
+custom:
+    Issue: INFRA-3570

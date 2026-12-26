@@ -1,0 +1,5 @@
+kind: Fixed
+body: A new separate task workspace opens at the confirmed revision. Relaunch keeps the existing workspace revision, unpublished commits, and edits.
+time: 2026-12-26T09:51:40.769854299Z
+custom:
+    Issue: INFRA-3570
