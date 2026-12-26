@@ -14,7 +14,7 @@ import { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
-import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
+import { isConversationNodeRef, type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
@@ -30,6 +30,7 @@ import {
   type ToolArguments,
   type WhoamiOriginsFn,
 } from "./context";
+import { conversationOperations } from "./conversation-nodes";
 import { dispatchRefFromUrl } from "./links";
 import {
   answerAskIdProblem,
@@ -214,6 +215,16 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       }
       break;
     }
+    case "dispatch_requirement":
+    case "dispatch_check": {
+      try {
+        conversationOperations(args, tool === "dispatch_requirement" ? "requirement" : "check");
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        problems.push(error.message);
+      }
+      break;
+    }
     case "dispatch_read": {
       const message = optionalString(args, "message");
       if (message !== undefined && messageIdOf(message) === undefined) {
@@ -281,6 +292,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
 function readWithoutEvents(args: ToolArguments): string | undefined {
   if (optionalString(args, "message") !== undefined) return "a message's conversation";
   const ref = optionalString(args, "ref");
+  if (ref !== undefined && isConversationNodeRef(ref)) return "a requirement or check";
   switch (ref === undefined ? undefined : parseDispatchRef(ref)?.kind) {
     case "ask":
       return "an ask";
@@ -472,6 +484,12 @@ export async function resolveOwnerArguments(
   if (typeof refArgument === "string") {
     const refText = await resolveDashboardRef(refArgument, context.serverUrls, context.whoami);
     if (refText !== refArgument) args = { ...input, ref: refText };
+    if (tool === "dispatch_read" && isConversationNodeRef(refText)) {
+      if (args.issue !== undefined || args.project !== undefined || args.artifact !== undefined) {
+        problems.push("a conversation node reference names its own issue and artifact");
+      }
+      return { args, ref: null, owner: null };
+    }
     const agentArtifact = parseAgentArtifactRef(refText);
     if (agentArtifact !== null) {
       if (tool !== "dispatch_doc_read") {

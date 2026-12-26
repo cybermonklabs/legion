@@ -348,7 +348,10 @@ describe("Codex dispatch tool subcommand classification", () => {
 
     const steeringFlag =
       /^--(?:cwd|chdir|dir|directory|working-directory|workdir|env|environment|shell|command|program|exec)(?:-|$)/
-    const reviewedSteering = ["--program", "--program-file"]
+    const reviewedProgramFields = ["--program", "--program-file"]
+    // Check authoring sends the program name in the HTTP operation's fields.
+    // It never supplies a program to any of the process start sites above.
+    const commandsWithProgramData = ["check", "deploy", "deploys"]
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
       const tool = toolForCommand(name)
@@ -356,7 +359,7 @@ describe("Codex dispatch tool subcommand classification", () => {
       const steering = commandFlags(tool).filter(
         (flag) =>
           steeringFlag.test(flag) &&
-          !(["deploy", "deploys"].includes(name) && reviewedSteering.includes(flag)),
+          !(commandsWithProgramData.includes(name) && reviewedProgramFields.includes(flag)),
       )
       expect({ command: name, steering }).toEqual({ command: name, steering: [] })
     }
@@ -593,6 +596,18 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
         const key = request.headers.get("Idempotency-Key")
         const writeInit =
           key === null ? { status: 201 } : { headers: { "Idempotency-Key": key }, status: 201 }
+        if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/node-operations") {
+          return Response.json(
+            {
+              nodes: [{
+                address: "dispatch://requirement/01234567-0000-4000-8000-000000000001",
+                state: "proposed",
+                revision: "01234567-0000-4000-8000-000000000002",
+              }],
+            },
+            { ...writeInit, status: 200 },
+          )
+        }
         if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
           return Response.json(
             {
@@ -691,6 +706,67 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     brokerServer?.stop(true)
     dispatchServer?.stop(true)
   }, 150_000)
+
+  test("the Codex host sends requirement and check operations as the calling thread", async () => {
+    const source = "dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000003"
+    const requirement = "dispatch://requirement/01234567-0000-4000-8000-000000000001"
+    const commands = [
+      { args: ["requirement", "--under", source, "--text", "Retain ten rows"] },
+      {
+        args: [
+          "check", "--serves", requirement, "--text", "Count rows", "--negative-control", "Add one",
+          "--program", "fixture/recorder",
+        ],
+      },
+      {
+        args: [
+          "check", "--serves", requirement, "--text", "Count rows again", "--negative-control", "Add one",
+          "--program-file", "-",
+        ],
+        stdin: "fixture/second-recorder",
+      },
+    ]
+    for (const { args, stdin } of commands) {
+      const result = await dispatchAnswer(
+        server?.client,
+        [...args, "--issue", "DSP-1"],
+        stdin === undefined ? {} : { stdin },
+      )
+      expect(result.isError).toBe(false)
+      expect(result.text).toContain("State: proposed")
+      expect(result.text).toContain("[exit 0]")
+    }
+    const calls = dispatchRequests.filter(({ method }) => method === "POST")
+    expect(calls).toHaveLength(3)
+    for (const call of calls) {
+      expect(call.path).toBe("/api/v2/issues/DSP-1/node-operations")
+      expect(call.sessionFromToken).toBe(CALLING_THREAD)
+      expect(actorIdOf(call.body)).toBe(CALLING_THREAD)
+    }
+    expect(calls[0]?.body).toMatchObject({
+      ops: [{ op: "create", kind: "requirement", under: source, text: "Retain ten rows" }],
+    })
+    expect(calls[1]?.body).toMatchObject({
+      ops: [
+        {
+          op: "create",
+          kind: "check",
+          serves: [requirement],
+          fields: { negative_control: "Add one", program: "fixture/recorder" },
+        },
+      ],
+    })
+    expect(calls[2]?.body).toMatchObject({
+      ops: [
+        {
+          op: "create",
+          kind: "check",
+          serves: [requirement],
+          fields: { negative_control: "Add one", program: "fixture/second-recorder" },
+        },
+      ],
+    })
+  })
 
   test("attribution: missing or alternate metadata and argument-supplied thread ids cannot choose an author", async () => {
     const client = server?.client
