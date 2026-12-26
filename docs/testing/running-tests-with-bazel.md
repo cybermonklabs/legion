@@ -19,6 +19,15 @@ The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
+
+The Linux helper in `tools/ci-retire` retires completed temporary inventory and selector work without changing the trusted checkout, caches or completion records.
+It records an inventory's original raw Bazel workspace, output base and server only when that inventory invokes raw Bazel.
+When no outer raw invocation occurs, it removes the validated temporary source and scratch without starting Bazel to query or expunge an output base.
+The selector's batch output needs no live server, but its registered source and output identities still need to match before removal.
+Cleanup refuses uncertain ownership or a live owned process, and preserves the work command's failure status when both work and cleanup fail.
+Server registration has a five-second acceptance and Git-command deadline.
+A claimed registration finishes its reads before its caller can begin cleanup; that deadline does not make synchronous filesystem reads interruptible.
+
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
