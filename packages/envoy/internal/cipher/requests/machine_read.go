@@ -1063,6 +1063,7 @@ func (m *Machine) typeRequest(ctx context.Context, g requestedSecret, served pol
 	request := mintRequest(g.name, secretType, served, m.trimmedValue(value, g.name), scope, m.releasePerson(checked.enr))
 	if secretType == policy.TypeGoogleSession {
 		request.Session = checked.enr.SessionID
+		request.Enrollment = checked.enr.ID
 		request.Service, request.Runtime = m.googleSessionRuntime(checked.enr)
 		if checked.expires != nil {
 			request.GrantEnd = *checked.expires
@@ -1300,7 +1301,7 @@ func (m *Machine) checkGoogleSessionGrants(ctx context.Context, principal Sessio
 		if err != nil {
 			return fmt.Errorf("check %s: %w", decision.Name, err)
 		}
-		if err := m.checkMint(ctx, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil); err != nil {
+		if err := m.checkMintFor(ctx, mint, decision.Name, served, m.trimmedValue(value, decision.Name), nil, enr.ID); err != nil {
 			return m.typeRefused(ctx, decision.Name, policy.TypeGoogleSession, set.ValueVersion(decision.Name), err)
 		}
 	}

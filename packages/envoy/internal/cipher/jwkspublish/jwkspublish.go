@@ -5,10 +5,16 @@
 // A publication names every key a verifier must accept, not the one that signs: during a rotation
 // the set holds the outgoing and incoming keys together, so assertions already issued stay
 // verifiable until they expire. Which key signs is the deployment's binding, not this document's.
+//
+// Adding a version carries no request id, so an add whose answer is lost cannot be told from one
+// that never happened. A publication therefore records what it is about to add before it sends it
+// and clears that record only on evidence: a numbered read of those exact bytes, or an outright
+// refusal. Absence is never evidence, because a request that timed out may commit afterwards.
 package jwkspublish
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -18,6 +24,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,25 +36,28 @@ import (
 )
 
 // DefaultTimeout bounds one publication: every Cloud KMS read and every Secret Manager call it
-// makes, together, where Publisher sets none. It also bounds how long a publication may hold the
-// database lock that serializes it against the other replicas.
+// makes, together.
 const DefaultTimeout = 30 * time.Second
 
 var (
-	// ErrPublish heads a failure that left the newest stored version as it was.
+	// ErrPublish heads every failure of Publish. None of them yields a receipt.
 	ErrPublish = errors.New("no Google session verification keys published")
-	// ErrUncertain heads a failure that may or may not have added a version: the add was sent and
-	// its answer was lost. A caller may not add again on this error, and may not report a
-	// receipt; the next publication reconciles what is stored.
-	ErrUncertain = fmt.Errorf("%w: the outcome of an add is unknown", ErrPublish)
+	// ErrUncertain heads a failure that leaves an add unresolved: it was sent and its answer was
+	// lost, or a replica stopped between recording what it would send and sending it. No replica
+	// adds again while it stands, and a later check resolves it if the version appears. One that
+	// no check resolves needs an operator, since no elapsed time proves an add did not commit.
+	ErrUncertain = fmt.Errorf("%w: an add may have landed and nothing has settled it", ErrPublish)
+	// ErrElsewhere is another replica holding the claim to publish this destination. It is not a
+	// fault: the other replica is publishing, and this one looks again at its next check.
+	ErrElsewhere = fmt.Errorf("%w: another replica is publishing to this destination", ErrPublish)
 )
 
 // Pair is one verification key: the key id assertions carry in their header, and the Cloud KMS
 // key version whose public key verifies them. The deployment configures the pairs; the broker
 // never lists a key's enabled versions to find them.
 type Pair struct {
-	Kid        string
-	KeyVersion string
+	Kid        string `json:"kid"`
+	KeyVersion string `json:"kms_key_version"`
 }
 
 // Publication is one destination and the exact keys a verifier must hold for it.
@@ -55,8 +66,8 @@ type Publication struct {
 	Name string
 	// Secret is the destination, projects/<project number>/secrets/<secret id>.
 	Secret string
-	// Pairs are the verification keys, in the order the deployment configured them, which is the
-	// order the document carries so its bytes are stable.
+	// Pairs are the verification keys. The document orders them by key id and then key version,
+	// so their order here changes nothing that is published.
 	Pairs []Pair
 }
 
@@ -115,10 +126,43 @@ type Versions interface {
 	AddSecretVersion(ctx context.Context, req *secretmanagerpb.AddSecretVersionRequest, opts ...gax.CallOption) (*secretmanagerpb.SecretVersion, error)
 }
 
+// Held is a destination's recorded state (store.GoogleSessionPublication).
+type Held struct {
+	Verified int64
+	Intent   []byte
+}
+
+// State is the durable record that lets a replica decide without guessing. Every transition is a
+// locked transaction of its own: the advisory lock that serializes one ends at its COMMIT, so the
+// committed row, not the lock, is what keeps the other replicas from adding.
+type State interface {
+	// Publication reads the destination's row.
+	Publication(ctx context.Context, secret string) (Held, error)
+	// Claim records, before any add is sent, that this replica will add a document of this
+	// digest. It answers false where an intent is already outstanding, or where verified has
+	// moved since the caller read it.
+	Claim(ctx context.Context, secret, by string, digest []byte, verified int64, now time.Time) (bool, error)
+	// Resolve records a version read back by number holding exactly digest's bytes, and clears an
+	// intent of that digest.
+	Resolve(ctx context.Context, secret string, digest []byte, verified int64, now time.Time) error
+	// Refuse clears an intent whose add the service refused outright, the one answer that proves
+	// no version was made.
+	Refuse(ctx context.Context, secret string, digest []byte, now time.Time) error
+}
+
 // Publisher publishes a broker's verification keys.
 type Publisher struct {
 	Keys    PublicKeys
 	Secrets Versions
+	State   State
+	// Replica names this process in a claim, so an operator reading a stopped publication knows
+	// which one held it.
+	Replica string
+	// Recheck reads the live configuration and stored value again. It runs after the keys are
+	// read and before the add is sent, and once more before a receipt is returned, so a binding
+	// that moved underneath a publication neither adds a version nor certifies one.
+	Recheck func(ctx context.Context, pub Publication) error
+	Now     func() time.Time
 	Timeout time.Duration
 }
 
@@ -139,9 +183,8 @@ func (o Outcome) String() string {
 	return "unchanged"
 }
 
-// Receipt names what a verifier may now be pinned to. It exists only where the broker read the
-// numbered version back and found exactly the keys it meant to publish, so a caller may report it
-// as eligible for a reviewed pin.
+// Receipt names what a verifier may be pinned to. It exists only where the broker read the
+// numbered version back and found exactly the keys it meant to publish.
 type Receipt struct {
 	Name    string
 	Secret  string
@@ -158,9 +201,16 @@ type KeyReceipt struct {
 	Thumbprint string `json:"thumbprint"`
 }
 
-// Publish makes the destination hold exactly p's keys and returns the numbered version it read
-// back. It adds no version where the stored keys already match, and the version it reports is one
-// it read by number: the latest alias can answer with an older version, so no receipt rests on it.
+// once refuses the transport's own retries. An add that the transport repeats is an add this
+// broker cannot account for, since the service gives it no request id to repeat under.
+var once = gax.WithRetry(func() gax.Retryer { return noRetry{} })
+
+type noRetry struct{}
+
+func (noRetry) Retry(error) (time.Duration, bool) { return 0, false }
+
+// Publish makes the destination's newest version hold exactly pub's keys and returns that version,
+// read back by its number. It adds none where a version already holds them.
 func (p Publisher) Publish(ctx context.Context, pub Publication) (Receipt, error) {
 	if err := pub.valid(); err != nil {
 		return Receipt{}, err
@@ -171,28 +221,179 @@ func (p Publisher) Publish(ctx context.Context, pub Publication) (Receipt, error
 	if err != nil {
 		return Receipt{}, err
 	}
-	stored, version, err := p.newest(ctx, pub)
+	digest := sha256.Sum256(want)
+	held, err := p.State.Publication(ctx, pub.Secret)
+	if err != nil {
+		return Receipt{}, fmt.Errorf("%w: read the recorded state of %s: %w", ErrPublish, pub.Secret, err)
+	}
+	if len(held.Intent) > 0 {
+		if held, err = p.settle(ctx, pub, held); err != nil {
+			return Receipt{}, err
+		}
+	}
+	number, stored, err := p.reconcile(ctx, pub, held.Verified)
 	if err != nil {
 		return Receipt{}, err
 	}
 	outcome := Unchanged
 	if !bytes.Equal(stored, want) {
-		if version, err = p.add(ctx, pub, want); err != nil {
+		if number, err = p.publish(ctx, pub, held.Verified, digest[:], want); err != nil {
 			return Receipt{}, err
 		}
 		outcome = Added
 	}
-	if err := p.confirm(ctx, pub, version, want); err != nil {
+	if err := p.confirm(ctx, pub, number, want); err != nil {
 		return Receipt{}, err
+	}
+	if err := p.recheck(ctx, pub); err != nil {
+		return Receipt{}, err
+	}
+	if err := p.State.Resolve(ctx, pub.Secret, digest[:], number, p.now()); err != nil {
+		return Receipt{}, fmt.Errorf("%w: record version %d of %s as verified: %w", ErrPublish, number, pub.Secret, err)
 	}
 	return Receipt{
 		Name:    pub.Name,
 		Secret:  pub.Secret,
-		Version: version,
-		Number:  version[strings.LastIndex(version, "/")+1:],
+		Version: pub.version(number),
+		Number:  strconv.FormatInt(number, 10),
 		Keys:    keys,
 		Outcome: outcome,
 	}, nil
+}
+
+// settle looks for the version an outstanding intent may have made. It clears the intent only by
+// finding those exact bytes under a number. Not finding them settles nothing: the add may commit
+// after the search passed the number it will take.
+func (p Publisher) settle(ctx context.Context, pub Publication, held Held) (Held, error) {
+	for number := held.Verified + 1; ; number++ {
+		data, found, err := p.read(ctx, pub, number)
+		if err != nil {
+			return held, err
+		}
+		if !found {
+			return held, fmt.Errorf("%w: %s holds no version above %d carrying the add recorded for it, which does not show that add did not land", ErrUncertain, pub.Secret, held.Verified)
+		}
+		if sum := sha256.Sum256(data); bytes.Equal(sum[:], held.Intent) {
+			if err := p.State.Resolve(ctx, pub.Secret, held.Intent, number, p.now()); err != nil {
+				return held, fmt.Errorf("%w: settle the add recorded for %s at version %d: %w", ErrPublish, pub.Secret, number, err)
+			}
+			return Held{Verified: number}, nil
+		}
+	}
+}
+
+// reconcile is the newest readable version at or above verified, and its content. A destination
+// this broker has no record of is reconciled the same way, from version 1, so versions that exist
+// already are read before any is added.
+func (p Publisher) reconcile(ctx context.Context, pub Publication, verified int64) (int64, []byte, error) {
+	number, stored := verified, []byte(nil)
+	if verified > 0 {
+		data, found, err := p.read(ctx, pub, verified)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !found {
+			return 0, nil, fmt.Errorf("%w: version %d of %s, which this broker verified, cannot be read: a version it published is gone or unreadable, and publishing over that would hide it", ErrPublish, verified, pub.Secret)
+		}
+		stored = data
+	}
+	for {
+		data, found, err := p.read(ctx, pub, number+1)
+		if err != nil {
+			return 0, nil, err
+		}
+		if !found {
+			return number, stored, nil
+		}
+		number, stored = number+1, data
+	}
+}
+
+// read is one version by its number. A version that is absent answers found false; one that
+// cannot be read answers an error, since an unreadable version is not an absent one.
+func (p Publisher) read(ctx context.Context, pub Publication, number int64) ([]byte, bool, error) {
+	name := pub.version(number)
+	answer, err := p.Secrets.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: name}, once)
+	switch code := status.Code(err); {
+	case code == codes.NotFound:
+		return nil, false, nil
+	case err != nil:
+		return nil, false, fmt.Errorf("%w: read %s for %s failed: %s", ErrPublish, name, pub.Name, code)
+	case answer.GetName() != name:
+		return nil, false, fmt.Errorf("%w: read %s for %s and Secret Manager answered %s", ErrPublish, name, pub.Name, answer.GetName())
+	}
+	return answer.GetPayload().GetData(), true, nil
+}
+
+// publish claims the destination, rechecks the deployment, and sends one add. The claim is
+// committed first: a replica that stops between the claim and the add leaves an intent that only
+// evidence clears, which is the cost of never adding twice.
+func (p Publisher) publish(ctx context.Context, pub Publication, verified int64, digest, want []byte) (int64, error) {
+	if err := p.recheck(ctx, pub); err != nil {
+		return 0, err
+	}
+	claimed, err := p.State.Claim(ctx, pub.Secret, p.Replica, digest, verified, p.now())
+	if err != nil {
+		return 0, fmt.Errorf("%w: claim %s to publish: %w", ErrPublish, pub.Secret, err)
+	}
+	if !claimed {
+		return 0, ErrElsewhere
+	}
+	added, err := p.Secrets.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{
+		Parent:  pub.Secret,
+		Payload: &secretmanagerpb.SecretPayload{Data: want},
+	}, once)
+	if err == nil {
+		number, numbered := numberOf(added.GetName())
+		if !numbered {
+			return 0, fmt.Errorf("%w: the version added to %s for %s is named %q, which ends in no number", ErrUncertain, pub.Secret, pub.Name, added.GetName())
+		}
+		return number, nil
+	}
+	code := status.Code(err)
+	if refused(code) {
+		if clearErr := p.State.Refuse(ctx, pub.Secret, digest, p.now()); clearErr != nil {
+			return 0, fmt.Errorf("%w: add to %s was refused %s and clearing the record failed: %w", ErrUncertain, pub.Secret, code, clearErr)
+		}
+		return 0, fmt.Errorf("%w: add a version of %s for %s was refused: %s", ErrPublish, pub.Secret, pub.Name, code)
+	}
+	return 0, fmt.Errorf("%w: add a version of %s for %s answered %s, so it may still land", ErrUncertain, pub.Secret, pub.Name, code)
+}
+
+// refused is whether the service answered that it did no work. Every other answer, and every
+// answer that did not arrive, leaves the add unsettled.
+func refused(code codes.Code) bool {
+	switch code {
+	case codes.InvalidArgument, codes.PermissionDenied, codes.NotFound, codes.FailedPrecondition, codes.Unauthenticated, codes.OutOfRange:
+		return true
+	}
+	return false
+}
+
+// confirm reads the version by its number and checks it holds exactly want. Adding a version and
+// then reading it by its number is strongly consistent, which reading an alias is not
+// (https://docs.cloud.google.com/secret-manager/docs/reference/consistency).
+func (p Publisher) confirm(ctx context.Context, pub Publication, number int64, want []byte) error {
+	data, found, err := p.read(ctx, pub, number)
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return fmt.Errorf("%w: version %d of %s is not there to read back", ErrUncertain, number, pub.Secret)
+	case !bytes.Equal(data, want):
+		return fmt.Errorf("%w: version %d of %s holds keys other than the ones published for %s", ErrPublish, number, pub.Secret, pub.Name)
+	}
+	return nil
+}
+
+func (p Publisher) recheck(ctx context.Context, pub Publication) error {
+	if p.Recheck == nil {
+		return nil
+	}
+	if err := p.Recheck(ctx, pub); err != nil {
+		return fmt.Errorf("%w: the deployment of %s changed under this publication: %w", ErrPublish, pub.Name, err)
+	}
+	return nil
 }
 
 func (pub Publication) valid() error {
@@ -210,6 +411,17 @@ func (pub Publication) valid() error {
 	return nil
 }
 
+func (pub Publication) version(number int64) string {
+	return pub.Secret + "/versions/" + strconv.FormatInt(number, 10)
+}
+
+// numberOf is a version's number. Version ids start at 1 and increment
+// (https://docs.cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets.versions).
+func numberOf(version string) (int64, bool) {
+	number, err := strconv.ParseInt(version[strings.LastIndex(version, "/")+1:], 10, 64)
+	return number, err == nil && number > 0
+}
+
 func (p Publisher) timeout() time.Duration {
 	if p.Timeout > 0 {
 		return p.Timeout
@@ -217,69 +429,24 @@ func (p Publisher) timeout() time.Duration {
 	return DefaultTimeout
 }
 
-// newest is the content of the newest stored version and the full name of the version it came
-// from, and no content where the secret holds no version yet. A read that fails publishes
-// nothing: adding a version without reading first would add one at every start.
-func (p Publisher) newest(ctx context.Context, pub Publication) ([]byte, string, error) {
-	answer, err := p.Secrets.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: pub.Secret + "/versions/latest"})
-	switch {
-	case status.Code(err) == codes.NotFound:
-		return nil, "", nil
-	case err != nil:
-		return nil, "", fmt.Errorf("%w: read the newest version of %s for %s failed: %s", ErrPublish, pub.Secret, pub.Name, status.Code(err))
+func (p Publisher) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
 	}
-	return answer.GetPayload().GetData(), answer.GetName(), nil
+	return time.Now()
 }
 
-// add sends one add and returns the version it made. Where the answer is lost, it reconciles what
-// is stored rather than sending a second add: a repeated add on an uncertain answer is how a
-// destination collects a version per attempt.
-func (p Publisher) add(ctx context.Context, pub Publication, want []byte) (string, error) {
-	added, err := p.Secrets.AddSecretVersion(ctx, &secretmanagerpb.AddSecretVersionRequest{
-		Parent:  pub.Secret,
-		Payload: &secretmanagerpb.SecretPayload{Data: want},
-	})
-	if err == nil {
-		return added.GetName(), nil
-	}
-	code := status.Code(err)
-	if code != codes.Unavailable && code != codes.DeadlineExceeded && code != codes.Internal && code != codes.Unknown {
-		return "", fmt.Errorf("%w: add a version of %s for %s failed: %s", ErrPublish, pub.Secret, pub.Name, code)
-	}
-	stored, version, readErr := p.newest(ctx, pub)
-	if readErr != nil || !bytes.Equal(stored, want) {
-		return "", fmt.Errorf("%w: add a version of %s for %s answered %s, and the stored keys do not show it landed", ErrUncertain, pub.Secret, pub.Name, code)
-	}
-	return version, nil
-}
-
-// confirm reads the numbered version and checks it holds exactly what was published. Reading the
-// number rather than the alias is what makes the version safe to pin: Secret Manager may answer
-// the alias with an older version.
-func (p Publisher) confirm(ctx context.Context, pub Publication, version string, want []byte) error {
-	if version == "" {
-		return fmt.Errorf("%w: %s published to %s named no version to read back", ErrPublish, pub.Name, pub.Secret)
-	}
-	answer, err := p.Secrets.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: version})
-	if err != nil {
-		return fmt.Errorf("%w: read %s back for %s failed: %s", ErrPublish, version, pub.Name, status.Code(err))
-	}
-	if answer.GetName() != version {
-		return fmt.Errorf("%w: read %s back for %s and Secret Manager answered %s", ErrPublish, version, pub.Name, answer.GetName())
-	}
-	if !bytes.Equal(answer.GetPayload().GetData(), want) {
-		return fmt.Errorf("%w: %s holds keys other than the ones published for %s", ErrPublish, version, pub.Name)
-	}
-	return nil
-}
-
-// document is the bytes to publish and the receipt lines for the keys in them. Every key is read
-// from the Cloud KMS version the deployment named, so a pair naming a version of another key, or
-// a version that holds no RSA key, publishes nothing at all rather than a partial set.
+// document is the bytes to publish and the receipt lines for the keys in them, ordered by key id
+// and then key version so one set of keys has one encoding. Every key is read from the Cloud KMS
+// version the deployment named, so a pair naming a version of another key, or a version that
+// holds no RSA key, publishes nothing at all rather than a partial set.
 func (p Publisher) document(ctx context.Context, pub Publication) ([]byte, []KeyReceipt, error) {
-	document := Document{Keys: make([]Entry, 0, len(pub.Pairs))}
-	receipts := make([]KeyReceipt, 0, len(pub.Pairs))
-	for _, pair := range pub.Pairs {
+	pairs := slices.SortedFunc(slices.Values(pub.Pairs), func(a, b Pair) int {
+		return cmp.Or(cmp.Compare(a.Kid, b.Kid), cmp.Compare(a.KeyVersion, b.KeyVersion))
+	})
+	document := Document{Keys: make([]Entry, 0, len(pairs))}
+	receipts := make([]KeyReceipt, 0, len(pairs))
+	for _, pair := range pairs {
 		key, err := p.Keys.PublicKey(ctx, pair.KeyVersion)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: read %s for %s: %w", ErrPublish, pair.KeyVersion, pub.Name, err)
@@ -292,9 +459,9 @@ func (p Publisher) document(ctx context.Context, pub Publication) ([]byte, []Key
 		document.Keys = append(document.Keys, Entry{KeyVersion: pair.KeyVersion, JWK: jwk})
 		receipts = append(receipts, KeyReceipt{Kid: pair.Kid, KeyVersion: pair.KeyVersion, Thumbprint: jwk.Thumbprint()})
 	}
-	bytes, err := json.Marshal(document)
+	encoded, err := json.Marshal(document)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: encode the keys for %s: %w", ErrPublish, pub.Name, err)
 	}
-	return bytes, receipts, nil
+	return encoded, receipts, nil
 }

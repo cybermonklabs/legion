@@ -1390,7 +1390,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		slackLogin.Sealer = (&kmssign.Client{}).Sealer(cfg.SlackChainKMSKey)
 	}
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
-	googleSession := secrets.GoogleSession{KeyVersions: cfg.GoogleSessionSecrets, PersonDomain: cfg.SignIn.Domain}
+	googleSession := secrets.GoogleSession{KeyVersions: cfg.GoogleSessionSecrets, PersonDomain: cfg.SignIn.Domain, Issue: googleSessionIssue(cfg)}
 	if kms != nil {
 		googleSession.Signers = kms.Signers
 	}

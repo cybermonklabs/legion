@@ -20,7 +20,11 @@ type MintRequest struct {
 	// The release's enrollment supplies Session and the verified Service.
 	// Runtime is the account slug the verified runtime may assert.
 	Session, Runtime, Service string
-	GrantEnd                  time.Time
+	// Enrollment is the verified enrollment's own row id, which the broker read with the rest of
+	// that row. It is what a per-source issuance gate is held to, because a session name is a
+	// label a caller can state and an enrollment id is one the broker proved.
+	Enrollment string
+	GrantEnd   time.Time
 
 	Check bool
 
@@ -61,6 +65,11 @@ var (
 	ErrMintNarrowingRefused = errors.New("the narrowing cannot be served")
 	ErrMintUpstream         = errors.New("the upstream could not be asked")
 	ErrMintNotBound         = errors.New("the deployment binds no such account or Cloud KMS key version to this secret")
+	// ErrMintNotIssuing is a secret this deployment issues nothing of. It is the state of a
+	// google-session secret until a reviewed change names it, and it is nobody's fault: no
+	// stored value, no policy and no approval changes it, and it refuses a release of a grant
+	// made while the secret was named as much as it refuses a new one.
+	ErrMintNotIssuing = errors.New("this deployment issues no assertion of this secret")
 )
 
 var ErrMintEmptyCut = fmt.Errorf("%w: the profile's permissions, cut to what the installation holds, leave none but metadata", ErrMintNarrowingRefused)
@@ -75,6 +84,8 @@ func MintErrorClass(err error) string {
 		return "stored-value"
 	case errors.Is(err, ErrMintNarrowingRefused):
 		return "narrowing"
+	case errors.Is(err, ErrMintNotIssuing):
+		return "issuance"
 	case errors.Is(err, ErrMintRefused):
 		return "refused"
 	case errors.Is(err, ErrMintUpstream):

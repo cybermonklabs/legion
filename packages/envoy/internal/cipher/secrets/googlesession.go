@@ -24,6 +24,19 @@ type GoogleSession struct {
 	KeyVersions map[string]string
 	// PersonDomain scopes local parts to the broker's sign-in domain.
 	PersonDomain string
+	// Issue names the stored secrets this deployment issues assertions for. A secret absent from
+	// it signs for nobody and is granted to nobody, whatever the policy and the enrolment would
+	// otherwise allow, and that is the state of every secret until a reviewed change names it.
+	// The entry authorizes nobody by itself: every check a release already makes still runs.
+	Issue map[string]GoogleSessionIssue
+}
+
+// GoogleSessionIssue is what a deployment has approved for one stored secret.
+type GoogleSessionIssue struct {
+	// Enrollment, where set, is the one verified enrolment this secret issues to, which is how a
+	// first exchange is checked before ordinary issuance is reviewed. Empty issues to every
+	// enrolment the policy and the stored value already allow.
+	Enrollment string
 }
 
 type googleSessionClaims struct {
@@ -57,6 +70,13 @@ func (m GoogleSession) Metadata(_ context.Context, req MintRequest) (Metadata, e
 }
 
 func (m GoogleSession) prepare(req MintRequest) (GoogleSessionValue, googleSessionClaims, error) {
+	issue, issuing := m.Issue[req.Source]
+	switch {
+	case !issuing:
+		return GoogleSessionValue{}, googleSessionClaims{}, fmt.Errorf("%w: %s is not named by BROKER_GOOGLE_SESSION_ISSUE, so this deployment issues none of its assertions", ErrMintNotIssuing, req.named())
+	case issue.Enrollment != "" && issue.Enrollment != req.Enrollment:
+		return GoogleSessionValue{}, googleSessionClaims{}, fmt.Errorf("%w: %s issues to one enrolment while its first exchange is checked, and this request is another's", ErrMintNotIssuing, req.named())
+	}
 	parsed, err := ParseValue(typeGoogleSession, req.Value)
 	if err != nil {
 		return GoogleSessionValue{}, googleSessionClaims{}, err

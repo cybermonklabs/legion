@@ -650,16 +650,33 @@ type Config struct {
 	// BROKER_GOOGLE_SESSION_SECRETS: binds each stored google-session secret to a
 	// full Cloud KMS key version. Unset, no google-session secret can sign.
 	GoogleSessionSecrets map[string]string
-	// BROKER_GOOGLE_SESSION_JWKS: where the broker publishes the public key set of each stored
-	// google-session secret's signing key, whitespace-separated
-	// <SECRET NAME>=projects/<project number>/secrets/<secret id> entries. The broker's issuer
-	// answers on its private network alone, so a verifier reads the key set from that Secret
-	// Manager secret instead of fetching it from the issuer. The broker adds a version at its
-	// start, and again whenever the key version or its public key differs from the newest version
-	// there; it adds none on a timer. Each name needs a BROKER_GOOGLE_SESSION_SECRETS binding,
-	// since an unbound secret has no key to publish. Unset, the broker publishes nothing and
-	// reaches no Secret Manager secret of another project.
-	GoogleSessionJWKS map[string]string
+	// BROKER_GOOGLE_SESSION_JWKS: where the broker publishes the public keys that verify each
+	// stored google-session secret's assertions, as one JSON object keyed by the secret's name:
+	// {"<SECRET NAME>":{"secret":"projects/<project number>/secrets/<secret id>","keys":[
+	// {"kid":"<key id>","kms_key_version":"<full Cloud KMS key version>"}]}}. The broker's issuer
+	// answers on its private network alone, so a verifier reads these keys from that Secret
+	// Manager secret rather than fetching them from the issuer. Name every key a verifier must
+	// accept, not the signing key alone: through a rotation that is the outgoing and the incoming
+	// key together, so assertions already issued stay verifiable until they expire. At most two
+	// keys, both versions of the one key BROKER_GOOGLE_SESSION_SECRETS binds to that secret, and
+	// one of them that binding itself, since the broker signs with no key it does not publish.
+	// Two secrets may not share a destination. Unset, the broker publishes nothing and opens no
+	// Secret Manager client.
+	GoogleSessionJWKS map[string]GoogleSessionPublication
+	// BROKER_GOOGLE_SESSION_ISSUE: which stored google-session secrets this deployment issues
+	// assertions for, as one JSON object keyed by the secret's name:
+	// {"<SECRET NAME>":{"pin":"<reviewed Secret Manager version number>",
+	// "enrollment":"<one verified enrolment id>"}}. A secret absent from it signs for nobody and
+	// is granted to nobody, which is where every secret starts and stays until a reviewed change
+	// names it; an empty object for a name is refused rather than read as enabling it. An entry
+	// authorizes nobody by itself: the policy, the enrolment and the stored value decide as they
+	// did. pin is the version of the published verification keys a reviewer approved, so a
+	// deployment cannot issue assertions whose keys no reviewed version carries. enrollment, when
+	// given, is the one verified enrolment served while a first exchange is checked, and is a
+	// broker-proved enrolment id, never a session name a caller can state. The publisher reads a
+	// secret's bound signing key whatever this setting says, since publishing a key is not
+	// issuing an assertion of it.
+	GoogleSessionIssue map[string]GoogleSessionIssuance
 	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
 	// for Google access-token profiles. Each profile must have a target in
 	// BROKER_SERVICE_ACCOUNT_SECRETS. The broker impersonates the source before requesting the
@@ -1794,31 +1811,142 @@ func parseKMSAppSecrets(setting, value string) (map[string]string, error) {
 
 var googleSessionJWKSSecret = regexp.MustCompile(`^projects/[0-9]+/secrets/[A-Za-z0-9_-]{1,255}$`)
 
-func parseGoogleSessionJWKS(setting, value string, bound map[string]string) (map[string]string, error) {
-	var destinations map[string]string
-	for _, text := range strings.Fields(value) {
-		name, secret, ok := strings.Cut(text, "=")
-		if !ok {
-			return nil, fmt.Errorf("%s must be <SECRET NAME>=<Secret Manager secret> entries, such as github.session=projects/<project number>/secrets/<secret id>, got %q", setting, text)
-		}
+// GoogleSessionPublication is one stored google-session secret's destination and the exact
+// verification keys published there.
+type GoogleSessionPublication struct {
+	Secret string
+	Keys   []jwkspublish.Pair
+}
+
+func parseGoogleSessionJWKS(setting, value string, bound map[string]string) (map[string]GoogleSessionPublication, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	shape := setting + ` must be one JSON object of {"<SECRET NAME>":{"secret":"projects/<project number>/secrets/<secret id>","keys":[{"kid":"<key id>","kms_key_version":"<full Cloud KMS key version>"}]}}`
+	if !jsontext.Value(value).IsValid(jsontext.AllowDuplicateNames(false)) {
+		return nil, fmt.Errorf("%s, and this one is not valid JSON or holds a name twice", shape)
+	}
+	var sources map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(value), &sources); err != nil || sources == nil || value[0] != '{' {
+		return nil, fmt.Errorf("%s", shape)
+	}
+	published := make(map[string]GoogleSessionPublication, len(sources))
+	destinations := make(map[string]string, len(sources))
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		where := fmt.Sprintf("%s entry %q", setting, name)
 		if _, err := policy.NameToSlug(name); err != nil {
-			return nil, fmt.Errorf("%s names the secret %q, which is %w, got %q: write the name a session asks for, such as github.session, not the secret's store id or its slug", setting, name, err, text)
+			return nil, fmt.Errorf("%s names a secret that is %w: write the name a session asks for, such as github.session, not the secret's store id or its slug", where, err)
 		}
-		if !googleSessionJWKSSecret.MatchString(secret) {
-			return nil, fmt.Errorf("%s must publish to a Secret Manager secret's resource name, projects/<project number>/secrets/<secret id>, got %q (a project id in place of the number is refused: Secret Manager answers every resource name with the number)", setting, text)
+		signer, isBound := bound[name]
+		if !isBound {
+			return nil, fmt.Errorf("%s publishes keys for a secret that BROKER_GOOGLE_SESSION_SECRETS binds to no Cloud KMS key version, so it has no keys to publish", where)
+		}
+		var entry struct {
+			Secret string             `json:"secret"`
+			Keys   []jwkspublish.Pair `json:"keys"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(sources[name]))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&entry); err != nil {
+			return nil, fmt.Errorf("%s must be an object of exactly secret and keys: %w", where, err)
+		}
+		if !googleSessionJWKSSecret.MatchString(entry.Secret) {
+			return nil, fmt.Errorf("%s must publish to a Secret Manager secret's resource name, projects/<project number>/secrets/<secret id>, got %q (a project id in place of the number is refused: Secret Manager answers every resource name with the number)", where, entry.Secret)
+		}
+		if first, twice := destinations[entry.Secret]; twice {
+			return nil, fmt.Errorf("%s publishes to %s, which %s publishes to as well; one destination holds the keys of one secret, or each would overwrite the other's", where, entry.Secret, first)
+		}
+		if len(entry.Keys) == 0 || len(entry.Keys) > 2 {
+			return nil, fmt.Errorf("%s names %d verification keys; name the signing key, and during a rotation the incoming key beside it, so at most two", where, len(entry.Keys))
+		}
+		signing := false
+		for _, key := range entry.Keys {
+			switch {
+			case strings.TrimSpace(key.Kid) == "":
+				return nil, fmt.Errorf("%s names a verification key with no kid", where)
+			case !secrets.ValidKMSKeyVersion(key.KeyVersion):
+				return nil, fmt.Errorf("%s names the kms_key_version %q, which is no full Cloud KMS key version", where, key.KeyVersion)
+			case cryptoKeyOf(key.KeyVersion) != cryptoKeyOf(signer):
+				return nil, fmt.Errorf("%s names the key version %q, which is no version of %q, the key BROKER_GOOGLE_SESSION_SECRETS binds: a rotation moves between versions of one key", where, key.KeyVersion, signer)
+			}
+			signing = signing || key.KeyVersion == signer
+		}
+		if len(entry.Keys) == 2 {
+			switch {
+			case entry.Keys[0].Kid == entry.Keys[1].Kid:
+				return nil, fmt.Errorf("%s names the kid %q twice; a verifier selects by kid, so two keys need two", where, entry.Keys[0].Kid)
+			case entry.Keys[0].KeyVersion == entry.Keys[1].KeyVersion:
+				return nil, fmt.Errorf("%s names the key version %q twice", where, entry.Keys[0].KeyVersion)
+			}
+		}
+		if !signing {
+			return nil, fmt.Errorf("%s names no key version that BROKER_GOOGLE_SESSION_SECRETS binds (%s), so the broker would sign with a key it does not publish and every assertion would fail to verify", where, signer)
+		}
+		destinations[entry.Secret] = name
+		published[name] = GoogleSessionPublication{Secret: entry.Secret, Keys: entry.Keys}
+	}
+	return published, nil
+}
+
+// cryptoKeyOf is the Cloud KMS key a version belongs to, which every version published for one
+// secret shares.
+func cryptoKeyOf(version string) string {
+	key, _, found := strings.Cut(version, "/cryptoKeyVersions/")
+	if !found {
+		return ""
+	}
+	return key
+}
+
+// GoogleSessionIssuance is what a deployment has approved for one stored google-session secret.
+type GoogleSessionIssuance struct {
+	Pin        string
+	Enrollment string
+}
+
+var googleSessionPin = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+func parseGoogleSessionIssue(setting, value string, bound map[string]string) (map[string]GoogleSessionIssuance, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	shape := setting + ` must be one JSON object of {"<SECRET NAME>":{"pin":"<reviewed version number>","enrollment":"<one verified enrolment id>"}}, where enrollment is optional`
+	if !jsontext.Value(value).IsValid(jsontext.AllowDuplicateNames(false)) {
+		return nil, fmt.Errorf("%s, and this one is not valid JSON or holds a name twice", shape)
+	}
+	var sources map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(value), &sources); err != nil || sources == nil || value[0] != '{' {
+		return nil, fmt.Errorf("%s", shape)
+	}
+	issuing := make(map[string]GoogleSessionIssuance, len(sources))
+	for _, name := range slices.Sorted(maps.Keys(sources)) {
+		where := fmt.Sprintf("%s entry %q", setting, name)
+		if _, err := policy.NameToSlug(name); err != nil {
+			return nil, fmt.Errorf("%s names a secret that is %w: write the name a session asks for, such as github.session", where, err)
 		}
 		if _, isBound := bound[name]; !isBound {
-			return nil, fmt.Errorf("%s publishes the key set of %s, which BROKER_GOOGLE_SESSION_SECRETS binds to no Cloud KMS key version, got %q: that secret has no key to publish", setting, name, text)
+			return nil, fmt.Errorf("%s issues assertions of a secret that BROKER_GOOGLE_SESSION_SECRETS binds to no Cloud KMS key version, so it could sign none of them", where)
 		}
-		if published, twice := destinations[name]; twice {
-			return nil, fmt.Errorf("%s names the secret %s twice, published already to %s, got %q; each secret's key set has one destination, so name it once", setting, name, published, text)
+		var entry struct {
+			Pin        string `json:"pin"`
+			Enrollment string `json:"enrollment"`
 		}
-		if destinations == nil {
-			destinations = map[string]string{}
+		decoder := json.NewDecoder(bytes.NewReader(sources[name]))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&entry); err != nil {
+			return nil, fmt.Errorf("%s must be an object of pin and an optional enrollment: %w", where, err)
 		}
-		destinations[name] = secret
+		if !googleSessionPin.MatchString(entry.Pin) {
+			return nil, fmt.Errorf("%s must name the reviewed Secret Manager version of its verification keys as a decimal number, got %q: an entry with no pin would issue assertions no reviewed version verifies", where, entry.Pin)
+		}
+		if strings.TrimSpace(entry.Enrollment) != entry.Enrollment {
+			return nil, fmt.Errorf("%s names an enrolment padded with blanks, which matches no enrolment the broker verified", where)
+		}
+		issuing[name] = GoogleSessionIssuance{Pin: entry.Pin, Enrollment: entry.Enrollment}
 	}
-	return destinations, nil
+	return issuing, nil
 }
 
 func scopeAppRepositories(accounts map[identity.Account]api.Account, setting, value string) error {
@@ -3121,6 +3249,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.GoogleSessionJWKS, err = parseGoogleSessionJWKS("BROKER_GOOGLE_SESSION_JWKS", getenv("BROKER_GOOGLE_SESSION_JWKS"), cfg.GoogleSessionSecrets); err != nil {
+		return Config{}, err
+	}
+	if cfg.GoogleSessionIssue, err = parseGoogleSessionIssue("BROKER_GOOGLE_SESSION_ISSUE", getenv("BROKER_GOOGLE_SESSION_ISSUE"), cfg.GoogleSessionSecrets); err != nil {
 		return Config{}, err
 	}
 	const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"

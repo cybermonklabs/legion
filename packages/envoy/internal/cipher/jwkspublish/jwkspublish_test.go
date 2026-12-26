@@ -2,10 +2,15 @@ package jwkspublish_test
 
 import (
 	"bytes"
+	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
@@ -167,9 +172,11 @@ func TestARestartWithTheSameKeysPublishesNothing(t *testing.T) {
 	}
 }
 
-// TestAStaleLatestNeverDecidesTheReportedVersion: Secret Manager may answer the latest alias with
-// an older version, so the receipt names a version read by its number, which is consistent.
-func TestAStaleLatestNeverDecidesTheReportedVersion(t *testing.T) {
+// TestAStaleLatestAddsNoDuplicate: Secret Manager may answer the latest alias with an older
+// version, and a publisher that believed it would add a version holding keys already stored, at
+// every attempt, for as long as the alias lagged. The versions after the alias are read by their
+// numbers, which is consistent, so the keys compare equal and nothing is added.
+func TestAStaleLatestAddsNoDuplicate(t *testing.T) {
 	t.Parallel()
 	keyA, keyB := signingKey(t), signingKey(t)
 	keys := map[string]*rsa.PrivateKey{versionA: keyA, versionB: keyB}
@@ -189,14 +196,27 @@ func TestAStaleLatestNeverDecidesTheReportedVersion(t *testing.T) {
 	fake.StaleLatest = 1
 	fake.Mu.Unlock()
 	stale, err := publish.Publish(t.Context(), both)
+	if err != nil || stale.Outcome != jwkspublish.Unchanged {
+		t.Fatalf("a publication whose alias reads stale = %v, %v; want unchanged", stale.Outcome, err)
+	}
+	if stale.Number != "2" {
+		t.Fatalf("the receipt names version %q; want the version that holds these keys, found by number past the stale alias", stale.Number)
+	}
+	if n := adds(fake); n != 2 {
+		t.Fatalf("AddSecretVersion called %d times; want two, with no duplicate of keys already stored", n)
+	}
+
+	// Control: the alias alone would have decided this. Reading it directly answers version 1,
+	// whose keys differ from both, which is what would have driven a third add.
+	alias, err := publish.Secrets.AccessSecretVersion(t.Context(), &secretmanagerpb.AccessSecretVersionRequest{Name: destSecret + "/versions/latest"})
 	if err != nil {
-		t.Fatalf("a publication whose alias reads stale: %v", err)
+		t.Fatal(err)
 	}
-	if stale.Number != "3" {
-		t.Fatalf("the receipt names version %q; want the version it added and read by number", stale.Number)
+	if alias.GetName() != destSecret+"/versions/1" {
+		t.Fatalf("the stale alias answered %q; want version 1, so the control holds", alias.GetName())
 	}
-	if got := document(t, versions(fake)[2]); len(got.Keys) != 2 {
-		t.Fatalf("version 3 holds %d keys; want both", len(got.Keys))
+	if got := document(t, alias.GetPayload().GetData()); len(got.Keys) != 1 {
+		t.Fatalf("the stale alias holds %d keys; want the single key of version 1", len(got.Keys))
 	}
 }
 
@@ -328,34 +348,117 @@ func TestAPublicationNamingNoKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheFixturesHoldThePublishedShape: the checked-in fixtures are what the publisher writes, so
-// a reader coding against them codes against this broker, and a change to the shape fails here.
-func TestTheFixturesHoldThePublishedShape(t *testing.T) {
+// fixedKeys answers for the key versions the fixtures name, standing in for Cloud KMS with the
+// public halves the fixtures carry. The private halves do not exist, which is the point: a
+// verification key is public material and the publisher never needs more.
+type fixedKeys map[string]crypto.PublicKey
+
+func (k fixedKeys) PublicKey(_ context.Context, version string) (crypto.PublicKey, error) {
+	public, ok := k[version]
+	if !ok {
+		return nil, errors.New("no such key version")
+	}
+	return public, nil
+}
+
+// fixture is the pairs and public keys a fixture names, read as a deployment would configure them.
+func fixture(t *testing.T, name string) ([]byte, []jwkspublish.Pair, fixedKeys) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed := document(t, raw)
+	pairs := make([]jwkspublish.Pair, 0, len(parsed.Keys))
+	keys := fixedKeys{}
+	for _, entry := range parsed.Keys {
+		modulus, err := base64.RawURLEncoding.DecodeString(entry.JWK.N)
+		if err != nil {
+			t.Fatalf("%s: modulus: %v", name, err)
+		}
+		exponent, err := base64.RawURLEncoding.DecodeString(entry.JWK.E)
+		if err != nil {
+			t.Fatalf("%s: exponent: %v", name, err)
+		}
+		pairs = append(pairs, jwkspublish.Pair{Kid: entry.JWK.Kid, KeyVersion: entry.KeyVersion})
+		keys[entry.KeyVersion] = &rsa.PublicKey{
+			N: new(big.Int).SetBytes(modulus),
+			E: int(new(big.Int).SetBytes(exponent).Int64()),
+		}
+	}
+	return raw, pairs, keys
+}
+
+// thumbprint is RFC 7638 computed here rather than by the code under test, so the receipt's
+// thumbprint is checked against an independent value.
+func thumbprint(t *testing.T, public *rsa.PublicKey) string {
+	t.Helper()
+	canonical := map[string]string{
+		"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(public.E)).Bytes()),
+		"kty": "RSA",
+		"n":   base64.RawURLEncoding.EncodeToString(public.N.Bytes()),
+	}
+	encoded, err := json.Marshal(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(encoded)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// TestTheFixturesAreWhatThePublisherWrites: a reader coding against the fixtures codes against
+// this broker, so the publisher is run over the keys and pairs each fixture names and the bytes it
+// stores are compared with the fixture.
+func TestTheFixturesAreWhatThePublisherWrites(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"one-key.json", "two-key.json"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			raw, err := os.ReadFile("testdata/" + name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			parsed := document(t, raw)
+			raw, pairs, keys := fixture(t, name)
 			want := map[string]int{"one-key.json": 1, "two-key.json": 2}[name]
-			if len(parsed.Keys) != want {
-				t.Fatalf("%s holds %d keys; want %d", name, len(parsed.Keys), want)
+			if len(pairs) != want {
+				t.Fatalf("%s names %d keys; want %d", name, len(pairs), want)
 			}
-			again, err := json.Marshal(parsed)
-			if err != nil {
-				t.Fatal(err)
+			fake := emptyDestination(t)
+			publish := jwkspublish.Publisher{Keys: keys, Secrets: gcptest.Start(t, fake)}
+			receipt, err := publish.Publish(t.Context(), one(pairs...))
+			if err != nil || receipt.Outcome != jwkspublish.Added {
+				t.Fatalf("publishing %s = %v, %v; want it added", name, receipt.Outcome, err)
 			}
-			if !bytes.Equal(again, raw) {
-				t.Fatalf("%s is not what this package encodes; regenerate it", name)
+			if stored := versions(fake); len(stored) != 1 || !bytes.Equal(stored[0], raw) {
+				t.Fatalf("the publisher wrote %q for %s; want the fixture's own bytes", stored, name)
 			}
-			for _, entry := range parsed.Keys {
-				if entry.JWK.Thumbprint() == "" || entry.JWK.Kid == "" || entry.KeyVersion == "" {
-					t.Fatalf("%s holds an entry with no key id, version or thumbprint: %+v", name, entry)
+			for i, pair := range pairs {
+				public, _ := keys[pair.KeyVersion].(*rsa.PublicKey)
+				if got, independent := receipt.Keys[i].Thumbprint, thumbprint(t, public); got != independent {
+					t.Fatalf("%s key %d thumbprint %q; want %q", name, i, got, independent)
+				}
+				if receipt.Keys[i].Kid != pair.Kid || receipt.Keys[i].KeyVersion != pair.KeyVersion {
+					t.Fatalf("%s key %d receipt names %q at %q; want %q at %q", name, i, receipt.Keys[i].Kid, receipt.Keys[i].KeyVersion, pair.Kid, pair.KeyVersion)
 				}
 			}
 		})
+	}
+}
+
+// TestDroppingAKeyFailsTheFixtureComparison is the control for the test above: the publisher run
+// over one pair of the two-key fixture must not produce that fixture's bytes.
+func TestDroppingAKeyFailsTheFixtureComparison(t *testing.T) {
+	t.Parallel()
+	raw, pairs, keys := fixture(t, "two-key.json")
+	fake := emptyDestination(t)
+	publish := jwkspublish.Publisher{Keys: keys, Secrets: gcptest.Start(t, fake)}
+	if _, err := publish.Publish(t.Context(), one(pairs[:1]...)); err != nil {
+		t.Fatalf("publishing one of two keys: %v", err)
+	}
+	stored := versions(fake)
+	if len(stored) != 1 {
+		t.Fatalf("%d versions stored; want one", len(stored))
+	}
+	if bytes.Equal(stored[0], raw) {
+		t.Fatal("a publication missing a key matched the two-key fixture, so the comparison cannot see an omitted key")
+	}
+	if got := document(t, stored[0]); len(got.Keys) != 1 || got.Keys[0].JWK.Kid != pairs[0].Kid {
+		t.Fatalf("the shortened publication holds %+v; want the first pair alone", got.Keys)
 	}
 }

@@ -251,12 +251,20 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 // comment). A budget already spent is answered without asking GitHub anything, and reads as
 // trouble to the caller, which lets the request through.
 func (m *Machine) checkMint(ctx context.Context, mint Minter, name string, served policy.Secret, value string, scope *secrets.GitHubScope) error {
+	return m.checkMintFor(ctx, mint, name, served, value, scope, "")
+}
+
+// checkMintFor is checkMint for a release the broker has already verified an enrolment for. A
+// google-session secret's check reaches a gate that admits one enrolment while a first exchange
+// is checked, so the check must ask as that enrolment or it would pass what the release refuses.
+func (m *Machine) checkMintFor(ctx context.Context, mint Minter, name string, served policy.Secret, value string, scope *secrets.GitHubScope, enrollment string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, m.narrowingCheckMintBound())
 	defer cancel()
 	request := mintRequest(name, served.Type(), served, value, scope, "")
+	request.Enrollment = enrollment
 	request.Check = true
 	_, err := mint(bounded, request)
 	if err != nil && bounded.Err() != nil {

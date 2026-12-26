@@ -26,6 +26,25 @@ const (
 	KeySetUnpublishedMessage = "broker: the key set of a google-session secret was not published"
 )
 
+// googleSessionIssue is what BROKER_GOOGLE_SESSION_ISSUE admits, as the minter reads it. It is
+// nil where the setting names nothing, which issues no assertion of any secret: the minter's gate
+// is a list of what a reviewed change allowed, not a default anything falls through.
+//
+// The pin each entry carries is the reviewed version of the published verification keys. It is
+// not read here: the publisher writes those keys whatever this setting says, because publishing a
+// key verifies assertions rather than issuing them, and a deployment that could not publish could
+// never obtain the receipt a reviewer pins.
+func googleSessionIssue(cfg config.Config) map[string]secrets.GoogleSessionIssue {
+	if len(cfg.GoogleSessionIssue) == 0 {
+		return nil
+	}
+	issuing := make(map[string]secrets.GoogleSessionIssue, len(cfg.GoogleSessionIssue))
+	for name, approved := range cfg.GoogleSessionIssue {
+		issuing[name] = secrets.GoogleSessionIssue{Enrollment: approved.Enrollment}
+	}
+	return issuing
+}
+
 // sessionKeySets publishes the public key set of each google-session secret
 // BROKER_GOOGLE_SESSION_JWKS names a destination for: at the broker's start, and again after a
 // reread of such a secret, which is the one way its key version or key id changes without a
