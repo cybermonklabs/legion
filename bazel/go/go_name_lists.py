@@ -168,9 +168,44 @@ def read_findings(path) -> list:
     the reading with a refusal of its own naming the file, and the problems before it stand, so a
     changed byte anywhere gives back either what was written or a refusal, never another
     problem."""
-    raw, unread = file_bytes(Path(path))
+    return read_spool(path)[0]
+
+
+def read_spool(path) -> tuple:
+    """(the problems the framed file at `path` holds, the warnings of reading it).
+
+    A close that fails once every byte is read loses nothing, since the bytes are already in
+    hand, so it is a warning naming the path rather than a refusal; a failure to open or read is
+    a refusal, which read_findings gives back as the file's one problem."""
+    raw, trouble = file_bytes(Path(path))
     if raw is None:
-        return [f"{path}: this check cannot read the findings of bazel/go/go_name_lists.py: {unread}"]
+        return ([f"{path}: this check cannot read the findings of bazel/go/go_name_lists.py: {trouble}"], [])
+    warnings = [] if trouble is None else [f"{path}: the findings of bazel/go/go_name_lists.py are read whole, and "
+                                           f"{trouble}"]
+    return (framed(raw, path), warnings)
+
+
+def logged(path) -> tuple:
+    """(the bytes a run of this program wrote to `path` as its standard error, the problems of
+    reading them, the warnings of reading them).
+
+    The same rule as its findings: a path this check cannot open or read is one refusal naming it,
+    and every finding already read still reports, where reading it with Path.read_bytes ended the
+    whole run. A close that fails once the bytes are read loses none of them, so it is a warning
+    naming the path."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return (b"", [f"{path}: this check cannot read what bazel/go/go_name_lists.py wrote to its standard "
+                      f"error: {trouble}"], [])
+    if trouble is None:
+        return (raw, [], [])
+    return (raw, [], [f"{path}: what bazel/go/go_name_lists.py wrote to its standard error is read whole, and "
+                      f"{trouble}"])
+
+
+def framed(raw: bytes, path) -> list:
+    """Each problem the framed bytes `raw`, written by write_findings for the file at `path`,
+    hold."""
     header = HEADER.match(raw)
     if header is None:
         shown = raw[:40].decode(errors="replace").replace("\x00", "?")
@@ -214,7 +249,7 @@ def read_findings(path) -> list:
 
 
 def verdict(path, status: int) -> tuple:
-    """(the problems of a run of this program, a warning about how it ended or None), from the
+    """(the problems of a run of this program, the warnings beside them), from the
     framed file it wrote and the status it exited with.
 
     The file is the result. A run that ends badly after writing a complete file, a run whose
@@ -222,12 +257,11 @@ def verdict(path, status: int) -> tuple:
     own, and a file this check cannot open, read or frame is a refusal of that path, which fails
     the inventory beside everything else it found. Nothing here is UNKNOWN: only the inventory
     failing to run at all, a Bazel query it cannot ask among them, leaves the lists unchecked."""
-    found = read_findings(path)
-    warning = None
+    found, warnings = read_spool(path)
     if status not in (0, 1):
-        warning = (f"bazel/go/go_name_lists.py exited {status}, where its findings file holds {len(found)} "
-                   "problems: the exit is a warning, and the file is the result")
-    return (found, warning)
+        warnings.append(f"bazel/go/go_name_lists.py exited {status}, where its findings file holds {len(found)} "
+                        "problems: the exit is a warning, and the file is the result")
+    return (found, warnings)
 
 
 def emit(found, findings_file=None) -> None:

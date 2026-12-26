@@ -460,13 +460,89 @@ for shape, path in shapes.items():
     named += len(found) == 1 and found[0].startswith(str(path) + ':')
     unknown += any('UNKNOWN' in problem for problem in found)
 # Every other findings file of the run still reports, and a good one is unchanged.
-stands = read_findings(good) == written and verdict(good, 0) == (written, None)
+stands = read_findings(good) == written and verdict(good, 0) == (written, [])
 denied.chmod(0o644)
 print(len(shapes), refusals, named, unknown, stands, sep='|')
 INNER
 ) || status=$?
 check "each unreadable findings file is one refusal naming its path, with no UNKNOWN, and the good one stands" \
   "$(is "$status:$out" '0:4|4|4|0|True')"
+
+echo "case: a standard-error log it cannot read refuses that path, and a close failure is a warning, not a loss"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/logs" <<'INNER'
+import os
+import sys
+from pathlib import Path
+
+import go_name_lists as g
+
+root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
+good = root / 'good'; good.write_bytes(b'a diagnostic line\n')
+shapes = {}
+denied = root / 'denied'; denied.write_bytes(b'x'); denied.chmod(0); shapes['a permission denies'] = denied
+folder = root / 'folder'; folder.mkdir(exist_ok=True); shapes['a directory'] = folder
+dangling = root / 'dangling'
+if not dangling.is_symlink():
+    os.symlink('nowhere', dangling)
+shapes['a dangling symlink'] = dangling
+removed = root / 'removed'; removed.write_bytes(b'x'); removed.unlink(); shapes['a file removed before the open'] = removed
+refusals = named = 0
+for shape, path in shapes.items():
+    raw, problems, warnings = g.logged(path)
+    refusals += len(problems) == 1 and raw == b'' and 'cannot read what' in problems[0]
+    named += len(problems) == 1 and problems[0].startswith(str(path) + ':')
+denied.chmod(0o644)
+# a close that fails once the whole log is read loses none of it: a warning naming the path, not a refusal
+close = os.close
+state = {'left': 1}
+def failing(descriptor):
+    close(descriptor)
+    if state['left']:
+        state['left'] -= 1
+        raise OSError(5, 'Input/output error')
+g.os.close = failing
+try:
+    raw, problems, warnings = g.logged(good)
+finally:
+    g.os.close = close
+close_warn = raw == b'a diagnostic line\n' and not problems and len(warnings) == 1 and 'read whole, and' in warnings[0]
+print(len(shapes), refusals, named, close_warn, g.logged(good) == (b'a diagnostic line\n', [], []), sep='|')
+INNER
+) || status=$?
+check "each unreadable log is one refusal naming it, a close failure is a lossless warning, and a good log stands" \
+  "$(is "$status:$out" '0:4|4|4|True|True')"
+
+echo "case: a findings file whose close fails after a whole read keeps its findings, with a warning"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/close-records" <<'INNER'
+import os
+import sys
+
+import go_name_lists as g
+
+path = sys.argv[1]
+written = ['packages/a/test_groups.bzl:2: its group names TestOne, which no _test.go file declares',
+           'packages/b/test_groups.bzl:3: its group names TestTwo, which no _test.go file declares']
+g.write_findings(path, written)
+close = os.close
+state = {'left': 1}
+def failing(descriptor):
+    close(descriptor)
+    if state['left']:
+        state['left'] -= 1
+        raise OSError(5, 'Input/output error')
+g.os.close = failing
+try:
+    found, warnings = g.verdict(path, 0)
+finally:
+    g.os.close = close
+print(found == written, len(warnings), warnings and 'read whole, and' in warnings[0],
+      any('UNKNOWN' in problem for problem in found), sep='|')
+INNER
+) || status=$?
+check "the findings stand after a close failure, with one warning and no refusal or UNKNOWN" \
+  "$(is "$status:$out" '0:True|1|True|False')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"

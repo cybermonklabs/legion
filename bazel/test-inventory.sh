@@ -108,7 +108,8 @@ from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
-from go_name_lists import field as name_list_field, verdict as name_list_verdict  # noqa: E402
+from go_name_lists import (  # noqa: E402
+    field as name_list_field, logged as name_list_log, verdict as name_list_verdict)
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -244,10 +245,12 @@ else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
-go_name_problems, go_name_warning = name_list_verdict(scratch / "go-name-records", go_name_status)
-if go_name_warning:
-    print(go_name_warning, file=sys.stderr)
-sys.stderr.buffer.write((scratch / "go-name-errors").read_bytes())
+go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)
+wrote, log_problems, log_warnings = name_list_log(scratch / "go-name-errors")
+sys.stderr.buffer.write(wrote)
+for warning in go_name_warnings + log_warnings:
+    print(warning, file=sys.stderr)
+go_name_problems += log_problems
 if go_name_problems:
     problems.extend(f"Go test name lists: {name_list_field(problem)}" for problem in go_name_problems)
 else:
