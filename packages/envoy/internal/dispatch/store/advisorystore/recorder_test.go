@@ -89,14 +89,17 @@ func TestCreatedMarksKeepRecordedBlockingCycles(t *testing.T) {
 					tx, err := pool.Begin(ctx)
 					must(t, err)
 					t.Cleanup(func() { _ = tx.Rollback(ctx) })
-					first, second := LockIssueRank("GRAPH"), row.take
 					if reverse {
-						first, second = second, first
+						_, err = row.take.Exec(ctx, tx)
+						must(t, err)
+						_, err = LockIssueRank("GRAPH").Exec(ctx, tx)
+						must(t, err)
+					} else {
+						_, err = LockIssueRank("GRAPH").Exec(ctx, tx)
+						must(t, err)
+						_, err = row.take.Exec(ctx, tx)
+						must(t, err)
 					}
-					_, err = first.Exec(ctx, tx)
-					must(t, err)
-					_, err = second.Exec(ctx, tx)
-					must(t, err)
 					must(t, tx.Commit(ctx))
 				}
 				stopRecording()
@@ -123,9 +126,15 @@ func TestCreatedMarksKeepRecordedBlockingCycles(t *testing.T) {
 						t.Errorf("recorded dependency %s lost its sites: %v, want %v", edge, graph[edge], site)
 					}
 				}
-				cycles := graph.Cycles(nil)
+				cycles := graph.Cycles(exemptEdges())
 				if len(cycles) != 1 {
 					t.Fatalf("the recorded created %s disconnected the ordinary-row cycle: %v", endpoint, cycles)
+				}
+				t.Logf("recorded cycle: %s", cycles[0])
+				for index, edge := range cycles[0].Edges {
+					if !slices.Equal(cycles[0].Sites[index], []EdgeSite{wantSites[edge]}) {
+						t.Errorf("cycle dependency %s reports sites %v, want %v", edge, cycles[0].Sites[index], wantSites[edge])
+					}
 				}
 				classes := slices.Clone(cycles[0].Classes)
 				slices.Sort(classes)
