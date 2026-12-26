@@ -11,6 +11,8 @@ body: |-
   In `dispatch-api-spellings.test.ts`, the `Ask` field-name comparison excludes the HTTP-only
   `question_document` member alongside `waiting_on_person` on the OpenAPI side; the bus schema and
   HTTP response shape do not change.
+  The failed-run notice fixture test compares its parsed value as unknown with the unchanged
+  input payload, retaining the full equality and zero-run refusal checks under strict types.
 time: 2026-12-18T22:09:02Z
 custom:
   Issue: INFRA-9239
