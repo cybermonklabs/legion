@@ -743,7 +743,7 @@ Swipe left across an open item to read the next one, or right to read the previo
 An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
 The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
 The item's words start right under the strip, also while the keyboard is up.
-The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the search box.
+`h` and `y` open **More** on the reading strip. To search, go back to the list and press `f`.
 
 Under the question of an opened approval, the item shows the name and version of the one
 document known to await you, or a count if several documents wait.
