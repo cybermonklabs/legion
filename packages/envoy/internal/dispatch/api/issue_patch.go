@@ -339,13 +339,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	isolation := pgx.ReadCommitted
-	if input.CheckAdmission {
-		// Linked issues and their delivery evidence may change independently of
-		// this issue. All blockers must be satisfied in the same snapshot.
-		isolation = pgx.RepeatableRead
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -365,7 +359,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
+		input.RefuseOpenForeignChildren || input.Status != nil || input.CheckAdmission
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
@@ -374,7 +369,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
-		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err

@@ -47,14 +47,12 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	}
 	facts := workflowIssueFacts{Children: []workflowChildSnapshot{}, Admission: workflowAdmissionFacts{BlockedBy: []string{}}}
 	var parent *string
+	var blockedBy []string
 	if err := tx.QueryRow(ctx, `
-		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key
+		select i.status, exists(select 1 from unnest(i.labels) as label where `+legion.LabelSQL+`), nullif(i.rank, ''), i.parent_key,
+		       `+store.IssueUnmetBlockersOf("i.key")+`
 		from issues i where i.key = $1`, workflow.Issue).
-		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent); err != nil {
-		return workflowIssueFacts{}, err
-	}
-	blockedBy, err := workflow.UnresolvedAdmissionBlockers(ctx, tx)
-	if err != nil {
+		Scan(&facts.Status, &facts.Labeled, &facts.Admission.Rank, &parent, &blockedBy); err != nil {
 		return workflowIssueFacts{}, err
 	}
 	facts.Admission.Eligible = workflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
@@ -81,16 +79,11 @@ func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writ
 	if !writer.provesProjectDaemon(issue.Project) {
 		return errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
-	ctx = taskDependencyContext(ctx, writer.callerProject)
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue.Key)
-	if err != nil {
+	var blockedBy []string
+	if err := tx.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
 		return err
 	}
-	blockedBy, err := workflow.UnresolvedAdmissionBlockers(ctx, tx)
-	if err != nil {
-		return err
-	}
-	if !workflowAdmissionEligible(workflow.Open, carriesLegion(issue.Labels), issue.Status, blockedBy) {
+	if !workflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {
 		return errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
 	}
 	return nil
