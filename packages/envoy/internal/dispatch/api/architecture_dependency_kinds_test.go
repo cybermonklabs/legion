@@ -316,7 +316,10 @@ func TestTheReferencesReadAnswersADependsOnEdgeWithItsKind(t *testing.T) {
 // component; on /api/v2 the page and its total count the kept edges alone, so a page of one still
 // totals every kept edge. A value that is not exactly build or runtime is refused, one with spaces
 // around it and the empty value among them, 400 INVALID_QUERY naming the parameter and the value,
-// and so is the key given twice, naming the parameter and how many times it is given.
+// and so is the key given twice, naming the parameter and how many times it is given. A query that
+// names dependency_kind, as sent or decoded, and holds a pair that does not decode is refused 400
+// INVALID_QUERY too, on /api/v1 naming the parameter, since the pair dropped can be the kind; on
+// /api/v1 a query that names no dependency_kind still drops such a pair and answers every edge.
 func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newDependencyKindServer(t, map[string]string{
@@ -363,25 +366,36 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 	}
 	for _, read := range referencesReads {
 		for _, row := range []struct {
-			given []string
-			names string
+			query, names string
+			undecodable  bool
 		}{
-			{[]string{"compile"}, `"compile"`},
-			{[]string{"Build"}, `"Build"`},
-			{[]string{" runtime "}, `" runtime "`},
-			{[]string{""}, `""`},
-			{[]string{"build", "runtime"}, "is given 2 times; it takes one value"},
+			{"dependency_kind=compile", `"compile"`, false},
+			{"dependency_kind=Build", `"Build"`, false},
+			{"dependency_kind=+runtime+", `" runtime "`, false},
+			{"dependency_kind=", `""`, false},
+			{"dependency_kind=build&dependency_kind=runtime", "is given 2 times; it takes one value", false},
+			{"dependency_kind=build;runtime", "", true},
+			{"dependency_kind=%zz", "", true},
+			{"dependency%5Fkind=build;runtime", "", true},
+			{"dependency_kind=build&other=a;b", "", true},
+			{"other=a;dependency_kind=build", "", true},
 		} {
-			target := referencesTarget(read.path, "from", "api", url.Values{"dependency_kind": row.given})
+			target := referencesTarget(read.path, "from", "api", nil) + "&" + row.query
+			namesKey := !row.undecodable || read.list == "edges"
 			t.Run(target, func(t *testing.T) {
 				response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 				refusal := decodeBody[errorBody](t, response)
 				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
-					!strings.Contains(refusal.Error, "dependency_kind") || !strings.Contains(refusal.Error, row.names) {
-					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming dependency_kind and %s", target, response.Code, refusal.Code, refusal.Error, row.names)
+					!strings.Contains(refusal.Error, row.names) || namesKey && !strings.Contains(refusal.Error, "dependency_kind") {
+					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming %q, and dependency_kind where %t", target, response.Code, refusal.Code, refusal.Error, row.names, namesKey)
 				}
 			})
 		}
+	}
+	target := referencesTarget("/api/v1/references", "from", "api", nil) + "&other=a;b"
+	want := []string{"depends_on out CORE/delivery runtime", "depends_on out CORE/events runtime", "depends_on out CORE/store build"}
+	if got := referenceEdgeLines(t, getJSONObject(t, handler, target), "edges"); !slices.Equal(got, want) {
+		t.Errorf("GET %s, which names no dependency_kind, answers the edges %q, want %q", target, got, want)
 	}
 }
 
@@ -501,15 +515,11 @@ func jsonTypeName(value any) string {
 }
 
 func alwaysWrittenFields(value any) []string {
-	structure := reflect.TypeOf(value)
 	var names []string
-	for index := range structure.NumField() {
-		tag := structure.Field(index).Tag.Get("json")
-		name, _, _ := strings.Cut(tag, ",")
-		if name == "-" || openAPIOmitsEmpty(tag) {
-			continue
+	for key, field := range openAPIObjectFields(reflect.TypeOf(value)) {
+		if !openAPIOmitsEmpty(field.Tag.Get("json")) {
+			names = append(names, key.Field)
 		}
-		names = append(names, name)
 	}
 	return names
 }
@@ -633,7 +643,8 @@ var clientOfMainReads = []struct {
 // with no kind and that header, and the v2 references read from one. Its controls drop a field
 // from an answer, as a server that stopped writing it would answer, and must fail naming where:
 // the queried node's made_by, which the CLI reads, and made_by, then parent_version, of the second
-// of two edges' nodes. The rest holds the answers to the data the test seeds: depends_on is still
+// of two edges' nodes. The controls also compare required JSON fields with the encoder, including
+// promoted required fields and optional omission. The rest holds the answers to the data the test seeds: depends_on is still
 // each component's target ids, sorted; each edge keeps its kind, direction and other end; prose,
 // prose_tree and each excerpt's text_tree stay beside dependencies and dependency_kind; and the
 // read of a component with no kind keeps its depends_on edge with its kind and its affects edges
@@ -666,8 +677,9 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 		for index, file := range files {
 			files[index] = filepath.Base(file)
 		}
+		files = slices.DeleteFunc(files, func(file string) bool { return file == "README.md" })
 		if slices.Sort(read); !slices.Equal(files, read) {
-			t.Errorf("testdata/main-answer-shapes holds %q, and the reads hold %q: every file is one read's", files, read)
+			t.Errorf("testdata/main-answer-shapes holds %q beside its README.md, and the reads hold %q: every other file is one read's", files, read)
 		}
 		for _, row := range clientOfMainReads {
 			t.Run(row.shape, func(t *testing.T) {
@@ -711,6 +723,33 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 				problems := mainShapeProblems(dropped, mainShape, "edges")
 				if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, row.want) }) {
 					t.Errorf("an answer without %s departs from main's by %q, want a problem that says %q", row.name, problems, row.want)
+				}
+			})
+		}
+		type promoted struct {
+			Required string `json:"required"`
+			Optional string `json:"optional,omitzero"`
+		}
+		for name, zero := range map[string]any{
+			"an edge": graphEdgeRead{},
+			"a node":  model.GraphNode{},
+			"a struct that embeds a required and an optional field": struct {
+				promoted
+				Direct string `json:"direct"`
+			}{},
+		} {
+			t.Run("the fields always written of "+name, func(t *testing.T) {
+				raw, err := json.Marshal(zero)
+				if err != nil {
+					t.Fatalf("encode the zero value: %v", err)
+				}
+				var encoded map[string]any
+				if err := json.Unmarshal(raw, &encoded); err != nil {
+					t.Fatalf("decode the zero value %s: %v", raw, err)
+				}
+				got := slices.Sorted(slices.Values(alwaysWrittenFields(zero)))
+				if want := slices.Sorted(maps.Keys(encoded)); !slices.Equal(got, want) {
+					t.Errorf("alwaysWrittenFields names %q, and the encoder writes %q for the zero value", got, want)
 				}
 			})
 		}
