@@ -1211,9 +1211,16 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		assertStored(t, secondKey, false)
 	})
 	t.Run("token decisions and lookups", func(t *testing.T) {
+		routes := []string{
+			"the v1 machine lookup",
+			"the v1 approve route",
+			"the v1 deny route",
+			"the v2 machine login lookup",
+			"the v2 state route",
+		}
 		for _, action := range []string{"approve", "deny"} {
-			for _, row := range machineCredentialRelays(third.ID, third.Code, action) {
-				t.Run(row.path+"/"+action, func(t *testing.T) {
+			for i, row := range machineCredentialRelays(third.ID, third.Code, action) {
+				t.Run(routes[i]+", in the "+action+" pass", func(t *testing.T) {
 					proxy := caller.presenting(t, row.method, row.path, proxyToken, row.body)
 					person := brokerRequest(t, row.method, row.path, row.body, "Bearer "+personal, "")
 					for _, r := range []*http.Request{proxy, person} {

@@ -207,9 +207,15 @@ func TestAnIssuesHandoffBodiesRead(t *testing.T) {
 	})
 
 	t.Run("an id that is not a UUID is refused", func(t *testing.T) {
-		for _, id := range []string{"not-a-uuid", planned.ID[:8], planned.ID + "0"} {
-			t.Run(id, func(t *testing.T) {
-				requireRefused(t, read(planned.ID, id), http.StatusBadRequest, "HANDOFF_ID_INPUT")
+		for _, bad := range []struct {
+			name, id string
+		}{
+			{"a word that is no id", "not-a-uuid"},
+			{"a stored id cut short", planned.ID[:8]},
+			{"a stored id with a character after it", planned.ID + "0"},
+		} {
+			t.Run(bad.name, func(t *testing.T) {
+				requireRefused(t, read(planned.ID, bad.id), http.StatusBadRequest, "HANDOFF_ID_INPUT")
 			})
 		}
 	})
