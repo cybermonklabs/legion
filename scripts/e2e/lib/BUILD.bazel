@@ -466,6 +466,34 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_pi_legion",
+    srcs = [
+        "held-port.py",
+        "install-key-file-model-route.sh",
+        "install-model-gateway.sh",
+        "install-plugin-profile.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "model-endpoint.sh",
+        "model-gateway-unserved.sh",
+        "model-gateway-url.sh",
+        "nats-image.sh",
+        "omp-home.sh",
+        "pack-plugin.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "row-waits.ts",
+        "script-functions.ts",
+        "subreaper.py",
+        "subreaper.sh",
+        "tsconfig.json",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "reads_live_daemon_proof",
     srcs = [
         "go-tests-passed.sh",

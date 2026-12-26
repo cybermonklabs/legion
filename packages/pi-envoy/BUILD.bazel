@@ -325,6 +325,12 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_pi_legion",
+    srcs = _SRCS + ["README.md"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+filegroup(
     name = "callout_clients",
     srcs = glob(
         ["src/**"],
