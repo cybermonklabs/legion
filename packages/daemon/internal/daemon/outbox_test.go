@@ -1481,6 +1481,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		}, ""},
 		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
 		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
+		{"a historical question on the controller notice path", record.OutboxKindControllerNotice, queueHistoricalControllerQuestion, ""},
 		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
 		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice, ""},
@@ -1786,6 +1787,20 @@ func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimS
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
 		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner, noticeRowID(t, pool), architectTopic(t, "LEGION-1")
+}
+
+// A constructed historical question still routes to the controller. This does not establish a
+// producer: neither v34.1.0 nor 06bbd9ef has an identified one. Retaining the route is open on INFRA-9487.
+func queueHistoricalControllerQuestion(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	listener.holds(legionController, "ses_controller")
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", historicalControllerQuestion("LEGION-2"), time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	return runner, noticeRowID(t, pool), controllerRoleTopic
 }
 
 func queueMergeQueueRemoval(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
