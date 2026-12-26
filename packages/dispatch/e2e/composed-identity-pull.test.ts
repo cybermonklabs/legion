@@ -27,6 +27,10 @@ test("the protected pull assertion rejects the wrong stored head", () => {
   expect(() => assertProtectedPull([{ ...pull, head: "c".repeat(40) }], pull)).toThrow();
 });
 
+test("the protected pull assertion rejects the wrong stored merge", () => {
+  expect(() => assertProtectedPull([{ ...pull, merge: "c".repeat(40) }], pull)).toThrow();
+});
+
 test("the protected pull assertion rejects duplicate matching rows", () => {
   expect(() => assertProtectedPull([pull, pull], pull)).toThrow();
 });

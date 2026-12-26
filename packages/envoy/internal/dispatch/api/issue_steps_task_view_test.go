@@ -280,17 +280,11 @@ func TestIssueStepsReadsOnlyCanonicalChildBinding(t *testing.T) {
 	}
 
 	childRef := "dispatch://" + child.issue.Key
-	text := ":::plan_task{#delegate issue=\"" + childRef + "\"}\nDelegate to the existing child.\n:::\n"
-	task := map[string]any{"id": "delegate", "role": "implementer", "merges": false}
-	tasks := []map[string]any{task}
-	_, hasBindingWriter := reflect.TypeFor[workflowstore.PlanTask]().FieldByName("ChildIssue")
-	if hasBindingWriter {
-		task["child_issue"] = child.issue.Key
-	}
-	_, hasQualifiedNeeds := reflect.TypeFor[workflowstore.PlanTask]().FieldByName("QualifiedNeeds")
-	if hasQualifiedNeeds {
-		text += "\n:::plan_task{#dependent}\nUse the result of the existing child.\n:::\n"
-		tasks = append(tasks, map[string]any{"id": "dependent", "role": "implementer", "needs": []string{childRef}})
+	text := ":::plan_task{#delegate issue=\"" + childRef + "\"}\nDelegate to the existing child.\n:::\n" +
+		"\n:::plan_task{#dependent}\nUse the result of the existing child.\n:::\n"
+	tasks := []map[string]any{
+		{"id": "delegate", "role": "implementer", "merges": false, "child_issue": child.issue.Key},
+		{"id": "dependent", "role": "implementer", "needs": []string{childRef}},
 	}
 	doc := createIssueDocument(t, child.handler, parent.Key, "plan.md", text)
 	awaitSettled(t, child.database, doc.ID)
@@ -298,15 +292,6 @@ func TestIssueStepsReadsOnlyCanonicalChildBinding(t *testing.T) {
 	wantStatus(t, "select the owner plan", parentRig.call(t, http.MethodPut, "/plans/"+planID, parentRig.daemon, map[string]any{
 		"source": "owner", "artifact_id": doc.ID, "version": 1, "generation": 1, "tasks": tasks,
 	}), http.StatusOK)
-	if !hasBindingWriter {
-		t.Log("reader control: this checkpoint has no typed child_issue writer")
-		result, err := child.database.Pool.Exec(t.Context(), `
-			update workflow_nodes set attributes = jsonb_set(attributes, '{tasks,0,child_issue}', to_jsonb($2::text))
-			where id = $1 and kind = 'plan' and attributes->'tasks'->0->>'id' = 'delegate'`, planID, child.issue.Key)
-		if err != nil || result.RowsAffected() != 1 {
-			t.Fatalf("seed the selected plan's canonical child_issue field: %v", err)
-		}
-	}
 	var bound, taskKey string
 	if err := child.database.Pool.QueryRow(t.Context(), `
 		select attributes->'tasks'->0->>'child_issue', attributes->'tasks'->0->>'block_id'
@@ -329,7 +314,12 @@ func TestIssueStepsReadsOnlyCanonicalChildBinding(t *testing.T) {
 
 	type planView struct {
 		Tasks []struct {
-			ChildIssue string `json:"child_issue"`
+			ID             string `json:"id"`
+			ChildIssue     string `json:"child_issue"`
+			QualifiedNeeds []struct {
+				Reference string `json:"reference"`
+				Issue     string `json:"issue"`
+			} `json:"qualified_needs"`
 		} `json:"tasks"`
 	}
 	type bindingView struct {
@@ -449,8 +439,12 @@ func TestIssueStepsReadsOnlyCanonicalChildBinding(t *testing.T) {
 			if len(nested.Plan.Tasks) != len(tasks) || nested.Plan.Tasks[0].ChildIssue != child.issue.Key {
 				t.Errorf("%s selected plan did not name its visible canonical child: %+v", endpoint, nested.Plan)
 			}
-			if hasQualifiedNeeds && !bytes.Contains(parentRead, []byte(childRef)) {
-				t.Errorf("%s removed a visible qualified reference from the owner plan", endpoint)
+			if len(nested.Plan.Tasks) == 2 {
+				dependent := nested.Plan.Tasks[1]
+				needs := dependent.QualifiedNeeds
+				if dependent.ID != "dependent" || len(needs) != 1 || needs[0].Reference != childRef || needs[0].Issue != child.issue.Key {
+					t.Errorf("%s did not preserve the dependent's qualified reference %q: %+v", endpoint, childRef, dependent)
+				}
 			}
 			withoutBinding := decode(decodeBody[stepRead](t, read(unboundRig, endpoint, person)).Workflow)
 			if withoutBinding.Issue != unbound.Key || withoutBinding.Parent != nil {
@@ -542,9 +536,7 @@ func TestIssueStepsRetainsCIFailureIdentityAndNullLogURL(t *testing.T) {
 		t.Fatalf("the CI writer did not record one fix for the failed check and head: %+v", workflow.CIFailures)
 	}
 	got := readStepsCIFailure(t, f)
-	logURL := string(got.LogURL)
-	_, typedLogURL := reflect.TypeFor[workflowstore.TaskCIFailure]().FieldByName("LogURL")
-	if logURL != "null" && (typedLogURL || logURL != "") {
+	if string(got.LogURL) != "null" {
 		t.Errorf("Steps log_url = %s, want no link because the selected CI check supplied none", got.LogURL)
 	}
 	if got.Source != source || got.Fix != workflow.CIFailures[0].Fix || got.Round != workflow.CIFailures[0].Round ||
@@ -596,13 +588,9 @@ func TestIssueStepsPreservesTheSelectedCILogURL(t *testing.T) {
 		got.Head != taskWorkflowHead || got.Repository != settlementRepo {
 		t.Fatalf("Steps selected a different fix/check/head: %+v", got.TaskCIFailure)
 	}
-	if _, composed := reflect.TypeFor[workflowstore.TaskCIFailure]().FieldByName("LogURL"); composed {
-		var link string
-		if err := json.Unmarshal(got.LogURL, &link); err != nil || link != selected {
-			t.Errorf("Steps log_url = %s, want the selected failed job %q: %v", got.LogURL, selected, err)
-		}
-	} else if string(got.LogURL) != "" && string(got.LogURL) != "null" {
-		t.Errorf("Steps invented a log URL on the old attempts producer: %s", got.LogURL)
+	var link string
+	if err := json.Unmarshal(got.LogURL, &link); err != nil || link != selected {
+		t.Errorf("Steps log_url = %s, want the selected failed job %q: %v", got.LogURL, selected, err)
 	}
 }
 
@@ -636,25 +624,23 @@ func TestIssueStepsShowsStoredCancellationReason(t *testing.T) {
 	keep := map[string]any{"id": "keep", "role": "implementer"}
 	rig.setPlan(t, keep, map[string]any{"id": "removed", "role": "implementer"})
 	const reason = "The owner withdrew this work."
-	plan := map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{keep}}
-	want := ""
-	if _, supported := reflect.TypeFor[workflowstore.TaskSlot]().FieldByName("CancelReason"); supported {
-		plan["cancellations"] = []map[string]string{{"task": "removed", "reason": reason}}
-		want = `"` + reason + `"`
+	plan := map[string]any{
+		"source": "default", "generation": 2, "tasks": []map[string]any{keep},
+		"cancellations": []map[string]string{{"task": "removed", "reason": reason}},
 	}
 	wantStatus(t, "replace the plan and cancel the removed task", rig.call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.daemon, plan), http.StatusOK)
 	result := decodeBody[struct {
 		Workflow struct {
 			Tasks []struct {
-				ID           string          `json:"id"`
-				Cancelled    bool            `json:"cancelled"`
-				CancelReason json.RawMessage `json:"cancel_reason"`
+				ID           string `json:"id"`
+				Cancelled    bool   `json:"cancelled"`
+				CancelReason string `json:"cancel_reason"`
 			} `json:"tasks"`
 		} `json:"task_workflow"`
 	}](t, readIssueStepsFixture(t, rig))
 	if len(result.Workflow.Tasks) != 2 || result.Workflow.Tasks[0].ID != "keep" || result.Workflow.Tasks[1].ID != "removed" ||
-		!result.Workflow.Tasks[1].Cancelled || string(result.Workflow.Tasks[1].CancelReason) != want {
-		t.Errorf("Steps slots = %+v, want the kept and cancelled tasks with recorded cancellation reason %q", result.Workflow.Tasks, want)
+		!result.Workflow.Tasks[1].Cancelled || result.Workflow.Tasks[1].CancelReason != reason {
+		t.Errorf("Steps slots = %+v, want the kept and cancelled tasks with recorded cancellation reason %q", result.Workflow.Tasks, reason)
 	}
 }
 
