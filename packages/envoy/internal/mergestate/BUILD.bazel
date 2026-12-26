@@ -48,12 +48,14 @@ go_test(
         "retirement_review_test.go",
         "review_test.go",
         "terminal_review_test.go",
+        "unresolved_topic_review_test.go",
         "unsubscribed_trigger_review_test.go",
     ],
     args = [
         "-test.skip",
         anchored(MODEL_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
     data = [
         "//tests/models:stall_notice_envoy",  # keep
     ],
@@ -67,7 +69,6 @@ go_test(
         "//packages/envoy/modelreplay",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
 )
 
 # keep
@@ -137,9 +138,9 @@ with_tools_test(
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [
-        "go-case-cap",
         "block-network",
         "cpu:16",
+        "go-case-cap",
         "resources:memory:4000",
     ],
     test = "//bazel/sh:checkout.sh",

@@ -60,9 +60,9 @@
 //
 // Each run's outcome is logged, and appended as one JSON line (Outcome) to the report's file with
 // the commit the run is at (reportPath, reportHead). Where no report is named, or as root, the
-// cases skip; the CI targets of each package, in packages/envoy/scripts/BUILD.bazel, set
-// LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a package's TestForcedOrder rows never
-// selects them.
+// cases skip; the CI targets of each package (packages/envoy/scripts/lastseqfault.bzl), each a
+// slice of one case's trials, set LASTSEQFAULT_REQUIRE=1, which makes a skip fail. A run of a
+// package's TestForcedOrder rows never selects them.
 package lastseqfault
 
 import (
@@ -73,6 +73,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
@@ -221,6 +222,13 @@ type Case struct {
 	// one, and it fixes the case's trials (trialSets) and the report's guard prediction
 	// (guardPrediction).
 	Shape Shape
+	// EveryCopyOnMemoryFilesystem uses a memory filesystem on Linux for this case's every-copy
+	// trials before reads, and after reads in a BeforeLanding case, to remove disk-journal waits.
+	// Those placements can turn every member's JetStream off while the second writer waits out
+	// its write bound. The role claim's after-landing, after-reads pair instead reads the first
+	// claim and refuses the second before it publishes, so that pair has no timed-out write or
+	// JetStream restart. The stores remain files, so the fault makes their block files unreadable.
+	EveryCopyOnMemoryFilesystem bool
 	// NoRead says why the case's second writer makes no read of a message get by subject before
 	// its write, the read the faulted-read control fails; "" where it makes one, which that
 	// control must then meet.
@@ -338,11 +346,27 @@ type Contender struct {
 	// Name is the name of the contender's connection: the seam holds the publish of the
 	// connection so named.
 	Name string
-	// Write makes the contender's write through Envoy's own code and answers its error.
-	Write func(ctx context.Context) error
+	// Write makes the contender's write through Envoy's own code and answers its error. A second
+	// writer whose write goes on after its send has its answer (a claim's handover, a walk past its
+	// first cursor write) calls answered at that answer. The trial reads that moment for the second
+	// writer alone, and takes Write's return where answered is not called.
+	Write func(ctx context.Context, answered func()) error
 	// Owns reports whether data, a message stored on the case's subject, is this contender's
-	// write.
+	// write. Owns accepts no record that is not this writer's own: the trial counts a success that
+	// came after the send gave up as the write's own only when the record the stream's leader then
+	// answers is owned by this writer alone.
 	Owns func(data []byte) bool
+	// SendDeadline answers when the contender's send gives up and Envoy answers from a read-back
+	// of the record in place of the write, given the write's start and its context's deadline, as
+	// the code that arms that bound computes it from the write's start. The trial takes the
+	// earlier of it and the context's deadline, and the context's deadline alone where it is nil.
+	// A trial fails by name unless its release of a held send ends more than releaseMargin before
+	// the moment it takes.
+	SendDeadline func(start, deadline time.Time) time.Time
+	// MayDecline reports that the contender's write reads first and may, by what it read, answer
+	// without writing. A write that always publishes and answers before reaching the seam fails
+	// its trial by name.
+	MayDecline bool
 	// Gate is the check Envoy's code makes before a writer that was told its write landed acts
 	// on the record: a renewal of a claim, a fence. It answers whether the contender may act,
 	// and why. Nil for a record no writer acts on as its holder.

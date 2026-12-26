@@ -1,11 +1,14 @@
 /** @stack real Dispatch manages the browser device's enrollment and permission. */
 import { createECDH } from "node:crypto";
-import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { expect, type Page, type Worker } from "@playwright/test";
 import { devSignInPath } from "./api";
 import type { FakePushSubscription } from "./fake-push";
+import { tabTo } from "./focus";
 import { webDistOf } from "./harness-processes";
+import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
 import {
   alice,
   controlledPage,
@@ -19,6 +22,7 @@ import {
   waitForRegistration,
 } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
+import { navigateInApp } from "./sends";
 import { failBuildScript } from "./shell";
 
 pushTest.use({ channel: "chromium" });
@@ -561,6 +565,72 @@ pushTest(
   }
 );
 
+// SLOW(>=2s): Holds the subscribe request while Settings is left and opened again, and walks the keyboard to the box twice.
+pushTest(
+  "Notify me on this device, pressed by Space while its subscribe request is held, keeps the focus, says Turning on… and stays held when Settings is opened again",
+  async ({ browser, rig }) => {
+    const context = await signInAt(browser, rig.origin);
+    try {
+      await context.grantPermissions(["notifications"], { origin: rig.origin });
+      await context.addInitScript(() => {
+        const ask = Notification.requestPermission.bind(Notification);
+        Notification.requestPermission = () => {
+          Reflect.set(
+            window,
+            "changesStarted",
+            Number(Reflect.get(window, "changesStarted") ?? 0) + 1
+          );
+          return ask();
+        };
+      });
+      await stubSubscribe(context, await newSubscription(rig.push));
+      const page = await context.newPage();
+      const changesStarted = () => page.evaluate(() => Reflect.get(window, "changesStarted") ?? 0);
+      await page.goto(`${rig.origin}${settings}`);
+      const toggle = page.getByRole("checkbox", { name: "Notify me on this device" });
+      await expect(toggle).toBeEnabled();
+      const held = await holdRequests(page, "POST", /\/api\/v2\/me\/push-subscriptions$/);
+      try {
+        await tabTo(page, toggle, "the box", 40, "Shift+Tab");
+        const box = await captureControl(toggle, "Notify me on this device");
+        await page.keyboard.press("Space");
+        await expect.poll(held.count, { message: "Space sends one subscribe request" }).toBe(1);
+        expect(await changesStarted(), "Space starts one change").toBe(1);
+        await afterPress(page);
+        await expectRetainedFocus(box, "Notify me on this device while its change runs");
+        await expect(toggle).toHaveAttribute("aria-disabled", "true");
+        await expect(toggle).toHaveAccessibleDescription("Turning on…");
+        await page.keyboard.press("Space");
+        await afterPress(page);
+        expect(await changesStarted(), "a second Space starts no change").toBe(1);
+        await expectRetainedFocus(box, "Notify me on this device after its second Space");
+
+        await page.evaluate(() => Reflect.set(window, "settingsLeft", true));
+        await navigateInApp(page, "/");
+        await expect(toggle).toHaveCount(0);
+        await page.goBack();
+        await expect(toggle).toHaveAttribute("aria-disabled", "true");
+        expect(
+          await page.evaluate(() => Reflect.get(window, "settingsLeft")),
+          "Settings is opened again in the same document"
+        ).toBe(true);
+        await expect(toggle).toHaveAccessibleDescription("Turning on…");
+        await tabTo(page, toggle, "the box opened again", 40, "Shift+Tab");
+        await page.keyboard.press("Space");
+        await afterPress(page);
+        expect(await changesStarted(), "Space on the box opened again starts no change").toBe(1);
+      } finally {
+        await held.release();
+      }
+      await expect(toggle).toBeChecked();
+      await expect(toggle).not.toHaveAttribute("aria-disabled");
+      expect(await subscriptionCount(rig)).toBe("1");
+    } finally {
+      await context.close();
+    }
+  }
+);
+
 pushTest.describe("behind a cookie gate", () => {
   pushTest.use({ requireSessionCookie: true });
 
@@ -630,7 +700,8 @@ pushTest.describe("behind a cookie gate", () => {
   // SLOW(>=2s): Restarts the real server with a second web build before exercising chunk recovery.
   pushTest(
     "a controlling worker serves no requests and leaves deployment recovery alone",
-    async ({ browser, rig }, info) => {
+    async ({ browser, rig }) => {
+      const dest = await mkdtemp(join(tmpdir(), "dispatch-next-web-build-"));
       const context = await signInAt(browser, rig.origin);
       try {
         await context.grantPermissions(["notifications"], { origin: rig.origin });
@@ -649,12 +720,10 @@ pushTest.describe("behind a cookie gate", () => {
           });
         });
         const source = webDistOf("a");
-        const dest = info.outputPath("next-web-build");
         const index = await readFile(join(source, "index.html"), "utf8");
         const entry = /\/assets\/index-[\w-]+\.js/u.exec(index)?.[0];
         if (!entry) throw new Error("The running build names no entry chunk");
         const nextEntry = "/assets/index-push-next.js";
-        await mkdir(dest);
         await writeFile(join(dest, "index.html"), index.replaceAll(entry, nextEntry));
         await mkdir(join(dest, "assets"));
         for (const asset of await readdir(join(source, "assets"))) {
@@ -682,6 +751,7 @@ pushTest.describe("behind a cookie gate", () => {
         expect(responses.filter((row) => row.fromWorker)).toEqual([]);
       } finally {
         await context.close();
+        await rm(dest, { force: true, recursive: true });
       }
     }
   );

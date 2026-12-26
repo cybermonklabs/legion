@@ -89,13 +89,14 @@ go_test(
     name = "store_test",
     size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/store_test.tsv",
     data = glob(["*_way_back.sql"]) + [
         "obsolete_holds_precheck.sql",
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
         "@daemon_migrations_base//:base",
     ] + glob(["testdata/**"]),  # keep
     embed = [":store"],
-    embedsrcs = ["task_preparation_precheck.sql"],
+    embedsrcs = ["testdata/legion-v34.1.0-migrations.zip"],
     env = {"DAEMON_MIGRATION_BASE_STATE": "$(rlocationpath @daemon_migrations_base//:base)"},
     services = ["postgres"],
     shards = 12,  # keep
@@ -147,7 +148,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = {"store_test": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test.tsv", "store_test_shard_10": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_10.tsv", "store_test_shard_11": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_11.tsv", "store_test_shard_12": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_12.tsv", "store_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_2.tsv", "store_test_shard_3": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_3.tsv", "store_test_shard_4": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_4.tsv", "store_test_shard_5": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_5.tsv", "store_test_shard_6": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_6.tsv", "store_test_shard_7": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_7.tsv", "store_test_shard_8": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_8.tsv", "store_test_shard_9": "//bazel/casecap/fragments:packages/daemon/internal/store/store_test_shard_9.tsv"},
 )
 
 exports_files(

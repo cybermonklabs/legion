@@ -380,8 +380,6 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 			require.NoError(t, err)
 			flushRoomConnection(t, rig.admin)
 
-			// Rooms.Request refuses a context with no deadline, which testwait.Context is under
-			// -timeout 0.
 			ctx := testnats.Context(t)
 			type result struct {
 				replies bus.RoomReplies

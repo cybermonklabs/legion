@@ -33,6 +33,7 @@ go_test(
         "procstart_test.go",
         "registry_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/registry/registry_test.tsv",
     embed = [":registry"],
     tags = ["x86_64"],
     deps = [
@@ -52,5 +53,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/registry/registry_test.tsv",
 )

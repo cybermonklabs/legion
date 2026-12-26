@@ -47,6 +47,7 @@ go_test(
         "burst_test.go",
         "callers_loss_recovery_test.go",
         "ci_ok_end_test.go",
+        "ci_window_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",
@@ -101,6 +102,7 @@ go_test(
         "verify_watch_listing_test.go",
         "verify_watch_stall_test.go",
         "verify_watch_test.go",
+        "verify_window_test.go",
         "whole_reads_test.go",
         "write_close_test.go",
         "write_loss_recovery_test.go",
@@ -122,6 +124,7 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -141,6 +144,7 @@ go_test(
     name = "cistore_memory_test",
     size = "medium",  # keep
     srcs = ["heap_bound_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
     deadline = 300,  # keep
     embed = [":cistore"],
     tagged = "memory",
@@ -158,5 +162,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
 )

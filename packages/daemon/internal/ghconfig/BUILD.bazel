@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "ghconfig_test",
+    size = "small",
     srcs = [
         "bundle_test.go",
         "ghconfig_test.go",
@@ -32,5 +33,4 @@ go_test(
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testwait",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghconfig/ghconfig_test.tsv",
 )

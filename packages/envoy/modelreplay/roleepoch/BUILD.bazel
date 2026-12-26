@@ -21,6 +21,7 @@ go_test(
         "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
+    shared_inner = True,  # keep
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
@@ -29,6 +30,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/modelreplay",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -57,7 +59,15 @@ with_tools_test(
     ],
     data = _REPLAY.data + [
         ":roleepoch_test_inner",
+        ":test_files",
+        "//:bazel_pins",
         "//bazel/go:test2json",
+        "//tests/models:manifest.json",
+        "//tests/models:role-epoch/README.md",
+        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",
+        "//tests/models:role-epoch/faults/destination-skips-check.patch",
+        "//tests/models:role-epoch/faults/restore-without-raise.patch",
+        "//tests/models:role-epoch/role_epoch.qnt",
         "//tests/models:role_epoch_model_reads",
         "//tools/models/cmd/models",
     ],
@@ -71,9 +81,9 @@ with_tools_test(
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [
-        "go-case-cap",
         "block-network",
         "cpu:16",
+        "go-case-cap",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [

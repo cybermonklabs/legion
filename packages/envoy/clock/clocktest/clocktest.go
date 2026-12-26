@@ -477,123 +477,128 @@ func (t *timer) drainLocked() bool {
 }
 
 func (c *Fake) withDeadline(parent context.Context, due func(now time.Time) time.Time, cause error) (context.Context, context.CancelFunc) {
-	inner, cancelInner := context.WithCancelCause(parent)
-	var above *deadlineContext
-	if parent.Done() != nil {
-		above = aboveOf(parent, c)
+	watch, stopWatching := context.WithCancel(parent)
+	holder, setCause := context.WithCancelCause(context.WithoutCancel(parent))
+	var valueAncestor *deadlineContext
+	parentDone := parent.Done()
+	if parentDone != nil {
+		valueAncestor, _ = parent.Value(fakeDeadlineKey{}).(*deadlineContext)
 	}
-	ctx := &deadlineContext{Context: inner, cancelInner: cancelInner, above: above, done: make(chan struct{})}
-	ctx.timer = &timer{fake: c, f: func() {
+	ctx := &deadlineContext{
+		watch: watch, stopWatching: stopWatching, setCause: setCause, valueAncestor: valueAncestor,
+		signal: deadlineSignal{Context: holder, done: make(chan struct{})},
+	}
+	ctx.relay, ctx.stopRelay = context.WithCancel(&ctx.signal)
+	ctx.timer = timer{fake: c, f: func() {
 		ctx.settle()
 		ctx.end(context.DeadlineExceeded, cause)
 	}}
-	cancel := func() { ctx.end(context.Canceled, context.Canceled) }
-	if ctx.settle(); ctx.ended() {
+	cancel := func() {
+		ctx.settle()
+		ctx.end(context.Canceled, context.Canceled)
+	}
+	if ctx.settle(); ctx.relay.Err() != nil {
 		return ctx, cancel
 	}
-	shared := above != nil && parent.Done() == above.Done()
-	c.mu.Lock()
-	ctx.due = due(c.nowLocked())
-	fire := func() {}
-	if shared && !ctx.above.due.After(ctx.due) {
-		ctx.due = ctx.above.due
-	} else {
-		fire = c.placeLocked(ctx.timer, ctx.due)
-	}
-	c.mu.Unlock()
-	fire()
-	context.AfterFunc(inner, func() { ctx.end(inner.Err(), context.Cause(inner)) })
+	c.arm(&ctx.timer, due)
+	context.AfterFunc(watch, ctx.settle)
 	return ctx, cancel
 }
 
 type fakeDeadlineKey struct{}
 
-func aboveOf(parent context.Context, c *Fake) *deadlineContext {
-	for v := parent.Value(fakeDeadlineKey{}); v != nil; {
-		above := v.(*deadlineContext)
-		if above.timer.fake == c {
-			return above
-		}
-		v = above.Context.Value(fakeDeadlineKey{})
+type deadlineSignal struct {
+	context.Context
+	done      chan struct{}
+	err       error
+	mu        sync.Mutex
+	propagate func()
+}
+
+func (s *deadlineSignal) Done() <-chan struct{} { return s.done }
+
+func (s *deadlineSignal) Err() error {
+	select {
+	case <-s.done:
+		return s.err
+	default:
+		return nil
 	}
-	return nil
+}
+
+func (s *deadlineSignal) AfterFunc(propagate func()) func() bool {
+	s.mu.Lock()
+	s.propagate = propagate
+	s.mu.Unlock()
+	return func() bool { return s.takePropagation() != nil }
+}
+
+func (s *deadlineSignal) takePropagation() func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	propagate := s.propagate
+	s.propagate = nil
+	return propagate
 }
 
 type deadlineContext struct {
-	context.Context
-	cancelInner context.CancelCauseFunc
-	timer       *timer
-	above       *deadlineContext
-	done        chan struct{}
-	due         time.Time
-
-	mu     sync.Mutex
-	ending bool
-	err    error
+	relay         context.Context
+	stopRelay     context.CancelFunc
+	watch         context.Context
+	stopWatching  context.CancelFunc
+	setCause      context.CancelCauseFunc
+	valueAncestor *deadlineContext
+	signal        deadlineSignal
+	timer         timer
+	finish        sync.Once
 }
+
+func (ctx *deadlineContext) Deadline() (time.Time, bool) { return ctx.watch.Deadline() }
 
 func (ctx *deadlineContext) Done() <-chan struct{} {
 	ctx.settle()
-	return ctx.done
+	return ctx.relay.Done()
 }
 
 func (ctx *deadlineContext) Err() error {
 	ctx.settle()
-	ctx.mu.Lock()
-	defer ctx.mu.Unlock()
-	return ctx.err
+	return ctx.relay.Err()
 }
 
 func (ctx *deadlineContext) Value(key any) any {
 	if key == (fakeDeadlineKey{}) {
 		return ctx
 	}
-	return ctx.Context.Value(key)
+	v := ctx.relay.Value(key)
+	if v == ctx.relay {
+		ctx.settle()
+	}
+	return v
 }
 
 func (ctx *deadlineContext) settle() {
-	if err := ctx.Context.Err(); err != nil {
-		ctx.end(err, context.Cause(ctx.Context))
+	if err := ctx.relay.Err(); err != nil {
+		ctx.end(err, context.Cause(ctx.relay))
 		return
 	}
-	if ctx.above == nil {
-		return
+	err := ctx.watch.Err()
+	if err == nil && ctx.valueAncestor != nil {
+		ctx.valueAncestor.settle()
+		err = ctx.watch.Err()
 	}
-	ctx.above.settle()
-	if err, ended := ctx.above.result(); ended {
-		ctx.end(err, context.Cause(ctx.above))
+	if err != nil {
+		ctx.end(err, context.Cause(ctx.watch))
 	}
-}
-
-func (ctx *deadlineContext) ended() bool {
-	ctx.mu.Lock()
-	defer ctx.mu.Unlock()
-	return ctx.ending
-}
-
-func (ctx *deadlineContext) result() (error, bool) {
-	if !ctx.ended() {
-		return nil, false
-	}
-	<-ctx.done
-	ctx.mu.Lock()
-	defer ctx.mu.Unlock()
-	return ctx.err, true
 }
 
 func (ctx *deadlineContext) end(err, cause error) {
-	ctx.mu.Lock()
-	if ctx.ending {
-		ctx.mu.Unlock()
-		<-ctx.done
-		return
-	}
-	ctx.ending = true
-	ctx.mu.Unlock()
-	ctx.timer.Stop()
-	ctx.cancelInner(cause)
-	ctx.mu.Lock()
-	ctx.err = err
-	close(ctx.done)
-	ctx.mu.Unlock()
+	ctx.finish.Do(func() {
+		ctx.timer.Stop()
+		ctx.setCause(cause)
+		ctx.signal.err = err
+		close(ctx.signal.done)
+		ctx.signal.takePropagation()()
+		ctx.stopRelay()
+		ctx.stopWatching()
+	})
 }
