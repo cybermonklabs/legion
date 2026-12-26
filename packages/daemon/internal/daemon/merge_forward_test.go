@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -339,4 +342,152 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 			t.Fatalf("the row logged %v, want one line naming the issue's move out of merging", lines)
 		}
 	})
+}
+
+func TestLinkedMergeForwardNamesItsOwnCheckoutWithoutMovingTheTaskPull(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	const head = "linked-head"
+	const branch = "topic/prerequisite"
+	for _, tc := range []struct {
+		name, repo string
+		unlink     bool
+		refuse     bool
+		retarget   bool
+	}{
+		{name: "same repository, different branch", repo: "acme/widgets"},
+		{name: "different repository", repo: "acme/gadgets"},
+		{name: "link removed before delivery", repo: "acme/widgets", unlink: true},
+		{name: "foreign link removed before delivery", repo: "acme/gadgets", unlink: true},
+		{name: "link refused before delivery", repo: "acme/widgets", refuse: true},
+		{name: "linked base changed before delivery", repo: "acme/gadgets", retarget: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			publisher := &holderPublisher{}
+			runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Implementing, "in_progress", record.PullRequestOpen, nil)
+			launchedClaim(t, sup, key, key, claim.RoleImplementer)
+			ctx := t.Context()
+			asked := &record.MergeForward{Head: head, Base: "main", Phase: phase.Implementing, Role: claim.RoleImplementer,
+				Own: true, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+			var before *record.PullRequest
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				before, err = runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+				if err != nil {
+					return err
+				}
+				if err := runner.records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{
+					Issue: key, Repo: tc.repo, Number: 87,
+				}}); err != nil {
+					return err
+				}
+				return runner.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: tc.repo, Number: 87,
+					Branch: branch, Base: "main", HeadSHA: head, State: record.PullRequestOpen, MergeForward: asked})
+			}); err != nil || before == nil {
+				t.Fatalf("seed linked target and read own pull request: %+v, %v", before, err)
+			}
+			ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: head, Base: "main",
+				Phase: phase.Implementing, Repo: tc.repo, PullRequest: 87, Why: record.ConflictCheckNotGreen, Checks: []string{"ci"}}
+			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, ask, time.Now().Add(-time.Minute)))
+			if tc.unlink {
+				runtime := &workflowRuntime{pool: pool, records: runner.records}
+				engine := workflow.New(runner.records, workflow.Config{Project: "LEGION"}, runner.log, runtime.workflowCore)
+				fact := intake.DispatchIssue{Key: key, Seq: 6, Type: "issue.updated", Status: "in_progress", LinksKnown: true}
+				if result, err := intake.ApplyFact(ctx, pool, "dispatch", "link-removed", fact, engine); err != nil || result.Refusal != nil {
+					t.Fatalf("apply the unlink: %+v, %v", result.Refusal, err)
+				}
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				pr, err := runner.records.PullRequestByNumber(ctx, tx, tc.repo, 87)
+				if err != nil {
+					return err
+				}
+				switch {
+				case tc.unlink:
+					if pr != nil {
+						t.Fatal("unlink kept the pull request row on a branch the issue does not hold")
+					}
+				case pr == nil || !pr.Linked:
+					t.Fatal("the pull request row was never linked")
+				case tc.refuse:
+					return runner.records.SetPullRequestLinkRefused(ctx, tx, tc.repo, 87, record.LinkRefusedUnreadable)
+				case tc.retarget:
+					pr.Base = "release"
+					return runner.records.PutPullRequest(ctx, tx, *pr)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			drainAt(t, runner, 0, "the linked conflict notice")
+			_, delivered := publisher.snapshot()
+			if tc.unlink || tc.refuse || tc.retarget {
+				var pending int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
+					key, string(record.OutboxKindMergeForward)).Scan(&pending); err != nil {
+					t.Fatal(err)
+				}
+				if len(delivered) != 0 || pending != 0 {
+					t.Errorf("the stale notice delivered %+v and left %d merge-forward rows", delivered, pending)
+				}
+			} else {
+				if len(delivered) != 1 {
+					t.Fatalf("the current linked notice delivered %+v, want one", delivered)
+				}
+				msg := delivered[0].message
+				for _, want := range []string{tc.repo + "#87", "use a checkout of " + tc.repo + ` on branch "` + branch + `" at head ` + head,
+					`Merge main from that repository into "` + branch + `"`, `push only "` + branch + `" to ` + tc.repo,
+					"no matching checkout", "Write no handoff"} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("linked message omits %q: %s", want, msg)
+					}
+				}
+				for _, wrong := range []string{"$LEGION_WORKSPACE", "push the issue branch", "legion/" + key} {
+					if strings.Contains(msg, wrong) {
+						t.Errorf("linked message targets the implementing task's checkout via %q: %s", wrong, msg)
+					}
+				}
+			}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				own, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+				if err == nil && !reflect.DeepEqual(own, before) {
+					t.Errorf("the task's own pull request changed from %+v to %+v", before, own)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if issue := readIssue(t, pool, key); issue.Phase != phase.Implementing {
+				t.Errorf("the issue moved to %s", issue.Phase)
+			}
+		})
+	}
+}
+
+func TestMergeForwardStillTellsTheOwnPullOnANonstandardBranch(t *testing.T) {
+	t.Parallel()
+	publisher := &holderPublisher{}
+	asked := &record.MergeForward{Head: "sha-1", Base: "main", Phase: phase.Implementing,
+		Role: claim.RoleImplementer, Own: true, Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+	runner, sup, pool, _ := mergeForwardRunnerAt(t, publisher, phase.Implementing, "in_progress", record.PullRequestOpen, asked)
+	const key = "LEGION-208"
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := runner.records.PullRequestByNumber(ctx, tx, "acme/widgets", 86)
+		if err != nil {
+			return err
+		}
+		pr.Branch = "topic/own"
+		return runner.records.PutPullRequest(ctx, tx, *pr)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	launchedClaim(t, sup, key, key, claim.RoleImplementer)
+	ask := record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: "sha-1", Base: "main",
+		Phase: phase.Implementing, Repo: "acme/widgets", PullRequest: 86, Why: record.ConflictCheckNotGreen}
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, key, ask, time.Now().Add(-time.Minute)))
+	drainAt(t, runner, 0, "the issue's own pull request")
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 1 || !strings.Contains(delivered[0].message, "acme/widgets#86") {
+		t.Fatalf("the issue's own pull request lost its notice: %+v", delivered)
+	}
 }

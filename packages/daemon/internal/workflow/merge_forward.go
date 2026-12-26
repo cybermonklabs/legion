@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -761,6 +762,17 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 		if err != nil {
 			return nil, nil, "", err
 		}
+		kept, err := mergeForwardPullStillKept(ctx, store, tx, *issue, stored, pr)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if !kept {
+			return issue, pr, "the issue no longer links or owns the pull request", nil
+		}
+		if pr.Linked && (msg.Step == record.MergeForwardAsk || msg.Step == record.MergeForwardHold) &&
+			(pr.Branch == "" || pr.Base != msg.Base || pr.HeadSHA != msg.Head) {
+			return issue, pr, "the linked pull request no longer has the requested head and base on a known branch", nil
+		}
 		s, err := pullRequestScopeIn(*issue, stored, *pr)
 		if err != nil {
 			return nil, nil, "", err
@@ -775,6 +787,19 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 		}
 	}
 	return issue, pr, leftMergeForwardAt(*issue, at, lingers, pr, msg.Role, msg.Step, msg.Head, withdrawn), nil
+}
+
+func mergeForwardPullStillKept(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, pr *record.PullRequest) (bool, error) {
+	if pr.Linked || plan.HoldsBranch(issue, pr.Repo, pr.Branch) {
+		return true, nil
+	}
+	// Unlinking removes the recorded row unless a task holds its branch. Keep
+	// numbered own pulls in the issue repository, including older branches.
+	if !record.HoldsPullRequest(&issue, pr, strings.EqualFold) {
+		return false, nil
+	}
+	link, err := records.PullRequestLinkOf(ctx, tx, pr.Repo, pr.Number)
+	return err == nil && (link == nil || link.Issue != issue.Key), err
 }
 
 func messagePullRequest(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, msg record.MergeForwardMessage) (*record.PullRequest, error) {
