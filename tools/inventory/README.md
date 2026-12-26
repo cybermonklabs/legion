@@ -122,8 +122,18 @@ A target the inventory could not read whole is UNKNOWN, and the tests it did enu
 tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <name>] [--role reference|under-test|decision|control] [--rules <saved query answer>] <public test label>...
 ```
 
-It asks the configured graph, with the flags of the run it serves, for the file Bazel runs for each label (`executables.tsv`), since another configuration can build another file; a refused query leaves every target whose report Bazel writes UNKNOWN and named.
+It asks the configured graph, with the flags of the run it serves, for the file Bazel runs for each label (`executables.tsv`), since another configuration can build another file; a query that answers for no target leaves every target whose report Bazel writes UNKNOWN and named.
 It writes the rule graph, the plan, the build event file and the whole output of the run, the reports, the lists each test binary declares (by its own `-test.list`, and again as the shard the wrapper runs), the lists the run itself left in its undeclared outputs, the static census of the sources, the Bun rows, the inventory and the observations, with `unknown.txt` naming every item it could not read and `labels.tsv` mapping each mangled file name back to its label.
+
+That gather is `executables.sh`, which takes the labels and the flags of the run and may be run on its own, over every test target of the repository:
+
+```
+tools/inventory/executables.sh --out out/executables.tsv --unknown out/unknown.txt --log out/bazel-cquery.log --flag --config=ci --labels out/test-labels.txt
+```
+
+One `cquery` over every test target of this repository runs Bazel out of heap, so it asks in batches, and a batch Bazel refuses it splits in half and asks again, down to one target.
+Only a target whose own query fails stays unanswered, and that target alone is named: the batch is a speed knob and not a correctness one, so no heap size of any one machine is in this repository.
+It exits 2 where a target is left unanswered, and `collect.sh` gives the plan the answer it does hold.
 
 A `-test.run` or `-test.skip` test argument does not narrow the target's own filter: Go's flag parsing takes the last value of a flag, so the run executes another set of tests than the public target does, and `unknown.txt` says so. A `-t` or `--test-name-pattern` leaves Bun tests out by name in the same way. Such a run is no reference.
 
