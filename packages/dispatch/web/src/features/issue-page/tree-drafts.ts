@@ -15,7 +15,7 @@ import { decisionContent, decisionDocumentId } from "../decision-card/change-anc
 import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
-import { type TextSource, textSourceOf } from "../refs/text-references";
+import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 import { historyIds } from "./agents-only";
 import { checkFacts, resultFacts } from "./check-node-facts";
 import {
@@ -24,6 +24,7 @@ import {
   decisionChanges,
   inReviewList,
 } from "./decision-review";
+import type { HistoryTurn } from "./history-model";
 import { artifactsBySlug } from "./issue-artifacts";
 import type {
   IssueTreeReads,
@@ -237,7 +238,7 @@ function addDocumentBlocks(
       const tree = context.treeOf(reference);
       if (tree !== undefined) {
         draft.tree = tree;
-        draft.source = textSourceOf("artifact", document.artifactId, context.key);
+        draft.source = documentSourceOf(document.artifactId, context.key);
       }
       if (block.type === "decision") draft.decisionBlock = true;
       if (block.type === "requirement" && document.artifactId === specId) draft.statement = true;
@@ -311,7 +312,7 @@ function addAsks(
     }
     if (ask.multiple) draft.multiple = true;
     draft.reference = buildDispatchReference({ id: ask.id, key: context.key, kind: "ask" });
-    draft.source = textSourceOf("ask", ask.id, context.key);
+    draft.source = textSourceOf("ask", ask.id, context.key, ask.question_document);
     draft.state = askState(ask);
     draft.text = ask.question;
     draft.tree = ask.question_tree;
@@ -343,15 +344,7 @@ export function askState(ask: Ask): AskState | undefined {
   return words[token] === undefined ? undefined : (token as AskState);
 }
 
-interface Turn {
-  readonly at: string;
-  readonly author: Actor;
-  readonly body: string;
-  readonly bodyTree?: DisplayTree;
-  readonly deleted: PostDeletion | null;
-  readonly editedAt: string | null;
-  readonly id: string;
-  readonly kind: "comment" | "message";
+interface Turn extends HistoryTurn {
   readonly replyTo: string | null;
 }
 
@@ -380,6 +373,7 @@ function addTurns(
       editedAt: comment.edited_at,
       id: comment.id,
       kind: "comment" as const,
+      questionDocument: comment.question_document,
       replyTo:
         comment.answers ??
         comment.reply_to ??
@@ -398,6 +392,7 @@ function addTurns(
         editedAt: message.edited_at,
         id: message.id,
         kind: "message" as const,
+        questionDocument: message.question_document,
         replyTo: message.in_reply_to,
       })),
   ].filter((turn) => !history.has(turn.id));
@@ -407,7 +402,7 @@ function addTurns(
     draft.author = turn.author;
     draft.parents = turn.replyTo === null ? [] : [turn.replyTo];
     draft.reference = buildDispatchReference({ id: turn.id, key: context.key, kind: turn.kind });
-    draft.source = textSourceOf(turn.kind, turn.id, context.key);
+    draft.source = textSourceOf(turn.kind, turn.id, context.key, turn.questionDocument);
     if (turn.deleted === null) {
       draft.text = turn.body;
       draft.tree = turn.bodyTree;
@@ -470,7 +465,7 @@ function addDecisions(
     draft.reference = decision.ref;
     draft.replaced = decision.replaced;
     const own = decisionContent(decision);
-    draft.source = textSourceOf("artifact", decisionDocumentId(reads.issue, decision), context.key);
+    draft.source = documentSourceOf(decisionDocumentId(reads.issue, decision), context.key);
     draft.text = own.text;
     draft.tree = own.tree;
     if (own.decisionBlock === true) draft.decisionBlock = true;
@@ -569,7 +564,7 @@ function addRequirements(
     const tree = requirement.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
-      draft.source = held?.source ?? textSourceOf("artifact", specId, context.key);
+      draft.source = held?.source ?? documentSourceOf(specId, context.key);
     }
   });
 }
@@ -605,7 +600,7 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
     const tree = check.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
-      draft.source = held?.source ?? textSourceOf("artifact", check.artifact_id, context.key);
+      draft.source = held?.source ?? documentSourceOf(check.artifact_id, context.key);
     }
     (check.results ?? []).forEach((result, index) => {
       const row = add(drafts, blank(result.id, "result", index));

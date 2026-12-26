@@ -67,7 +67,8 @@ In order, and keeping nothing until the daemon has answered, the command:
 
 6. starts Oh My Pi in the foreground using `omp_launch_prefix` and `omp_invocation`.
    It writes a temporary system prompt with the project and deployment instructions and passes its path with `--append-system-prompt`.
-   The positional command `/legion-controller-start` claims the role once the terminal can accept input. It starts no model turn.
+   The positional command `/legion-controller-start` claims the role once the terminal can accept input.
+   It starts no model turn.
    The process gets the controller's own credentials and the `gh` configuration from step 5, not the daemon's NATS seed or service token.
    It does not inherit a boot token from an enclosing Legion pane or use the operator's sign-in for broker exchange.
    The command removes its temporary prompt and returns Oh My Pi's exit code.

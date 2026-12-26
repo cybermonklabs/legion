@@ -101,6 +101,10 @@
       "types": "./src/claim-first-turn-bound.ts",
       "bun": "./src/claim-first-turn-bound.ts"
     },
+    "./register-retry-budget": {
+      "types": "./src/register-retry-budget.ts",
+      "bun": "./src/register-retry-budget.ts"
+    },
     "./role-claim-retry-delay": {
       "types": "./src/role-claim-retry-delay.ts",
       "bun": "./src/role-claim-retry-delay.ts"

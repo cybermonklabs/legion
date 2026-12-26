@@ -17,8 +17,8 @@ const launchWithPodSentence = "The Sandbox ran pod " + podUpdatePod + ", and the
 
 func podlessKeptVolumeRound(t *testing.T) *podUpdateRig {
 	t.Helper()
-	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
-		contract: api.DaemonAPIVersion(), suspendedBy: supervise.SuspendedByDaemon, round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true,
+		contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
 	rig.drifts(roundBreakingDrift)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
@@ -35,8 +35,8 @@ func withPodTaken(r *podUpdateRig, operation string) runtime.TakenPod {
 func (r *podUpdateRig) recordRoundOverAFailedRead() {
 	r.t.Helper()
 	read := workspaceRead{round: podUpdateRound, by: viaIssue, at: r.clock.Now(), err: errRoundRead}
-	if _, err := r.s.recordRoundReplacement(r.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); err != nil {
-		r.t.Fatalf("record the round's replacement by issue: %v", err)
+	if _, ok := r.s.recordRoundReplacement(r.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); !ok {
+		r.t.Fatal("record the round's replacement by issue")
 	}
 }
 

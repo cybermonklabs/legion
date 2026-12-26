@@ -27,7 +27,8 @@ A model stand-in of the driver tells each session which command to run:
 - once the architect is done, the controller runs `dispatch api --path /api/v1/whoami` and `dispatch issue --project ICPROBE --title 'controller create probe' --force`.
 
 Each create passes `--force`, which skips only the command's check for a possible duplicate, so Dispatch's answer to the create itself, not a `409 POSSIBLE_DUPLICATE`, is what each session reads.
-The driver sends each session's probe to its role topic. The listener holds the message until the role has a holder.
+The driver sends each session's probe to its role topic.
+The listener holds the message until the role has a holder.
 The driver sends the controller's probe after the architect finishes.
 The stand-in recognizes the architect by its role topic and the controller by its addressed probe.
 A launch that the daemon fails ends the run with its cause.

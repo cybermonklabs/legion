@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-    Accepting a controller's ready does not resume an operator-suspended controller or queue a task.
+    The daemon confirms the controller's launch without queuing a startup task.
 time: 2026-11-26T07:50:50Z
 custom:
     Issue: INFRA-2045

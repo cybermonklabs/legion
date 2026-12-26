@@ -3,9 +3,6 @@
 ["TestRigWorld"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","RPC abort interrupts the first card's turn and a fresh Envoy card still reaches the model"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a Slack mention is read once after registration returns, and the mention lane closes when the role ends"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's message that the listener hands from the controller's dead session to the session replacing it reaches the new session's model"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, and reaches the model after recovery"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a re-read that Dispatch refuses says that the records could not be read, and the next request reads them again"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start command never runs"]	300
 ["packages/pi-legion/scripts/skill-scenarios/case-world.test.ts","a carried issue's spec must have the captured artifact it points at"]	300
@@ -1116,12 +1113,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_fixture","the tester's pane keeps the system prompt under HOME and the GitHub fixture agrees with its remote"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_fixture","the tester's working copy fetches and pushes through the host service, which logs its pushes"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_routes","gh pr ready --undo converts the open pull request to a draft, as piped gh v2.98.0 says"]	300
-["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","`run-names.ts fields <name>` prints the name's fields as JSON, a case that names none as null, and null for no run"]	185
-["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","controller-p0 is a scored scenario whose run names carry the model family"]	185
-["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","forward-only and forward-owner are scored scenarios whose run names carry the world"]	185
-["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","one helper names a scored run's scenario and refuses any other name"]	185
-["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","runFields reads each scenario's name, its case when it carries one, and a label with hyphens"]	185
-["packages/pi-legion/scripts/skill-scenarios/run-names.test.ts","runFields says a cased scenario's name names no case, and reads no unknown scenario"]	185
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a case.json of a case of B3 names the deployment's roles and its fact, and one of another set names no role"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a case.json of a case of split names the issues turned into tasks, the ends its turn filed and its fact, and one of another set names none of them"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a cell of owner-cases counts its split runs and its runs with no plan, a cell of owner-walk has neither, and no cell counts more runs than it scored"]	300

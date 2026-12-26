@@ -91,7 +91,7 @@ func (k *controllerKeeper) keep() error {
 	token := k.token()
 	m, release, created, err := k.supervisor.Create(ctx, supervise.Claim{
 		Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		return fmt.Errorf("create the controller's claim: %w", err)
 	}
@@ -101,15 +101,13 @@ func (k *controllerKeeper) keep() error {
 	}
 	var request supervise.Event
 	state := m.Claim().State
-	if state != supervise.StateFailed && state != supervise.StateRetired {
+	if state != supervise.StateFailed {
 		k.leaveHeld()
 	}
 	switch state {
 	case supervise.StateQueued:
 		request = supervise.RequestSpawn{Claim: token}
-	case supervise.StateSuspended:
-		request = supervise.RequestRuleResume{Claim: token, Reason: "the daemon keeps its controller running"}
-	case supervise.StateFailed, supervise.StateRetired:
+	case supervise.StateFailed:
 		now := k.now()
 		if k.retryAt.IsZero() {
 			k.backoff = k.retryFirst
@@ -203,11 +201,12 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 		return nil
 	}
 	defer release()
-	if state := m.Claim().State; state != supervise.StateRetired {
+	if c := m.Claim(); !c.RunsNothing() {
+		state := c.State
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
 		stopping, endStopping := s.plan.claimCall(ctx, stopControllerCall(token))
-		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator})
+		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon})
 		endStopping()
 		if err != nil {
 			return fmt.Errorf("stop %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", token, err)
