@@ -157,3 +157,31 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 		})
 	}
 }
+
+// The session row above proves a grant is denied; this names what denied it, and the positive row
+// proves the same call answers the service and account of its own valid listing. Controls: drop
+// `listing.Service == *e.Service`, and the negative row answers the listing's service; drop it and
+// answer `*e.Service` instead, and the row answers the enrollment's. Either way it stops being the
+// empty pair that leaves the policy serving this session nothing.
+func TestGoogleSessionRuntimeAnswersOnlyForTheServiceItsPrincipalIsListedFor(t *testing.T) {
+	t.Parallel()
+	const account = "fleet@acme-dev.iam.gserviceaccount.com"
+	registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService, CloudProject: "acme-dev", Instance: "example-box"}})
+	m := &Machine{Subjects: registry, Exchange: registry.Policy()}
+	subject := google.PersonSubject("ada@example.com", account, "key")
+	host := "acme-dev/us-central1-a/example-box"
+	for _, row := range []struct{ name, service, wantService, wantAccount string }{
+		{"the service its account is listed for", fixtureService, fixtureService, "dev-box-acme-dev"},
+		{"a service its account is not listed for", "other-service", "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := row.service
+			e := enrollmentRow{Kind: "session", Subject: &subject, Service: &service, Host: &host}
+			gotService, gotAccount := m.googleSessionRuntime(e)
+			if gotService != row.wantService || gotAccount != row.wantAccount {
+				t.Fatalf("googleSessionRuntime under %s = %q, %q; want %q, %q", row.service, gotService, gotAccount, row.wantService, row.wantAccount)
+			}
+		})
+	}
+}

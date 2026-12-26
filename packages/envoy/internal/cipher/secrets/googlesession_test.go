@@ -157,9 +157,8 @@ func TestGoogleSessionRefusesAPersonOutsideTheSignInDomain(t *testing.T) {
 	}
 }
 
-// Control: drop either bound and a grant that is over, or names no end at all, still signs. A
-// grant with no end reads as a large negative Unix second, so only the explicit check tells the
-// two apart.
+// Controls: drop the expiry bound, and a grant that has ended signs. Drop the check for a grant
+// with no end, and that grant is still refused, but as one with no time left.
 func TestGoogleSessionRefusesAGrantWithNoTimeLeft(t *testing.T) {
 	minter, request, kms, _ := googleSessionFixture(t)
 	now := time.Unix(1_800_000_000, 500_000_000)

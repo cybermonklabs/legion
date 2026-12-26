@@ -230,9 +230,11 @@ func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
 	}
 }
 
-// Control: build the minter with no PersonDomain, or with another setting's domain. A person's
-// owner is the local part of their email, so the domain the boot gives the minter is the whole of
-// what keeps one person's subject from being asserted for a person of another domain.
+// Controls: build the minter with no PersonDomain, with another setting's domain, or with any
+// domain hardcoded. A person's owner is the local part of their email, so the domain the boot
+// gives the minter is the whole of what keeps one person's subject from being asserted for a
+// person of another domain. Two configurations, each minting for its own domain and refusing the
+// other's, so no fixed domain in the boot can satisfy both rows.
 func TestGoogleSessionMinterTakesItsSignInDomainFromTheConfiguration(t *testing.T) {
 	t.Parallel()
 	const name = "SESSION"
@@ -243,25 +245,32 @@ func TestGoogleSessionMinterTakesItsSignInDomainFromTheConfiguration(t *testing.
 	}
 	stub := kmssigntest.Start(t)
 	stub.AddVersion(version, key)
-	cfg := config.Config{
-		Secrets:              awsSecretsConfig(t, policytest.Prefix),
-		GoogleSessionSecrets: map[string]string{name: version},
-		SignIn:               approval.SignIn{Domain: "example.com"},
-	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
-	req := secrets.MintRequest{
-		Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
-		Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
-	}
-	req.Person = "ada@example.com"
-	minted, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
-	if err != nil || minted.Value == "" {
-		t.Fatalf("a person of the configured sign-in domain returned token %t and error %v", minted.Value != "", err)
-	}
-	signatures := len(stub.Asked())
-	req.Person = "ada@other.example"
-	refused, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
-	if refused.Value != "" || secrets.MintErrorClass(err) != "refused" || len(stub.Asked()) != signatures {
-		t.Fatalf("a person of another domain returned token %t, class %s (%v) and %d new signatures", refused.Value != "", secrets.MintErrorClass(err), err, len(stub.Asked())-signatures)
+	for _, row := range []struct{ domain, mints, refused string }{
+		{"example.com", "ada@example.com", "ada@other.example"},
+		{"other.example", "ada@other.example", "ada@example.com"},
+	} {
+		t.Run(row.domain, func(t *testing.T) {
+			cfg := config.Config{
+				Secrets:              awsSecretsConfig(t, policytest.Prefix),
+				GoogleSessionSecrets: map[string]string{name: version},
+				SignIn:               approval.SignIn{Domain: row.domain},
+			}
+			m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
+			req := secrets.MintRequest{
+				Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
+				Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
+			}
+			req.Person = row.mints
+			minted, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+			if err != nil || minted.Value == "" {
+				t.Fatalf("%s, a person of the configured sign-in domain, returned token %t and error %v", row.mints, minted.Value != "", err)
+			}
+			signatures := len(stub.Asked())
+			req.Person = row.refused
+			refused, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+			if refused.Value != "" || secrets.MintErrorClass(err) != "refused" || len(stub.Asked()) != signatures {
+				t.Fatalf("%s, a person of another domain, returned token %t, class %s (%v) and %d new signatures", row.refused, refused.Value != "", secrets.MintErrorClass(err), err, len(stub.Asked())-signatures)
+			}
+		})
 	}
 }

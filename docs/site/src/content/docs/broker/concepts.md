@@ -1068,7 +1068,8 @@ secret whose `github-owners` names no account or holds a comma, a `requesters` l
 cannot read (`requesters-malformed`), an `admin` tag set to anything but `true`
 (`admin-malformed`), an `admin` secret that is not human tier (`admin-tier`) or that names no
 `requesters` (`admin-requesters`), an `anthropic-federation` secret that is not human tier
-(`type-human-tier`), an `admin`, `google-service-account` or `anthropic-federation` secret with no
+(`type-human-tier`), a `google-session` secret that is not agent tier (`type-agent-tier`), an
+`admin`, `google-service-account`, `google-session` or `anthropic-federation` secret with no
 `max-grant` or one longer than an hour (`max-grant-required`), a `google-service-account` or
 `anthropic-federation` secret whose `requesters` do not name its owner once, person or group, or
 that lists a service where it may not, or a `userdata` secret that names no `requesters` or names a
@@ -1666,7 +1667,7 @@ The broker evaluates every name
 - Names that need approval must all need the same approver, else the request is refused
   `MIXED_APPROVERS`; request them separately.
 - A **type secret** has `type=github-app`, `type=github-app-kms`, `type=github-installations`,
-  `type=google-login`, `type=azure-login`, `type=google-service-account`,
+  `type=google-login`, `type=azure-login`, `type=google-service-account`, `type=google-session`,
   `type=anthropic-federation`, `type=slack-login` or `type=userdata`, and a current stored value.
   For `slack-login`, the stored value seeds a refresh chain with a client ID, Slack OAuth token endpoint and refresh token.
   The broker stores the rotating pair encrypted with `BROKER_SLACK_CHAIN_KMS_KEY` and releases only the access token.
@@ -2392,8 +2393,8 @@ credential of it may go and how it goes in, for every secret of the kind:
 A stored secret is behind a kind when its `proxy` tag names that kind. Its `type` tag picks the
 way it takes, and the kind's `ways` must hold it: no type takes `swap`, or `sign` for an AWS key
 pair under a kind that lists `sign` and not `swap`; `github-app`, `github-app-kms`,
-`github-installations`, `google-login`, `google-service-account`, `anthropic-federation`,
-`slack-login` and `userdata` take `mint`; `azure-login`
+`github-installations`, `google-login`, `google-service-account`, `google-session`,
+`anthropic-federation`, `slack-login` and `userdata` take `mint`; `azure-login`
 takes `exchange`. A profile is behind its source's kind. Each policy load refuses the secret, by
 its name, when its `proxy` tag names no kind of the file (`proxy-kind-unknown`), when its way is
 not one of the kind's (`proxy-way-not-in-kind`), and, for a kind with a `max_grant`, when it sets

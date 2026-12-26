@@ -72,8 +72,8 @@ and `natscallout`) asks `boot.IsPodKind` of the account's kind, which is false f
 build with no pod provider. A test that needs one provider's settings reads them with
 `boot.ConfigOf`.
 
-Outside `boot`, `config` and `requests` import `identity/google`: `config` for `google.Kind` and
-`google.Config`, `requests` for `google.Kind`. No check refuses such an import, and a
+Outside `boot` and tests, two packages import `identity/google`: `config` for `google.Kind` and
+`google.Config`, and `requests` for `google.Kind`. No check refuses such an import, and a
 `cipher_no_google` build still compiles with it, since the build tag is on `boot/google.go` alone.
 
 ## Capturing provider claims for tests
