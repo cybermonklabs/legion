@@ -511,6 +511,9 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	return conn.Hijack(), nil
 }
 
+// DedicatedApplicationNameQuery names the pool's dedicated connection.
+const DedicatedApplicationNameQuery = `select set_config('application_name', $1, false)`
+
 // Dedicated returns one connection of its own, as Listener does, that pg_stat_activity names
 // applicationName. The caller closes it. It is outside the nested-acquire guard
 // (poolguard.ErrNestedAcquire) for the reason the other separate pools are: a connection that belongs to no
@@ -527,7 +530,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 	if err != nil {
 		return nil, err
 	}
-	if _, err := conn.Exec(ctx, `select set_config('application_name', $1, false)`, applicationName); err != nil {
+	if _, err := conn.Exec(ctx, DedicatedApplicationNameQuery, applicationName); err != nil {
 		// Bounded, so a connection that went half-open between its dial and this statement
 		// cannot hold the caller in its Terminate.
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

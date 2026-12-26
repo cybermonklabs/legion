@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -60,7 +61,7 @@ func (p *PgVersioned) noted(room string, head int64) {
 }
 
 type roomLock struct {
-	sync.Mutex
+	sem   *semaphore.Weighted
 	users int
 }
 
@@ -218,8 +219,10 @@ func isUnowedAppend(ctx context.Context) bool {
 	return unowed
 }
 
+const documentRoomLockSQL = `select pg_advisory_xact_lock(hashtext($1))`
+
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
+	if err := store.ExecLockWait(ctx, tx, documentRoomLockSQL, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	// kept for one release: roll-window-attributes
@@ -735,16 +738,8 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 var errRoomLockBusy = errors.New("document room lock is held")
 
 func (p *PgVersioned) withRoomLock(ctx context.Context, room string, fn func(*pgxpool.Conn) error) error {
-	return p.lockRoom(ctx, room, true, p.pool(), fn)
-}
-
-type connectionSource interface {
-	Acquire(ctx context.Context) (*pgxpool.Conn, error)
-}
-
-func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, source connectionSource, fn func(*pgxpool.Conn) error) error {
-	conn, ctx, release, err := p.holdRoom(ctx, room, wait, func(ctx context.Context) (*pgxpool.Conn, error) {
-		conn, err := source.Acquire(ctx)
+	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
+		conn, err := p.pool().Acquire(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("acquire document connection: %w", err)
 		}
@@ -754,21 +749,11 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 		return err
 	}
 	defer release()
-	if wait {
-		batch := &pgx.Batch{}
-		batch.Queue(store.LiftDefaultStatementTimeout)
-		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
-		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
-			return fmt.Errorf("lock document room: %w", err)
-		}
-	} else {
-		var locked bool
-		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock(hashtext($1))`, room).Scan(&locked); err != nil {
-			return fmt.Errorf("lock document room: %w", err)
-		}
-		if !locked {
-			return errRoomLockBusy
-		}
+	batch := &pgx.Batch{}
+	batch.Queue(store.LiftDefaultStatementTimeout)
+	batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+	if err := conn.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("lock document room: %w", err)
 	}
 	defer freeRoomLock(p.logger, conn, room)
 	return fn(conn)
@@ -786,17 +771,20 @@ func (p *PgVersioned) holdRoom(ctx context.Context, room string, wait bool, acqu
 	}
 	lock := p.acquireRoomLock(room)
 	if wait {
-		lock.Lock()
+		if err := lock.sem.Acquire(ctx, 1); err != nil {
+			p.releaseRoomLock(room, lock)
+			return nil, ctx, nil, err
+		}
 	}
 	conn, err := acquire(ctx)
 	if err != nil {
 		if wait {
-			lock.Unlock()
+			lock.sem.Release(1)
 		}
 		p.releaseRoomLock(room, lock)
 		return nil, ctx, nil, err
 	}
-	if !wait && !lock.TryLock() {
+	if !wait && !lock.sem.TryAcquire(1) {
 		conn.Release()
 		p.releaseRoomLock(room, lock)
 		return nil, ctx, nil, errRoomLockBusy
@@ -805,7 +793,7 @@ func (p *PgVersioned) holdRoom(ctx context.Context, room string, wait bool, acqu
 	return conn, marked, func() {
 		releaseMark()
 		conn.Release()
-		lock.Unlock()
+		lock.sem.Release(1)
 		p.releaseRoomLock(room, lock)
 	}, nil
 }
@@ -818,7 +806,7 @@ func (p *PgVersioned) acquireRoomLock(room string) *roomLock {
 	}
 	lock := p.locks[room]
 	if lock == nil {
-		lock = &roomLock{}
+		lock = &roomLock{sem: semaphore.NewWeighted(1)}
 		p.locks[room] = lock
 	}
 	lock.users++

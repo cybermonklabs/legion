@@ -155,6 +155,7 @@ type Service struct {
 	shutdownRooms               sync.Map
 	nextConnection              atomic.Uint64
 	stopping                    atomic.Bool
+	evictionRetriesDone         chan struct{}
 	quiescing                   atomic.Bool
 	afterSettleWarm             func(room string)
 	afterSettleLock             func(room string)
@@ -601,34 +602,35 @@ func New(deps Deps) *Service {
 		persist = pg
 	}
 	service := &Service{
-		store:              deps.Store,
-		persistence:        persist,
-		processID:          processID,
-		events:             deps.Events,
-		identity:           deps.Identity,
-		origins:            deps.Origins,
-		settle:             settle,
-		resumePeriod:       deps.SettlementResumePeriod,
-		markWait:           markWait,
-		now:                time.Now,
-		markTimer:          markTimerOn(deps.Clock),
-		timers:             make(map[uint64]clock.Timer),
-		unrecordedMarkTTL:  unrecordedMarkTTL,
-		editNoticeQuiet:    editNoticeQuiet,
-		clock:              serviceClock,
-		excerptClock:       deps.Clock,
-		shutdownDrain:      deps.ShutdownDrainDeadline,
-		buildCommit:        deps.BuildCommit,
-		markingRule:        refs.BlockIndexMarkingRule,
-		blockIndexBound:    blockIndexBound,
-		reads:              newDocumentReads(readBudget),
-		roomCap:            roomCap,
-		connectionCap:      connectionCap,
-		maxPendingItems:    maxUpdateItems,
-		logger:             deps.Logger,
-		safeDeleteHooks:    deps.SafeDeleteHooks,
-		documentDeleteFile: deps.DocumentDeleteFile,
-		storeDelivery:      cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
+		store:               deps.Store,
+		persistence:         persist,
+		processID:           processID,
+		events:              deps.Events,
+		identity:            deps.Identity,
+		origins:             deps.Origins,
+		settle:              settle,
+		resumePeriod:        deps.SettlementResumePeriod,
+		markWait:            markWait,
+		now:                 time.Now,
+		markTimer:           markTimerOn(deps.Clock),
+		timers:              make(map[uint64]clock.Timer),
+		unrecordedMarkTTL:   unrecordedMarkTTL,
+		editNoticeQuiet:     editNoticeQuiet,
+		clock:               serviceClock,
+		excerptClock:        deps.Clock,
+		shutdownDrain:       deps.ShutdownDrainDeadline,
+		buildCommit:         deps.BuildCommit,
+		markingRule:         refs.BlockIndexMarkingRule,
+		blockIndexBound:     blockIndexBound,
+		reads:               newDocumentReads(readBudget),
+		roomCap:             roomCap,
+		connectionCap:       connectionCap,
+		maxPendingItems:     maxUpdateItems,
+		logger:              deps.Logger,
+		safeDeleteHooks:     deps.SafeDeleteHooks,
+		documentDeleteFile:  deps.DocumentDeleteFile,
+		evictionRetriesDone: make(chan struct{}),
+		storeDelivery:       cmp.Or(deps.StoreDeliveryLimit, documentStoreDeliveryLimit),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)
@@ -990,8 +992,9 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		state.settleFailures = 0
 		state.lastActor = nil
 		state.unsettled = false
+		eviction := roomEvictionState{state: state, failedDone: state.failedDone}
 		state.mu.Unlock()
-		if err := s.evictRoom(ctx, room, state); err != nil && firstErr == nil {
+		if err := s.evictRoom(ctx, room, eviction); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		return true
@@ -1464,7 +1467,9 @@ func (s *Service) closeRoomBehindHead(ctx context.Context, room string, live *cr
 	if !reserved {
 		return false, nil
 	}
-	closed, err = s.closeReservedRoom(ctx, reservation)
+	closeCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
+	closed, err = s.closeReservedRoom(closeCtx, reservation)
 	if err != nil && reservation.state.failure() != nil {
 		return false, nil
 	}
@@ -1518,24 +1523,37 @@ func (s *Service) closeReservedRoom(ctx context.Context, reservation roomCloseRe
 	return closed, err
 }
 
+func (s *Service) refuseRoomClose(ctx context.Context, room string) error {
+	if err := s.refuseUnavailableRoom(ctx, room); err != nil {
+		return err
+	}
+	return s.roomFailure(room)
+}
+
+func (s *Service) withRoomCloseHold(ctx context.Context, room string, target websocket.RoomHandle, close func(*websocket.RoomHold) error) error {
+	if err := s.refuseRoomClose(ctx, room); err != nil {
+		return err
+	}
+	return target.WithHold(ctx, close)
+}
+
 func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt.Doc) (closed bool, err error) {
-	if s.srv.GetDoc(room) != live {
+	target := s.srv.LookupRoom(room)
+	if live == nil || target.Doc() != live {
 		return false, nil
 	}
-	var closeErr error
-	err = s.srv.Apply(withOwnerVerified(WithoutRecoveryWait(ctx)), room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		if held != live {
-			return
-		}
+	err = s.withRoomCloseHold(ctx, room, target, func(held *websocket.RoomHold) error {
 		if s.afterRoomClosePinned != nil {
 			s.afterRoomClosePinned(room)
 		}
-		closed, closeErr = s.srv.closeInstance(room, live)
+		var err error
+		closed, err = s.srv.closeInstance(ctx, room, target, held)
+		return err
 	})
-	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return false, err
+	if errors.Is(err, websocket.ErrRoomNotFound) {
+		return false, nil
 	}
-	return closed, closeErr
+	return closed, err
 }
 
 func currentUpdateCursor(ctx context.Context, q store.Queryer, artifactID string) (int64, error) {
@@ -1747,7 +1765,9 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 func (s *Service) stopAccepting() {
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
-	s.stopping.Store(true)
+	if !s.stopping.Swap(true) && s.evictionRetriesDone != nil {
+		close(s.evictionRetriesDone)
+	}
 	s.settles.Stop()
 	s.evictions.Stop()
 	s.refusals.Stop()
@@ -1765,47 +1785,6 @@ func (s *Service) waitSettles(ctx context.Context) {
 
 func (s *Service) waitEvictions(ctx context.Context) {
 	_ = s.evictions.WaitContext(ctx)
-}
-
-type roomIssueState struct {
-	room string
-	open bool
-}
-
-const issueDocumentsStatement = `
-	select a.id::text, i.closed_at is null
-	from artifacts a join issues i on i.key = a.issue_key
-	where a.issue_key = $1 and a.kind = 'doc'`
-
-const residentIssuesStatement = `
-	select a.id::text, coalesce(i.closed_at is null, true)
-	from artifacts a left join issues i on i.key = a.issue_key
-	where a.id = any($1::uuid[]) and a.kind = 'doc'`
-
-func (s *Service) readRoomIssueStates(ctx context.Context, sql string, arg any) ([]roomIssueState, error) {
-	rows, err := s.store.Pool.Query(ctx, sql, arg)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (roomIssueState, error) {
-		var state roomIssueState
-		err := row.Scan(&state.room, &state.open)
-		return state, err
-	})
-}
-
-func (s *Service) issueOpenChanged(ctx context.Context, issueKey string) {
-	states, err := s.readRoomIssueStates(ctx, issueDocumentsStatement, issueKey)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: read the open state of an issue's documents", "issue", issueKey, "error", err)
-		}
-		return
-	}
-	for _, state := range states {
-		s.setRoomIssueOpen(ctx, state.room, state.open, true)
-		s.hooks.countNotifiedIssueClose(state.room)
-	}
 }
 
 func (s *Service) documentRemoved(ctx context.Context, artifactID string) {
@@ -1826,36 +1805,25 @@ func (s *Service) closeDeletedRoom(ctx context.Context, artifactID string, live 
 	if live == nil || s.srv.GetDoc(artifactID) != live {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
-	defer cancel()
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the close of a deleted document's room: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LimitTransactionToDeadline(ctx, tx); err != nil {
-		return fmt.Errorf("set the room close's transaction bound: %w", err)
-	}
-	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		if canceled := ctx.Err(); canceled != nil {
-			return errors.Join(err, canceled)
-		}
-		return err
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case !owner.Removed && !owner.Retired:
-		return nil
-	case owner.Removed:
-		instance := s.instanceOf(live)
-		if !owner.Retired && s.keepOpenFlagSockets(instance) {
+	return s.inBackgroundTx(ctx, "the close of a deleted document's room", func(ctx context.Context, tx pgx.Tx) error {
+		owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return err
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case !owner.Removed && !owner.Retired:
 			return nil
+		case owner.Removed:
+			instance := s.instanceOf(live)
+			if !owner.Retired && s.keepOpenFlagSockets(instance) {
+				return nil
+			}
+			s.closeDeletedRoomSockets(ctx, artifactID, instance)
 		}
-		s.closeDeletedRoomSockets(ctx, artifactID, instance)
-	}
-	return s.evictDeletedRoom(ctx, artifactID, live)
+		return s.evictDeletedRoom(ctx, artifactID, live)
+	})
 }
 
 func (s *Service) residentLoadedRooms() []string {
@@ -1869,23 +1837,6 @@ func (s *Service) residentLoadedRooms() []string {
 	return rooms
 }
 
-func (s *Service) recheckResidentIssues(ctx context.Context) {
-	rooms := s.residentLoadedRooms()
-	if len(rooms) == 0 {
-		return
-	}
-	states, err := s.readRoomIssueStates(ctx, residentIssuesStatement, rooms)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log().Error("dispatch: read the open state of the resident documents' issues", "rooms", len(rooms), "error", err)
-		}
-		return
-	}
-	for _, state := range states {
-		s.setRoomIssueOpen(ctx, state.room, state.open, false)
-	}
-}
-
 const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 func (s *Service) residentRemovedRooms(ctx context.Context) ([]string, error) {
@@ -1893,19 +1844,18 @@ func (s *Service) residentRemovedRooms(ctx context.Context) ([]string, error) {
 	if len(rooms) == 0 {
 		return nil, nil
 	}
-	readCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
-	defer cancel()
-	rows, err := s.store.Pool.Query(readCtx, residentArtifactsStatement, rooms)
 	var held []string
-	if err == nil {
+	err := s.inBackgroundTx(ctx, "the resident document removal check", func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, residentArtifactsStatement, rooms)
+		if err != nil {
+			return err
+		}
 		held, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	}
+		return err
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log().Error("dispatch: read which of the resident documents still exist", "rooms", len(rooms), "error", err)
-		}
-		if expired := readCtx.Err(); expired != nil && !errors.Is(err, expired) {
-			err = errors.Join(err, expired)
 		}
 		return nil, err
 	}
@@ -1941,7 +1891,7 @@ const (
 )
 
 func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusal uint32, cause error) {
-	if instance == nil && refusal == appendCloseAccess {
+	if instance == nil {
 		return
 	}
 	if refusal == appendCloseDelete {
@@ -1949,7 +1899,11 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 	} else {
 		instance.failDelivery(cause)
 	}
-	if instance != nil && !instance.refusedAppendClose.CompareAndSwap(appendCloseNone, refusal) {
+	if !instance.refusedAppendClose.CompareAndSwap(appendCloseNone, refusal) {
+		return
+	}
+	target := s.srv.LookupRoom(room)
+	if live := target.Doc(); live == nil || s.instanceOf(live) != instance {
 		return
 	}
 	if refusal == appendCloseIssue {
@@ -1971,20 +1925,14 @@ func (s *Service) closeRefusedAppend(room string, instance *roomInstance, refusa
 		if refusal != appendCloseAccess && s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
 		}
-		if instance == nil {
-			ctx := poolguard.WithTransactionTracking(context.Background())
-			if refusal == appendCloseIssue {
-				s.setRoomIssueOpen(ctx, room, false, true)
-			} else {
-				s.documentRemoved(ctx, room)
-			}
-			return
-		}
-		s.awaitCloseFrames(room, instance)
+		ctx := poolguard.WithTransactionTracking(context.Background())
+		frameCtx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+		s.awaitCloseFrames(frameCtx, room, instance)
+		cancel()
 		if refusal == appendCloseIssue {
-			s.closeRefusedAppendRoom(poolguard.WithTransactionTracking(context.Background()), room, instance)
+			s.closeRefusedAppendRoom(ctx, room, target)
 		} else {
-			s.evictRefusedInstance(room, instance)
+			s.evictRefusedInstance(ctx, room, target)
 		}
 	}()
 }
@@ -1998,49 +1946,52 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 	return true
 }
 
-func (s *Service) evictRefusedInstance(room string, instance *roomInstance) {
-	var state *roomState
-	err := s.srv.closeOwned(room,
-		func() bool {
-			if s.instanceOf(s.srv.GetDoc(room)) != instance {
-				return false
-			}
-			state = s.invalidateForEviction(room)
-			return true
-		},
-		func(err error) error { return s.forgetEvicted(room, state, err) })
+func (s *Service) evictRefusedInstance(ctx context.Context, room string, target websocket.RoomHandle) {
+	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
+		var eviction roomEvictionState
+		return s.srv.closeOwned(attempt, room, target, func() bool {
+			var owned bool
+			eviction, owned = s.invalidateForEviction(room, target)
+			return owned
+		}, func(err error) error { return s.forgetEvicted(room, eviction, err) })
+	})
 	if err != nil {
 		s.log().Error("dispatch: close the editor room whose append was refused", "room", room, "error", err)
 	}
 }
 
-func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, instance *roomInstance) {
+func (s *Service) closeRefusedAppendRoom(ctx context.Context, room string, target websocket.RoomHandle) {
 	var (
 		snapshot closeSnapshot
 		recorded bool
 	)
-	err := s.srv.closeOwned(room,
-		func() bool {
-			if s.instanceOf(s.srv.GetDoc(room)) != instance {
+	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
+		return s.srv.closeOwned(attempt, room, target, func() bool {
+			if s.srv.LookupRoom(room) != target {
 				return false
 			}
 			if !recorded {
-				row := s.readCloseRowFacts(ctx, room)
+				row := s.readCloseRowFacts(attempt, room)
 				if s.betweenCloseSnapshotReads != nil {
 					s.betweenCloseSnapshotReads(room)
 				}
+				if attempt.Err() != nil {
+					return true
+				}
 				if state := s.lockExistingState(room); state != nil {
-					alreadyClosed := state.closed
-					state.recordIssueLocked(issueRead{open: false, at: time.Now()})
-					snapshot = s.closeRecordLocked(state, alreadyClosed)
-					snapshot.row = row
-					recorded = true
+					if s.srv.LookupRoom(room) == target {
+						alreadyClosed := state.closed
+						state.recordIssueLocked(issueRead{open: false, at: time.Now()})
+						snapshot = s.closeRecordLocked(state, alreadyClosed)
+						snapshot.row = row
+						recorded = true
+					}
 					s.unlockState(room, state)
 				}
 			}
 			return true
-		},
-		func(err error) error { return err })
+		}, func(err error) error { return err })
+	})
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
 			"room", room, "error", err)
@@ -2081,7 +2032,8 @@ func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance
 	}()
 }
 
-func (s *Service) setRoomIssueOpen(ctx context.Context, room string, open, notified bool) {
+func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueRead, notified bool) {
+	open := read.open
 	var row settlementRowFacts
 	if !open {
 		row = s.readCloseRowFacts(ctx, room)
@@ -2097,7 +2049,11 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, open, notif
 		return
 	}
 	matched := state.closed == !open
-	state.recordIssueLocked(issueRead{open: open, at: time.Now()})
+	if !matched && read.at.Before(state.closedRead) {
+		s.unlockState(room, state)
+		return
+	}
+	state.recordIssueLocked(read)
 	if !notified && matched {
 		s.unlockState(room, state)
 		return
@@ -2149,7 +2105,12 @@ const closeRowFactsTimeout = 2 * time.Second
 func (s *Service) readCloseRowFacts(ctx context.Context, room string) settlementRowFacts {
 	readCtx, cancel := context.WithTimeout(ctx, closeRowFactsTimeout)
 	defer cancel()
-	row, err := readSettlementRowFacts(readCtx, s.store.Pool, room)
+	var row settlementRowFacts
+	err := s.inBackgroundTx(readCtx, "the closing document's pending settlement read", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		row, err = readSettlementRowFacts(ctx, tx, room)
+		return err
+	})
 	if err != nil {
 		s.log().Error("dispatch: read a closing document's pending settlement for its latest edit source", "room", room, "error", err)
 		return settlementRowFacts{}
@@ -2173,6 +2134,8 @@ func (s *Service) persistClosedLastActor(ctx context.Context, room string, snaps
 }
 
 func (s *Service) closeRoomForIssue(ctx context.Context, room string) {
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	if err := s.srv.closeRoom(ctx, room, true); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document room of an issue that closed or reopened; its browsers keep the admission they had",
 			"room", room, "error", err)
@@ -2180,7 +2143,13 @@ func (s *Service) closeRoomForIssue(ctx context.Context, room string) {
 }
 
 func (s *Service) restoreLastActor(ctx context.Context, room string, creditSeq uint64) {
-	owed, lastActor, err := readOwedSettlement(ctx, s.store.Pool, room)
+	var owed bool
+	var lastActor *model.Actor
+	err := s.inBackgroundTx(ctx, "the reopened document's pending settlement read", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		owed, lastActor, err = readOwedSettlement(ctx, tx, room)
+		return err
+	})
 	if err != nil {
 		s.log().Error("dispatch: restore a reopened document's latest edit source", "room", room, "error", err)
 		return
@@ -2215,45 +2184,100 @@ func (s *Service) Evict(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.evictRoom(ctx, artifactID, s.invalidateForEviction(artifactID))
+	eviction, _ := s.invalidateForEviction(artifactID, websocket.RoomHandle{})
+	return s.evictRoom(ctx, artifactID, eviction)
 }
 
-func (s *Service) evictFailed(room string, state *roomState) error {
-	return s.srv.closeOwned(room,
-		func() bool {
-			state.mu.Lock()
-			defer state.mu.Unlock()
-			return !state.released
-		},
-		func(err error) error { return s.forgetEvicted(room, state, err) })
+func (s *Service) evictFailed(ctx context.Context, room string, eviction roomEvictionState, target websocket.RoomHandle) error {
+	ownsFailure := func() bool {
+		eviction.state.mu.Lock()
+		defer eviction.state.mu.Unlock()
+		return !eviction.state.released && eviction.ownsFailureLocked()
+	}
+	gone := func() bool {
+		return target == (websocket.RoomHandle{}) || s.srv.LookupRoom(room) != target
+	}
+	if gone() {
+		if !ownsFailure() {
+			return nil
+		}
+		return s.forgetEvicted(room, eviction, nil)
+	}
+	err := s.srv.closeOwned(ctx, room, target, ownsFailure,
+		func(err error) error { return s.forgetEvicted(room, eviction, err) })
+	if err != nil && gone() && ownsFailure() {
+		return s.forgetEvicted(room, eviction, nil)
+	}
+	return err
 }
 
-func (s *Service) invalidateForEviction(room string) *roomState {
+func (s *Service) retryRoomEviction(ctx context.Context, close func(context.Context) error) error {
+	var delay time.Duration
+	for {
+		attempt, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+		err := close(attempt)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || s.stopping.Load() || ctx.Err() != nil {
+			return err
+		}
+		delay = removedRoomBackoff.Next(delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+			if s.stopping.Load() {
+				return err
+			}
+		case <-s.evictionRetriesDone:
+			timer.Stop()
+			return err
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
+type roomEvictionState struct {
+	state      *roomState
+	failedDone <-chan struct{}
+}
+
+func (e roomEvictionState) ownsFailureLocked() bool {
+	return e.failedDone != nil && e.state.failed != nil && e.state.failedDone == e.failedDone
+}
+
+func (s *Service) invalidateForEviction(room string, expected websocket.RoomHandle) (roomEvictionState, bool) {
 	state := s.lockExistingState(room)
 	if state != nil {
-		state.roomGeneration = s.nextRoomGeneration()
-		state.settleFailures = 0
-		s.stopSettleTimer(state.settle)
-		s.unlockState(room, state)
+		defer s.unlockState(room, state)
 	}
-	return state
+	if expected != (websocket.RoomHandle{}) && s.srv.LookupRoom(room) != expected {
+		return roomEvictionState{}, false
+	}
+	if state == nil {
+		return roomEvictionState{}, true
+	}
+	state.roomGeneration = s.nextRoomGeneration()
+	state.settleFailures = 0
+	s.stopSettleTimer(state.settle)
+	return roomEvictionState{state: state, failedDone: state.failedDone}, true
 }
 
-func (s *Service) evictRoom(ctx context.Context, room string, state *roomState) error {
-	return s.forgetEvicted(room, state, s.srv.closeRoom(ctx, room, true))
+func (s *Service) evictRoom(ctx context.Context, room string, eviction roomEvictionState) error {
+	return s.forgetEvicted(room, eviction, s.srv.closeRoom(ctx, room, true))
 }
 
-func (s *Service) forgetEvicted(room string, state *roomState, err error) error {
+func (s *Service) forgetEvicted(room string, eviction roomEvictionState, err error) error {
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		return fmt.Errorf("evict live document: %w", err)
 	}
 	if s.afterRoomClosed != nil {
 		s.afterRoomClosed(room)
 	}
-	if state != nil {
+	if state := eviction.state; state != nil {
 		state.mu.Lock()
 		if !state.released {
-			if state.failed != nil {
+			if eviction.ownsFailureLocked() {
 				s.handOverFailedRoomLocked(room, state)
 			} else {
 				s.releaseIfUnusedLocked(room, state)
@@ -2285,10 +2309,12 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
+	eviction := roomEvictionState{state: state, failedDone: done}
+	target := s.srv.LookupRoom(room)
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
 	s.purgeSuppressedPersistence(room)
-	failed := s.liveInstance(room)
+	failed := s.instanceOf(target.Doc())
 	failed.failDelivery(cause)
 	state.shadow = nil
 	tracked := s.admit(&s.evictions)
@@ -2299,8 +2325,13 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		if s.beforeFailedEviction != nil {
 			s.beforeFailedEviction(room)
 		}
-		s.awaitCloseFrames(room, failed)
-		if err := s.evictFailed(room, state); err != nil {
+		frameCtx, cancel := context.WithTimeout(context.Background(), store.ServerTransactionBound)
+		s.awaitCloseFrames(frameCtx, room, failed)
+		cancel()
+		err := s.retryRoomEviction(context.Background(), func(ctx context.Context) error {
+			return s.evictFailed(ctx, room, eviction, target)
+		})
+		if err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
 		}
 		close(done)
@@ -2328,7 +2359,7 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 	}
 	select {
 	case <-done:
-		return nil
+		return s.roomFailure(room)
 	case <-ctx.Done():
 		return ctx.Err()
 	}

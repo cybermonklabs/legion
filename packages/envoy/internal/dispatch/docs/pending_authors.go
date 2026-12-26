@@ -589,31 +589,28 @@ func (s *Service) persistLastActor(ctx context.Context, room string, snapshot cl
 	if !snapshot.row.present {
 		return false, nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin the latest-edit-source transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return false, err
-	}
-	if !s.recordClosedAt(room, snapshot.creditSeq) {
-		return false, nil
-	}
-	row, err := readSettlementRowFacts(ctx, tx, room)
-	if err != nil {
-		return false, err
-	}
-	if !row.unchangedSince(snapshot.row) {
-		return false, nil
-	}
-	if err := markSettlementPending(ctx, tx, []string{room}, snapshot.lastActor, true, false, nil, false); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit the document's latest edit source: %w", err)
-	}
-	return true, nil
+	written := false
+	err := s.inBackgroundTx(ctx, "the document's latest edit source", func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockDocumentRoom(ctx, tx, room); err != nil {
+			return err
+		}
+		if !s.recordClosedAt(room, snapshot.creditSeq) {
+			return nil
+		}
+		row, err := readSettlementRowFacts(ctx, tx, room)
+		if err != nil {
+			return err
+		}
+		if !row.unchangedSince(snapshot.row) {
+			return nil
+		}
+		if err := markSettlementPending(ctx, tx, []string{room}, snapshot.lastActor, true, false, nil, false); err != nil {
+			return err
+		}
+		written = true
+		return nil
+	})
+	return written && err == nil, err
 }
 
 func (s *Service) recordClosedAt(room string, creditSeq uint64) bool {

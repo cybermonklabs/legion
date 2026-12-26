@@ -22,12 +22,12 @@ func (a *schemaAdmission) closeForStore(cause error) {
 	a.closeFor(storeHoldClose{cause: cause})
 }
 
-func (s *Service) awaitCloseFrames(room string, instance *roomInstance) {
+func (s *Service) awaitCloseFrames(ctx context.Context, room string, instance *roomInstance) {
 	if instance.deliveryFailure() == nil {
 		return
 	}
 	instance.closeSocketsForStore()
-	s.awaitClosedSockets(context.Background(), room, instance)
+	s.awaitClosedSockets(ctx, room, instance)
 }
 
 func (s *Service) awaitClosedSockets(ctx context.Context, room string, instance *roomInstance) {

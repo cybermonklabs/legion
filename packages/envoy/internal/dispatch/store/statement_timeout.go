@@ -24,6 +24,9 @@ const RoleStatementTimeout = 30 * time.Second
 
 const ServerTransactionBound = 5 * time.Second
 
+// LimitTransactionToDeadlineQuery gives the transaction and each statement and lock wait the caller's remaining time.
+const LimitTransactionToDeadlineQuery = `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`
+
 // LimitTransactionToDeadline lets PostgreSQL end a transaction even if the client cannot cancel it.
 func LimitTransactionToDeadline(ctx context.Context, tx pgx.Tx) error {
 	deadline, ok := ctx.Deadline()
@@ -32,7 +35,7 @@ func LimitTransactionToDeadline(ctx context.Context, tx pgx.Tx) error {
 	}
 	left := max(time.Until(deadline), time.Millisecond)
 	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
-	_, err := tx.Exec(ctx, `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`, limit)
+	_, err := tx.Exec(ctx, LimitTransactionToDeadlineQuery, limit)
 	return err
 }
 

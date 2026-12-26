@@ -97,6 +97,7 @@ func (s *Service) RegisterRoomSync(hub *pglisten.Hub) (run func(ctx context.Cont
 
 func (r *roomSync) handlers() []roomSyncHandler {
 	catchUps := r.service.catchUps
+	issues := issueRoomSync{service: r.service}
 	removals := removedRoomCloser{service: r.service}
 	return []roomSyncHandler{
 		{
@@ -110,10 +111,7 @@ func (r *roomSync) handlers() []roomSyncHandler {
 			attach:    catchUps.attach,
 		},
 		{channels: []roomSyncChannel{{name: documentAwarenessChannel, notified: r.awareness}}},
-		{
-			channels:  []roomSyncChannel{{name: issueOpenChangedChannel, notified: r.service.issueOpenChanged}},
-			connected: r.service.recheckResidentIssues,
-		},
+		issues.handler(),
 		{
 			channels:  []roomSyncChannel{{name: documentRemovedChannel, notified: removals.notified}},
 			connected: removals.recheck,
@@ -151,9 +149,7 @@ func (r *removedRoomCloser) recheck(ctx context.Context) {
 		return
 	}
 	r.recheckDelay = 0
-	if len(rooms) != 0 {
-		r.lane.push(r.lane.roomTurns(rooms, r.notified, nil))
-	}
+	r.lane.sweepRooms(ctx, rooms, r.notified, nil, false)
 }
 
 func (r *removedRoomCloser) notified(ctx context.Context, room string) {
@@ -232,8 +228,8 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 				lane.push(func(ctx context.Context) { notified(ctx, payload) })
 			})
 		}
-		if connected := handler.connected; connected != nil {
-			hub.OnConnected(func() { lane.push(connected) })
+		if handler.connected != nil {
+			hub.OnConnected(lane.pushConnected)
 		}
 		if handler.attach != nil {
 			handler.attach(lane)
@@ -254,10 +250,12 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 }
 
 type roomSyncLane struct {
-	handler roomSyncHandler
-	mu      sync.Mutex
-	queue   []func(context.Context)
-	ready   chan struct{}
+	handler       roomSyncHandler
+	mu            sync.Mutex
+	queue         []func(context.Context)
+	connectQueued bool
+	ready         chan struct{}
+	sweep         *roomSweep
 }
 
 func newRoomSyncLane(handler roomSyncHandler) *roomSyncLane {
@@ -268,6 +266,29 @@ func (l *roomSyncLane) push(work func(context.Context)) {
 	l.mu.Lock()
 	l.queue = append(l.queue, work)
 	l.mu.Unlock()
+	l.wake()
+}
+
+func (l *roomSyncLane) pushConnected() {
+	l.mu.Lock()
+	if l.connectQueued {
+		l.mu.Unlock()
+		return
+	}
+	l.connectQueued = true
+	l.queue = append(l.queue, l.runConnected)
+	l.mu.Unlock()
+	l.wake()
+}
+
+func (l *roomSyncLane) runConnected(ctx context.Context) {
+	l.mu.Lock()
+	l.connectQueued = false
+	l.mu.Unlock()
+	l.handler.connected(ctx)
+}
+
+func (l *roomSyncLane) wake() {
 	select {
 	case l.ready <- struct{}{}:
 	default:
@@ -290,22 +311,63 @@ func (l *roomSyncLane) pop() func(context.Context) {
 	return work
 }
 
-// roomTurns keeps just one continuation queued, so notices and due retries can run between rooms.
-func (l *roomSyncLane) roomTurns(rooms []string, visit func(context.Context, string), done func()) func(context.Context) {
-	var turn func(context.Context)
-	turn = func(ctx context.Context) {
-		visit(ctx, rooms[0])
-		rooms = rooms[1:]
-		if ctx.Err() != nil {
-			return
-		}
-		if len(rooms) != 0 {
-			l.push(turn)
-		} else if done != nil {
+type roomSweep struct {
+	rooms   []string
+	pending map[string]struct{}
+	visit   func(context.Context, string)
+	done    func()
+	turn    func(context.Context)
+}
+
+func (l *roomSyncLane) sweepRooms(ctx context.Context, rooms []string, visit func(context.Context, string), done func(), immediate bool) {
+	if l.sweep == nil && len(rooms) == 0 {
+		if done != nil {
 			done()
 		}
+		return
 	}
-	return turn
+	sweep := l.sweep
+	start := sweep == nil
+	if start {
+		sweep = &roomSweep{
+			rooms:   make([]string, 0, len(rooms)),
+			pending: make(map[string]struct{}, len(rooms)),
+			visit:   visit,
+			done:    done,
+			turn:    l.sweepRoom,
+		}
+		l.sweep = sweep
+	}
+	for _, room := range rooms {
+		if _, queued := sweep.pending[room]; !queued {
+			sweep.rooms = append(sweep.rooms, room)
+			sweep.pending[room] = struct{}{}
+		}
+	}
+	if start {
+		if immediate {
+			l.sweepRoom(ctx)
+		} else {
+			l.push(sweep.turn)
+		}
+	}
+}
+
+func (l *roomSyncLane) sweepRoom(ctx context.Context) {
+	sweep := l.sweep
+	room := sweep.rooms[0]
+	sweep.rooms[0] = ""
+	sweep.rooms = sweep.rooms[1:]
+	delete(sweep.pending, room)
+	sweep.visit(ctx, room)
+	if ctx.Err() == nil && len(sweep.rooms) != 0 {
+		l.push(sweep.turn)
+		return
+	}
+	l.sweep = nil
+	if ctx.Err() == nil && sweep.done != nil {
+		sweep.done()
+	}
 }
 
 func roomSyncDelay(now, deadline time.Time) time.Duration {
@@ -325,16 +387,11 @@ func (l *roomSyncLane) run(ctx context.Context) {
 			wait = l.handler.nextWake()
 			if wait < 0 {
 				l.handler.woke(ctx)
-				if ctx.Err() != nil {
-					return
-				}
+				continue
 			}
 		}
 		if work := l.pop(); work != nil {
 			work(ctx)
-			continue
-		}
-		if wait < 0 {
 			continue
 		}
 		var timer *time.Timer
@@ -404,7 +461,10 @@ func (s *roomSyncSender) send(ctx context.Context, channel, payload string) erro
 		}
 		s.conn = conn
 	}
-	if _, err := s.conn.Exec(ctx, `select pg_notify($1, $2)`, channel, payload); err != nil {
+	if err := runBackgroundTx(ctx, "notify "+channel, s.conn.Begin, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, channel, payload)
+		return err
+	}); err != nil {
 		if !statementRefused(s.conn, err) {
 			s.drop()
 		}
