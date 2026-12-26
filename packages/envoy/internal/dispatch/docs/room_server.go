@@ -170,7 +170,6 @@ func (r *roomServer) closeOwned(ctx context.Context, room string, target websock
 		err := websocket.ErrRoomNotFound
 		if fenced && r.LookupRoom(room) == target {
 			err = r.closeHeld(room, func() error {
-				// The exact close cannot remove a later load.
 				unfence()
 				return target.Close(ctx, true)
 			})

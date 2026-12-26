@@ -22,7 +22,7 @@ func (s *Service) evictDeletedRoom(ctx context.Context, room string, live *crdt.
 		if live == nil || target.Doc() != live {
 			return nil
 		}
-		state, owned := s.invalidateForEviction(room, target)
+		eviction, owned := s.invalidateForEviction(room, target)
 		if !owned {
 			return nil
 		}
@@ -31,10 +31,10 @@ func (s *Service) evictDeletedRoom(ctx context.Context, room string, live *crdt.
 			return err
 		}
 		if err != nil && ctx.Err() != nil && s.srv.LookupRoom(room) != target {
-			_ = s.forgetEvicted(room, state, nil)
+			_ = s.forgetEvicted(room, eviction, nil)
 			return err
 		}
-		return s.forgetEvicted(room, state, err)
+		return s.forgetEvicted(room, eviction, err)
 	})
 }
 

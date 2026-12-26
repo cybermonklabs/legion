@@ -993,8 +993,9 @@ func (s *Service) Quiesce(ctx context.Context) error {
 		state.settleFailures = 0
 		state.lastActor = nil
 		state.unsettled = false
+		eviction := roomEvictionState{state: state, failedDone: state.failedDone}
 		state.mu.Unlock()
-		if err := s.evictRoom(ctx, room, state); err != nil && firstErr == nil {
+		if err := s.evictRoom(ctx, room, eviction); err != nil && firstErr == nil {
 			firstErr = err
 		}
 		return true
@@ -1944,12 +1945,12 @@ func (s *Service) dropOutlivedInstance(room string, instance *roomInstance, dele
 
 func (s *Service) evictRefusedInstance(ctx context.Context, room string, target websocket.RoomHandle) {
 	err := s.retryRoomEviction(ctx, func(attempt context.Context) error {
-		var state *roomState
+		var eviction roomEvictionState
 		return s.srv.closeOwned(attempt, room, target, func() bool {
 			var owned bool
-			state, owned = s.invalidateForEviction(room, target)
+			eviction, owned = s.invalidateForEviction(room, target)
 			return owned
-		}, func(err error) error { return s.forgetEvicted(room, state, err) })
+		}, func(err error) error { return s.forgetEvicted(room, eviction, err) })
 	})
 	if err != nil {
 		s.log().Error("dispatch: close the editor room whose append was refused", "room", room, "error", err)
@@ -2180,15 +2181,15 @@ func (s *Service) Evict(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	state, _ := s.invalidateForEviction(artifactID, websocket.RoomHandle{})
-	return s.evictRoom(ctx, artifactID, state)
+	eviction, _ := s.invalidateForEviction(artifactID, websocket.RoomHandle{})
+	return s.evictRoom(ctx, artifactID, eviction)
 }
 
-func (s *Service) evictFailed(ctx context.Context, room string, state *roomState, target websocket.RoomHandle) error {
+func (s *Service) evictFailed(ctx context.Context, room string, eviction roomEvictionState, target websocket.RoomHandle) error {
 	ownsFailure := func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		return !state.released && state.failed != nil
+		eviction.state.mu.Lock()
+		defer eviction.state.mu.Unlock()
+		return !eviction.state.released && eviction.ownsFailureLocked()
 	}
 	gone := func() bool {
 		return target == (websocket.RoomHandle{}) || s.srv.LookupRoom(room) != target
@@ -2197,12 +2198,12 @@ func (s *Service) evictFailed(ctx context.Context, room string, state *roomState
 		if !ownsFailure() {
 			return nil
 		}
-		return s.forgetEvicted(room, state, nil)
+		return s.forgetEvicted(room, eviction, nil)
 	}
 	err := s.srv.closeOwned(ctx, room, target, ownsFailure,
-		func(err error) error { return s.forgetEvicted(room, state, err) })
+		func(err error) error { return s.forgetEvicted(room, eviction, err) })
 	if err != nil && gone() && ownsFailure() {
-		return s.forgetEvicted(room, state, nil)
+		return s.forgetEvicted(room, eviction, nil)
 	}
 	return err
 }
@@ -2233,37 +2234,47 @@ func (s *Service) retryRoomEviction(ctx context.Context, close func(context.Cont
 	}
 }
 
-func (s *Service) invalidateForEviction(room string, expected websocket.RoomHandle) (*roomState, bool) {
+type roomEvictionState struct {
+	state      *roomState
+	failedDone <-chan struct{}
+}
+
+func (e roomEvictionState) ownsFailureLocked() bool {
+	return e.failedDone != nil && e.state.failed != nil && e.state.failedDone == e.failedDone
+}
+
+func (s *Service) invalidateForEviction(room string, expected websocket.RoomHandle) (roomEvictionState, bool) {
 	state := s.lockExistingState(room)
 	if state != nil {
 		defer s.unlockState(room, state)
 	}
 	if expected != (websocket.RoomHandle{}) && s.srv.LookupRoom(room) != expected {
-		return nil, false
+		return roomEvictionState{}, false
 	}
-	if state != nil {
-		state.roomGeneration = s.nextRoomGeneration()
-		state.settleFailures = 0
-		s.stopSettleTimer(state.settle)
+	if state == nil {
+		return roomEvictionState{}, true
 	}
-	return state, true
+	state.roomGeneration = s.nextRoomGeneration()
+	state.settleFailures = 0
+	s.stopSettleTimer(state.settle)
+	return roomEvictionState{state: state, failedDone: state.failedDone}, true
 }
 
-func (s *Service) evictRoom(ctx context.Context, room string, state *roomState) error {
-	return s.forgetEvicted(room, state, s.srv.closeRoom(ctx, room, true))
+func (s *Service) evictRoom(ctx context.Context, room string, eviction roomEvictionState) error {
+	return s.forgetEvicted(room, eviction, s.srv.closeRoom(ctx, room, true))
 }
 
-func (s *Service) forgetEvicted(room string, state *roomState, err error) error {
+func (s *Service) forgetEvicted(room string, eviction roomEvictionState, err error) error {
 	if err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		return fmt.Errorf("evict live document: %w", err)
 	}
 	if s.afterRoomClosed != nil {
 		s.afterRoomClosed(room)
 	}
-	if state != nil {
+	if state := eviction.state; state != nil {
 		state.mu.Lock()
 		if !state.released {
-			if state.failed != nil {
+			if eviction.ownsFailureLocked() {
 				s.handOverFailedRoomLocked(room, state)
 			} else {
 				s.releaseIfUnusedLocked(room, state)
@@ -2295,6 +2306,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 	s.hooks.countRoomFailure(room)
 	state.failedDone = make(chan struct{})
 	done := state.failedDone
+	eviction := roomEvictionState{state: state, failedDone: done}
 	target := s.srv.LookupRoom(room)
 	state.roomGeneration = s.nextRoomGeneration()
 	s.stopSettleTimer(state.settle)
@@ -2314,7 +2326,7 @@ func (s *Service) failRoomLocked(room string, state *roomState, cause error) {
 		s.awaitCloseFrames(frameCtx, room, failed)
 		cancel()
 		err := s.retryRoomEviction(context.Background(), func(ctx context.Context) error {
-			return s.evictFailed(ctx, room, state, target)
+			return s.evictFailed(ctx, room, eviction, target)
 		})
 		if err != nil {
 			s.log().Warn("dispatch: a failed document room's eviction failed", "room", room, "error", err)
@@ -2344,7 +2356,7 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 	}
 	select {
 	case <-done:
-		return nil
+		return s.roomFailure(room)
 	case <-ctx.Done():
 		return ctx.Err()
 	}

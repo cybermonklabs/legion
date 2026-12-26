@@ -182,7 +182,7 @@ func TestAColdSocketRetriesAfterItsRoomsBackgroundClose(t *testing.T) {
 				target := service.srv.LookupRoom(room)
 				done <- service.srv.closeOwned(ctx, room, target, func() bool {
 					return target.Doc() == live
-				}, func(err error) error { return service.forgetEvicted(room, nil, err) })
+				}, func(err error) error { return service.forgetEvicted(room, roomEvictionState{}, err) })
 			}()
 			testwait.Receive(t, "the close to select the original room", closing)
 			if err := service.srv.Server.CloseRoomContext(ctx, room, true); err != nil {
