@@ -2671,13 +2671,48 @@
       "inputs": []
     },
     {
-      "id": "delivery-promise-restore-streams-again-tick-unspent-k0",
+      "id": "delivery-promise-restore-streams-again-tick-unspent-k0-publish-unspent",
       "kind": "quint",
-      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 0 mailbox items at restore.",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 0 mailbox items at restore, before publication.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
       "code": ["packages/envoy/listenerwire/native"],
-      "quint": { "main": "restore_streams_again_tick_unspent_k0_row.qnt", "module": "restoreStreamsAgainTickUnspentK0Row", "tests": [] },
+      "quint": { "main": "restore_streams_again_tick_unspent_k0_publish_unspent_row.qnt", "module": "restoreStreamsAgainTickUnspentK0PublishUnspentRow", "tests": [] },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "copiesOnce", "kind": "hold" },
+        { "name": "rolledBackOwnerStoresNothing", "kind": "hold" },
+        { "name": "markerBeforeCompletion", "kind": "hold" },
+        { "name": "mailboxSeqKept", "kind": "hold" }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "1m",
+          "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 40 },
+          "exhaustive": { "workers": 4, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "delivery-promise-restore-streams-again-tick-unspent-k0-publish-spent",
+      "kind": "quint",
+      "protocol": "This row checks the delivery-promise model with an A message, both streams restored after N registers but before the clock ticks, and N registering again after the restore. This exhaustive proof piece keeps exactly 0 mailbox items at restore, after publication.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": { "main": "restore_streams_again_tick_unspent_k0_publish_spent_row.qnt", "module": "restoreStreamsAgainTickUnspentK0PublishSpentRow", "tests": [] },
       "properties": [
         { "name": "deliveredOrGap", "kind": "hold" },
         { "name": "othersUndelayed", "kind": "hold" },

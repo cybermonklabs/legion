@@ -102,21 +102,22 @@ The scenario tests (`run ...Test`) each walk one path of a profile, most of them
 
 ## Rows
 
-The manifest has forty-one delivery-promise descriptors: thirty-one descendants of nineteen continuing formal-model targets, two returning-registration parent profiles and eight retained-prefix proof pieces.
+The manifest has forty-two delivery-promise descriptors: thirty-one descendants of nineteen continuing formal-model targets, two returning-registration parent profiles and nine exhaustive proof pieces.
 The nineteen continuing targets keep their original five-minute outer limits; seven run their complete descendant families through one bounded checker-worker pool, and twelve retain one descriptor each.
 `delivery-promise` checks the profiles with no restore and keeps the scenario tests and Go replay checks.
 The returning-registration checks use small, short targets with a 60-second outer limit, selected by stage and property rather than new medium test exceptions.
 Each restore descriptor names a split profile in `SPLITS`.
-A split runs as its base profile, but publishes only one of its messages, takes only one form of its restore, takes its restore only before or only after N's registration or the clock's tick, or takes a restore of both streams only with the snapshots it names.
+A split runs as its base profile, but publishes only one of its messages, takes only one form of its restore, takes its restore only before or only after N's registration, publication or the clock's tick, or takes a restore of both streams only with the snapshots it names.
 Those are a snapshot of ENVOY_MAILBOXES that keeps the owner's mailbox fence in force, or one that puts an older fence back; a snapshot of ENVOY_NOTIFICATIONS that keeps the restart's copy fence, the newest one, or one that loses it; and a snapshot of ENVOY_MAILBOXES that keeps a number of messages, the restore's `k`, in a given range.
 The direct registered `restoreStreams` rows and the direct registered `restartRestore` rows that put an older mailbox fence back but keep the restart's copy fence split by `k`: none (`-k0`), one (`-k1`), two (`-k2`), or three or more (`-k3-up`) mailbox items kept.
 The corresponding B-message `restartRestore` rows split into none and one or more.
 A base profile allows one message, one restore and one registration of N, and each of them, and the snapshots of each restore, are divided among its splits, so its splits' runs together are its runs, but for `restoreStreamsAgain`.
 That split of `restore` publishes an A message, which its base does not, restores both streams after N's registration, registers N first on B alone, and lets the library register N again on A and B after the restore (`registerAgain`); the scope change subscribes N only after that, since it only widens scope.
 So its runs hold the history of a context registered before the boundary that registers again above it, after a sibling's copy on its new topic.
-Its two tick parent profiles keep all fourteen simulation properties and their four assigned faults; each has four exhaustive proof pieces, for `k = 0`, `k = 1`, `k = 2` and `k >= 3`.
+Its two tick parent profiles keep all fourteen simulation properties and their four assigned faults.
+Their exhaustive pieces split by `k = 0`, `k = 1`, `k = 2` and `k >= 3`; the tick-unspent `k = 0` piece splits again by publication timing at restore.
 Each piece keeps all eleven hold properties, with the parent's transitions and event budgets.
-Every restoring history belongs to exactly one retained-prefix piece; histories with no restore belong to all four.
+Every restoring history belongs to exactly one piece; histories with no restore belong to every piece of that tick parent.
 The parents retain every witness and fault assignment, so the exhaustive partition removes no witness or planted-fault obligation.
 The registration split tests `allowed("register")` at the restore: the unregistered half requires it and the registered half requires its negation.
 A history that restores without ever registering N belongs to the unregistered half.
@@ -124,7 +125,11 @@ Histories with no restore are common to both halves.
 The tick splits require `allowed("tick")` or its negation at the restore; neither disables the tick before or after the restore in the other histories.
 The two guards cover every event order, but event orders on opposite sides can reach shared states, so their union is a history partition rather than a disjoint state partition.
 For registration and retained-prefix splits, count the shared no-restore states once: the whole count equals the sum of the piece counts minus one no-restore count for each additional piece.
-Each other row has one entry file named for its module in snake case, such as [`restore_streams_again_tick_unspent_k0_row.qnt`](restore_streams_again_tick_unspent_k0_row.qnt).
+The tick-unspent `k = 0` publication pieces require `allowed("publish")` or its negation only at the restore.
+Publication can still follow the restore in the unspent piece, and no-restore histories belong to both pieces.
+The restore budget is one and is never replenished, so every original restoring history belongs to one publication piece after renaming its profile.
+This covers histories, not disjoint state counts: paths can share or converge on states.
+Each other row has one entry file named for its module in snake case, such as [`restore_streams_again_tick_unspent_k0_publish_unspent_row.qnt`](restore_streams_again_tick_unspent_k0_publish_unspent_row.qnt).
 Each entry imports `promise.* from "./delivery_promise"` and no other row.
 Quint 0.35 flattens every module loaded from an entry and its imports before selecting `--main`, so separate entries keep unrelated proof rows and scenario tests out of that work.
 Rows import `promise` directly because the TLA+ compiler cannot flatten a named import of `deliveryPromise`.
@@ -189,7 +194,8 @@ The public targets below check all listed descriptors within one original outer 
 | `delivery-promise-restore-streams-again-tick-unspent` | `restoreStreamsAgainTickUnspentRow` | `restoreStreamsAgainTickUnspent` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-stores-held-copy`, `rebuild-skips-standing-marker`, `rebuild-marker-of-pair-at-completion` |
 | `delivery-promise-restore-streams-again-tick-spent` | `restoreStreamsAgainTickSpentRow` | `restoreStreamsAgainTickSpent` | `deliveredSeen`, `retentionGapSeen`, `storeLossGapSeen` | `rebuild-from-newer-checkpoint` |
 
-The eight `delivery-promise-restore-streams-again-tick-{unspent,spent}-k{0,1,2,3-up}` descriptors each check all eleven holds in one exhaustive small target, with typechecking.
+The nine exhaustive returning-registration descriptors check all eleven holds in small targets, with typechecking.
+They retain `delivery-promise-restore-streams-again-tick-{unspent,spent}-k{0,1,2,3-up}`, except that tick-unspent `k0` has the two suffixes `-publish-unspent` and `-publish-spent` instead.
 The two unsuffixed tick parents run typechecking and all fourteen simulation properties, one property per small target; each selected property's assigned faults run with it.
 Their scenario list is empty; the existing `registeredAgainAboveBoundaryTest` remains in `delivery-promise`.
 
@@ -212,10 +218,10 @@ Other split families assign it to one piece as the row table shows.
 `mailbox-seq-lowered-by-old-copy` breaks every read from 0 that meets a context's own copies again: a registration again after a retirement in `absence`, and a view that starts again at a second marker of its pair after any restore; the rows that list it cover `absence` and each form of restore, and the others leave it out to keep their CI time.
 
 Every descriptor checks the eleven safety hold properties; `delivery-promise-restore-streams-direct-registered-k3-up` also checks the temporal progress hold `recoverySettles` through its companion module `restoreStreamsDirectRegisteredK3UpTemporal` (with unconditional stuttering) and the witness `restoredNSettled`, and `delivery-promise` also runs `tracesDecode`, `clientMachineFollows` and the scenario tests.
-Every split row except the eight exhaustive-only returning-registration pieces declares `deliveredSeen` and `retentionGapSeen`.
+Every split row except the nine exhaustive-only returning-registration pieces declares `deliveredSeen` and `retentionGapSeen`.
 A restore of `envoy_fanout` loses no record, and a B message published before N registers is not eligible, so those rows, `delivery-promise-notifications-restore-topic-unregistered` and `delivery-promise-restore-streams-topic-unregistered` reach no `store_loss` gap.
 In `delivery-promise-restart-restore-direct-kept-unregistered`, the optional restart requires the direct message's copy to be stored first, and the kept mailbox fence requires that copy to survive the restore, so it also reaches no `store_loss` gap.
-Every other split row except those eight pieces also declares `storeLossGapSeen`.
+Every other split row except those nine pieces also declares `storeLossGapSeen`.
 
 ## Properties
 
@@ -388,5 +394,5 @@ Each continuing target keeps its original five-minute outer CI budget for all it
 The direct registered family's 300-second deadline includes its additional `restoredNSettled` witness, temporal baseline, named fault refutation and temporal-entry transpiles.
 Each returning-registration proof target has a 60-second outer limit; its stage and property selections retain the same samples, steps, seed and event budgets, and the complete set retains every hold, witness and fault.
 The exhaustive-only retained-prefix descriptors have a one-minute depth limit.
-Rows partition registration order, the retained-mailbox prefix or the clock's tick relative to the restore; they do not lower a profile's event budgets, remove an invariant or weaken a planted fault.
+Rows partition registration order, the retained-mailbox prefix, or the clock's tick or publication relative to the restore; they do not lower a profile's event budgets, remove an invariant or weaken a planted fault.
 `deep` samples 200,000 runs at a new seed each time.
