@@ -8,8 +8,9 @@ import (
 )
 
 type rolePieceWant struct {
-	text   string
-	placed []Placed
+	text    string
+	placed  []Placed
+	refused bool
 }
 
 func requireRoleFacts(t *testing.T, reader string, got, want []Statement) {
@@ -37,6 +38,9 @@ func requireRolePieces(t *testing.T, sql string, want []rolePieceWant) Reading {
 	oracle, err := libpgQueryRead(sql)
 	if err != nil {
 		t.Fatalf("libpg_query's walk: %v", err)
+	}
+	if err := sameReadings(statements, oracle.statements, oracle.sqlBodies, true); err != nil {
+		t.Errorf("libpg_query differs from independently specified facts: %v", err)
 	}
 	got, err := ReadStatements(sql)
 	if err != nil {
@@ -94,13 +98,28 @@ func requireRolePieces(t *testing.T, sql string, want []rolePieceWant) Reading {
 		if !reflect.DeepEqual(piece.Placed, expected.placed) {
 			t.Errorf("piece %d placement = %#v, want %#v", i, piece.Placed, expected.placed)
 		}
+		refused := false
 		for _, placed := range piece.Placed {
-			if why, fix := AnySizeRefusal(placed); why != "" || fix != "" {
-				t.Errorf("piece %d refuses supported facts at any size: %q; fix %q; %#v", i, why, fix, placed)
+			why, fix := AnySizeRefusal(placed)
+			if (why == "") != (fix == "") {
+				t.Errorf("piece %d refusal has no matching reason or fix: %q; %q; %#v", i, why, fix, placed)
 			}
+			refused = refused || why != ""
+		}
+		if refused != expected.refused {
+			t.Errorf("piece %d refused=%t, want %t: %#v", i, refused, expected.refused, piece.Placed)
 		}
 	}
 	return reading
+}
+
+func unsafeFollowingAlter() rolePieceWant {
+	return rolePieceWant{
+		text: "alter table public.ib_after add column after_key integer unique",
+		placed: []Placed{{
+			Statement: AddColumn{Table: RelationName{Name: "ib_after"}, Column: AddedColumn{Name: "after_key", Type: "int4", TypeSchema: "pg_catalog", Catalog: true, Unique: true}},
+		}},
+	}
 }
 
 func TestReadStatementsSeparatesRoutineSignaturesFromAtomicBodies(t *testing.T) {
@@ -300,6 +319,136 @@ func TestReadStatementsKeepsRoutineSignatureBoundariesInsidePLpgSQL(t *testing.T
 			}
 			if piece := reading.Pieces[1]; piece.Err != nil || piece.Text != "select 7" || !reflect.DeepEqual(piece.Placed, []Placed{{Statement: DML{}}}) {
 				t.Errorf("SELECT after the do body = %#v, want an independent top-level DML", piece)
+			}
+		})
+	}
+}
+
+func TestReadStatementsKeepsUnicodeRoutineSettingBoundaries(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, definition, body string
+		refusal                anySize
+	}{
+		{name: "custom_unicode_escape", definition: "create function public.ib_f() returns int language sql set application_name to U&'a!0062' uescape '!' as 'select 1'", body: "select 1"},
+		{name: "default_unicode_escape", definition: `create function public.ib_f() returns int language sql set application_name to U&'a\0062' as 'select 1'`, body: "select 1"},
+		{name: "unicode_setting_before_language", definition: "create function public.ib_f() returns int set application_name to U&'a!0062' uescape '!' language sql as 'select 1'", body: "select 1"},
+		{name: "unicode_setting_list", definition: "create function public.ib_f() returns int language sql set search_path to U&'a!0062' uescape '!', public as 'select 1'", body: "select 1"},
+		{name: "unicode_setting_atomic_body", definition: "create function public.ib_f() returns int language sql set application_name to U&'a!0062' uescape '!' begin atomic select 1; end", body: "select 1;"},
+		{name: "ordinary_setting", definition: "create function public.ib_f() returns int language sql set application_name to 'ab' as 'select 1'", body: "select 1"},
+		{name: "default_setting", definition: "create function public.ib_f() returns int language sql set application_name to default as 'select 1'", body: "select 1"},
+		{name: "forbidden_setting_same_unicode_value", definition: "create function public.ib_f() returns int language sql set constraint_exclusion to U&'a!0062' uescape '!' as 'select 1'", body: "select 1", refusal: anySize{
+			why: "a function's own set option of constraint_exclusion, which CI pins to read the relations each statement scans",
+			fix: "leave it as the server sets it",
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			function := CreateFunction{Name: RelationName{Name: "ib_f"}, Language: "sql", Body: row.body, refusal: row.refusal}
+			placed := []Placed{{Statement: function}, {Statement: DML{}, InBody: true, Function: true, At: -1}}
+			after := unsafeFollowingAlter()
+			sql := " \n\t" + row.definition + ";\n\t" + after.text + ";"
+			reading := requireRolePieces(t, sql, []rolePieceWant{{text: row.definition, placed: placed, refused: row.refusal.why != ""}, after})
+			if len(reading.Pieces[0].Placed) == 0 {
+				t.Fatal("the routine setting consumed the definition and its SQL body")
+			}
+			gotFunction, ok := reading.Pieces[0].Placed[0].Statement.(CreateFunction)
+			if !ok {
+				t.Fatalf("definition = %#v, want its ordinary SQL function", reading.Pieces[0].Placed[0].Statement)
+			}
+			body, _, err := ReadFunctionBody(gotFunction)
+			if err != nil {
+				t.Fatalf("ReadFunctionBody: %v", err)
+			}
+			requireRoleFacts(t, "ReadFunctionBody", body, []Statement{DML{}})
+		})
+	}
+}
+
+func TestReadStatementsRefusesUndecodedRoutineLiterals(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, definition, refusal string }{
+		{"unicode_as_default_escape", `create function public.ib_f() returns int language sql as U&'select \0031'`, dynamicEscape},
+		{"unicode_as_custom_escape", "create function public.ib_f() returns int language sql as U&'select !0031' uescape '!'", dynamicEscape},
+		{"unicode_language_default_escape", `create function public.ib_f() returns int language U&'\0073ql' as 'select 1'`, dynamicLanguage},
+		{"unicode_language_custom_escape", "create function public.ib_f() returns int language U&'!0073ql' uescape '!' as 'select 1'", dynamicLanguage},
+		{"unicode_language_atomic_body", `create function public.ib_f() returns int language U&'\0073ql' begin atomic select 1; end`, dynamicLanguage},
+		{"unicode_language_return_body", `create function public.ib_f() returns int language U&'\0073ql' return 1`, dynamicLanguage},
+		{"unicode_language_custom_escape_atomic_body", "create function public.ib_f() returns int language U&'!0073ql' uescape '!' begin atomic select 1; end", dynamicLanguage},
+		{"escaped_literal_language", `create function public.ib_f() returns int language E'\x73ql' as 'select 1'`, dynamicLanguage},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			after := unsafeFollowingAlter()
+			sql := " \n\t" + row.definition + ";\n\t" + after.text + ";"
+			if _, err := parseTree(sql); err != nil {
+				t.Fatalf("libpg_query refuses the Unicode routine boundary fixture: %v", err)
+			}
+			check := func(reader string, statements []Statement) {
+				t.Helper()
+				if len(statements) < 2 {
+					t.Errorf("%s lost the refused definition or the following ALTER: %#v", reader, statements)
+					return
+				}
+				requireRoleFacts(t, reader+" following statement", statements[len(statements)-1:], []Statement{after.placed[0].Statement})
+				refused := false
+				for _, statement := range statements[:len(statements)-1] {
+					switch statement := statement.(type) {
+					case Unclassified:
+						refused = true
+					case DynamicSQL:
+						if statement.why != row.refusal {
+							t.Errorf("%s refusal = %#v, want the undecoded literal's refusal %q", reader, statement, row.refusal)
+						}
+						refused = true
+					case CreateFunction:
+						if statement.Name != (RelationName{Name: "ib_f"}) {
+							t.Errorf("%s definition = %#v, want public.ib_f", reader, statement)
+						}
+						if row.refusal == dynamicLanguage && (statement.Language == "sql" || statement.Language == "plpgsql") {
+							t.Errorf("%s decodes the language of an undecoded routine literal: %#v", reader, statement)
+						}
+					default:
+						t.Errorf("%s derives a body fact from an undecoded routine literal: %#v", reader, statement)
+					}
+					if why, fix := AnySizeRefusal(Placed{Statement: statement}); why != "" && fix == "" {
+						t.Errorf("%s refusal has no remedy: %q", reader, why)
+					}
+				}
+				if !refused {
+					t.Errorf("%s admits an undecoded routine literal without a language or escaped-body refusal: %#v", reader, statements)
+				}
+			}
+			statements, err := ReadStatements(sql)
+			if err != nil {
+				t.Fatalf("ReadStatements: %v", err)
+			}
+			check("ReadStatements", statements)
+			statements, _, err = ReadStatementsAndCalls(sql)
+			if err != nil {
+				t.Fatalf("ReadStatementsAndCalls: %v", err)
+			}
+			check("ReadStatementsAndCalls", statements)
+			texts, err := StatementTexts(sql)
+			if err != nil || !slices.Equal(texts, []string{row.definition, after.text}) {
+				t.Errorf("StatementTexts = %q, %v; want the complete refused definition and independent ALTER", texts, err)
+			}
+			reading, err := ReadPieces(sql)
+			if err != nil || len(reading.Pieces) != 2 {
+				t.Fatalf("ReadPieces = %#v, %v; want the refused definition and independent ALTER", reading, err)
+			}
+			var facts []Statement
+			for i, text := range []string{row.definition, after.text} {
+				piece := reading.Pieces[i]
+				start := strings.Index(sql, text)
+				if piece.Err != nil || piece.Start != start || piece.End != start+len(text) || piece.Text != text {
+					t.Errorf("piece %d = %#v, want [%d:%d] %q", i, piece, start, start+len(text), text)
+				}
+				for _, placed := range piece.Placed {
+					facts = append(facts, placed.Statement)
+				}
+			}
+			check("ReadPieces", facts)
+			if !reflect.DeepEqual(reading.Pieces[1].Placed, after.placed) {
+				t.Errorf("following ALTER placement = %#v, want %#v", reading.Pieces[1].Placed, after.placed)
 			}
 		})
 	}

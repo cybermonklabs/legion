@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -290,28 +291,64 @@ func checkCatalogTargetGuarantee(t *testing.T, database *Store, held int, origin
 
 func TestAddedMigrationsUnrelatedCheckDropKeepsAnIndependentConflictKey(t *testing.T) {
 	t.Parallel()
+	const unrelatedBuild = "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_u_xy on ib_u (x, y)"
 	for _, row := range []struct {
-		name, tables, drop, action string
-		held                       int
+		name, tables, drop, action, mutation string
+		held                                 int
+		unrelated, invalidates               bool
 	}{
 		{name: "primary_key", tables: catalogTargetPrimaryKey, drop: "drop constraint ib_t_positive", action: catalogTargetInsert, held: 1},
 		{name: "unique_constraint", tables: catalogTargetUniqueKey, drop: "drop constraint if exists ib_t_positive", action: "perform ib_up()", held: 1},
 		{name: "ordinary_unique_index_is_not_a_guarantee", tables: ibPlainKey, drop: "drop constraint ib_t_positive", action: catalogTargetInsert},
+		{name: "primary_key_with_unrelated_owed_build", tables: catalogTargetPrimaryKey, drop: "drop constraint ib_t_positive", action: catalogTargetInsert, held: 1, unrelated: true},
+		{name: "unique_constraint_with_unrelated_owed_build", tables: catalogTargetUniqueKey, drop: "drop constraint if exists ib_t_positive", action: "perform ib_up()", held: 1, unrelated: true},
+		{name: "plain_index_with_unrelated_owed_build", tables: ibPlainKey, drop: "drop constraint ib_t_positive", action: catalogTargetInsert, unrelated: true},
+		{name: "harmless_drop_does_not_excuse_another_possible_key_drop", tables: catalogTargetPrimaryKey, drop: "drop constraint ib_t_positive", action: catalogTargetInsert, held: 1, unrelated: true, invalidates: true,
+			mutation: "if exists (select from ib_u) then alter table ib_t drop constraint ib_t_pkey; end if;"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			later := `do $d$ begin
 				if exists (select from ib_t where a = 7 and b = 11) then
 					alter table ib_t ` + row.drop + `;
+					` + row.mutation + `
 					` + row.action + `;
 				end if;
 			end $d$`
-			files := []string{catalogTargetSeededBase(row.tables), ibBuild, later}
-			database, refusals := catalogCallWitness(t, files, map[int]string{3: "the seeded branch drops an unrelated named check before the upsert"})
-			var want []wantRefusal
-			if row.held == 0 {
-				want = []wantRefusal{atLine(3, 1, ibIndex)}
+			files := []string{catalogTargetSeededBase(row.tables), ibBuild}
+			if row.unrelated {
+				files = append(files, unrelatedBuild)
 			}
-			checkRefusals(t, refusals, len(files), want, saysArbiter)
+			files = append(files, later)
+			database, refusals := catalogCallWitness(t, files, map[int]string{len(files): "the seeded branch drops an unrelated named check before the upsert"})
+			var want []wantRefusal
+			if row.held == 0 || row.invalidates {
+				want = []wantRefusal{atLine(len(files), 1, ibIndex)}
+			}
+			words := saysArbiter
+			if row.invalidates {
+				words = "may use an intermediate catalog binding"
+			}
+			checkRefusals(t, refusals, len(files), want, words)
+			if row.unrelated {
+				var indexes, declarations, constraints, rows int
+				if err := database.Pool.QueryRow(t.Context(), `select
+					(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'ib_u_xy'),
+					(select count(*) from index_build_declarations where schema = 'public' and table_name = 'ib_u' and index_name = 'ib_u_xy' and unique_build),
+					(select count(*) from pg_constraint where conrelid = 'public.ib_u'::regclass and contype in ('p', 'u')),
+					(select count(*) from public.ib_u)`).Scan(&indexes, &declarations, &constraints, &rows); err != nil {
+					t.Fatal(err)
+				}
+				if indexes != 0 || declarations != 1 || constraints != 0 || rows != 0 {
+					t.Errorf("unrelated owed build has indexes=%d declarations=%d guaranteed constraints=%d rows=%d; want 0, 1, 0, 0", indexes, declarations, constraints, rows)
+				}
+				if !row.invalidates {
+					for _, refusal := range refusals {
+						if strings.Contains(refusal, "index public.ib_u_xy (") {
+							t.Errorf("the unrelated CHECK drop made the upsert depend on ib_u's owed key: %s", refusal)
+						}
+					}
+				}
+			}
 			checkCatalogTargetGuarantee(t, database, row.held, row.held != 0, false)
 			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 2, targetSum: 21})
 			tag, err := database.Pool.Exec(t.Context(), catalogTargetInsert)
@@ -323,6 +360,110 @@ func TestAddedMigrationsUnrelatedCheckDropKeepsAnIndependentConflictKey(t *testi
 				t.Fatalf("insert a new conflict key: rows=%d err=%v, want 1 and nil", tag.RowsAffected(), err)
 			}
 			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 3, targetSum: 28})
+		})
+	}
+}
+
+func TestAddedMigrationsOnlyParentCheckDropKeepsChildConflictKey(t *testing.T) {
+	t.Parallel()
+	const tables = `create table ib_parent (a integer, b integer, constraint local_k check (a > 0) no inherit);
+		create table ib_t (constraint local_k primary key (a, b)) inherits (ib_parent);
+		create table ib_u (x integer, y integer);
+		create unique index ib_t_ab_plain on ib_t (a, b);`
+	for _, destructive := range []bool{false, true} {
+		name := "only_parent_no_inherit_check"
+		if destructive {
+			name = "recursive_parent_column_drop_destroys_child_key"
+		}
+		t.Run(name, func(t *testing.T) {
+			base := catalogTargetSeededBase(tables)
+			database, refusals := catalogCallWitness(t, []string{base, ibBuild}, nil)
+			checkRefusals(t, refusals, 2, nil, "")
+			checkCatalogTargetGuarantee(t, database, 1, true, true)
+			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 1, targetSum: 18})
+			var parentChecks, childKeys, inheritedChecks, links int
+			if err := database.Pool.QueryRow(t.Context(), `select
+				(select count(*) from pg_constraint where conrelid = 'public.ib_parent'::regclass
+					and conname = 'local_k' and contype = 'c' and connoinherit and conislocal),
+				(select count(*) from pg_constraint c join public.ib_key_entry e on c.oid = e.constraint_oid
+					where c.conrelid = 'public.ib_t'::regclass and c.conname = 'local_k'
+						and c.contype = 'p' and c.conislocal and c.coninhcount = 0 and c.conindid = e.index_oid),
+				(select count(*) from pg_constraint where conrelid = 'public.ib_t'::regclass and conname = 'local_k' and contype = 'c'),
+				(select count(*) from pg_inherits where inhrelid = 'public.ib_t'::regclass and inhparent = 'public.ib_parent'::regclass)`).Scan(
+				&parentChecks, &childKeys, &inheritedChecks, &links); err != nil {
+				t.Fatal(err)
+			}
+			if parentChecks != 1 || childKeys != 1 || inheritedChecks != 0 || links != 1 {
+				t.Fatalf("inheritance fixture has parent NO INHERIT checks=%d child original primary keys=%d inherited checks=%d links=%d; want 1, 1, 0, 1",
+					parentChecks, childKeys, inheritedChecks, links)
+			}
+			mutation := ""
+			if destructive {
+				mutation = "alter table ib_parent drop column a cascade;"
+			}
+			later := `do $d$ begin
+				if exists (select from ib_t where a = 7 and b = 11) then
+					alter table only ib_parent drop constraint local_k;
+					` + catalogTargetInsert + `;
+					` + mutation + `
+				end if;
+			end $d$`
+			migration := loadFiles(t, base, ibBuild, later)[2]
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(t.Context()) }()
+			check := database.statementCheck.(*laterCheck)
+			if err := check.before(t.Context(), tx, migration, 0); err != nil {
+				t.Fatalf("judge the parent's constraint drop against the child's applied key: %v", err)
+			}
+			if err := tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var want []wantRefusal
+			if destructive {
+				want = []wantRefusal{atLine(3, 1, ibIndex)}
+			}
+			checkRefusals(t, check.refusals, 3, want, "on conflict")
+			checkCatalogTargetGuarantee(t, database, 1, true, true)
+			checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 1, targetSum: 18})
+			if _, err := database.Pool.Exec(t.Context(), later); err != nil {
+				t.Fatalf("execute the parent's constraint drop and the child's upsert: %v", err)
+			}
+			var survivingConstraints, survivingIndexes, childColumns, targetRows, targetSum int
+			var view, sameTable bool
+			if err := database.Pool.QueryRow(t.Context(), `select
+				(select count(*) from pg_constraint where conrelid = 'public.ib_parent'::regclass and conname = 'local_k'),
+				(select count(*) from pg_constraint c join public.ib_key_entry e on c.oid = e.constraint_oid
+					where c.conrelid = e.relation_oid and c.conindid = e.index_oid and c.contype = 'p'),
+				(select count(*) from pg_index i join public.ib_key_entry e on i.indexrelid = e.index_oid
+					where i.indrelid = e.relation_oid and i.indisunique and i.indisvalid),
+				(select count(*) from pg_attribute where attrelid = 'public.ib_t'::regclass and attname = 'a' and not attisdropped),
+				(select count(*) from pg_inherits where inhrelid = 'public.ib_t'::regclass and inhparent = 'public.ib_parent'::regclass),
+				(select count(*) from only public.ib_t), (select sum(b) from only public.ib_t),
+				to_regclass('public.ib_tv') is not null,
+				(select relation_oid = 'public.ib_t'::regclass from public.ib_key_entry)`).Scan(
+				&parentChecks, &survivingConstraints, &survivingIndexes, &childColumns, &links, &targetRows, &targetSum, &view, &sameTable); err != nil {
+				t.Fatal(err)
+			}
+			wantSurvival := 1
+			if destructive {
+				wantSurvival = 0
+			}
+			if parentChecks != 0 || survivingConstraints != wantSurvival || survivingIndexes != wantSurvival || childColumns != wantSurvival ||
+				links != 1 || targetRows != 2 || targetSum != 13 || view != !destructive || !sameTable {
+				t.Errorf("parent drop left parent checks=%d original child constraints=%d original indexes=%d child columns=%d links=%d child rows=%d/%d view=%t original table=%t; want 0, %d, %d, %d, 1, 2/13, %t, true",
+					parentChecks, survivingConstraints, survivingIndexes, childColumns, links, targetRows, targetSum, view, sameTable, wantSurvival, wantSurvival, wantSurvival, !destructive)
+			}
+			if !destructive {
+				checkCatalogTargetGuarantee(t, database, 1, true, true)
+				checkCatalogTargetRows(t, database, catalogTargetRows{targetRows: 2, targetSum: 21})
+				tag, err := database.Pool.Exec(t.Context(), catalogTargetInsert)
+				if err != nil || tag.RowsAffected() != 0 {
+					t.Fatalf("repeat the child upsert after dropping only the parent's check: rows=%d err=%v, want 0 and nil", tag.RowsAffected(), err)
+				}
+			}
 		})
 	}
 }

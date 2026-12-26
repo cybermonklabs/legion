@@ -294,7 +294,9 @@ The named bodies come from that trial's applied catalog after the statement succ
 A call within an uncertain executing piece can reach an entry definition before a possible replacement, so that piece also retains its reached entry definitions and its complete possible-definition set.
 Entry-reachable conflict sites are judged while their entry catalog bindings still stand, and post-piece sites use the actual post-piece catalog.
 A possible intermediate rebind that cannot be established is refused rather than inferred safe from equal entry and exit targets.
-The target-binding proof is separate from the survival of a known independent key: an unrelated named CHECK drop does not destroy that guarantee.
+The target-binding proof is separate from the survival of a known independent key: a drop proved CHECK-only by the entry catalog contributes to neither proof, even when another owed build has no independent key.
+A `NO INHERIT` CHECK drop cannot reach a descendant's same-named key.
+Other possible changes in the piece still invalidate that entry-catalog proof.
 Possible key destruction or rebinding still refuses when a rollback restores the original constraint OID, since matching endpoints alone do not prove that the key held throughout the statement.
 The offline `ReleaseOrderRefusals` check remains a text-only lifecycle check, separate from this database-backed reliance rule.
 Only a primary key or a unique constraint that is not deferrable and that no guard can refuse holds the key for sure, so such a statement passes where one has that key: one that the baseline made, or one that a `create table` statement made when it created its table, in a landed migration or in the change, either while the same constraint, by oid, still stands at the statement that relies on it.

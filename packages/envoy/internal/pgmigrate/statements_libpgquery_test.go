@@ -352,7 +352,11 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	whole := []protoreflect.Message{node.ProtoReflect()}
 	switch n := node.GetNode().(type) {
 	case *pg_query.Node_SelectStmt:
-		if into := n.SelectStmt.GetIntoClause(); into != nil {
+		leftmost := n.SelectStmt
+		for leftmost.GetLarg() != nil {
+			leftmost = leftmost.GetLarg()
+		}
+		if into := leftmost.GetIntoClause(); into != nil {
 			if d := w.dml(node); len(d.Writes) != 0 {
 				w.emit(d, whole)
 			}

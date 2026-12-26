@@ -71,6 +71,7 @@ go_test(
         "lock_test.go",
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
+        "output_expression_semantics_test.go",
         "parse_tree_test.go",
         "plpgsql_controls_test.go",
         "redaction_differential_test.go",

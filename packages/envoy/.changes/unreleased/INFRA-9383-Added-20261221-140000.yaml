@@ -105,6 +105,11 @@ body: |-
   dropped/recreated key or treating rollback-restored endpoint identities as continuous survival.
   Function lookup visits only same-name overloads, avoiding repeated catalog-wide scans during
   migration guard preparation while retaining definition order and type-move semantics.
+  SELECT and RETURNING output lists consume complete expressions before labels and outer clauses,
+  retaining ON CONFLICT and SELECT INTO facts after aggregate, comparison and time-zone syntax.
+  Routine Unicode values keep their optional UESCAPE boundary without inventing decoded bodies or
+  languages. Catalog-proved CHECK-only drops contribute neither rebinding nor key-destruction
+  effects, including NO INHERIT drops above a descendant's same-named key.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

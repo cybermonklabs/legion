@@ -192,4 +192,163 @@ func TestAddedMigrationsOutputLabelsCannotHideMarkedKeyReliance(t *testing.T) {
 			}
 		})
 	}
+	for _, row := range []struct {
+		name, typ, seed, query, want string
+		source, held, noConflict     bool
+	}{
+		{name: "within_group_before_bare_case", typ: "integer", seed: "9", query: "mode() within group (order by 1), 2 case", want: "1"},
+		{name: "is_not_distinct_from_before_bare_case", typ: "boolean", seed: "false", query: "1 is not distinct from 1, 2 case", want: "true"},
+		{name: "zone_identifier_before_bare_case", typ: "integer", seed: "9", query: "zone case, 2 from public.ib_z", want: "1", source: true},
+		{name: "timestamp_with_time_zone_before_bare_case", typ: "timestamp with time zone", seed: "'2026-01-09'::timestamp with time zone", query: "'2026-01-01'::timestamp with time zone case, 2", want: "'2026-01-01'::timestamp with time zone"},
+		{name: "boolean_expression_with_independent_primary_key", typ: "boolean", seed: "false", query: "1 is not distinct from 1, 2 case", want: "true", held: true},
+		{name: "timestamp_expression_without_conflict", typ: "timestamp with time zone", seed: "'2026-01-09'::timestamp with time zone", query: "'2026-01-01'::timestamp with time zone case, 2", want: "'2026-01-01'::timestamp with time zone", noConflict: true},
+		{name: "genuine_case_after_distinct_from", typ: "integer", seed: "9", query: "case when 1 is distinct from 2 then 1 else 7 end case, 2", want: "1"},
+		{name: "genuine_at_time_zone_with_independent_primary_key", typ: "timestamp without time zone", seed: "timestamp '2026-01-09'", query: "timestamp with time zone '2026-01-01 00:00:00+00' at time zone 'UTC' case, 2", want: "timestamp '2026-01-01'", held: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			key := ""
+			if row.held {
+				key = ", primary key (a, b)"
+			}
+			base := "create table ib_t (a " + row.typ + ", b integer" + key + "); create table ib_u (x integer, y integer)" +
+				plain + "; insert into public.ib_t values (" + row.seed + ", 10)"
+			if row.source {
+				base += "; create table public.ib_z (zone integer); insert into public.ib_z values (1)"
+			}
+			sql := "insert into public.ib_t (a, b) select " + row.query
+			if !row.noConflict {
+				sql += " on conflict (a, b) do nothing"
+			}
+			sql += " returning b end"
+			files := []string{base, ibBuild, sql}
+			database, refusals := catalogCallWitness(t, files, nil)
+			var want []wantRefusal
+			if !row.held && !row.noConflict {
+				want = []wantRefusal{atLine(3, 1, ibIndex)}
+			}
+			checkRefusals(t, refusals, len(files), want, saysArbiter)
+			var rows, seeded, inserted, plainKeys, guaranteed int
+			if err := database.Pool.QueryRow(t.Context(), `select
+				(select count(*) from public.ib_t),
+				(select count(*) from public.ib_t where a = `+row.seed+` and b = 10),
+				(select count(*) from public.ib_t where a = `+row.want+` and b = 2),
+				(select count(*) from pg_index where indexrelid = 'public.ib_t_ab_plain'::regclass
+					and indrelid = 'public.ib_t'::regclass and indisunique and indisvalid
+					and indnkeyatts = 2 and indkey[0] = 1 and indkey[1] = 2),
+				(select count(*) from pg_constraint where conrelid = 'public.ib_t'::regclass
+					and contype in ('p', 'u') and not condeferrable and conkey = array[1, 2]::int2[])`).Scan(
+				&rows, &seeded, &inserted, &plainKeys, &guaranteed); err != nil {
+				t.Fatal(err)
+			}
+			wantGuaranteed := 0
+			if row.held {
+				wantGuaranteed = 1
+			}
+			if rows != 2 || seeded != 1 || inserted != 1 || plainKeys != 1 || guaranteed != wantGuaranteed {
+				t.Errorf("expression-bearing insert left rows=%d seeded=%d inserted=%d plain keys=%d guaranteed constraints=%d; want 2, 1, 1, 1, %d",
+					rows, seeded, inserted, plainKeys, guaranteed, wantGuaranteed)
+			}
+			if row.source {
+				var rows, value int
+				if err := database.Pool.QueryRow(t.Context(), "select count(*), sum(zone) from public.ib_z").Scan(&rows, &value); err != nil {
+					t.Fatal(err)
+				}
+				if rows != 1 || value != 1 {
+					t.Errorf("zone identifier source has rows=%d value=%d, want 1 and 1", rows, value)
+				}
+			}
+			if !row.noConflict {
+				if _, err := database.Pool.Exec(t.Context(), "drop index public.ib_t_ab_plain"); err != nil {
+					t.Fatal(err)
+				}
+				tag, err := database.Pool.Exec(t.Context(), sql)
+				if row.held {
+					if err != nil || tag.RowsAffected() != 0 {
+						t.Errorf("the guaranteed key did not preserve the expression-bearing upsert: rows=%d err=%v, want 0 and nil", tag.RowsAffected(), err)
+					}
+				} else {
+					var failure *pgconn.PgError
+					if !errors.As(err, &failure) || failure.Code != "42P10" {
+						t.Errorf("the expression-bearing upsert without its ordinary index returned %v, want PostgreSQL SQLSTATE 42P10", err)
+					}
+				}
+				if err := database.Pool.QueryRow(t.Context(), "select count(*) from public.ib_t").Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				if rows != 2 {
+					t.Errorf("the no-ordinary-index probe left %d rows, want 2", rows)
+				}
+			}
+		})
+	}
+}
+
+func TestGuardOutputExpressionLabelsKeepSelectIntoConfinement(t *testing.T) {
+	t.Parallel()
+	rig := newGuardRig(t)
+	for _, expression := range []struct {
+		name, sql, typ, first, second string
+	}{
+		{name: "is_distinct_from", sql: "select 1 is distinct from 2 case into {schema}.created union all select false end", typ: "boolean", first: "true", second: "false"},
+		{name: "genuine_case", sql: "select case when 1 is distinct from 2 then true else false end case into {schema}.created union all select false end", typ: "boolean", first: "true", second: "false"},
+		{name: "genuine_at_time_zone", sql: "select timestamp with time zone '2026-01-01 00:00:00+00' at time zone 'UTC' case into {schema}.created union all select timestamp '2026-01-02' end", typ: "timestamp without time zone", first: "timestamp '2026-01-01'", second: "timestamp '2026-01-02'"},
+	} {
+		for _, mode := range []struct {
+			name, schema string
+			unsafe       bool
+		}{
+			{name: "outside_public", schema: "ib_other"},
+			{name: "public", schema: "public"},
+			{name: "public_before_unsafe_unique", schema: "public", unsafe: true},
+		} {
+			t.Run(expression.name+"/"+mode.name, func(t *testing.T) {
+				sql := strings.ReplaceAll(expression.sql, "{schema}", mode.schema)
+				if mode.unsafe {
+					sql += ";\nalter table public.things add column label_key integer unique"
+				}
+				input := guardRow{direct: []string{"create schema ib_other"}, bound: guardBelowThings,
+					pending: []string{"create table marker_output_expression (v integer)", sql}}
+				if mode.schema != "public" {
+					input.refused = []string{"ib_other.created", "outside public"}
+				} else if mode.unsafe {
+					input.refused = []string{"things", "label_key"}
+				}
+				outcome := rig.run(t, input)
+				outcome.check(t, input)
+				outcome.requireFilesKept(t)
+				var versions, markers, created, foreignCreated, unsafeColumns, sourceRows int
+				if err := outcome.store.Pool.QueryRow(t.Context(), `select
+					(select count(*) from schema_migrations where version >= 200),
+					(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'marker_output_expression'),
+					(select count(*) from pg_class where relnamespace = 'public'::regnamespace and relname = 'created' and relkind = 'r'),
+					(select count(*) from pg_class where relnamespace = 'ib_other'::regnamespace and relname = 'created'),
+					(select count(*) from pg_attribute where attrelid = 'public.things'::regclass and attname = 'label_key' and not attisdropped),
+					(select count(*) from public.things)`).Scan(&versions, &markers, &created, &foreignCreated, &unsafeColumns, &sourceRows); err != nil {
+					t.Fatal(err)
+				}
+				wantVersions, wantCreated := 0, 0
+				if input.refused == nil {
+					wantVersions, wantCreated = 2, 1
+				}
+				if versions != wantVersions || markers != wantCreated || created != wantCreated || foreignCreated != 0 || unsafeColumns != 0 || sourceRows != 100 {
+					t.Errorf("SELECT INTO run left versions=%d markers=%d public tables=%d foreign tables=%d unsafe columns=%d source rows=%d; want %d, %d, %d, 0, 0, 100",
+						versions, markers, created, foreignCreated, unsafeColumns, sourceRows, wantVersions, wantCreated, wantCreated)
+				}
+				if input.refused == nil {
+					var rows, first, second, columns int
+					if err := outcome.store.Pool.QueryRow(t.Context(), `select
+						count(*), count(*) filter (where "case" = `+expression.first+`),
+						count(*) filter (where "case" = `+expression.second+`),
+						(select count(*) from pg_attribute where attrelid = 'public.created'::regclass
+							and attname = 'case' and atttypid = $1::regtype and not attisdropped)
+						from public.created`, expression.typ).Scan(&rows, &first, &second, &columns); err != nil {
+						t.Fatal(err)
+					}
+					if rows != 2 || first != 1 || second != 1 || columns != 1 {
+						t.Errorf("public SELECT INTO has rows=%d first=%d second=%d typed output columns=%d; want 2, 1, 1, 1", rows, first, second, columns)
+					}
+				}
+			})
+		}
+	}
 }

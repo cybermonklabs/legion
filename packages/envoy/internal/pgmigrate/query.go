@@ -254,52 +254,23 @@ func (s *stmt) searchClause(i, b int) int {
 }
 
 func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName, top bool) {
-	output, operand := false, true
 	for i < b {
 		switch {
 		case s.clause(i, "select"), s.clause(i, "returning"):
-			output, operand = true, true
-			i++
-			if s.is(i, "all") || s.is(i, "distinct") {
-				i++
-				if s.is(i-1, "distinct") && s.is(i, "on") && s.punct(i+1, "(") {
-					end, _, complete := s.expressionScope(i+1, b)
-					if !complete {
-						q.unplaced = true
-						return
-					}
-					s.expression(q, i+2, end-1)
-					i = end
-				}
-			}
-		case s.clause(i, "from"), s.clause(i, "where"), s.clause(i, "group"), s.clause(i, "having"),
-			s.clause(i, "window"), s.clause(i, "order"), s.clause(i, "limit"), s.clause(i, "offset"),
-			s.clause(i, "fetch"), s.clause(i, "for"), s.clause(i, "union"), s.clause(i, "intersect"), s.clause(i, "except"):
-			output, operand = false, true
-			i++
-		case s.punct(i, "("):
-			end, _, complete := s.expressionScope(i, b)
-			if !complete {
-				q.unplaced = true
+			i = s.outputList(q, i, b)
+			if q.unplaced {
 				return
 			}
-			s.parenthesised(q, i, end-1)
-			i, operand = end, false
-		case s.punct(i, "["), (!output || operand) && s.scopeKeyword(i, "case"):
-			end, _, complete := s.expressionScope(i, b)
-			if !complete {
-				q.unplaced = true
+		case s.punct(i, "("), s.punct(i, "["), s.scopeKeyword(i, "case"):
+			i = s.queryScope(q, i, b)
+			if q.unplaced {
 				return
 			}
-			s.expression(q, i+1, end-1)
-			i, operand = end, false
 		case s.clause(i, "as") && i+1 < b && isNamePart(s.toks[i+1].kind):
-			i, operand = i+2, false
+			i += 2
 		case s.clause(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
 			i = s.selectInto(q, i+1, b)
-			output, operand = false, true
 		case s.clause(i, "on", "conflict") && head == "insert":
-			output, operand = false, true
 			if s.r.template && target.Placeholder != "" {
 				q.conflictPlaceholder = true
 			}
@@ -314,16 +285,239 @@ func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName,
 				conflict.Target = s.sql[s.toks[from].start:s.toks[i-1].end]
 			}
 			q.conflicts = append(q.conflicts, conflict)
-		case output && s.punct(i, ","):
-			i, operand = i+1, true
-		case output && (s.operator(i) || s.is(i, "and") || s.is(i, "or") || s.is(i, "not") ||
-			s.is(i, "is") || s.is(i, "in") || s.is(i, "at") || operandWords[s.word(i)]):
-			i, operand = i+1, true
 		default:
 			i++
-			operand = false
 		}
 	}
+}
+
+func (s *stmt) outputList(q *queryRead, i, b int) int {
+	selectList := s.is(i, "select")
+	i++
+	bounded := *s
+	bounded.toks = s.toks[:b]
+	s = &bounded
+	if selectList && (s.is(i, "all") || s.is(i, "distinct")) {
+		distinct := s.is(i, "distinct")
+		i++
+		if distinct && s.is(i, "on") {
+			if !s.punct(i+1, "(") {
+				q.unplaced = true
+				return b
+			}
+			i = s.queryScope(q, i+1, b)
+		}
+	}
+	if selectList && (i == b || s.outputEnd(i)) {
+		return i
+	}
+	for i < b && !q.unplaced {
+		from := i
+		end, ok := s.outputExpression(i, b, 1)
+		if !ok {
+			q.unplaced = true
+			return b
+		}
+		s.expression(q, from, end)
+		i = end
+		if s.is(i, "as") {
+			i++
+			if i >= b || !isNamePart(s.toks[i].kind) {
+				q.unplaced = true
+				return b
+			}
+			i++
+		} else if i < b && !s.outputEnd(i) && isNamePart(s.toks[i].kind) {
+			i++
+		}
+		if i == b || s.outputEnd(i) {
+			return i
+		}
+		if !s.punct(i, ",") {
+			q.unplaced = true
+			return b
+		}
+		i++
+	}
+	q.unplaced = true
+	return b
+}
+
+func (s *stmt) outputEnd(i int) bool {
+	switch s.word(i) {
+	case "from", "where", "group", "having", "window", "order", "limit", "offset", "fetch",
+		"for", "union", "intersect", "except", "into", "returning":
+		return true
+	}
+	return s.is(i, "on", "conflict") || s.is(i, "with", "data") || s.is(i, "with", "no", "data")
+}
+
+func (s *stmt) outputExpression(i, b, minimum int) (int, bool) {
+	i, ok := s.outputOperand(i, b)
+	for ok && i < b {
+		next, precedence := i+1, 0
+		switch {
+		case s.is(i, "or"):
+			precedence = 1
+		case s.is(i, "and"):
+			precedence = 2
+		case s.is(i, "is"):
+			if minimum > 3 {
+				return i, true
+			}
+			if s.is(next, "not") {
+				next++
+			}
+			switch {
+			case s.is(next, "distinct", "from"):
+				next, precedence = next+2, 3
+			case s.is(next, "null"), s.is(next, "true"), s.is(next, "false"),
+				s.is(next, "unknown"), s.is(next, "document"), s.is(next, "normalized"):
+				i = next + 1
+				continue
+			case (s.is(next, "nfc") || s.is(next, "nfd") || s.is(next, "nfkc") || s.is(next, "nfkd")) && s.is(next+1, "normalized"):
+				i = next + 2
+				continue
+			case s.is(next, "json"):
+				i = next + 1
+				if s.is(i, "value") || s.is(i, "array") || s.is(i, "object") || s.is(i, "scalar") {
+					i++
+				}
+				if s.is(i, "with", "unique") || s.is(i, "without", "unique") {
+					i += 2
+					if s.is(i, "keys") {
+						i++
+					}
+				}
+				continue
+			default:
+				return i, false
+			}
+		case s.is(i, "isnull"), s.is(i, "notnull"):
+			if minimum > 3 {
+				return i, true
+			}
+			i++
+			continue
+		case s.is(i, "collate"):
+			n := s.name(i + 1)
+			if !n.ok || n.to > b {
+				return i, false
+			}
+			i = n.to
+			continue
+		case s.is(i, "at", "local"):
+			i += 2
+			continue
+		case s.is(i, "at", "time", "zone"):
+			next, precedence = i+3, 5
+		case s.is(i, "between"), s.is(i, "not", "between"):
+			if minimum > 4 {
+				return i, true
+			}
+			if s.is(i, "not") {
+				next++
+			}
+			if s.is(next, "symmetric") || s.is(next, "asymmetric") {
+				next++
+			}
+			lower, complete := s.outputExpression(next, b, 3)
+			if !complete || !s.is(lower, "and") {
+				return lower, false
+			}
+			i, ok = s.outputExpression(lower+1, b, 5)
+			continue
+		case s.is(i, "in"), s.is(i, "like"), s.is(i, "ilike"), s.is(i, "similar"),
+			s.is(i, "not", "in"), s.is(i, "not", "like"), s.is(i, "not", "ilike"), s.is(i, "not", "similar"):
+			if minimum > 4 {
+				return i, true
+			}
+			if s.is(i, "not") {
+				next++
+			}
+			pattern := !s.is(next-1, "in")
+			if s.is(next-1, "similar") {
+				if !s.is(next, "to") {
+					return next, false
+				}
+				next++
+			}
+			i, ok = s.outputExpression(next, b, 5)
+			if ok && pattern && s.is(i, "escape") {
+				i, ok = s.outputExpression(i+1, b, 5)
+			}
+			continue
+		case s.is(i, "overlaps"):
+			precedence = 4
+		case s.is(i, "operator") && s.punct(i+1, "("):
+			var complete bool
+			next, _, complete = s.expressionScope(i+1, b)
+			if !complete {
+				return next, false
+			}
+			precedence = 5
+		case s.operator(i):
+			precedence = 5
+		default:
+			return i, true
+		}
+		if precedence < minimum {
+			return i, true
+		}
+		i, ok = s.outputExpression(next, b, precedence+1)
+	}
+	return i, ok && i <= b
+}
+
+func (s *stmt) outputOperand(i, b int) (int, bool) {
+	for i < b && (s.is(i, "not") || s.operator(i) && !s.punct(i, "*")) {
+		i++
+	}
+	if i >= b {
+		return b, false
+	}
+	if s.punct(i, "*") {
+		return i + 1, true
+	}
+	if s.is(i, "operator") && s.punct(i+1, "(") {
+		end, _, complete := s.expressionScope(i+1, b)
+		if !complete {
+			return end, false
+		}
+		return s.outputOperand(end, b)
+	}
+	if (s.is(i, "any") || s.is(i, "some") || s.is(i, "all")) && s.punct(i+1, "(") {
+		end, _, complete := s.expressionScope(i+1, b)
+		return end, complete
+	}
+	return s.bOperand(i, b)
+}
+
+func (s *stmt) queryScope(q *queryRead, i, b int) int {
+	end, _, complete := s.expressionScope(i, b)
+	if !complete {
+		q.unplaced = true
+		return b
+	}
+	switch {
+	case s.punct(i, "("):
+		s.parenthesised(q, i, end-1)
+	case s.scopeKeyword(i, "case"):
+		for j := i + 1; j < end-1; {
+			switch {
+			case s.scopeKeyword(j, "on", "conflict"), s.scopeKeyword(j, "returning"), s.scopeKeyword(j, "into"):
+				q.unplaced = true
+				return b
+			case s.punct(j, "("), s.punct(j, "["), s.scopeKeyword(j, "case"):
+				j = s.queryScope(q, j, end-1)
+			default:
+				j++
+			}
+		}
+	default:
+		s.expression(q, i+1, end-1)
+	}
+	return end
 }
 
 func (s *stmt) parenthesised(q *queryRead, open, end int) {
@@ -335,15 +529,11 @@ func (s *stmt) parenthesised(q *queryRead, open, end int) {
 }
 
 func (s *stmt) expression(q *queryRead, a, b int) {
-	for i := a; i < b; i++ {
-		if s.punct(i, "(") {
-			end := s.closing(i)
-			if end >= b {
-				q.unplaced = true
-				return
-			}
-			s.parenthesised(q, i, end)
-			i = end
+	for i := a; i < b; {
+		if s.punct(i, "(") || s.punct(i, "[") || s.scopeKeyword(i, "case") {
+			i = s.queryScope(q, i, b)
+		} else {
+			i++
 		}
 	}
 }

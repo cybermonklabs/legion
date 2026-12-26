@@ -626,7 +626,7 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 			return err
 		}
 	}
-	effects, keyEffects, err := laterCatalogEffects(ctx, trial, entryStatements)
+	effects, err := laterCatalogEffects(ctx, trial, entryStatements)
 	if err != nil {
 		return err
 	}
@@ -664,7 +664,7 @@ func (c *laterCheck) trial(ctx context.Context, conn laterConn, migration pgmigr
 				if err != nil {
 					return err
 				}
-				heldAcross[b] = !laterBindingChanged(binding, keyEffects)
+				heldAcross[b] = !laterBindingChanged(binding, effects)
 			}
 		}
 	}
@@ -738,30 +738,30 @@ func laterConflicts(statements []pgmigrate.Statement) []pgmigrate.Conflict {
 	return sites
 }
 
-func laterCatalogEffects(ctx context.Context, q pgmigrate.Querier, statements []pgmigrate.Statement) ([]pgmigrate.Touch, []pgmigrate.Touch, error) {
-	var bindings, keys []pgmigrate.Touch
+func laterCatalogEffects(ctx context.Context, q pgmigrate.Querier, statements []pgmigrate.Statement) ([]pgmigrate.Touch, error) {
+	var effects []pgmigrate.Touch
 	for _, st := range statements {
-		touches := laterBindingTouches(st)
-		bindings = append(bindings, touches...)
 		if drop, ok := st.(pgmigrate.DropConstraint); ok && drop.Table.Known() && drop.Name != "" {
 			var check bool
-			if err := q.QueryRow(ctx, `with recursive relations(oid) as (
+			if err := q.QueryRow(ctx, `with recursive dropped as (
+					select connoinherit from pg_constraint where conrelid = to_regclass($1::text) and conname = $2 and contype = 'c'
+				), relations(oid) as (
 					select to_regclass($1::text)::oid
-					union select i.inhrelid from pg_inherits i join relations r on r.oid = i.inhparent
+					union select i.inhrelid from pg_inherits i join relations r on r.oid = i.inhparent join dropped d on not d.connoinherit
 				)
-				select exists (select from pg_constraint where conrelid = to_regclass($1::text) and conname = $2 and contype = 'c')
+				select exists (select from dropped)
 					and not exists (select from pg_constraint c join relations r on r.oid = c.conrelid
 						where c.conname = $2 and c.contype <> 'c')`,
 				pgx.QueryExecModeSimpleProtocol, sqlName(drop.Table), drop.Name).Scan(&check); err != nil {
-				return nil, nil, fmt.Errorf("read the constraint a later statement may drop: %w", err)
+				return nil, fmt.Errorf("read the constraint a later statement may drop: %w", err)
 			}
 			if check {
 				continue
 			}
 		}
-		keys = append(keys, touches...)
+		effects = append(effects, laterBindingTouches(st)...)
 	}
-	return bindings, keys, nil
+	return effects, nil
 }
 
 func laterBindingTouches(st pgmigrate.Statement) []pgmigrate.Touch {

@@ -274,8 +274,11 @@
 // tables remain structured targets of CREATE TABLE and ALTER TABLE column or constraint additions.
 // Clause recognition distinguishes qualified identifiers, aliases and nested expressions from
 // syntax keywords. Routine headers establish the body boundary before delimiter matching, so
-// argument signatures and option values cannot open a SQL body. Query traversal distinguishes
-// expression starts from SELECT and RETURNING output labels. Expression and SQL BEGIN ATOMIC scopes
+// argument signatures and option values cannot open a SQL body. A Unicode routine literal's
+// optional UESCAPE is part of its extent; undecoded language and body values yield a refusal,
+// not a definition with missing decoded facts. SELECT and RETURNING output lists consume a
+// complete expression and optional label before outer clauses, preserving conflict and creation
+// targets after aggregate, comparison and time-zone syntax. Expression and SQL BEGIN ATOMIC scopes
 // share one bounded reader: a complete scope ends after its matching closer within the caller's
 // interval; an unfinished scope never becomes a successful overrun. Partial expression
 // classification preserves mandatory relation, schema and partition facts; an unread mandatory

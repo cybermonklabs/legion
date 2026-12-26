@@ -420,6 +420,7 @@ type routineHeader struct {
 	closeArgs, body, end int
 	bodyEnd              int
 	language             string
+	unreadLanguage       bool
 	refusal              anySize
 	parsedBody, returned bool
 }
@@ -463,18 +464,26 @@ func (s *stmt) functionHeader(i int) (routineHeader, bool) {
 			if j+1 >= h.end {
 				return h, false
 			}
-			h.language = header.languageAt(j + 1)
 			next = j + 2
-		case header.is(j, "as") && h.body < 0:
-			if j+1 >= h.end || !routineLiteral(header.toks[j+1].kind) {
-				return h, false
-			}
-			h.body, next = j+1, j+2
-			if header.punct(next, ",") {
-				if next+1 >= h.end || !routineLiteral(header.toks[next+1].kind) {
+			if routineLiteral(header.toks[j+1].kind) {
+				if next, complete = header.routineLiteralEnd(j + 1); !complete {
 					return h, false
 				}
-				next += 2
+				value, decoded := literalValue(header.sql, header.toks[j+1])
+				h.language = strings.ToLower(value)
+				h.unreadLanguage = !decoded
+			} else {
+				h.language = header.languageAt(j + 1)
+			}
+		case header.is(j, "as") && h.body < 0:
+			h.body = j + 1
+			if next, complete = header.routineLiteralEnd(h.body); !complete {
+				return h, false
+			}
+			if header.punct(next, ",") {
+				if next, complete = header.routineLiteralEnd(next + 1); !complete {
+					return h, false
+				}
 			}
 		case header.is(j, "begin", "atomic") && h.body < 0:
 			end, complete = s.boundedScope(j+2, len(s.toks), "end", true)
@@ -572,6 +581,29 @@ func routineLiteral(kind sqlTokenKind) bool {
 	return kind == sqlString || kind == sqlDollarString || kind == sqlUnicodeEscape
 }
 
+func (s *stmt) routineLiteralEnd(i int) (int, bool) {
+	if i >= len(s.toks) || !routineLiteral(s.toks[i].kind) {
+		return i, false
+	}
+	next := i + 1
+	if s.toks[i].kind != sqlUnicodeEscape || !s.is(next, "uescape") {
+		return next, true
+	}
+	if next+1 >= len(s.toks) {
+		return next, false
+	}
+	switch s.toks[next+1].kind {
+	case sqlString, sqlDollarString:
+	default:
+		return next, false
+	}
+	value, decoded := literalValue(s.sql, s.toks[next+1])
+	if !decoded || len(value) != 1 || strings.IndexByte("0123456789abcdefABCDEF+'\" \t\n\r\f\v", value[0]) >= 0 {
+		return next + 2, false
+	}
+	return next + 2, true
+}
+
 func (s *stmt) routineSetting(i int) (int, string, bool) {
 	reset := s.is(i, "reset")
 	i++
@@ -628,10 +660,11 @@ func (s *stmt) routineSetting(i int) (int, string, bool) {
 				}
 				i = end
 			}
-			if i >= len(s.toks) || !routineLiteral(s.toks[i].kind) {
-				return i, "", false
+			end, complete := s.routineLiteralEnd(i)
+			if !complete {
+				return end, "", false
 			}
-			i++
+			i = end
 			if s.is(i, "hour") || s.is(i, "minute") {
 				i++
 				if s.is(i, "to", "minute") {
@@ -646,8 +679,14 @@ func (s *stmt) routineSetting(i int) (int, string, bool) {
 				return i, "", false
 			}
 			switch s.toks[i].kind {
-			case sqlWord, sqlQuotedIdentifier, sqlString, sqlDollarString, sqlUnicodeEscape, sqlNumber:
+			case sqlWord, sqlQuotedIdentifier, sqlNumber:
 				i++
+			case sqlString, sqlDollarString, sqlUnicodeEscape:
+				end, complete := s.routineLiteralEnd(i)
+				if !complete {
+					return end, "", false
+				}
+				i = end
 			default:
 				return i, "", false
 			}
@@ -664,9 +703,13 @@ func (s *stmt) createFunction(i int) error {
 		s.unclassified()
 		return nil
 	}
+	if header.unreadLanguage {
+		s.emit(DynamicSQL{why: dynamicLanguage}, s.all())
+		defer s.r.declaration(s.toks)()
+		return nil
+	}
 	f := CreateFunction{Name: header.name.name, Language: header.language, refusal: header.refusal}
-	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(header.name.to+1, header.closeArgs)
-	body, parsedBody, decoded := header.body, header.parsedBody, false
+	body, parsedBody := header.body, header.parsedBody
 	if parsedBody {
 		if header.returned {
 			f.Body = "select " + strings.TrimSpace(s.sql[s.toks[body].start:s.toks[header.bodyEnd-1].end])
@@ -677,8 +720,19 @@ func (s *stmt) createFunction(i int) error {
 			f.Language = "sql"
 		}
 	} else if body >= 0 {
+		var decoded bool
 		f.Body, decoded = literalValue(s.sql, s.toks[body])
+		if !decoded {
+			why := dynamicEscape
+			if f.Language != "plpgsql" && f.Language != "sql" {
+				why = dynamicLanguage
+			}
+			s.emit(DynamicSQL{why: why}, s.all())
+			defer s.r.declaration(s.toks)()
+			return nil
+		}
 	}
+	f.Args, f.copiesType, f.underscoreArg = s.functionArgs(header.name.to+1, header.closeArgs)
 	s.emit(f, s.all())
 	defer s.r.declaration(s.toks)()
 	if parsedBody {
@@ -691,8 +745,6 @@ func (s *stmt) createFunction(i int) error {
 		switch {
 		case f.Language != "plpgsql" && f.Language != "sql":
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicLanguage})
-		case !decoded:
-			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicEscape})
 		case backslashBeforeQuote(f.Body):
 			s.r.statements = append(s.r.statements, DynamicSQL{why: dynamicBackslash})
 		case f.Language == "plpgsql":
