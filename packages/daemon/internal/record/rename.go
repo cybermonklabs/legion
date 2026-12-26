@@ -41,6 +41,8 @@ type RenameCandidate struct {
 	Issue     string
 	Rows      map[RenameTable]int
 	Spellings []string
+	// Merges holds trusted source observations, not identities inferred from Spellings.
+	Merges []Merge
 }
 
 func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys []string) ([]RenameCandidate, error) {
@@ -154,26 +156,27 @@ func (s *Postgres) CloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue 
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[CloseCheckMergeRename])
 }
 
-// RememberCloseCheckMergeRenames records the affected merges after the daemon confirms the transfer.
-func RememberCloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue, from, to string, repositoryID int64) (bool, error) {
+// RememberCloseCheckMergeRenames records a verified transfer only for merges already
+// observed in that GitHub repository. Passing a spelling alone proves no merge.
+func RememberCloseCheckMergeRenames(ctx context.Context, tx pgx.Tx, issue, from, to string, repositoryID int64, merges ...Merge) (bool, error) {
 	if repositoryID <= 0 {
 		return false, nil
 	}
-	tag, err := tx.Exec(ctx, `insert into close_check_merge_renames (issue, old_repo, new_repo, number, merge_sha, repository_id)
-		select $1, lower($2), lower($3), merges.number, lower(merges.sha), $4
-		from (
-			select merge_number as number, merge_sha as sha from issues
-			where key=$1 and lower(merge_repo)=lower($2)
-			union all
-			select number, merge_sha from pull_requests
-			where issue=$1 and lower(repo)=lower($2) and state='merged'
-		) merges
-		where merges.number > 0 and merges.sha <> ''
-		on conflict do nothing`, issue, from, to, repositoryID)
-	if err != nil {
-		return false, fmt.Errorf("record the verified repository transfer of %s from %s to %s: %w", issue, from, to, err)
+	var written bool
+	for _, merge := range merges {
+		if !strings.EqualFold(merge.Repo, from) || !merge.Merged() || merge.SHA == "" || merge.RepositoryID != repositoryID {
+			continue
+		}
+		tag, err := tx.Exec(ctx, `insert into close_check_merge_renames (issue, old_repo, new_repo, number, merge_sha, repository_id)
+			values ($1, lower($2), lower($3), $4, lower($5), $6)
+			on conflict (issue, old_repo, new_repo, number, merge_sha, repository_id) do nothing`,
+			issue, from, to, merge.Number, merge.SHA, repositoryID)
+		if err != nil {
+			return false, fmt.Errorf("record the verified repository transfer of %s from %s to %s: %w", issue, from, to, err)
+		}
+		written = written || tag.RowsAffected() != 0
 	}
-	return tag.RowsAffected() != 0, nil
+	return written, nil
 }
 
 func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to string) (RenameWrite, error) {

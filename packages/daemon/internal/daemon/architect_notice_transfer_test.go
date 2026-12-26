@@ -31,7 +31,7 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 		keep, oldInstalled, redirected bool
 		foreign, secondTransfer        bool
 		branchOnly, reused             bool
-		malformed                      bool
+		malformed, untrusted           bool
 		want                           int
 	}{
 		{name: "moved before first read", recorded: newRepo, scope: oldRepo, redirected: true, want: 1},
@@ -44,6 +44,7 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 		{name: "row 21 verified transfer", recorded: finalRepo, scope: newRepo, redirected: true, secondTransfer: true, branchOnly: true, want: 1},
 		{name: "unrelated repository reuses the intermediate name", recorded: finalRepo, scope: newRepo, redirected: true, secondTransfer: true, reused: true},
 		{name: "malformed identifier does not lose the other check", recorded: finalRepo, scope: finalRepo, redirected: true, secondTransfer: true, branchOnly: true, malformed: true, want: 1},
+		{name: "unfilled production identity requires an exact name", recorded: newRepo, scope: oldRepo, redirected: true, untrusted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -95,7 +96,21 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 						return ""
 					},
 					written: func() {}, log: quietLogger()}
-				pass.run(ctx, nil)
+				if tc.untrusted {
+					pass.run(ctx, nil)
+					return
+				}
+				// Supply the trusted merge observation the prerequisite will record.
+				toRepo, id, left := pass.transferred(ctx, renames.Pairs()[0])
+				if left != "" {
+					return
+				}
+				observed := merge
+				observed.Repo, observed.RepositoryID = from, repositoryID
+				candidate := record.RenameCandidate{Issue: issue, Merges: []record.Merge{observed}}
+				if _, err := pass.write(ctx, candidate, from, toRepo.String(), id, keep); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.recorded == newRepo {
 				runRename(oldRepo, newRepo, "", false, false)
@@ -157,6 +172,17 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 			if got := receiptCount(); got != 0 {
 				t.Fatalf("before the first read: %d receipts, want 0", got)
 			}
+			var trusted map[string]record.Merge
+			if tc.untrusted {
+				var count int
+				if err := r.pool.QueryRow(ctx, `select count(*) from close_check_merge_renames`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("an unfilled candidate wrote evidence: rows=%d, err=%v", count, err)
+				}
+			} else {
+				observed := merge
+				observed.RepositoryID = repositoryID
+				trusted = map[string]record.Merge{issue: observed}
+			}
 			type readStage struct {
 				name, scope, check, when, branch, commit string
 				want                                     int
@@ -174,6 +200,9 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 			if tc.foreign {
 				first.when, first.branch, first.commit = dispatch.CheckDefaultBranch, "trunk", ""
 				second = readStage{"genuine read", oldRepo, "c-genuine", dispatch.CheckAfterMerge, "main", merge.SHA, 1, repositoryID}
+			}
+			if tc.untrusted {
+				second = readStage{"genuine read", tc.recorded, "c-genuine", dispatch.CheckDefaultBranch, "trunk", "", 1, 0}
 			}
 			if tc.reused {
 				github := newNamedGitHub(t, map[string]string{newRepo: newRepo + "@trunk"}, reusedID)
@@ -231,7 +260,7 @@ func TestFirstOverdueNoticeAcrossRepositoryTransfer(t *testing.T) {
 					answer.Approval.Current = append(answer.Approval.Current, other)
 				}
 				overdueReadInput{DSN: r.pool.Config().ConnString(), Project: project, ID: stage.name, WantIssues: []string{issue},
-					Now: now, Design: config.DesignGateOff, Answers: map[string]record.CheckReadAnswer{issue: answer}, Rename: pair}.runAndKill(t)
+					Now: now, Design: config.DesignGateOff, Answers: map[string]record.CheckReadAnswer{issue: answer}, Rename: pair, TrustedMerges: trusted}.runAndKill(t)
 				rows, err := r.listDue(ctx, "", []record.OutboxKind{record.OutboxKindNotice}, now)
 				if err != nil {
 					t.Fatal(err)

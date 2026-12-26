@@ -187,7 +187,7 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 	if candidate.Issue != "" {
 		keep = p.keep(candidate.Issue, names)
 	}
-	written, err := p.write(ctx, candidate.Issue, from, to, repositoryID, keep != "")
+	written, err := p.write(ctx, candidate, from, to, repositoryID, keep != "")
 	if err != nil {
 		p.log.Warn(renameFailedLine, "issue", candidate.Issue, "from", from, "to", to, "error", err)
 		for table, rows := range candidate.Rows {
@@ -215,7 +215,8 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 	return candidates, err
 }
 
-func (p renamePass) write(ctx context.Context, issue, from, to string, repositoryID int64, keep bool) (record.RenameWrite, error) {
+func (p renamePass) write(ctx context.Context, candidate record.RenameCandidate, from, to string, repositoryID int64, keep bool) (record.RenameWrite, error) {
+	issue := candidate.Issue
 	attempt, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
 	var written record.RenameWrite
@@ -225,7 +226,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string, repositor
 		if issue == "" {
 			written, err = record.RenameFlowRepository(ctx, tx, p.project, from, to)
 		} else {
-			witnessed, err = record.RememberCloseCheckMergeRenames(ctx, tx, issue, from, to, repositoryID)
+			witnessed, err = record.RememberCloseCheckMergeRenames(ctx, tx, issue, from, to, repositoryID, candidate.Merges...)
 			if err == nil && !keep {
 				written, err = record.RenameIssueRepository(ctx, tx, issue, from, to)
 			}

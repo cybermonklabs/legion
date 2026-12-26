@@ -1164,13 +1164,13 @@ What each part is for:
   `from`. A record keeps the name it was recorded under until the pass writes it, so keep a pair
   in the file until no row is left on its `from`.
 
-  A scoped post-merge check can use any confirmed name of a transferred repository
-  when Dispatch's comparison reports the same GitHub repository ID that the daemon
-  recorded for the merge. This works while a workspace keeps the old record, after
-  successive transfers, and after the configured pairs are removed. A configured
-  pair alone does not count, and a pull request recorded under the check's own
-  repository takes precedence. Without a confirmed ID in both the merge's
-  transfer record and the comparison, the check must use the repository on the record.
+  A scoped post-merge check uses the repository name on the merge record unless
+  the merge record, transfer evidence, and Dispatch comparison all carry the
+  same GitHub repository ID. With that evidence, confirmed names still work
+  after successive transfers and after the configured pairs are removed.
+  A configured pair alone does not count, and a pull request recorded under the
+  check's own repository takes precedence. A daemon that does not record IDs
+  with merges uses only exact repository names.
 
   The daemon calls GitHub under the name GitHub holds the repository under now: a recorded name
   resolves to the other name of its pair exactly when the recorded name is the pair's `from`, both

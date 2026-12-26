@@ -748,6 +748,8 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 		if view.noComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
 			check.PassStands.Subjects = nil
+		} else if reader != nil {
+			reader.addScopedRepositoryID(ctx, check)
 		}
 		for i := range check.Results {
 			trees.text(&check.Results[i].ObservedTree, check.Results[i].Observed)

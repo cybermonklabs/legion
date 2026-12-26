@@ -806,6 +806,27 @@ type overdueReadInput struct {
 	Design           config.DesignGate
 	Answers          map[string]record.CheckReadAnswer
 	Rename           [2]string
+	TrustedMerges    map[string]record.Merge
+}
+
+type overdueFixtureStore struct {
+	record.Store
+	merges map[string]record.Merge
+}
+
+func (s overdueFixtureStore) Issue(ctx context.Context, tx pgx.Tx, issue string) (*record.Issue, error) {
+	got, err := s.Store.Issue(ctx, tx, issue)
+	if err != nil || got == nil {
+		return got, err
+	}
+	if trusted, ok := s.merges[issue]; ok {
+		id := trusted.RepositoryID
+		trusted.RepositoryID = 0
+		if got.Merge == trusted {
+			got.Merge.RepositoryID = id
+		}
+	}
+	return got, nil
 }
 
 func (input overdueReadInput) read(t *testing.T) {
@@ -822,7 +843,7 @@ func (input overdueReadInput) read(t *testing.T) {
 	if input.Rename[0] != "" {
 		renames = ghrepo.MustRenames(ghrepo.MustRename(input.Rename[0], input.Rename[1]))
 	}
-	engine := workflow.New(record.NewStore(), workflow.Config{
+	engine := workflow.New(overdueFixtureStore{Store: record.NewStore(), merges: input.TrustedMerges}, workflow.Config{
 		Project: input.Project, Clock: func() time.Time { return input.Now }, Steps: input.Design.Steps(), RepositoryRenames: renames,
 	}, quietLogger(), workflowtest.Core)
 	applyFact(t, pool, "test", input.ID, intake.ReconcileTick{}, engine)

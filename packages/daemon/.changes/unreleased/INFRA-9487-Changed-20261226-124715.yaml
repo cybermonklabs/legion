@@ -3,8 +3,9 @@ body: >-
   For each merge, the issue's architect gets one notice listing the agreed checks
   that still have no pass when the daemon reads them at least 24 hours later. The controller gets no copy.
   Merges in separate repositories get separate notices even when they have the same pull request number and commit.
-  A scoped check can follow a merge across repository transfers when its comparison reports
-  the GitHub repository ID recorded for that merge. A configured pair alone does not count.
+  A scoped check uses an alternate repository name only when the recorded merge,
+  verified transfer, and comparison identify the same GitHub repository.
+  Merges recorded without an ID require an exact repository-name match.
 time: 2026-12-26T12:47:15Z
 custom:
   Issue: INFRA-9487

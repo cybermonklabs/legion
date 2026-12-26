@@ -92,7 +92,7 @@ func (r CloseCheckMergeRename) names(repo string) bool {
 }
 
 func (f CloseFacts) transferredMerge(name string, repositoryID int64, merge Merge) bool {
-	if repositoryID <= 0 || f.recordsRepository(name) {
+	if repositoryID <= 0 || merge.RepositoryID != repositoryID || f.recordsRepository(name) {
 		return false
 	}
 	// The two names may come from different transfers of this same repository and merge.
@@ -148,7 +148,7 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 				if strings.EqualFold(repo, scope) || strings.EqualFold(repo, selected.Repo) {
 					continue
 				}
-				merge, known := f.checkMergeRecordedIn(repo)
+				merge, known := f.checkMergeRecordedInWithID(repo, transfer.RepositoryID)
 				if !known || merge.Number != transfer.Number || !sameCommit(merge.SHA, transfer.SHA) ||
 					!f.postMergeRepositoryMatches(check, basis, merge) {
 					continue
@@ -164,8 +164,12 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 }
 
 func (f CloseFacts) checkMergeRecordedIn(scope string) (Merge, bool) {
+	return f.checkMergeRecordedInWithID(scope, 0)
+}
+
+func (f CloseFacts) checkMergeRecordedInWithID(scope string, repositoryID int64) (Merge, bool) {
 	var newest Merge
-	if strings.EqualFold(scope, f.Merge.Repo) {
+	if strings.EqualFold(scope, f.Merge.Repo) && (repositoryID == 0 || f.Merge.RepositoryID == repositoryID) {
 		newest = f.Merge
 	}
 	for i := range f.PullRequestSet {
@@ -174,6 +178,9 @@ func (f CloseFacts) checkMergeRecordedIn(scope string) (Merge, bool) {
 			continue
 		}
 		merge := pull.MergeSnapshot()
+		if repositoryID != 0 && merge.RepositoryID != repositoryID {
+			continue
+		}
 		if newest.Merged() && (newest.MergedAt.IsZero() || merge.MergedAt.IsZero()) {
 			return Merge{}, false
 		}

@@ -266,18 +266,24 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
 ) (string, RepositoryRead) {
-	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
-		return held.branch, held.read
-	}
-	branch, read, _ := c.ReadCurrentDefaultBranch(ctx, client, carry, repoFull, now)
+	branch, read, _, _ := c.defaultBranchObservation(ctx, client, carry, repoFull, now, askFailed)
 	return branch, read
 }
 
-// ReadCurrentDefaultBranch returns an ID only from this metadata read. A name may
-// have been reused even while the process cache still holds a readable branch.
-func (c *Branches) ReadCurrentDefaultBranch(
+// DefaultBranchObservation also returns the ID if this lookup read the metadata
+// from GitHub. An ID from an earlier request is not evidence about a reused name.
+func (c *Branches) DefaultBranchObservation(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time,
-) (string, RepositoryRead, int64) {
+) (string, RepositoryRead, int64, bool) {
+	return c.defaultBranchObservation(ctx, client, carry, repoFull, now, true)
+}
+
+func (c *Branches) defaultBranchObservation(
+	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
+) (string, RepositoryRead, int64, bool) {
+	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
+		return held.branch, held.read, 0, false
+	}
 	var answer githubapp.RepositoryAnswer
 	read := RepositoryUnseen
 	if client != nil {
@@ -290,7 +296,20 @@ func (c *Branches) ReadCurrentDefaultBranch(
 			read = RepositoryReadFailed
 		}
 	}
-	return c.put(carry, repoFull, answer, read, now), read, answer.ID
+	return c.put(carry, repoFull, answer, read, now), read, answer.ID, true
+}
+
+// ReadRepositoryID checks the identity for a branch already selected by the normal
+// comparison. This optional read does not give an answer to the branch cache.
+func ReadRepositoryID(ctx context.Context, client *githubapp.Client, repo, branch string) int64 {
+	if client == nil || branch == "" {
+		return 0
+	}
+	answer, err := readRepository(ctx, client, repo)
+	if err != nil || answer.DefaultBranch != branch {
+		return 0
+	}
+	return answer.ID
 }
 
 func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBranch, bool) {

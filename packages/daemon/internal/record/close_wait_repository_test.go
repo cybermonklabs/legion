@@ -1,10 +1,13 @@
 package record
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -154,7 +157,7 @@ func TestTheMergeOfEachPairedRepositoryUsesItsOwnEvidence(t *testing.T) {
 func TestPostMergeRepositoryEvidenceBelongsToOneMerge(t *testing.T) {
 	t.Parallel()
 	const oldRepo, newRepo = "acme/widgets", "acme/gizmos"
-	merged := Merge{Repo: newRepo, Number: 43, Base: "main", SHA: cwMergeSHA, MergedAt: cwEntered}
+	merged := Merge{Repo: newRepo, Number: 43, Base: "main", SHA: cwMergeSHA, MergedAt: cwEntered, RepositoryID: 710}
 	transfer := CloseCheckMergeRename{OldRepo: oldRepo, NewRepo: newRepo, Number: 43, SHA: cwMergeSHA, RepositoryID: 710}
 	for _, tc := range []struct {
 		name     string
@@ -247,6 +250,97 @@ func TestPostMergeRepositoryEvidenceBelongsToOneMerge(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+	t.Run("a production merge without a captured ID stays exact-name only", func(t *testing.T) {
+		noID := merged
+		noID.RepositoryID = 0
+		facts := CloseFacts{Repo: newRepo, Merge: noID, mergeRenames: []CloseCheckMergeRename{transfer}}
+		check := cwCheck("transfer", dispatch.CheckDefaultBranch, cwNoResult, cwLinkedBranch(oldRepo, "trunk", ""))
+		check.CIRepo = oldRepo
+		check.ComparedWith[0].RepositoryID = 710
+		if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
+			t.Errorf("a comparison and witness without a recorded ID qualified: %+v", got)
+		}
+		check.CIRepo, check.ComparedWith[0].Repo = newRepo, newRepo
+		if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); !fresh || got.State != CheckStateNoResult {
+			t.Errorf("exact-name result was lost: %+v, fresh=%t", got, fresh)
+		}
+	})
+}
+
+func TestReviewIdentityAtReusedRecordedName(t *testing.T) {
+	const original, intermediate, current = "acme/widgets", "acme/gizmos", "acme/tools"
+	const repoA, repoB = 710, 973
+	genuine := Merge{Repo: current, Number: 43, Base: "main", SHA: cwMergeSHA, MergedAt: cwEntered, RepositoryID: repoA}
+	foreign := PullRequest{Repo: intermediate, Number: genuine.Number, Base: genuine.Base, MergeSHA: genuine.SHA,
+		State: PullRequestMerged, MergedAt: genuine.MergedAt.Add(-time.Minute), Linked: true}
+	check := cwCheck("c-owed", dispatch.CheckDefaultBranch, cwNoResult, cwLinkedBranch(original, "trunk", ""))
+	check.CIRepo = original
+	check.ComparedWith[0].RepositoryID = repoA
+	facts := CloseFacts{Repo: current, Merge: genuine, mergeRenames: []CloseCheckMergeRename{
+		{OldRepo: original, NewRepo: intermediate, Number: 43, SHA: cwMergeSHA, RepositoryID: repoA},
+		{OldRepo: intermediate, NewRepo: current, Number: 43, SHA: cwMergeSHA, RepositoryID: repoA},
+		{OldRepo: intermediate, NewRepo: current, Number: 43, SHA: cwMergeSHA, RepositoryID: repoB},
+	}}
+	if got, ok := facts.CheckMerge(check); !ok || got != genuine {
+		t.Fatalf("genuine control selected %+v, ok=%t", got, ok)
+	}
+	facts.PullRequestSet = []PullRequest{foreign}
+	if got, ok := facts.CheckMerge(check); !ok || got != genuine {
+		t.Errorf("the colliding intermediate record vetoed the genuine merge: %+v, ok=%t", got, ok)
+	}
+	facts.Merge.Number++
+	if got, ok := facts.CheckMerge(check); ok {
+		t.Errorf("the colliding intermediate record supplied the genuine merge: %+v", got)
+	}
+	facts.Merge = foreign.MergeSnapshot()
+	facts.Merge.RepositoryID = repoB
+	facts.PullRequestSet = nil
+	if got, fresh := facts.CheckAtNewestMerge(check, CheckReadAnswer{}); fresh {
+		t.Errorf("the intermediate record with a different positive ID qualified: %+v", got)
+	}
+}
+
+func TestReviewWitnessConflictDropsDistinctGitHubID(t *testing.T) {
+	ctx := context.Background()
+	st, records := migratedStore(t), NewStore()
+	const issue, from, to = "LEGION-208", "acme/widgets", "acme/gizmos"
+	merge := Merge{Repo: from, Number: 43, Base: "main", Head: cwMergeSHA, SHA: cwMergeSHA, MergedAt: cwEntered}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issueFixture(issue)))
+		for _, tc := range []struct {
+			observed, redirected int64
+			want                 bool
+		}{
+			{0, 710, false}, {973, 710, false}, {710, 710, true}, {710, 710, false}, {973, 973, true}, {973, 973, false},
+		} {
+			// The prerequisite will supply this identity with the trusted merge observation.
+			merge.MergedAt = merge.MergedAt.Add(time.Second)
+			merge.RepositoryID = tc.observed
+			saved, err := records.PutMergeSnapshot(ctx, tx, issue, merge)
+			must(t, err)
+			if !saved {
+				t.Fatal("seed did not write the source merge")
+			}
+			wrote, err := RememberCloseCheckMergeRenames(ctx, tx, issue, from, to, tc.redirected, merge)
+			must(t, err)
+			t.Logf("observed ID %d, redirect ID %d: inserted=%t", tc.observed, tc.redirected, wrote)
+			if wrote != tc.want {
+				t.Errorf("observed ID %d, redirect ID %d: inserted=%t, want %t", tc.observed, tc.redirected, wrote, tc.want)
+			}
+		}
+		rows, err := records.CloseCheckMergeRenames(ctx, tx, issue)
+		must(t, err)
+		var first, second bool
+		for _, row := range rows {
+			if row.OldRepo == from && row.NewRepo == to && row.Number == 43 && row.SHA == cwMergeSHA {
+				first = first || row.RepositoryID == 710
+				second = second || row.RepositoryID == 973
+			}
+		}
+		if !first || !second || len(rows) != 2 {
+			t.Errorf("want one witness for each of 710 and 973: %+v", rows)
 		}
 	})
 }

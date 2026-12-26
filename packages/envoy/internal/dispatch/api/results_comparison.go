@@ -304,26 +304,10 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 		if _, _, err := refs.SplitGitHubRepo(scope); err != nil {
 			return noBases(model.ReasonNoPullRequestOrBranch)
 		}
-		linked := !strings.EqualFold(scope, *repo)
-		name := *repo
-		if linked {
-			name = c.spelledOnce(scope)
+		if !strings.EqualFold(scope, *repo) {
+			return c.linkedBranchBases(ctx, check, scope)
 		}
-		branch := c.readScopedDefaultBranch(ctx, name)
-		var compared comparison
-		if linked {
-			compared = c.linkedBranchBases(ctx, check, scope)
-		} else {
-			compared = c.repositoryBranchBases(ctx, check, name, false)
-		}
-		if branch.repositoryID > 0 {
-			for i := range compared.bases {
-				if basis := &compared.bases[i]; basis.Kind == model.CheckBasisBranch && basis.Branch == branch.branch {
-					basis.RepositoryID = branch.repositoryID
-				}
-			}
-		}
-		return compared
+		return c.repositoryBranchBases(ctx, check, *repo, false)
 	}
 	if check.When == checkWhenAfterMerge {
 		return c.afterMergeBases(ctx, check, *repo)
@@ -1130,25 +1114,33 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	if answer, memoized := c.defaults[repo]; memoized {
 		return answer.branch, answer.read
 	}
-	var branch string
-	var read delivery.RepositoryRead
-	if c.readOnly {
-		branch, read = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.resultsGitHub(), &c.carried, repo, c.server.resultsNow())
-	} else {
-		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
-	}
-	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
+	branch, read, id, observed := c.server.branches.DefaultBranchObservation(ctx, c.server.deps.resultsGitHub(), c.branchCarry(), repo, c.server.resultsNow())
+	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read, repositoryID: id, identityRead: observed}
 	return branch, read
 }
 
-func (c *comparisonReader) readScopedDefaultBranch(ctx context.Context, repo string) defaultBranchAnswer {
-	if answer := c.defaults[repo]; answer.identityRead {
-		return answer
+func (c *comparisonReader) addScopedRepositoryID(ctx context.Context, check *displaymodel.CheckBlock) {
+	scope := ciRepoScope(*check)
+	if scope == "" || len(check.ComparedWith) == 0 || check.ComparedWith[0].Kind != model.CheckBasisBranch {
+		return
 	}
-	branch, read, id := c.server.branches.ReadCurrentDefaultBranch(ctx, c.server.deps.resultsGitHub(), c.branchCarry(), repo, c.server.resultsNow())
-	answer := defaultBranchAnswer{branch: branch, read: read, repositoryID: id, identityRead: true}
-	c.defaults[repo] = answer
-	return answer
+	name := check.Repo
+	if !strings.EqualFold(scope, name) {
+		name = c.spelledOnce(scope)
+	}
+	answer := c.defaults[name]
+	if answer.branch == "" || check.ComparedWith[0].Branch != answer.branch {
+		return
+	}
+	if !answer.identityRead {
+		answer.repositoryID = delivery.ReadRepositoryID(ctx, c.server.deps.resultsGitHub(), name, answer.branch)
+		answer.identityRead = true
+		c.defaults[name] = answer
+	}
+	if answer.repositoryID > 0 {
+		check.ComparedWith = slices.Clone(check.ComparedWith)
+		check.ComparedWith[0].RepositoryID = answer.repositoryID
+	}
 }
 
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
