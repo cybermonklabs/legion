@@ -66,6 +66,19 @@ expects every listed test, since `go test ./...` runs them all. `compare_selftes
 control of this: with one target and one world, a test the filter takes and the reference did not
 report makes the row incomplete, and a listed test the filter leaves out does not.
 
+**What is not read yet, and what would read it.** 38 labels of each commit declare their filter on
+the public rule and not on the inner one, so this answer does not hold it: `go_test` keeps the args
+off the inner for a sharded target and for `shared_inner` (`bazel/go/defs.bzl`, `keep_inner_args`),
+and 28 targets of packages/envoy declare `shards`. `filters.py` writes those with the reason, and
+every row that uses one is incomplete and names it. Two things follow from the same gap: the label
+lists hold `name` and not `<name>_shard_2…<name>_shard_N`, so a reference run of them covers shard
+1 alone, and a shared part has no inner at all, so it is in no list. The instrument that answers
+all three is the one `tools/inventory` already uses: a rule graph of the public test rules at the
+commit (`bazel query //... --output=streamed_jsonproto`), whose `args` carry `-test.run`,
+`-test.skip`, `--shard <i> <n>` and `--tagged <tag>` (`bazel/casecap/go_census.py`, `go_request`).
+A `--script` pod holds no Bazel, so that query belongs in a Job that installs bazelisk from the
+commit's own `.github/ci-tools.yaml`, or in `--bazel` mode.
+
 ## The two readings of the window
 
 "Ten consecutive main commits that change Go packages" can mean ten commits adjacent in
