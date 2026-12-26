@@ -244,6 +244,7 @@ func TestRetryRoutesRestartOnlyTheRequestedRunningTask(t *testing.T) {
 }
 
 func TestRetryRejectsTheWrongRoleOrPlanTask(t *testing.T) {
+	t.Parallel()
 	h, facts, sibling, worker := runningRetryTasks(t, false)
 	grant := controllerGrant(t, h).GrantID
 	const route = "/legion/v1/agents/retry"
