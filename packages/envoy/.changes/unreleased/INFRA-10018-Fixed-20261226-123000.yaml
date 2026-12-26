@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch reads pull-request attribution through the public attributiontext contract, backed by the listener's existing parser. Both readers preserve versioned body inputs, citation order and unread-versus-empty lists. Historical document comparisons include the parser source, and kept-head reads declare the row-lock answers they consume.
+  Dispatch reads pull-request attribution through the public attributiontext contract, backed by the listener's existing parser. Both readers preserve versioned body inputs, citation order and unread-versus-empty lists. Historical document comparisons include the parser source, and kept-head reads declare the row-lock answers they consume. Readiness concurrency checks observe the event's backend waiting behind the sweep, including when an earlier statement takes the row lock.
 time: 2026-12-26T12:30:00Z
 custom:
   Issue: INFRA-10018
