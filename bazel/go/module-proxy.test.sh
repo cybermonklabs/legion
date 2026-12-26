@@ -126,6 +126,7 @@ run_sums "sums: each version the sums name is fetched, and only the go.mod of on
   "example.com/m/@v/v1.0.0.zip example.com/m/@v/v1.0.0.mod example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
 run_sums "sums: go.mod lines alone fetch no zip, and the tree holds their go.mod files" \
   'example.com/t v1.0.0/go.mod h1:ghi=\n' "example.com/t/@v/v1.0.0.mod" "example.com/t/@v/v1.0.0.zip"
+run_sums "sums: an empty go.sum writes an empty tree" '' "" "example.com"
 
 case_dir=$(mktemp -d "$work/case.XXXXXX")
 mkdir -p "$case_dir/tree/sub"

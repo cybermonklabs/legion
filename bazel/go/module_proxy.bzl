@@ -31,6 +31,7 @@ each version a line pins with h1:, and the go.mod alone of each other. Its srcs 
 name the versions a move map's module_merge can read in its go mod tidy
 (tools/moves/registry/inputs.bzl), and may be files of another repository, which go at their paths
 in that repository.
+When these sums name no version, the output is an empty proxy tree and no module is downloaded.
 
 graph: the tree of //bazel/go:check_go_work_sum, which reads every module of the root
 workspace's build list, the worker image's (worker_drops), and each module's own.

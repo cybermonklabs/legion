@@ -108,8 +108,11 @@ else
     echo "$who: go mod download wrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
   fi
 
+  mkdir -p "$download"
   (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-  if bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+  if [ "$mode" = sums ] && [ ! -s "$work/zips" ]; then
+    :
+  elif bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
     :
   elif [ "$mode" != released ] || [ ! -s "$work/unpinned" ]; then
     echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
@@ -125,7 +128,7 @@ fi
 mkdir -p "$out"
 cd "$download"
 find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-  xargs -0 cp --parents -t "$out"
+  xargs -0 -r cp --parents -t "$out"
 find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
   [ -n "$version" ] || {
