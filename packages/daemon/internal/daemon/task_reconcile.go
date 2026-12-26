@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -173,8 +174,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	var resumed bool
 	if snapshot.Project == q.work.dispatchProject {
 		switch {
-		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
-			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot.Revision)
@@ -1112,6 +1111,11 @@ type taskIssueFacts struct {
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
+	if approvalStands(snapshot.Approval) {
+		if err := w.releaseApprovalHolds(ctx, snapshot.Issue); err != nil {
+			return err
+		}
+	}
 	if err := w.settleTaskDeliveries(ctx, snapshot); err != nil {
 		return err
 	}
@@ -1152,7 +1156,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		Stopped:        stopped,
 		Closed:         closed,
 		Admitted:       local.admitted,
-		Approved:       !snapshot.Approval.Required || snapshot.Approval.Approved,
+		Approved:       approvalStands(snapshot.Approval),
 		Selected:       snapshot.Plan != nil || snapshot.PlanTask != nil && snapshot.PlanTask.TeamRun != "" && snapshot.PlanTask.TeamRun != team,
 		DefaultBlocked: origin != nil && origin.Kind != "issue" && snapshot.OpeningPullRequest == nil || awaitingIssueAnswer(snapshot),
 		TeamRun:        team,
@@ -1177,10 +1181,12 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		if attempt, found := taskAttemptOf(snapshot, slot.Attempt); found && attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
 			continue
 		}
-		task := definitions[slot.ID]
+		task, planned := definitions[slot.ID]
+		role := cmp.Or(slot.Role, task.Role)
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
-			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role), Type: task.Type,
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
+			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: role, Type: task.Type,
+			UndefinedRole: planned && task.RolePrompt == nil && !stepplan.IsLegionName(role),
+			Ready:         slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled, Releasing: slot.ClosedAt != nil,
 		})
 		slots[slot.Key] = slot
 	}
