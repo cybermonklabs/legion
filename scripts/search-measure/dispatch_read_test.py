@@ -3,15 +3,18 @@ bearer to a stand-in Dispatch on loopback, each stand-in recording what it was s
 
 import json
 import os
+import re
 import socketserver
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import call, patch
 
-from dispatch_read import SEARCH_USER_AGENT, DispatchRefused, DispatchUnanswered, ReadOnlyDispatch
+from dispatch_read import (SEARCH_USER_AGENT, _CLI_STATUSES, DispatchRefused,
+                           DispatchUnanswered, ReadOnlyDispatch)
 
 
 DISPATCH_URL = "https://dispatch.example.invalid"
@@ -244,6 +247,42 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get(ISSUE_PATH, tries=1)
             self.assertEqual(refused.exception.status, 404)
 
+    def test_a_coverage_failure_is_tried_again_and_then_answers(self):
+        """The launcher reads /api/v1/search/coverage, whose three waiting codes are 503s: a
+        read that meets one and then succeeds must come back with the answer, not a refusal."""
+        for code in (b"SEARCH_COVERAGE_TIMEOUT", b"SEARCH_COVERAGE_NOT_FILLED",
+                     b"SEARCH_COVERAGE_FOLD_BEHIND"):
+            with self.subTest(code=code), self.environment():
+                client = ReadOnlyDispatch()
+                with patch("dispatch_read.subprocess.run") as run, patch("dispatch_read.time.sleep"):
+                    run.side_effect = [
+                        unittest.mock.Mock(returncode=1, stdout=code + b": still filling", stderr=b""),
+                        unittest.mock.Mock(returncode=0, stdout=ISSUE_BODY, stderr=b""),
+                    ]
+                    self.assertEqual(client.get(ISSUE_PATH, tries=3), ISSUE)
+                self.assertEqual(run.call_count, 2)
+
+    def test_the_map_holds_every_code_the_server_answers_with_a_server_failure(self):
+        """A code the server adds as a 5xx must be here, or this client would refuse it once and
+        never try again. The server's own file is the list."""
+        codes = Path(__file__).resolve().parents[2] / (
+            "packages/envoy/internal/dispatch/api/apicode/codes.go")
+        named = re.findall(r'both\("([A-Z_]+)", http\.Status(ServiceUnavailable|GatewayTimeout|'
+                           r'InternalServerError|BadGateway|NotImplemented)\)', codes.read_text())
+        missing = sorted({name for name, _ in named} - set(_CLI_STATUSES))
+        self.assertEqual(missing, [], f"codes.go names 5xx codes this client does not map: {missing}")
+
+    def test_a_diagnostic_after_the_answer_does_not_spoil_it(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=0,
+                    stdout=ISSUE_BODY + b"\ndispatch: could not write the session ledger\n",
+                    stderr=b"")
+                self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            self.assertEqual(run.call_count, 1)
+
     def test_a_raw_read_keeps_every_byte_the_command_wrote(self):
         """A file version's bytes can begin with the command's own warning words, so nothing is
         taken off a raw answer: the command writes its warnings to standard error for these."""
@@ -357,7 +396,7 @@ class TheLocalCommandRoute(unittest.TestCase):
             client = ReadOnlyDispatch()
             with patch("dispatch_read.subprocess.run") as run:
                 run.return_value = unittest.mock.Mock(
-                    returncode=1, stdout=b"UNAVAILABLE: service unavailable", stderr=b"")
+                    returncode=1, stdout=b"DATABASE_UNAVAILABLE: the database is away", stderr=b"")
                 with self.assertRaises(DispatchUnanswered) as unanswered:
                     client.get(ISSUE_PATH, tries=2)
             self.assertEqual(run.call_count, 2)

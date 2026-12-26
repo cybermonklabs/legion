@@ -121,7 +121,9 @@ class ReadOnlyDispatch:
         self.opener = urllib.request.build_opener(_SameOriginRedirect())
 
     def get(self, path, tries=5):
-        return self._get(path, tries, json.load)
+        # The hosted command can write a diagnostic of its own after the answer and still exit 0,
+        # so the first JSON value is taken and whatever follows it is left alone.
+        return self._get(path, tries, _first_json)
 
     def get_bytes(self, path, tries=5):
         # A file version's bytes are the answer itself, so nothing is stripped from them.
@@ -219,14 +221,26 @@ class ReadOnlyDispatch:
 # is still a refusal, and keeps its own words: the status is then None, and no number is read out
 # of the message, where an issue key, a row count or a year can read as one.
 _CLI_STATUSES = {
-    "BAD_REQUEST": 400, "UNAUTHORIZED": 401, "NO_IDENTITY": 401, "FORBIDDEN": 403,
-    "NOT_FOUND": 404, "METHOD_NOT_ALLOWED": 405, "CONFLICT": 409, "GONE": 410,
-    "PAYLOAD_TOO_LARGE": 413, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
-    "RATE_LIMITED": 429, "TOO_MANY": 429, "TOO_MANY_REQUESTS": 429, "INTERNAL": 500,
-    "INTERNAL_ERROR": 500, "NOT_IMPLEMENTED": 501, "BAD_GATEWAY": 502, "UNAVAILABLE": 503,
-    "SERVICE_UNAVAILABLE": 503, "SEARCH_BUSY": 503, "DATABASE_BUSY": 503,
-    "REQUEST_TIMEOUT": 503, "TIMEOUT": 504, "GATEWAY_TIMEOUT": 504,
-}
+    "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500, "AGENT_SECRETS_UNAVAILABLE": 503,
+    "ASK_STATE_INVALID": 500, "BAD_REQUEST": 400, "BROKER_UNAVAILABLE": 503, "CONFLICT": 409,
+    "DATABASE_BUSY": 503, "DATABASE_UNAVAILABLE": 503, "DEFINE_NO_MODEL": 503,
+    "DOC_SERVICE_UNAVAILABLE": 503, "ENVOY_REFILLING": 503, "ENVOY_UNAVAILABLE": 503,
+    "ENVOY_UNSUBSCRIBE_FAILED": 502, "FILE_MISSING": 500, "FILE_STORE_UNAVAILABLE": 502,
+    "FORBIDDEN": 403, "GITHUB_APP_UNCONFIGURED": 503, "GITHUB_UNREADABLE": 502, "GONE": 410,
+    "IDENTITY_ERROR": 500, "INTERNAL": 500, "ISSUE_CHECKS_CHANGED": 503,
+    "ISSUE_CHECKS_UNREADABLE": 503, "METHOD_NOT_ALLOWED": 405, "NOT_FOUND": 404, "NO_IDENTITY":
+    401, "OIDC_ISSUER_UNAVAILABLE": 503, "PAYLOAD_TOO_LARGE": 413, "POD_VIEW_UNAVAILABLE": 503,
+    "PROOF_STORE_UNAVAILABLE": 503, "RATE_LIMITED": 429, "REFERENCES_TIMEOUT": 503,
+    "REQUEST_TIMEOUT": 503, "REWRITE_NO_MODEL": 503, "SEARCH_BUSY": 503,
+    "SEARCH_COVERAGE_FOLD_BEHIND": 503, "SEARCH_COVERAGE_NOT_FILLED": 503,
+    "SEARCH_COVERAGE_TIMEOUT": 503, "SEARCH_ITEMS_NOT_FILLED": 503, "SEARCH_TIMEOUT": 503,
+    "SHUTTING_DOWN": 503, "SIGNIN_UNAVAILABLE": 503, "SLOW_WRITE_CUT_OFF": 503,
+    "STREAM_UNAVAILABLE": 503, "TEST_HOOK_FAILED": 500, "TIMEOUT": 504, "SERVICE_UNAVAILABLE": 503, "TOO_MANY": 429, "UNAVAILABLE": 503,
+    "TOO_MANY_REQUESTS": 429, "TRANSACTION_OUTCOME_UNKNOWN": 503, "TRANSACTION_TIMEOUT": 503,
+    "UNAUTHORIZED": 401, "UNPROCESSABLE": 422, "UNPROCESSABLE_ENTITY": 422,
+}# dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and requires
+# every code the server answers with a 5xx to be above, so a code the server adds cannot quietly
+# become a refusal this client never tries again.
 
 
 def _cli_warnings(stream):
@@ -257,6 +271,15 @@ def _cli_status(text):
         return None
     named = re.fullmatch(r"HTTP_([1-5][0-9][0-9])", code)
     return int(named[1]) if named else _CLI_STATUSES.get(code)
+
+
+def _first_json(answer):
+    """The answer's first JSON value, ignoring anything the command wrote after it."""
+    text = answer.read()
+    if isinstance(text, bytes):
+        text = text.decode("utf-8")
+    value, _ = json.JSONDecoder().raw_decode(text.lstrip())
+    return value
 
 
 class _CLIAnswer(io.BytesIO):
