@@ -239,7 +239,10 @@ for (const host of ["split pane", "drawer"] as const) {
     await expect(more).toBeVisible();
     const copy = card.getByRole("button", { name: /^Copy reference / });
     await expect(copy).toHaveCount(0);
-    await more.click();
+    if (host === "split pane") await paneScroller(page).focus();
+    else await card.focus();
+    await more.evaluate((button) => (button as HTMLButtonElement).click());
+    await expect(more).toBeFocused();
     await expect(copy).toHaveCount(1);
     await expect(copy).toBeVisible();
     await copy.focus();
@@ -270,8 +273,62 @@ for (const host of ["split pane", "drawer"] as const) {
     await more.click();
     await expect(copy).toBeVisible();
     await expectCopyFallbackFits(failure);
+    await page.evaluate(() => {
+      document.execCommand = () => {
+        document.body.toggleAttribute(
+          "data-test-copy-fallback-focused",
+          document.activeElement?.hasAttribute("data-copy-fallback") === true
+        );
+        return false;
+      };
+    });
+    await copy.click();
+    await expect(page.locator("body")).toHaveAttribute("data-test-copy-fallback-focused", "");
+    await expect(copy).toBeFocused();
+    await copy.focus();
+    await page.keyboard.press("Tab");
+    await expect(copy).toHaveCount(0);
+    await expect(more).not.toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(more).not.toBeFocused();
+    await expect(copy).toHaveCount(0);
   });
 }
+
+// SLOW(>=2s): open a real question and refuse its Snooze write before using the menu.
+test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Mirror plan" });
+  const ask = await createAsk(issue.key, { question: "Which checkpoint?" }, asSession());
+  await page.setViewportSize({ height: 844, width: 390 });
+  await openAgents(page);
+  await pressOnceTheShellListens(page, "i");
+  const drawer = page.getByRole("dialog", { name: "Inbox" });
+  const card = drawer.locator(`[data-inbox-row="${ask.id}"]`);
+  await page.route(`**/api/v1/me/asks/${ask.id}/snooze`, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await route.fulfill({ status: 422, json: { code: "INVALID_SNOOZE", error: "Snooze refused" } });
+  });
+  await pickFromList(listTrigger(card, /^Snooze /), "Tomorrow");
+  await expect(card.getByRole("alert")).toContainText("Snooze refused");
+  await card.getByRole("button", { exact: true, name: "More" }).click();
+  const copy = card.getByRole("button", { name: /^Copy reference / });
+  await expect(copy).toBeVisible();
+  const drawerBox = await drawer.boundingBox();
+  const copyBox = await copy.boundingBox();
+  if (drawerBox === null || copyBox === null) throw new Error("The drawer or Copy reference has no box");
+  expect(copyBox.x).toBeGreaterThanOrEqual(drawerBox.x);
+  expect(copyBox.x + copyBox.width).toBeLessThanOrEqual(Math.min(390, drawerBox.x + drawerBox.width));
+  await copy.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
+    `dispatch://${issue.key}/ask/${ask.id}`
+  );
+});
 
 async function expectCopyFallbackFits(failure: Locator): Promise<void> {
   const fallback = failure.locator("code");

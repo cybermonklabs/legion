@@ -992,7 +992,7 @@ const InboxCardRow = memo(function InboxCardRow({
       section={section}
       selected={false}
     >
-      <header className="mb-1.5 flex flex-col gap-1">
+      <header className="relative mb-1.5 flex flex-col gap-1">
         <div className="flex min-w-0 items-center gap-2" data-inbox-card-identity="">
           {reads}
           <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} />
