@@ -484,7 +484,6 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 				continue
 			}
 			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
-				// Report cleanup separately so attribution can use the completed comparison.
 				t.Logf("apply order: drop replay database %s: %v", copy.name, err)
 				t.Cleanup(func() {
 					if err := dropApplyOrderReplayCopy(admin, copy.name, nil); err != nil {
@@ -2554,6 +2553,9 @@ func (c cancelAfterReplayRowDescription) TraceQueryEnd(ctx context.Context, _ *p
 // TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation waits for PostgreSQL to finish the last row read.
 func TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation(t *testing.T) {
 	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH")
+	}
 	deployed := openEmptyTestStore(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -2566,11 +2568,11 @@ func TestTheApplyOrderTestKeepsCompletedRowEvidenceAfterCancellation(t *testing.
 		}
 	}
 	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, nil)
-	if !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatal("the comparison did not cancel after reading the diagnostic row")
-	}
 	if err != nil {
 		t.Fatalf("completed row comparison returned %v", err)
+	}
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("the comparison did not cancel after reading the diagnostic row")
 	}
 	if pair, ok := evidence.tables["t"]; !ok || pair[0] == pair[1] || pair[0].rows != 1 || pair[1].rows != 1 {
 		t.Fatalf("expected two different one-row digests for t, got %v", evidence.tables)
