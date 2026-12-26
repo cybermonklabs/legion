@@ -86,7 +86,7 @@ const (
 	outsideTaskGrantsReadRow = "GET /api/v2/projects/{key}/outside-task-grants"
 )
 
-var taskSlotReadStatement = statementOf(`\bfrom\s+workflow_task_slots\s+s\s+where\s+s\.issue_key\s*=\s*\$1\b`)
+var taskSlotReadStatement = statementOf(`\bfrom\s+workflow_task_slots\s+s\s+left\s+join\s+carried\s+on\s+carried\.task_key\s*=\s*s\.task_key\s+where\s+s\.issue_key\s*=\s*\$1\b`)
 
 var readRowDrives = map[string]rowDrive{
 	"GET /api/v1":               {target: "/api/v1", fromMemory: "the route index is built in memory when the table is registered"},
@@ -186,7 +186,7 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/issues/{key}":            {target: "/api/v1/issues/$issue", statement: statementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/close":      {target: "/api/v2/issues/$issue/close", statement: statementOf(`\bfrom\s+issue_close_requests\b`)},
-	"GET /api/v2/issues/{key}/map": {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
+	"GET /api/v2/issues/{key}/map":        {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/tree": {target: "/api/v2/issues/$issue/tree",
 		statement: statementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
 	"GET /api/v2/issues/{key}/workflow": {

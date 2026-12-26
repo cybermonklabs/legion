@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -106,6 +109,12 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 	}
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
+		if converted.LegacyReviewID != 0 {
+			if err := settleImportedReview(ctx, tx, workflow, attempt, converted); err != nil {
+				return err
+			}
+			continue
+		}
 		if attempt == nil || !attempt.Current || attempt.Report == nil || converted.Decision != "" {
 			continue
 		}
@@ -143,4 +152,62 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 		}
 	}
 	return nil
+}
+
+func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt) error {
+	if converted.LegacyReviewID <= 0 || converted.Decision != "" || attempt == nil || attempt.Definition.Role != "reviewer" ||
+		converted.LegacyTask == "" || converted.LegacyPlace <= 0 || converted.Report == nil {
+		return workflowstore.ErrTaskStale
+	}
+	if !workflow.Open || !attempt.Current {
+		return nil
+	}
+	receipt, err := workflowstore.ReadRunReport(ctx, tx, workflow.Issue, attempt.ID, converted.Report.ID)
+	if err != nil {
+		return err
+	}
+	ref := receipt.PullRequest
+	if receipt.Status != report.Historical || receipt.HandoffID == "" || receipt.HandoffVersion <= 0 ||
+		receipt.Session == "" || receipt.Verdict != "pass" || !commitid.Valid(receipt.Commit) ||
+		ref == nil || ref.Number <= 0 || workflow.Repository == nil || !strings.EqualFold(ref.Repository, *workflow.Repository) {
+		return workflowstore.ErrTaskStale
+	}
+	launch, err := workflowstore.ReadRunLaunch(ctx, tx, workflow.Issue, attempt.ID, int64(receipt.Launch))
+	if err != nil {
+		return err
+	}
+	if launch.Placement == nil || launch.Placement.Revision != receipt.Commit || launch.Placement.PullRequest != ref.Number ||
+		!strings.EqualFold(launch.Placement.Repository, ref.Repository) {
+		return workflowstore.ErrTaskStale
+	}
+	pull := workflow.Pull(ref.Repository, ref.Number)
+	if pull == nil || pull.Head == "" || pull.HeadRepository == "" {
+		return errorf(apicode.RunReportConflict, "Dispatch has not recorded the imported review's pull request head")
+	}
+	if pull.Head != receipt.Commit || !strings.EqualFold(pull.HeadRepository, ref.Repository) ||
+		pull.State != "open" && pull.State != "merged" {
+		return nil
+	}
+	approved := *attempt
+	approved.Report = &receipt
+	hasSource := false
+	for _, edge := range attempt.Inputs {
+		if source := workflow.Attempt(edge.Attempt); edge.Attests && source != nil && source.Report != nil &&
+			source.Report.Commit == receipt.Commit && workflow.ReportedPull(source) == pull && workflow.IndependentOf(&approved, source) {
+			hasSource = true
+			break
+		}
+	}
+	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
+		return nil
+	}
+	decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	if err != nil || decision != "pass" {
+		return err
+	}
+	if err := workflowstore.SetRunReportDisposition(ctx, tx, receipt, report.Applied, ""); err != nil {
+		return err
+	}
+	receipt.Status = report.Applied
+	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed)
 }

@@ -460,6 +460,9 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 			seedIssue(t, rig.pool, member)
 			rig.engine.cfg.ProductionCheckRole = ""
 			mustTake(t, "the member's checks read", applyFactsRaw(t, rig.pool, rig.engine)("member-checks", passingRead(waitRoot, gen)))
+			if got := noticesOfKind(t, rig.pool, waitRoot, "child-closed"); len(got) != 0 {
+				t.Errorf("before Dispatch acknowledged the close the parent was told %+v", got)
+			}
 			closedOnChecks(t, rig, waitRoot)
 			if issue := rig.issue(waitRoot); issue.OwnState != record.IssueDone {
 				t.Fatalf("after the checks close the member's own state = %q, want done", issue.OwnState)
