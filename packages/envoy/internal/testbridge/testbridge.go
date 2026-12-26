@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"testing"
 
@@ -14,6 +15,16 @@ import (
 const DefaultBridge = "bridge"
 
 const reaperOff = "TESTCONTAINERS_RYUK_DISABLED"
+
+// Client asks a container at its address on a Docker network. No proxy of the environment reaches
+// that address, and net/http passes a proxy by for a loopback address alone.
+var Client = &http.Client{Transport: withoutProxy()}
+
+func withoutProxy() *http.Transport {
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = nil
+	return direct
+}
 
 func RequireReaperOff(t testing.TB) {
 	t.Helper()

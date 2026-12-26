@@ -89,7 +89,7 @@ func requireAnswers(t *testing.T, endpoint string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := testbridge.Client.Do(request)
 	if err != nil {
 		t.Fatalf("read %s, the container's address on its network: %v", endpoint, err)
 	}

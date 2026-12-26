@@ -29,10 +29,10 @@ That document says what each of those inputs means, and this run reads them the 
 The run's work directory is under `TMPDIR` too, and the daemon's tmux server listens on a socket there, whose path holds at most 107 bytes:
 `prerequisites` refuses a `TMPDIR` too deep for it, naming the path, so give the run a short one.
 
-Postgres is a private cluster of the host's `legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there), and NATS is the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
+Postgres is a private cluster of the checkout's `packages/daemon/docker/legion-testpg`, on a socket in the run's work directory alone (with `psql`, which creates its `dispatch` database and reads the daemon's database there), and NATS is the nats-server `packages/envoy/go.mod` pins, built for the run and started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
 Neither is a container, since a port a container publishes is one Docker chooses ([A container a test starts publishes no host port that Docker chooses](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)).
-`prerequisites` refuses, by name, a host with no `legion-testpg` on `PATH`; a Legion pod has it there.
-Elsewhere, put `packages/daemon/docker/legion-testpg` on `PATH` and set `PGBIN` to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched `//bazel/postgres:bin_postgres`.
+`prerequisites` refuses, by name, a host with no PostgreSQL server under `/usr/lib/postgresql`; a Legion pod has one there.
+Elsewhere, set `PGBIN` to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched `//bazel/postgres:bin_postgres`.
 
 ## The release under test
 

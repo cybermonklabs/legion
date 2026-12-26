@@ -17,18 +17,30 @@ drop_role_environment() {
   [ "${#role_environment_dropped[@]}" = 0 ] || unset "${role_environment_dropped[@]}"
 }
 
+require_postgres() {
+  local bin
+  command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on the run's cluster and reads the daemon's database there"
+  set -- "${PGBIN:-}"
+  [ -n "$1" ] || set -- /usr/lib/postgresql/*/bin
+  for bin in "$@"; do [ ! -x "$bin/postgres" ] || return 0; done
+  fail "there is no PostgreSQL server under /usr/lib/postgresql, where a Legion pod has one, and PGBIN names none: the run starts a private cluster with $root/packages/daemon/docker/legion-testpg. Set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
+}
+
+# legion-testpg checks no password, so over TCP any account of the machine could write the databases
+# a run's verdict is read from. The cluster listens on a socket alone, in a directory only this user
+# can enter: legion-testpg would make that directory with the caller's umask.
 start_postgres() {
   testpg_dir=$work/testpg
-  port_pg=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') ||
-    fail "python3 could not pick a loopback port for legion-testpg's cluster"
-  pg_url="postgres://${deployment_tag//-/_}@127.0.0.1:$port_pg"
+  mkdir -m 0700 "$testpg_dir" || fail "could not make $testpg_dir for the run's Postgres"
+  pg_url="postgres://${deployment_tag//-/_}@"
+  pg_query="host=$testpg_dir/sockets&port=5432"
   # shellcheck disable=SC2094 # legion-testpg writes this log in place; nothing here reads it
-  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$pg_url/legion?sslmode=disable" \
-    legion-testpg ensure >>"$evidence/logs/postgres.log" 2>&1 ||
+  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$(pg_dsn legion)" \
+    "$root/packages/daemon/docker/legion-testpg" ensure >>"$evidence/logs/postgres.log" 2>&1 ||
     fail "legion-testpg could not serve the run's Postgres from $testpg_dir; see $evidence/logs/postgres.log"
-  psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
-    fail "could not create the dispatch database on legion-testpg's cluster; see $evidence/logs/postgres.log"
-  rig_postgres="legion-testpg's cluster in $testpg_dir as ${deployment_tag//-/_}"
+  psql -X -w -tAq "$(pg_dsn legion)" -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "could not create the dispatch database on the run's cluster; see $evidence/logs/postgres.log"
+  rig_postgres="legion-testpg's cluster as ${deployment_tag//-/_}, on the socket in $testpg_dir/sockets alone"
 }
 
 start_nats() {
@@ -49,7 +61,7 @@ start_nats() {
 
 stop_rig_services() {
   if [ -n "$testpg_dir" ]; then
-    LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||
+    LEGION_TESTPG_DIR="$testpg_dir" "$root/packages/daemon/docker/legion-testpg" stop >>"$evidence/logs/postgres.log" 2>&1 ||
       printf "legion-testpg could not stop the run's Postgres in %s; see %s\n" "$testpg_dir" "$evidence/logs/postgres.log" >&2
   fi
   stop_tree "$nats_pid" || true

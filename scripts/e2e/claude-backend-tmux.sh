@@ -181,7 +181,6 @@ port_listener=
 
 listener_host=127.0.0.1
 port_dispatch=
-port_pg=
 port_nats=
 dispatch_base=
 dispatch_actor=
@@ -666,9 +665,7 @@ refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
 
-command -v legion-testpg >/dev/null ||
-  fail "legion-testpg is not on PATH: the rig's Postgres is a private cluster of legion-testpg's, which a Legion pod has on PATH. Elsewhere, put packages/daemon/docker/legion-testpg on PATH and set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
-command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
+require_postgres
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"
 command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
@@ -762,7 +759,7 @@ built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work
 while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
-note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
 
 
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"

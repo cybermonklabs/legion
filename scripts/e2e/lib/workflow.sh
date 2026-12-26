@@ -59,7 +59,7 @@ issue_worker_live() {
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
 db_value() {
-  psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
+  psql -X -w -tAq "$(pg_dsn legion)" -c "$1"
 }
 
 

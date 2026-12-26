@@ -31,7 +31,6 @@ guard_pid=
 port_daemon=
 port_listener=
 port_dispatch=
-port_pg=
 port_nats=
 dispatch_base=
 dispatch_actor=
@@ -159,7 +158,7 @@ write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port_daemon
-postgres_dsn: $pg_url/legion?sslmode=disable
+postgres_dsn: $(pg_dsn legion)
 state_dir: $state
 operator_token_file: $work/operator-token
 omp_invocation: mise x $pin -- omp
@@ -593,9 +592,7 @@ proof_prerequisites() {
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
   refuse_leftovers "$deployment_tag"
   for tool in go jq curl python3 tmux bun mise gh jj git; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-  command -v legion-testpg >/dev/null ||
-    fail "legion-testpg is not on PATH: the rig's Postgres is a private cluster of legion-testpg's, which a Legion pod has on PATH. Elsewhere, put packages/daemon/docker/legion-testpg on PATH and set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
-  command -v psql >/dev/null || fail "psql is required: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
+  require_postgres
   command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
   [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"
   if [ "$model_route" = key-file ]; then
@@ -675,7 +672,7 @@ proof_rig() {
   printf '%s\n' "release tree: $release" "release commit: $release_commit" "release tags: ${release_tags% }" "$built" >"$evidence/release.txt"
   start_postgres
   start_nats
-  note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+  note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
   provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 
 

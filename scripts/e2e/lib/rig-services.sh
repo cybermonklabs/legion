@@ -41,6 +41,8 @@ start_docker_postgres() {
   pg_url="postgres://legion:$(cat "$work/postgres-password")@$address:5432"
 }
 
+pg_dsn() { printf '%s/%s?%s' "$pg_url" "$1" "${pg_query:-sslmode=disable}"; }
+
 address_answers() {
   timeout 10 "$BASH" -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
 }
@@ -52,7 +54,7 @@ start_scratch_dispatch() {
   envoy_token=$(cat "$work/envoy-token")
   mkdir -p "$work/dispatch-home"
   chmod 0700 "$work/dispatch-home"
-  DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
+  DATABASE_URL="$(pg_dsn dispatch)" \
     DISPATCH_AGENT_TOKEN="$dispatch_token" ENVOY_TOKEN="$envoy_token" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
     DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
@@ -72,7 +74,7 @@ scratch_legion_config() {
   cat <<EOF
 project: $project
 port: $port_daemon
-postgres_dsn: $pg_url/legion?sslmode=disable
+postgres_dsn: $(pg_dsn legion)
 state_dir: $state
 operator_token_file: $work/operator-token
 omp_invocation: mise x $pin -- omp

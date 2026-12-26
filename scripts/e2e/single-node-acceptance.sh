@@ -859,7 +859,7 @@ done &&
   printf 'X-Dispatch-User: %s\n' smoke >"$work/dispatch-human-header")
 ln -s "$kit/legion" "$work/legion"
 start_docker_postgres
-(umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
+(umask 077 && printf '%s\n' "$(pg_dsn legion)" >"$work/store-dsn")
 note "Postgres on ${pg_url##*@} (container $rig_postgres_id)"
 dispatch_identity_start
 dispatch_broker_start

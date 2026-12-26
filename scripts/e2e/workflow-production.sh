@@ -352,7 +352,7 @@ project_issues() {
     jq -e 'select((.issues | type) == "array" and .total == (.issues | length)) | .issues'
 }
 scratch_psql() {
-  psql -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted" "$pg_url/$1?sslmode=disable"
+  psql -X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted" "$(pg_dsn "$1")"
 }
 
 subset_receipts() {
@@ -686,7 +686,7 @@ composed_controls() {
     access-bypass 'subset access: an unauthorized contributor started the task'
 }
 controls_mode() {
-  local control assertion controls dsn status control_evidence receipt log tool row checked_host
+  local control assertion controls status control_evidence receipt log tool row checked_host
   local -a rows
   begin prerequisites
   [ -d "$release" ] || fail "$release_variable names $release, which is no directory"
@@ -703,16 +703,10 @@ controls_mode() {
   note "the identity control reads the capture that WORKFLOW_PRODUCTION_IDENTITY_CAPTURE names"
   pass
   begin postgres
-  if [ -n "${LEGION_TEST_PG_DSN:-}" ]; then
-    require_loopback_env checked_host LEGION_TEST_PG_DSN 'the controls create and drop their own databases' ||
-      fail "$checked_host"
-    dsn=$LEGION_TEST_PG_DSN
-  else
-    command -v legion-testpg >/dev/null ||
-      fail "the controls need an isolated LEGION_TEST_PG_DSN, or legion-testpg on PATH to make one: with LEGION_TEST_PG_DSN unset, their Postgres is a private cluster of legion-testpg's, which a Legion pod has on PATH. Elsewhere, put packages/daemon/docker/legion-testpg on PATH and set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched //bazel/postgres:bin_postgres"
-    start_postgres
-    dsn="$pg_url/postgres?sslmode=disable"
-  fi
+  [ -n "${LEGION_TEST_PG_DSN:-}" ] ||
+    fail "LEGION_TEST_PG_DSN is unset, so there is no PostgreSQL to run the controls against: set it to an isolated loopback server whose role can create and drop databases. A process of a Legion role drops the variable (drop_role_environment), so run the controls in a build Job"
+  require_loopback_env checked_host LEGION_TEST_PG_DSN 'the controls create and drop their own databases' ||
+    fail "$checked_host"
   pass
   for row in "${rows[@]}"; do
     IFS=$'\t' read -r control assertion <<<"$row"
@@ -726,7 +720,7 @@ controls_mode() {
       bun "$root/scripts/e2e/workflow-production-judge.ts" --identity-control \
         --capture "${WORKFLOW_PRODUCTION_IDENTITY_CAPTURE:-}" >"$receipt" 2>"$log" || status=$?
     else
-      (cd "$release" && unset GOWORK && LEGION_TEST_PG_DSN=$dsn bash scripts/e2e/composed-workflows.sh --control "$control" \
+      (cd "$release" && unset GOWORK && bash scripts/e2e/composed-workflows.sh --control "$control" \
         --evidence-dir "$control_evidence") >"$log" 2>&1 || status=$?
     fi
     outcome[control-$control]=fail

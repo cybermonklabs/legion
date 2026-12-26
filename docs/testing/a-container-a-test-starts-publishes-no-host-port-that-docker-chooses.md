@@ -35,6 +35,8 @@ A server gets its address in one of three ways, by what it is:
   `testbridge.NoPublish()` (`packages/envoy/internal/testbridge`) is the request option that makes it so:
   it keeps the request's host configuration, and in a `PreCreates` hook, which runs after testcontainers-go's default hook has filled its `PortBindings`, clears them and turns off `PublishAllPorts`.
   The test dials the container on the server's own port at its address on its network, which `testbridge.Address` reads from `docker inspect` at each call, so a restarted container's new address is read again.
+  It sends its HTTP requests there through `testbridge.Client`, which uses no proxy: Go sends a request for any address but a loopback one to the proxy that `HTTP_PROXY` names, and no proxy reaches a Docker network.
+  The event store's tests keep their own clients, so `telemetrytest` refuses to start its containers by name where the environment would send their requests to a proxy.
   A container whose test reads no port takes the option too, since testcontainers-go publishes the image's ports all the same.
   A wait that reads a published port (`wait.ForListeningPort`, `wait.ForHTTP(…).WithPort`) becomes a log wait or the test's own dial of that address.
   A script does the same with the docker CLI:

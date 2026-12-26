@@ -78,7 +78,7 @@ func TestSmoke(t *testing.T) {
 	})
 
 	t.Run("healthz", func(t *testing.T) {
-		resp, err := http.Get(baseURL + "/healthz")
+		resp, err := testbridge.Client.Get(baseURL + "/healthz")
 		if err != nil {
 			t.Fatalf("GET /healthz: %v", err)
 		}
@@ -103,7 +103,7 @@ func TestSmoke(t *testing.T) {
 	})
 
 	t.Run("metrics", func(t *testing.T) {
-		resp, err := http.Get(baseURL + "/metrics")
+		resp, err := testbridge.Client.Get(baseURL + "/metrics")
 		if err != nil {
 			t.Fatalf("GET /metrics: %v", err)
 		}
@@ -116,7 +116,7 @@ func TestSmoke(t *testing.T) {
 	})
 
 	t.Run("sessions_require_bearer", func(t *testing.T) {
-		resp, err := http.Get(baseURL + "/v1/sessions")
+		resp, err := testbridge.Client.Get(baseURL + "/v1/sessions")
 		if err != nil {
 			t.Fatalf("GET /v1/sessions: %v", err)
 		}
@@ -381,7 +381,7 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 		if err != nil {
 			return err.Error(), false
 		}
-		resp, err := http.DefaultClient.Do(request)
+		resp, err := testbridge.Client.Do(request)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -415,5 +415,5 @@ func apiRequest(method, url, body string) (*http.Response, error) {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return http.DefaultClient.Do(req)
+	return testbridge.Client.Do(req)
 }

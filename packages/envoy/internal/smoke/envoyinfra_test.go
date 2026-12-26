@@ -116,7 +116,7 @@ func assertReleaseConnectionName(t *testing.T, monitorURL, commit string) {
 		if err != nil {
 			t.Fatalf("make the NATS monitoring request: %v", err)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := testbridge.Client.Do(req)
 		if err != nil {
 			t.Fatalf("read NATS /connz: %v", err)
 		}
