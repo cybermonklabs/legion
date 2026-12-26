@@ -195,6 +195,14 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		}
 	}
 	awaitQuietDatabase(t, database, false)
+	if err := texttrees.For(database).Store(context.Background(), pmdoc.DisplayBody, bodies...); err != nil {
+		t.Fatalf("store the comment bodies' display trees: %v", err)
+	}
+	for _, body := range bodies {
+		if _, held := storedBodyTreeOf(t, database, body); !held {
+			t.Fatalf("the stored-tree fixture holds no display tree of %q", body)
+		}
+	}
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")

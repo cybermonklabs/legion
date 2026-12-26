@@ -1,5 +1,5 @@
 kind: Fixed
-body: Horizon reset tests report an observation that ends before the reset gate instead of waiting for the test deadline. Socket credential checks are verified one check at a time, token-revocation scenarios share one table, and listing-plan tests no longer prepare unused comparisons. The speed fixture shares the server's people list. Horizon documentation states how passed-over observations affect Await, and the write-path map points to the current historical-spec readers.
+body: Horizon reset tests report an observation that ends before the reset gate instead of waiting for the test deadline. Socket credential checks are verified one check at a time, project-read timing assertions run before waiting for the next check, and token-revocation scenarios share one table. The stored-tree listing test establishes its cache-hit fixture before measuring reads, and listing-plan tests no longer prepare unused comparisons. The speed fixture shares the server's people list. Horizon documentation states how passed-over observations affect Await, and the write-path map points to the current historical-spec readers.
 time: 2026-12-26T01:40:00Z
 custom:
     Issue: INFRA-7443
