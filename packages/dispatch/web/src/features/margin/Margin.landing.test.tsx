@@ -1495,6 +1495,59 @@ test("another tab's issue.page host swap at a new-page-only address closes a Thr
   }
 });
 
+test("the reader's own press on a comment card takes the focus to its reply field", async () => {
+  const fixture = await closeFixture("Details", { path: "/issues/CORE-1/threads" });
+  try {
+    const card = await screen.findByTestId(`margin-comment-${comment.id}`);
+    const toggle = within(card).getByRole("button", { expanded: false });
+    act(() => {
+      fixture.opener.focus();
+      toggle.click();
+    });
+    await nextFrame();
+    await nextFrame();
+    const thread = screen.getByRole("dialog", { name: "Thread" });
+    expect(
+      document.activeElement,
+      "the reader's own press left the reply field without the focus"
+    ).toBe(within(thread).getByRole("textbox", { name: "Reply" }));
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("a plain visit to the threads address keeps both margin controls", async () => {
+  const fixture = await closeFixture("Review panel", { path: "/issues/CORE-1/threads" });
+  try {
+    expect({
+      comments: screen.getByRole("tab", { name: "Comments" }).isConnected,
+      pinned: screen.getByRole("tab", { name: "Pinned" }).isConnected,
+    }).toEqual({ comments: true, pinned: true });
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("another tab's host swap keeps the thread's draft and moves no focus", async () => {
+  const fixture = await closeFixture("Thread", {
+    inDetails: true,
+    path: "/issues/CORE-1/threads",
+  });
+  try {
+    await fixture.user.click(fixture.field);
+    await fixture.user.paste("Half a reply");
+    act(() => storeHostChoice("tabs"));
+    await nextFrame();
+    const reply = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect({ draft: reply.value, focused: document.activeElement === document.body }).toEqual({
+      draft: "Half a reply",
+      focused: true,
+    });
+  } finally {
+    fixture.restore();
+  }
+});
+
 for (const cause of ["comments read", "visible document", "block filter"] as const) {
   test(`a ${cause} update removes the selected Thread without returning focus`, async () => {
     const fixture = await closeFixture("Thread", { filtered: cause === "block filter" });
