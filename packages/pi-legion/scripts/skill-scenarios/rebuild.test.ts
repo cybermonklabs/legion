@@ -4465,7 +4465,7 @@ test("a run reads issue backlink-count behavior from the served checkout for ans
       }
     }
   }
-});
+}, 5_000);
 
 test.each([
   {
@@ -4632,85 +4632,89 @@ func singleReadForm(values []string, key, value string) (bool, error) {
 }
 `,
   },
-])("a run replays backlink-count queries for $form", async ({ source, counts }) => {
-  const countedIssue = dispatchIssue(kase.issue.key, "DEMO-20", {
-    created_at: "2025-12-01T00:00:00Z",
-    referenced_by_count: 7,
-  });
-  const uncountedIssue = { ...countedIssue, referenced_by_count: null };
-  const invalidQuery = {
-    error: "referenced_by_count must be given once, as none",
-    code: "INVALID_QUERY",
-  };
-  const queries = [
-    "",
-    "?referenced_by_count=none",
-    "?referenced_by_count=other",
-    "?referenced_by_count=stored",
-    "?referenced_by_count=stored_or_live",
-    "?referenced_by_count=",
-    "?referenced_by_count",
-    "?referenced_by_count=none&referenced_by_count=none",
-  ];
-  for (const writes of ["answered", undefined] as const) {
-    for (const named of [true, false]) {
-      const input = RebuildCase.parse({
-        ...planningKase,
-        world: {
-          ...planningKase.world,
-          ...(writes === undefined ? {} : { writes }),
-          ...(named ? { served: parser.commit } : {}),
-        },
-      });
-      const responses: { status: number; body: unknown }[] = [];
-      const { run, requests } = await stagePlanningRun(
-        async (_cwd, agent) => {
-          for (const query of queries) {
-            const read = await fetch(`${agent.DISPATCH_URL}${issuePath}${query}`);
-            responses.push({ status: read.status, body: await read.json() });
-          }
-        },
-        {
-          input,
-          world: { [issuePath]: countedIssue },
-          caseCheckout: async (commit, directory) => {
-            await checkout(commit, directory);
-            const api = path.join(directory, "packages/envoy/internal/dispatch/api");
-            await mkdir(api, { recursive: true });
-            const selected = named ? commit === parser.commit : commit === planningKase.commit;
-            await writeFile(
-              path.join(api, "issue_queries.go"),
-              selected ? source : "package api\n\nfunc parseBacklinkCountForm() {}\n"
-            );
+])(
+  "a run replays backlink-count queries for $form",
+  async ({ source, counts }) => {
+    const countedIssue = dispatchIssue(kase.issue.key, "DEMO-20", {
+      created_at: "2025-12-01T00:00:00Z",
+      referenced_by_count: 7,
+    });
+    const uncountedIssue = { ...countedIssue, referenced_by_count: null };
+    const invalidQuery = {
+      error: "referenced_by_count must be given once, as none",
+      code: "INVALID_QUERY",
+    };
+    const queries = [
+      "",
+      "?referenced_by_count=none",
+      "?referenced_by_count=other",
+      "?referenced_by_count=stored",
+      "?referenced_by_count=stored_or_live",
+      "?referenced_by_count=",
+      "?referenced_by_count",
+      "?referenced_by_count=none&referenced_by_count=none",
+    ];
+    for (const writes of ["answered", undefined] as const) {
+      for (const named of [true, false]) {
+        const input = RebuildCase.parse({
+          ...planningKase,
+          world: {
+            ...planningKase.world,
+            ...(writes === undefined ? {} : { writes }),
+            ...(named ? { served: parser.commit } : {}),
           },
-        }
-      );
-      const statuses = counts ? [200, 200, 400, 400, 400, 400, 400, 400] : Array(8).fill(200);
-      expect({ named, writes, responses }).toEqual({
-        named,
-        writes,
-        responses: counts
-          ? [
-              { status: 200, body: countedIssue },
-              { status: 200, body: uncountedIssue },
-              ...Array.from({ length: 6 }, () => ({ status: 400, body: invalidQuery })),
-            ]
-          : queries.map(() => ({ status: 200, body: countedIssue })),
-      });
-      expect(requests).toContain(issuePath);
-      expect(requests.some((route) => route.includes("referenced_by_count"))).toBe(false);
-      expect(await readRows(run)).toEqual(
-        queries.map((query, index) => ({
-          at: expect.any(String),
-          method: "GET",
-          path: `${issuePath}${query}`,
-          status: statuses[index],
-          captured: true,
-        }))
-      );
+        });
+        const responses: { status: number; body: unknown }[] = [];
+        const { run, requests } = await stagePlanningRun(
+          async (_cwd, agent) => {
+            for (const query of queries) {
+              const read = await fetch(`${agent.DISPATCH_URL}${issuePath}${query}`);
+              responses.push({ status: read.status, body: await read.json() });
+            }
+          },
+          {
+            input,
+            world: { [issuePath]: countedIssue },
+            caseCheckout: async (commit, directory) => {
+              await checkout(commit, directory);
+              const api = path.join(directory, "packages/envoy/internal/dispatch/api");
+              await mkdir(api, { recursive: true });
+              const selected = named ? commit === parser.commit : commit === planningKase.commit;
+              await writeFile(
+                path.join(api, "issue_queries.go"),
+                selected ? source : "package api\n\nfunc parseBacklinkCountForm() {}\n"
+              );
+            },
+          }
+        );
+        const statuses = counts ? [200, 200, 400, 400, 400, 400, 400, 400] : Array(8).fill(200);
+        expect({ named, writes, responses }).toEqual({
+          named,
+          writes,
+          responses: counts
+            ? [
+                { status: 200, body: countedIssue },
+                { status: 200, body: uncountedIssue },
+                ...Array.from({ length: 6 }, () => ({ status: 400, body: invalidQuery })),
+              ]
+            : queries.map(() => ({ status: 200, body: countedIssue })),
+        });
+        expect(requests).toContain(issuePath);
+        expect(requests.some((route) => route.includes("referenced_by_count"))).toBe(false);
+        expect(await readRows(run)).toEqual(
+          queries.map((query, index) => ({
+            at: expect.any(String),
+            method: "GET",
+            path: `${issuePath}${query}`,
+            status: statuses[index],
+            captured: true,
+          }))
+        );
+      }
     }
-  }
-});
+  },
+  5_000
+);
 
 test("rebuild answers a filed issue's plan upload and its later versions as Dispatch does", async () => {
   const docRead = { args: ["doc-read", "--issue", "DEMO-30", "--artifact", "plan.md"] };

@@ -172,7 +172,9 @@ two servers never count one issue at once, since each count takes that issue's o
   A held claim, test hold, serialization refusal or cut leaves that key unfinished; the sweep goes on to other keys but records no end while any remain.
   Its running loop retries only unfinished keys in the same day and keeps cumulative comparison, part, difference and cut totals.
   An issue already owed a count needs no comparison because the mark loop will count it.
-  At the UTC day boundary, remaining keys are logged at WARN as `dispatch: backlink count sweep incomplete`, with `definition`, `unfinished` and `period_end`.
+  An already-running attempt may finish after midnight under the same comparison bounds and serve its starting day if every required comparison completes.
+  The loop changes periods between attempts, not by cancelling an active attempt at midnight.
+  At its first scheduling decision after the UTC day boundary, remaining keys are logged at WARN as `dispatch: backlink count sweep incomplete`, with `definition`, `unfinished` and `period_end`.
   That period stays unserved, and the new period starts a full ranked sweep.
   Progress is local to the loop: a process restart can restart an incomplete sweep, but cannot mistake it for a completed one.
   Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
@@ -187,11 +189,12 @@ A write that fires no trigger leaves no mark, so the counts it changed are not c
   The restores this repository runs end by marking every issue, and fail when that mark fails:
   the operator-run restore task of `envoy-infra:aws:Dispatch`, the move of `packages/envoy/scripts/dev-postgres.sh` to a new container (the commands it prints mark each restored database), and the load test's restores of its seed (`stack.sh replay-get` and `cluster.sh replay-prepare` under `packages/envoy/loadtest`).
   A dump made before the backlink count existed holds no stored count and no such function, and is restored as before, its counts filled once a server migrates it.
-  After any other restore, Cloud SQL's restore of a backup and its point-in-time recovery among them, run `psql "$DATABASE_URL" -c "select issue_backlink_mark_every_issue('restore')"` on the restored database.
+  After any other restore, Cloud SQL's restore of a backup and its point-in-time recovery among them, run `envoy-dispatch mark-backlink-counts` on the restored database.
+  Supply `DATABASE_URL` through the command's environment, not a command-line argument.
 
 - **A bulk load with the triggers off**, under `session_replication_role = replica` or with
   `alter table … disable trigger`: end it by running
-  `DATABASE_URL='<your database URL>' envoy-dispatch mark-backlink-counts`.
+  `envoy-dispatch mark-backlink-counts` with `DATABASE_URL` supplied through its environment.
   `packages/envoy/scripts/corpus-copy.sh`, the copy run's restore of the evaluation export, loads
   its rows so, and ends its load with the same mark.
 

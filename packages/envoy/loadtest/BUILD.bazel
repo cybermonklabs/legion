@@ -9,9 +9,10 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 harness_test(
     name = "replay_restore_test",
+    size = "small",
     src = "replay-restore.test.sh",
     data = ["replay.sh"],
-    deadline = 900,
+    deadline = 60,
     tags = ["x86_64"],
 )
 
