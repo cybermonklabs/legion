@@ -438,6 +438,23 @@ func TestInvalidateNamesNoRecordItCouldNotWrite(t *testing.T) {
 	}
 }
 
+func TestInvalidateDoesNotMistakeADirectoryForItsInvalidationFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := Dir(root)
+	rec := recordOf("run-1", "h")
+	mustAdd(t, store, rec)
+	if err := os.MkdirAll(filepath.Join(dirUnitPath(root, testUnit()), invalidDirName, string(rec.ID)+recordSuffix), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if _, err := store.Invalidate(t.Context(), testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"}); err == nil {
+		t.Fatal("Invalidate over a directory at the invalidation path returned no error")
+	}
+	if dec := decideFrom(t, Dir(root), "h"); dec.Reuse {
+		t.Fatalf("a store opened afresh reuses the record for %q, want it withdrawn", dec.Reason)
+	}
+}
+
 func TestInvalidateReadsAnAbsentRecordedAnswer(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

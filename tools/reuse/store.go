@@ -332,7 +332,7 @@ func (d dir) Invalidate(ctx context.Context, unit Unit, answers Answers, cause C
 			continue
 		}
 		path := d.invalidPath(unit, rec.ID)
-		if _, err := os.Stat(path); err == nil {
+		if held, err := os.Stat(path); err == nil && held.Mode().IsRegular() {
 			marked = append(marked, rec.ID)
 			continue
 		}
@@ -359,7 +359,7 @@ func (d dir) Invalidations(_ context.Context, unit Unit) (Invalidations, error) 
 	}
 	held := Invalidations{}
 	for _, entry := range entries {
-		if !kept(entry) {
+		if strings.HasPrefix(entry.Name(), writingPrefix) {
 			continue
 		}
 		id := RecordID(strings.TrimSuffix(entry.Name(), recordSuffix))
