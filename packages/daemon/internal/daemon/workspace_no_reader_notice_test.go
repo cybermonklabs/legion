@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -17,15 +18,14 @@ import (
 func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		state     supervise.ClaimState
-		absent    bool
-		architect string
-		delivered bool
+		name       string
+		publishErr error
+		architect  string
+		delivered  bool
 	}{
-		{name: "its_architect_holds_its_role", state: supervise.StateWorking, architect: store.NoReaderDelivered, delivered: true},
-		{name: "its_architect_will_not_hold_its_role_again", state: supervise.StateFailed, absent: true,
-			architect: "not delivered: its architect legion-legion-legion-1-architect will not hold its role again"},
+		{name: "its_architect_takes_the_notice", architect: store.NoReaderDelivered, delivered: true},
+		{name: "its_architect_cannot_take_the_delivery_mode", publishErr: notify.ErrRefusedByHolder{Holder: "ses_architect"},
+			architect: "not delivered: its architect's session does not take the notice's delivery mode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -33,12 +33,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			architectClaim(t, sup, "LEGION-1", tc.state)
-			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-			publisher := &holderPublisher{}
-			if tc.absent {
-				publisher.setAbsent(architectTopic(t, "LEGION-1"))
-			}
+			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_architect")
+			publisher := &outboxPublisher{err: tc.publishErr}
 			clock := time.Now().UTC().Truncate(time.Microsecond)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 				supervisor: sup, project: "legion", now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
@@ -115,6 +111,9 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			}
 			if done.Architect != got.Architect {
 				t.Fatalf("the architect's record after the controller's row = %+v, want it as the architect's row left it: %+v", done.Architect, got.Architect)
+			}
+			if topics := publisher.topics(); len(topics) != 1 || topics[0] != architectTopic(t, "LEGION-1") {
+				t.Fatalf("publisher took %v; want just the original architect's delivery attempt", topics)
 			}
 		})
 	}
