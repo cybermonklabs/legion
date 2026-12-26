@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "find.go",
         "fold.go",
+        "index.go",
         "interfaces.go",
         "storesites.go",
     ],
@@ -24,11 +25,15 @@ go_library(
 go_analysis_test(
     name = "storesites_test",
     size = "small",
-    srcs = ["storesites_test.go"],
+    srcs = [
+        "index_test.go",
+        "storesites_test.go",
+    ],
     data = glob(["testdata/**"]),
     embed = [":storesites"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
+        "//packages/envoy/internal/storeaudit",
         "//packages/envoy/internal/storesites",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",

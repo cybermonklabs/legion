@@ -7,6 +7,10 @@ body: |-
   After a refusal, the command stops waiting for retry credentials or connection at that same
   bound and discards late acquisition results, even when the TLS handshake or a file operation
   it cannot interrupt is still running.
+  A refused request no longer keeps the command waiting on reconnect cleanup; completed changes
+  remain in its report. Disposing an attempt cancels its credential readers before replacement,
+  including pollable non-FIFO inputs, without giving accepted work an admission deadline.
+  An already-canceled caller starts no credential open or connection.
   With `ENVOY_STREAMS_OPERATOR_MADE=1`, both lookups of a bucket open name its maker when the bucket
   disappears between them, and so does a later read of the stream of a bucket that is lost after
   its open, unless it is a copied bucket.

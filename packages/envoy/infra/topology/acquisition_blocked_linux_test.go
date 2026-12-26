@@ -82,9 +82,9 @@ func TestTopologyRetryAcquisitionStopsWaitingForBlockedOpen(t *testing.T) {
 	returned := make(chan result, 1)
 	var stderr bytes.Buffer
 	go func() {
-		conn, err := awaitAdmission(ctx, clk, server, "", reader, 11*time.Second, start.Add(11*time.Second), &stderr,
+		acquired, err := awaitAdmission(ctx, clk, server, "", reader, 11*time.Second, start.Add(11*time.Second), &stderr,
 			nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}), false)
-		returned <- result{conn: conn, err: err}
+		returned <- result{conn: acquired.conn, err: err}
 	}()
 	testwait.Eventually(t, "the retry credential acquisition to block in the real FIFO open", credentialOpenBlocked)
 	require.Equal(t, 2, int(reads.Load()))

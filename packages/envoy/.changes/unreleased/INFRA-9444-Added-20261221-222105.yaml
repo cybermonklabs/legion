@@ -27,6 +27,9 @@ body: |-
   generic implementations and values bound through a type constraint.
   The store audit matches each observed request to one server-confirmed record on its source
   connection, rejects serving processes that exit early, and observes retried missing-store opens.
+  Its derived source index uses the analyzer's typed call allocation and register matching, so
+  repeated object reads retain distinct receiver and linked-target attribution. Missing or
+  mismatched index inputs fail the audit instead of falling back to syntax-only attribution.
 time: 2026-12-21T22:21:05Z
 custom:
     Issue: INFRA-9444

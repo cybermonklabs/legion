@@ -57,6 +57,7 @@ type found struct {
 	verbs        []register.Verb
 	unclassified string
 	pos          token.Pos
+	origin       token.Pos
 }
 
 // summary is what one function of the pass's package holds.
@@ -248,7 +249,11 @@ func (s *scope) read(body ast.Node, function string) ([]found, []Entry) {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			callee, requests := s.requests(n)
-			sites = append(sites, s.found(function, callee, n.Pos(), requests, &entries)...)
+			found := s.found(function, callee, n.Pos(), requests, &entries)
+			for i := range found {
+				found[i].origin = n.Lparen
+			}
+			sites = append(sites, found...)
 		case *ast.Ident:
 			if !called[n] {
 				callee, requests := s.valueRequests(n, selectors[n])

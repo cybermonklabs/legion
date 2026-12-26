@@ -165,6 +165,8 @@ type Site struct {
 	Ordinal int
 	Verbs   []register.Verb
 	At      report.Site
+	Origin  register.Origin
+	Runtime []register.Location
 }
 
 // Hidden is an interface method whose calls the rule cannot follow: its implementation, Through,
@@ -254,13 +256,10 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 			}
 		}
 	}
-	type class struct {
-		function, call, store string
-		folded                bool
-	}
-	ordinals := map[class]int{}
+	locations := f.runtimeLocations(files)
 	slices.SortStableFunc(all, func(a, b found) int { return cmp.Compare(a.pos, b.pos) })
-	var sites []Site
+	var allocated []register.Obligation
+	var positions []report.Site
 	var unclassified []Unclassified
 	for _, found := range all {
 		at, _ := report.SiteOf(f.pass, found.pos)
@@ -268,9 +267,24 @@ func (f *finder) sites(files []*ast.File) ([]Site, []Unclassified) {
 			unclassified = append(unclassified, Unclassified{Function: found.function, Call: found.call, Subject: found.unclassified, At: at})
 			continue
 		}
-		key := class{found.function, found.call, found.store, found.folded}
-		sites = append(sites, Site{Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Ordinal: ordinals[key], Verbs: found.verbs, At: at})
-		ordinals[key]++
+		origin := found.origin
+		if !origin.IsValid() {
+			origin = found.pos
+		}
+		source, _ := report.SiteOf(f.pass, origin)
+		positions = append(positions, at)
+		allocated = append(allocated, register.Obligation{
+			Function: found.function, Call: found.call, Store: found.store, Folded: found.folded, Verbs: found.verbs,
+			Origin: register.Origin{Path: source.Path, Line: source.Line, Column: source.Column}, Runtime: locations[origin],
+		})
+	}
+	register.Allocate(allocated)
+	sites := make([]Site, len(allocated))
+	for i, site := range allocated {
+		sites[i] = Site{
+			Function: site.Function, Call: site.Call, Store: site.Store, Folded: site.Folded, Ordinal: site.Ordinal, Verbs: site.Verbs,
+			At: positions[i], Origin: site.Origin, Runtime: site.Runtime,
+		}
 	}
 	return sites, unclassified
 }
@@ -433,36 +447,26 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 	}
 	for _, pkg := range closure.Packages {
 		entries := listed[pkg.Path]
-		matched := make([]bool, len(entries))
-		match := func(site Site, entry register.Site) bool {
-			return entry.Function == site.Function && entry.Call == site.Call && entry.Ordinal == site.Ordinal && (!site.Folded || entry.Store == site.Store)
-		}
-		for _, site := range pkg.Sites {
+		matches, matched := register.Match(obligations(pkg.Sites), entries)
+		for i, site := range pkg.Sites {
 			if !site.Folded {
 				continue
 			}
-			index := slices.IndexFunc(entries, func(entry register.Site) bool { return match(site, entry) })
-			if index < 0 {
+			if len(matches[i]) == 0 {
 				reportSite(pass, site.At, "%s %s calls %s on %s %s, which %s does not list: add %s",
 					pkg.Path, site.Function, site.Call, site.Store, verbList(site.Verbs), sitesFile, entryOf(pkg.Path, site, site.Store))
 				continue
 			}
-			matched[index] = true
-			checkVerbs(pass, pkg.Path, site, entries[index])
+			checkVerbs(pass, pkg.Path, site, entries[matches[i][0]])
 		}
-		for _, site := range pkg.Sites {
+		for i, site := range pkg.Sites {
 			if site.Folded {
 				continue
 			}
-			taken := false
-			for index, entry := range entries {
-				if matched[index] || !match(site, entry) || folds(pkg, entry) {
-					continue
-				}
-				matched[index], taken = true, true
-				checkVerbs(pass, pkg.Path, site, entry)
+			for _, index := range matches[i] {
+				checkVerbs(pass, pkg.Path, site, entries[index])
 			}
-			if !taken {
+			if len(matches[i]) == 0 {
 				reportSite(pass, site.At, "%s %s calls %s on a store that folds to no constant %s: list it once for each store it can take, as %s, in %s, or take the store as a parameter of a helper",
 					pkg.Path, site.Function, site.Call, verbList(site.Verbs), entryOf(pkg.Path, site, "<store>"), sitesFile)
 			}
@@ -491,14 +495,6 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 				pkg.Path, call.Function, call.Call, call.Subject)
 		}
 	}
-}
-
-// folds is whether a folded site of pkg matches entry, which a site that folds to no constant then
-// does not take.
-func folds(pkg Package, entry register.Site) bool {
-	return slices.ContainsFunc(pkg.Sites, func(site Site) bool {
-		return site.Folded && site.Function == entry.Function && site.Call == entry.Call && site.Store == entry.Store && site.Ordinal == entry.Ordinal
-	})
 }
 
 // storeHelper is whether entries hold a request whose store a parameter names: a helper whose

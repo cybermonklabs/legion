@@ -4,8 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"maps"
 	"net"
 	"net/http"
@@ -24,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	audit "github.com/sjawhar/envoy/internal/storeaudit"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/processhub"
@@ -1135,29 +1134,26 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		}
 	})
 	t.Run("listed aliases keep attribution", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.Mkdir(filepath.Join(root, "fixture"), 0o700); err != nil {
+		root := modulePath + "/fixture"
+		key := storesites.SiteKey{Package: root, Function: "read", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: "S"}
+		index := &storesites.Index{Version: storesites.IndexVersion, Sites: []storesites.IndexedSite{{
+			Package: root, Function: "read", Call: key.Call, Origin: storesites.Origin{Path: "fixture/alias.go", Line: 3, Column: 15},
+			Runtime: []storesites.Location{{Path: "fixture/alias.go", Line: 4, EndLine: 4}, {Path: "fixture/alias.go", Line: 5, EndLine: 5}}, Keys: []storesites.SiteKey{key},
+		}}}
+		consumer, err := audit.NewAttributor(index)
+		if err != nil {
 			t.Fatal(err)
 		}
-		path := filepath.Join(root, "fixture", "alias.go")
-		if err := os.WriteFile(path, []byte("package fixture\nfunc read(js any) {\n lookup := js.StreamInfo\n lookup(\"S\")\n lookup(\"S\")\n}\n"), 0o600); err != nil {
-			t.Fatal(err)
+		for _, line := range []int{4, 5} {
+			reached, unlisted, err := consumer.Attribute(root, []audit.Record{{Store: "S", Frames: []audit.Frame{{Function: root + ".read", File: "alias.go", Line: line}}}})
+			if err != nil || !reached[key] || len(reached) != 1 || len(unlisted) != 0 {
+				t.Fatalf("alias at line %d reached %v, unlisted %v, error %v", line, reached, unlisted, err)
+			}
 		}
-		old := moduleRoot
-		moduleRoot = root
-		defer func() { moduleRoot = old }()
-		sources := syntax{fset: token.NewFileSet(), files: map[string]*ast.File{}}
-		for i, line := range []int{4, 5} {
-			ordinals, _ := sources.callsAt(modulePath+"/fixture", path, line)
-			if ordinal, ok := ordinals["StreamInfo"]; !ok || ordinal != i {
-				t.Errorf("alias at line %d = %v, want StreamInfo ordinal %d", line, ordinals, i)
-			}
-			record := siteRecord{Subject: "$JS.API.STREAM.INFO.S", Store: "S", Frames: []recordFrame{{Function: modulePath + "/fixture.read", File: path, Line: line}}}
-			key := storesites.SiteKey{Package: modulePath + "/fixture", Function: "read", Call: "(github.com/nats-io/nats.go.JetStreamContext).StreamInfo", Store: "S", Ordinal: i}
-			reached, unlisted := attribute(t, storesites.List{Sites: []storesites.Site{{SiteKey: key}}}, storesites.Process{Command: []string{"envoy-listener"}}, []siteRecord{record})
-			if !reached[key] || len(unlisted) != 0 {
-				t.Fatalf("alias record reached %v, unlisted %v", reached, unlisted)
-			}
+	})
+	t.Run("missing semantic attribution index is refused", func(t *testing.T) {
+		if _, err := audit.LoadAttributor(filepath.Join(t.TempDir(), "absent.json"), moduleRoot, register(t), storesites.AuditSelection()); err == nil || !strings.Contains(err.Error(), "semantic index") {
+			t.Fatalf("missing index error = %v", err)
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -20,15 +21,23 @@ func readAcquisitionFile(ctx context.Context, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if namedPipe {
+	if file.SetReadDeadline(time.Time{}) == nil {
 		done, err := ownAcquisitionRead(ctx)
 		if err != nil {
 			_ = file.Close()
 			return nil, err
 		}
 		defer done()
-		stop := context.AfterFunc(ctx, func() { _ = file.Close() })
-		defer stop()
+		closed := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			_ = file.Close()
+			close(closed)
+		})
+		defer func() {
+			if !stop() {
+				<-closed
+			}
+		}()
 	}
 	defer file.Close()
 	if err := ctx.Err(); err != nil {
@@ -58,10 +67,7 @@ func readAcquisitionToken(ctx context.Context, path string) (string, error) {
 	return token, nil
 }
 
-func acquisitionSeed(ctx context.Context, path string, bounded bool) (nats.Option, error) {
-	if !bounded {
-		return nats.NkeyOptionFromSeed(path)
-	}
+func acquisitionSeed(ctx context.Context, path string) (nats.Option, error) {
 	read := func(ctx context.Context) (nkeys.KeyPair, error) {
 		contents, err := readAcquisitionFile(ctx, path)
 		if err != nil {

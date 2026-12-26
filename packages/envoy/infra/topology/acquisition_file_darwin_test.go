@@ -46,12 +46,12 @@ func TestTopologyNonpollableFIFOAcquisition(t *testing.T) {
 			}
 			returned := make(chan result, 1)
 			go func() {
-				conn, err := awaitAdmission(ctx, clk, server, "", func(ctx context.Context, _ bool) (string, error) {
+				acquired, err := awaitAdmission(ctx, clk, server, "", func(ctx context.Context, _ bool) (string, error) {
 					defer close(readEnded)
 					return readAcquisitionToken(ctx, path)
 				}, 11*time.Second, start.Add(11*time.Second), io.Discard,
 					nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}), true)
-				returned <- result{conn: conn, err: err}
+				returned <- result{conn: acquired.conn, err: err}
 			}()
 			var answer result
 			early := false
