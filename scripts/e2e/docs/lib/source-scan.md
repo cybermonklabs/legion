@@ -17,6 +17,23 @@ Joined-state equivalence governs both loop convergence and deferred-function rev
 It preserves JSON value serialization and ordered function IDs, together with working-directory state, positional arguments and the reason bindings were forgotten; map insertion order does not affect equivalence.
 A loop reports change after widening, because widening can restore the prior unknown value.
 Changing that relation can skip a reachable source or prevent convergence.
+Bindings and function-alternative lists are replaced, not mutated, when a shell changes them.
+A join can reuse an unchanged binding shared by every branch, or a shared function list with at most one entry.
+Other bindings still use structural equality, and function alternatives keep their first-seen ID order.
+The destination can also be the first input branch: the join reads each name and compares its old destination value before writing that name.
+Within one scan, syntax-only substitution lists and local-declaration names are cached by their AST node.
+Each visit still evaluates them in its own shell; the caches hold no bindings, source reads, refusals or memo dependencies.
+
+Value joins retain concrete strings and paths beside unknown alternatives, up to the same eight-value bound.
+Safety facts about an unknown alternative apply only to that alternative.
+String and path transforms map each alternative before joining their results.
+Commands expand alternatives where a command name or option controls an effect.
+Ordinary operands retain their values for the function or source that consumes them, without multiplying unrelated argument coordinates.
+A source's known alternative is read even when another alternative is refused.
+When widening loses command effects, an effect-sensitive use is refused and uncertain bindings are invalidated.
+An unknown callback invalidates the caller's bindings even when the callback may run no times.
+Unread trap text remains a named refusal and does not erase bindings before a later direct source.
+Deferred calls retain at most eight complete argument lists, with exact duplicates removed; argument coordinates are not joined.
 
 `assumptions` says what the scan takes as given about the environment its scripts run in.
 `unset` names variables of the environment to read as unset, so a script's `${NAME:-default}` reads its default.

@@ -11,8 +11,8 @@
  *
  *  - An assignment counts once the shell has run it. One below the source, or in a subshell, does
  *    not count. Where the branches of an `if`, a `case`, `&&` or `||` leave a variable different
- *    known values, it holds any of them, and a source on it reads each; where one leaves it unknown
- *    or unbound, it is unknown. In a `case` branch, the variable the `case` tests holds what that
+ *    values, it holds any of them, known or not: a source on it reads each known one and is refused
+ *    for an unknown or unbound one. In a `case` branch, the variable the `case` tests holds what that
  *    branch's patterns match. A loop is walked until what it binds settles.
  *  - A library runs in its caller's shell: it starts from the caller's bindings at the source, and
  *    its own bindings reach the caller after it. A function runs at each call, with the bindings
@@ -113,13 +113,15 @@ type Unknown = {
   names?: readonly string[];
   shape?: string;
   template?: string;
+  lostEffects?: true;
+  widened?: true;
 };
-/** Any one of a few known values, as the branches before here left it. */
-type OneOf = { kind: "oneOf"; values: readonly Scalar[] };
-type Value = Scalar | Unknown | OneOf;
+type Alternative = Scalar | Unknown;
+type OneOf = { kind: "oneOf"; values: readonly Alternative[] };
+type Value = Alternative | OneOf;
 /** A word of a command once the shell has expanded it, or a run of words whose number the scan
  *  does not know, as `"$@"` gives where the arguments are not known. */
-type Word = Value | { kind: "spread"; why: string };
+type Word = Value | { kind: "spread"; why: string; lostEffects?: true };
 type Text = { kind: "text"; text: string };
 type ArrayBinding = { kind: "array"; alternatives: readonly (readonly Word[])[] };
 /** What a variable holds: a value, the words of an array (any one of a few lists), or the name of
@@ -132,6 +134,8 @@ const isArrayBinding = (binding: Binding): binding is ArrayBinding => binding.ki
 const isBinding = (binding: Binding | undefined): binding is Binding => binding !== undefined;
 const isPlainValue = (binding: Binding): binding is Value =>
   binding.kind !== "array" && binding.kind !== "ref";
+const isWidened = (binding: Binding): binding is Unknown =>
+  binding.kind === "unknown" && binding.widened === true;
 
 /** The most values a variable or a command's words may take before the scan calls them unknown. */
 const mostValues = 8;
@@ -178,29 +182,109 @@ function copy(shell: Shell): Shell {
 
 const json = (value: unknown): string => JSON.stringify(value) ?? "null";
 
-/** The values `value` may be, or `undefined` where it is unknown. */
-function scalars(value: Value): readonly Scalar[] | undefined {
-  if (value.kind === "unknown") return undefined;
+function alternativesOf(value: Value): readonly Alternative[] {
   return value.kind === "oneOf" ? value.values : [value];
 }
 
-/** One value from any of `values`: unknown where one is, else the known values they hold. */
-function anyOf(values: readonly Value[]): Value {
-  const known: Scalar[] = [];
-  for (const value of values) {
-    const each = scalars(value);
-    if (each === undefined) return value;
-    for (const scalar of each) if (!known.some((k) => json(k) === json(scalar))) known.push(scalar);
-  }
-  if (known.length === 1 && known[0] !== undefined) return known[0];
-  if (known.length > mostValues) return unknown(`it takes more than ${mostValues} values here`);
-  return { kind: "oneOf", values: known };
+function scalars(value: Value): readonly Scalar[] | undefined {
+  const alternatives = alternativesOf(value);
+  return alternatives.some((each) => each.kind === "unknown")
+    ? undefined
+    : (alternatives as readonly Scalar[]);
 }
 
-/** Each known value of `value` mapped through `each`. */
+function isLost(word: Word): boolean {
+  return word.kind === "oneOf"
+    ? word.values.some(isLost)
+    : (word.kind === "unknown" || word.kind === "spread") && word.lostEffects === true;
+}
+
+function unread(why: string, lost: boolean): Unknown {
+  return { ...unknown(why), ...(lost ? { lostEffects: true as const } : {}) };
+}
+
+function withoutWhy(value: unknown): string {
+  return JSON.stringify(value, (key, held: unknown) => (key === "why" ? undefined : held));
+}
+
+function wordsOf(binding: Binding): readonly Word[] {
+  if (binding.kind === "array") return binding.alternatives.flat();
+  return binding.kind === "ref" ? [] : [binding];
+}
+
+function spreadUnknowns(value: Value): Word[] {
+  return alternativesOf(value).map((each) =>
+    each.kind === "unknown"
+      ? { kind: "spread", why: each.why, ...(isLost(each) ? { lostEffects: true as const } : {}) }
+      : each
+  );
+}
+
+function hidesEffects(word: Word): boolean {
+  if (word.kind === "oneOf") return word.values.some(hidesEffects);
+  if (word.kind === "text")
+    return runsText(word.text) || !/^(?:[0-9]*|(?![-+])\S*\/[\s\S]*)$/.test(word.text);
+  if (word.kind === "path") return false;
+  if (word.lostEffects === true) return true;
+  if (word.kind === "spread") return false;
+  if (word.names !== undefined) return true;
+  if (word.shape === undefined) return false;
+  const shape = new RegExp(`^(?:${word.shape})$`);
+  return evaluatorNames.some((name) => runsText(name) && shape.test(name));
+}
+
+function widenValue(why: string, words: readonly Word[]): Unknown {
+  return { ...unread(why, words.some(hidesEffects)), widened: true };
+}
+
+function mayBeEmpty(value: Unknown): boolean {
+  return (
+    value.foreign !== true &&
+    (value.shape === undefined || new RegExp(`^(?:${value.shape})$`).test(""))
+  );
+}
+
+function anyOf(values: readonly Value[]): Value {
+  const alternatives = new Map<string, Alternative>();
+  let top: Unknown | undefined;
+  for (const value of values)
+    for (const each of alternativesOf(value)) {
+      if (isWidened(each)) top ??= each;
+      const key = withoutWhy(each);
+      if (!alternatives.has(key)) alternatives.set(key, each);
+    }
+  let all = [...alternatives.values()];
+  if (top !== undefined) return widenValue(top.why, all);
+  const open = alternatives.get(withoutWhy(unknown("")));
+  if (open !== undefined)
+    all = all.filter(
+      (each) =>
+        each === open ||
+        each.kind !== "unknown" ||
+        each.template !== undefined ||
+        hidesEffects(each)
+    );
+  if (all.length === 1 && all[0] !== undefined) return all[0];
+  if (all.length > mostValues)
+    return widenValue(`it takes more than ${mostValues} values here`, all);
+  return { kind: "oneOf", values: all };
+}
+
+/** `mktemp` prints an unquoted path, so a part of one is still one shell word, which a part of
+ *  `printf %q`'s quoted word may not be. */
 function mapValue(value: Value, each: (scalar: Scalar) => Value): Value {
-  const all = scalars(value);
-  return all === undefined ? value : anyOf(all.map(each));
+  return anyOf(
+    alternativesOf(value).map((held) =>
+      held.kind !== "unknown"
+        ? each(held)
+        : {
+            ...unread(held.why, isLost(held)),
+            ...(held.notSource === true && held.template !== undefined
+              ? { template: held.template }
+              : {}),
+          }
+    )
+  );
 }
 
 function merge(
@@ -209,18 +293,35 @@ function merge(
   comparison?: "compare" | "widen"
 ): boolean {
   let changed = false;
+  const first = branches[0];
   const names = new Set<string>();
   for (const branch of branches) for (const name of branch.vars.keys()) names.add(name);
   for (const name of names) {
-    const bindings = branches.map((branch) => branch.vars.get(name));
-    let binding = mergeBindings(name, bindings);
+    let binding = first?.vars.get(name);
+    if (binding !== undefined)
+      for (const branch of branches)
+        if (branch.vars.get(name) !== binding) {
+          binding = undefined;
+          break;
+        }
+    if (binding === undefined)
+      binding = mergeBindings(
+        name,
+        branches.map((branch) => branch.vars.get(name))
+      );
     if (comparison === "widen" || (comparison === "compare" && !changed)) {
       const held = shell.vars.get(name);
       if (binding !== held) {
         const heldText = json(held);
         if (json(binding) !== heldText) {
           if (comparison === "widen") {
-            binding = unknown(`$${name} changes on each turn of a loop before here`);
+            binding =
+              binding.kind === "ref"
+                ? binding
+                : widenValue(
+                    `$${name} changes on each turn of a loop before here`,
+                    wordsOf(binding)
+                  );
             changed ||= json(binding) !== heldText;
           } else changed = true;
         }
@@ -237,19 +338,45 @@ function merge(
     changed = true;
   shell.cwdChanged = cwdChanged;
   shell.forgotten = forgotten;
-  const positional = branches.map((branch) => json(branch.positional));
-  if (!positional.every((each) => each === positional[0])) {
-    if (comparison !== undefined && shell.positional !== undefined) changed = true;
-    shell.positional = undefined;
+  const positional = first?.positional;
+  let positionalText: string | undefined;
+  for (const branch of branches) {
+    if (branch.positional === positional) continue;
+    positionalText ??= json(positional);
+    if (json(branch.positional) === positionalText) continue;
+    const previous = json(shell.positional);
+    shell.positional = [
+      {
+        kind: "spread",
+        why: "the arguments here are not known",
+        ...(branches.some((branch) => branch.positional?.some(hidesEffects) === true)
+          ? { lostEffects: true as const }
+          : {}),
+      },
+    ];
+    if (comparison !== undefined && json(shell.positional) !== previous) changed = true;
+    break;
   }
   const functionNames = new Set<string>();
   for (const branch of branches)
     for (const name of branch.functions.keys()) functionNames.add(name);
   for (const name of functionNames) {
-    const runs: (Func | null)[] = [];
-    for (const branch of branches)
-      for (const func of branch.functions.get(name) ?? [null])
-        if (!runs.some((run) => (run?.id ?? null) === (func?.id ?? null))) runs.push(func);
+    let shared = first?.functions.get(name);
+    if (shared !== undefined && shared.length <= 1) {
+      for (const branch of branches)
+        if (branch.functions.get(name) !== shared) {
+          shared = undefined;
+          break;
+        }
+    } else shared = undefined;
+    if (shared === undefined) {
+      const merged: (Func | null)[] = [];
+      for (const branch of branches)
+        for (const func of branch.functions.get(name) ?? [null])
+          if (!merged.some((run) => (run?.id ?? null) === (func?.id ?? null))) merged.push(func);
+      shared = merged;
+    }
+    const runs = shared;
     if (comparison !== undefined && !changed) {
       const held = shell.functions.get(name);
       if (
@@ -275,25 +402,27 @@ function mergeBindings(name: string, bindings: readonly (Binding | undefined)[])
     };
     if (bindings.every(same)) return first;
   }
-  if (bindings.some((binding) => binding === undefined))
-    return unknown(`$${name} is bound on only some of the paths before here`);
   const defined = bindings.filter(isBinding);
-  const cause = defined.find((binding) => binding.kind === "unknown");
-  if (cause !== undefined) return cause;
-  const arrays = defined.filter(isArrayBinding);
-  if (arrays.length === defined.length) {
-    const alternatives: (readonly Word[])[] = [];
-    for (const binding of arrays)
-      for (const words of binding.alternatives)
-        if (!alternatives.some((each) => json(each) === json(words))) alternatives.push(words);
-    return alternatives.length > mostValues
-      ? unknown(`$${name} holds more than ${mostValues} lists of words here`)
-      : { kind: "array", alternatives };
-  }
-  const values = defined.filter(isPlainValue);
-  if (values.length !== defined.length)
-    return unknown(`$${name} is an array or a nameref on only some of the paths before here`);
-  return anyOf(values);
+  if (defined.some((binding) => binding.kind === "ref")) return { kind: "ref", target: undefined };
+  const top = defined.find(isWidened);
+  if (top !== undefined) return widenValue(top.why, defined.flatMap(wordsOf));
+  const unbound = unknown(`$${name} is bound on only some of the paths before here`);
+  const held = bindings.map((binding) => binding ?? unbound);
+  if (!held.some(isArrayBinding)) return anyOf(held.filter(isPlainValue));
+  const alternatives = new Map<string, readonly Word[]>();
+  for (const binding of held)
+    for (const words of binding.kind === "array"
+      ? binding.alternatives
+      : isPlainValue(binding)
+        ? spreadUnknowns(binding).map((word) => [word])
+        : [])
+      if (!alternatives.has(withoutWhy(words))) alternatives.set(withoutWhy(words), words);
+  return alternatives.size > mostValues
+    ? widenValue(
+        `$${name} holds more than ${mostValues} lists of words here`,
+        [...alternatives.values()].flat()
+      )
+    : { kind: "array", alternatives: [...alternatives.values()] };
 }
 
 const get = (node: unknown, key: string): Node | undefined => {
@@ -484,6 +613,13 @@ function shapeOf(value: Value): string {
 function join2(a: Value, b: Value): Value {
   if (a.kind === "text" && a.text === "") return b;
   if (b.kind === "text" && b.text === "") return a;
+  if (a.kind === "oneOf" || b.kind === "oneOf") {
+    const left = alternativesOf(a);
+    const right = alternativesOf(b);
+    if (left.length * right.length > mostValues)
+      return widenValue(`a word joins more than ${mostValues} values here`, [a, b]);
+    return anyOf(left.flatMap((l) => right.map((r) => join2(l, r))));
+  }
   if (a.kind === "unknown" || b.kind === "unknown") {
     const cause: Unknown =
       a.kind === "unknown" ? a : b.kind === "unknown" ? b : unknown("a word is not known");
@@ -493,16 +629,13 @@ function join2(a: Value, b: Value): Value {
     return {
       kind: "unknown",
       why: cause.why,
+      ...(isLost(a) || isLost(b) ? { lostEffects: true } : {}),
       ...(foreign ? { foreign: true, notSource: true } : {}),
       shape: shapeOf(a) + shapeOf(b),
       ...(left !== undefined && right !== undefined ? { template: left + right } : {}),
     };
   }
-  const left = scalars(a) ?? [];
-  const right = scalars(b) ?? [];
-  if (left.length * right.length > mostValues)
-    return unknown(`a word joins more than ${mostValues} values here`);
-  return anyOf(left.flatMap((l) => right.map((r) => joinScalars(l, r))));
+  return joinScalars(a, b);
 }
 
 /** The text of `value` with each part the scan does not know written as one word, where the
@@ -570,6 +703,8 @@ interface Walk {
   traps: Map<string, Trap>;
   programs: Map<string, { file: string; line: number }>;
   programStack: Set<string>;
+  substitutions: WeakMap<Node, readonly (readonly Node[])[]>;
+  locals: WeakMap<Node, ReadonlySet<string>>;
   /** For each script, what the shell held at each of its commands whose name the scan does not
    *  know and which may run a function (runUnknownHead), joined, with the words each gives as
    *  arguments. `revision` counts the widenings of that joined state, so a function already
@@ -644,20 +779,20 @@ function assign(walk: Walk, shell: Shell, name: string, binding: Binding, depth 
  *  the target's shape matches: a bound one is then unknown, or for `unset` its value or empty; an
  *  unbound one may now be set, so none is taken as unset any more, but `unset` sets none. */
 function bindTarget(walk: Walk, shell: Shell, target: Word, why: string, unsets = false): void {
-  const named = target.kind === "spread" ? undefined : scalars(target);
-  if (named !== undefined) {
-    for (const each of named) {
-      if (each.kind !== "text") continue;
-      const name = each.text.replace(/\[.*\]$/, "");
-      if (!identifier(name)) continue;
-      const before = unsets && named.length > 1 ? lookup(walk, shell, name) : undefined;
-      assign(
-        walk,
-        shell,
-        name,
-        unsets ? maybeEmpty(before, name, named.length > 1) : unknown(`$${name} ${why}`)
-      );
-    }
+  if (target.kind === "oneOf") {
+    const results = target.values.map((value) => {
+      const branch = copy(shell);
+      bindTarget(walk, branch, value, why, unsets);
+      return branch;
+    });
+    merge(shell, results);
+    return;
+  }
+  if (target.kind === "path") return;
+  if (target.kind === "text") {
+    const name = target.text.replace(/\[.*\]$/, "");
+    if (identifier(name))
+      assign(walk, shell, name, unsets ? { kind: "text", text: "" } : unknown(`$${name} ${why}`));
     return;
   }
   const shape = target.kind === "spread" ? ".*" : shapeOf(target).replace(/\\\[.*$/, "");
@@ -703,7 +838,7 @@ function run(walk: Walk, file: string, text: string, stmts: readonly Node[], she
 function runStmt(walk: Walk, file: string, text: string, stmt: Node, shell: Shell): void {
   // A command substitution or a process substitution in the statement's own words runs before
   // its command, in a subshell of its own; a source inside one is still a source the shell runs.
-  for (const inner of ownSubstitutions(stmt)) run(walk, file, text, inner, copy(shell));
+  for (const inner of ownSubstitutions(walk, stmt)) run(walk, file, text, inner, copy(shell));
   const cmd = get(stmt, "Cmd");
   if (cmd === undefined) return;
   const target = stmt.Background === true || stmt.Coprocess === true ? copy(shell) : shell;
@@ -713,11 +848,16 @@ function runStmt(walk: Walk, file: string, text: string, stmt: Node, shell: Shel
 /** Every substitution in the words of `stmt`, its redirections and heredocs among them, but not in
  *  the statements it holds, which run where the walk reaches them, and not in the values a plain
  *  assignment gives, which run in order (`runCall`). */
-function ownSubstitutions(stmt: Node): Node[][] {
+function ownSubstitutions(walk: Walk, stmt: Node): readonly (readonly Node[])[] {
+  const cached = walk.substitutions.get(stmt);
+  if (cached !== undefined) return cached;
   const cmd = get(stmt, "Cmd");
   const plainAssignments = cmd?.Type === "CallExpr" && list(cmd, "Args").length === 0;
-  if (!plainAssignments) return substitutionsIn(stmt, stmt);
-  return [...list(stmt, "Redirs").flatMap((redir) => substitutionsIn(redir, stmt))];
+  const found = plainAssignments
+    ? list(stmt, "Redirs").flatMap((redir) => substitutionsIn(redir, stmt))
+    : substitutionsIn(stmt, stmt);
+  walk.substitutions.set(stmt, found);
+  return found;
 }
 
 /** Every substitution under `node`, not descending into a statement other than `own` or into a
@@ -765,7 +905,7 @@ function runCmd(walk: Walk, file: string, text: string, stmt: Node, cmd: Node, s
         if (x !== undefined) runStmt(walk, file, text, x, shell);
         const taken = copy(shell);
         if (y !== undefined) runStmt(walk, file, text, y, taken);
-        merge(shell, [copy(shell), taken]);
+        merge(shell, [shell, taken]);
         return;
       }
       // A pipeline runs each side in a subshell of its own.
@@ -833,7 +973,6 @@ function runCmd(walk: Walk, file: string, text: string, stmt: Node, cmd: Node, s
   }
 }
 
-/** The value `for NAME in ITEMS` gives NAME in each turn: any of the items, where each is known. */
 function loopItems(
   walk: Walk,
   file: string,
@@ -842,19 +981,20 @@ function loopItems(
   shell: Shell,
   name: string
 ): Value {
-  if (items.length === 0) {
-    const all = shell.positional;
-    if (all === undefined || all.some((word) => word.kind === "spread"))
-      return unknown(`$${name} is a loop's variable over arguments not known here`);
-    return all.length === 0 ? { kind: "text", text: "" } : anyOf(all.filter(isValue));
-  }
-  const words = items.flatMap((item) => expandArg(walk, file, text, item, shell));
-  if (words.length !== items.length || words.some((each) => each.length !== 1))
-    return unknown(`$${name} is a loop's variable over words not known here`);
-  const values = words.flat().filter(isValue);
-  if (values.length !== words.length)
-    return unknown(`$${name} is a loop's variable over words not known here`);
-  return anyOf(values);
+  const words =
+    items.length === 0
+      ? shell.positional
+      : items.flatMap((item) => expandArg(walk, file, text, item, shell)).flat();
+  if (words === undefined)
+    return unknown(`$${name} is a loop's variable over arguments not known here`);
+  if (words.length === 0) return { kind: "text", text: "" };
+  return anyOf(
+    words.map((word) =>
+      isValue(word)
+        ? word
+        : unread(`$${name} is a loop's variable over words not known here`, isLost(word))
+    )
+  );
 }
 
 /** A loop's body walked until the state at the loop's head settles: each turn starts from what
@@ -965,7 +1105,7 @@ function runCase(walk: Walk, file: string, text: string, cmd: Node, shell: Shell
     run(walk, file, text, list(item, "Stmts"), branch);
     branches.push(branch);
   }
-  merge(shell, [copy(shell), ...branches]);
+  merge(shell, [shell, ...branches]);
 }
 
 /** The variable a `case` tests, where its word is that variable alone. */
@@ -991,15 +1131,28 @@ function narrow(walk: Walk, branch: Shell, name: string, patterns: readonly Node
   const shape = `(?:${shapes.join("|")})`;
   const matches = new RegExp(`^${shape}$`);
   const binding = lookup(walk, branch, name);
-  if (binding === undefined || binding.kind === "unknown") {
-    const why = binding?.kind === "unknown" ? binding.why : `$${name} holds nothing known here`;
-    assign(walk, branch, name, { ...unknown(why), shape });
-    return true;
+  if (binding?.kind === "array" || binding?.kind === "ref") return true;
+  const values: Alternative[] = [];
+  for (const value of alternativesOf(binding ?? unknown(`$${name} holds nothing known here`))) {
+    if (value.kind === "text") {
+      if (matches.test(value.text)) values.push(value);
+      continue;
+    }
+    if (value.kind === "path") {
+      values.push(value);
+      continue;
+    }
+    if (value.kind === "unknown" && known.every((glob) => !isGlob(glob))) {
+      const possible = new RegExp(`^(?:${shapeOf(value)})$`);
+      for (const word of known) if (possible.test(word)) values.push({ kind: "text", text: word });
+      continue;
+    }
+    values.push({
+      ...unknown(value.why),
+      ...(value.lostEffects === true ? { lostEffects: true as const } : {}),
+      shape,
+    });
   }
-  if (binding.kind === "array" || binding.kind === "ref") return true;
-  const values = (scalars(binding) ?? []).filter(
-    (scalar) => scalar.kind !== "text" || matches.test(scalar.text)
-  );
   if (values.length === 0) return false;
   assign(walk, branch, name, anyOf(values));
   return true;
@@ -1048,12 +1201,16 @@ function assignment(walk: Walk, file: string, text: string, assign_: Node, shell
     if (elems.some((elem) => get(elem, "Index") !== undefined)) {
       binding = unknown(`$${name} is assigned an array with keys before here`);
     } else {
-      const words = cartesian(
-        elems.map((elem) => expandArg(walk, file, text, get(elem, "Value") ?? {}, shell))
+      const expanded = elems.map((elem) =>
+        expandArg(walk, file, text, get(elem, "Value") ?? {}, shell)
       );
+      const words = cartesian(expanded);
       binding =
         words === undefined
-          ? unknown(`$${name} holds more than ${mostValues} lists of words here`)
+          ? widenValue(
+              `$${name} holds more than ${mostValues} lists of words here`,
+              expanded.flat(2)
+            )
           : { kind: "array", alternatives: words };
     }
     if (assign_.Append === true) {
@@ -1061,7 +1218,14 @@ function assignment(walk: Walk, file: string, text: string, assign_: Node, shell
       binding =
         before?.kind === "array" && binding.kind === "array"
           ? appendArrays(name, before.alternatives, binding.alternatives)
-          : unknown(`$${name} is appended to before here`);
+          : widenValue(`$${name} is appended to before here`, [
+              ...(before?.kind === "array"
+                ? before.alternatives.flat()
+                : before === undefined || before.kind === "ref"
+                  ? []
+                  : [before]),
+              ...(binding.kind === "array" ? binding.alternatives.flat() : [binding]),
+            ]);
     }
     assign(walk, shell, name, binding);
     return;
@@ -1072,7 +1236,7 @@ function assignment(walk: Walk, file: string, text: string, assign_: Node, shell
     const before = lookup(walk, shell, name);
     const joined =
       before === undefined || before.kind === "array" || before.kind === "ref"
-        ? unknown(`$${name} is appended to before here`)
+        ? widenValue(`$${name} is appended to before here`, [given])
         : join2(before, given);
     assign(walk, shell, name, joined);
     return;
@@ -1086,7 +1250,10 @@ function appendArrays(
   after: readonly (readonly Word[])[]
 ): Binding {
   if (before.length * after.length > mostValues)
-    return unknown(`$${name} holds more than ${mostValues} lists of words here`);
+    return widenValue(`$${name} holds more than ${mostValues} lists of words here`, [
+      ...before.flat(),
+      ...after.flat(),
+    ]);
   return { kind: "array", alternatives: before.flatMap((a) => after.map((b) => [...a, ...b])) };
 }
 
@@ -1115,35 +1282,30 @@ function runDecl(walk: Walk, file: string, text: string, cmd: Node, shell: Shell
       const flag = literal(value);
       if (flag !== undefined && /^[-+][A-Za-z]+$/.test(flag)) continue;
       const built = evaluate(walk, file, text, value, shell);
-      const each = scalars(built);
-      if (each === undefined) {
-        const why = built.kind === "unknown" ? built.why : "a name is not known";
-        const shape = shapeOf(built).split("=")[0] ?? ".*";
-        bindTarget(
-          walk,
-          shell,
-          { ...unknown(why), shape },
-          `is declared by \`${variant}\` before here`
-        );
-        continue;
-      }
-      for (const scalar of each) {
-        if (scalar.kind !== "text") continue;
-        const at = scalar.text.indexOf("=");
-        const target = at < 0 ? scalar.text : scalar.text.slice(0, at);
-        if (!identifier(target)) continue;
-        if (at >= 0)
-          assign(
+      const results = alternativesOf(built).map((alternative) => {
+        const branch = copy(shell);
+        if (alternative.kind !== "text") {
+          bindTarget(
             walk,
-            shell,
-            target,
-            each.length === 1
-              ? { kind: "text", text: scalar.text.slice(at + 1) }
-              : unknown(`$${target} is declared with any of several values before here`)
+            branch,
+            {
+              ...unknown(alternative.kind === "unknown" ? alternative.why : "a name is not known"),
+              shape: shapeOf(alternative).split("=")[0] ?? ".*",
+            },
+            `is declared by \`${variant}\` before here`
           );
+          return branch;
+        }
+        const at = alternative.text.indexOf("=");
+        const target = at < 0 ? alternative.text : alternative.text.slice(0, at);
+        if (!identifier(target)) return branch;
+        if (at >= 0)
+          assign(walk, branch, target, { kind: "text", text: alternative.text.slice(at + 1) });
         else if (!keepsValue)
-          assign(walk, shell, target, unknown(`$${target} is declared with no value here`));
-      }
+          assign(walk, branch, target, unknown(`$${target} is declared with no value here`));
+        return branch;
+      });
+      merge(shell, results);
       continue;
     }
     if (nameref) {
@@ -1203,27 +1365,49 @@ function expandArg(
         return binding.alternatives.map((words) =>
           quoted ? words : words.flatMap((each) => splitWord(each))
         );
-      if (binding === undefined || binding.kind === "unknown" || binding.kind === "ref")
-        return [[{ kind: "spread", why: `the words of \${${name}[@]} are not known here` }]];
-      return (scalars(binding) ?? []).map((scalar) => [scalar]);
+      const alternatives =
+        binding === undefined || binding.kind === "ref"
+          ? [unknown(`the words of \${${name}[@]} are not known here`)]
+          : alternativesOf(binding);
+      return alternatives.map((alternative) =>
+        alternative.kind === "unknown"
+          ? [
+              {
+                kind: "spread",
+                why: `the words of \${${name}[@]} are not known here`,
+                ...(isLost(alternative) ? { lostEffects: true as const } : {}),
+              },
+            ]
+          : [alternative]
+      );
     }
   }
   const value = evaluate(walk, file, text, word, shell);
   // An unquoted parameter or command substitution is split into words; an arithmetic expansion
   // gives one number, which holds no blank to split on.
   const unquoted = parts.some((part) => part.Type === "ParamExp" || part.Type === "CmdSubst");
-  if (value.kind === "unknown") return [[unquoted ? { kind: "spread", why: value.why } : value]];
-  const each = scalars(value) ?? [];
-  // A word of a few known values is one word holding any of them, unless splitting it would
-  // give the values different numbers of words.
+  if (!unquoted) return [[value]];
+  const alternatives = alternativesOf(value);
   if (
-    !unquoted ||
-    each.every(
-      (scalar) => splitWord(scalar).length === 1 && splitWord(scalar)[0]?.kind === scalar.kind
+    alternatives.every(
+      (alternative) =>
+        alternative.kind !== "unknown" &&
+        splitWord(alternative).length === 1 &&
+        splitWord(alternative)[0]?.kind === alternative.kind
     )
   )
     return [[value]];
-  return each.map((scalar) => splitWord(scalar));
+  return alternativesOf(value).map((alternative) =>
+    alternative.kind === "unknown"
+      ? [
+          {
+            kind: "spread",
+            why: alternative.why,
+            ...(alternative.lostEffects === true ? { lostEffects: true as const } : {}),
+          },
+        ]
+      : splitWord(alternative)
+  );
 }
 
 /** A word the shell splits on blanks, where it came from an unquoted expansion. */
@@ -1284,6 +1468,7 @@ function runCall(
                 {
                   kind: "spread" as const,
                   why: `a word takes more than ${mostValues} values here`,
+                  ...(lists.flat().some(hidesEffects) ? { lostEffects: true as const } : {}),
                 },
               ],
             ];
@@ -1295,7 +1480,13 @@ function runCall(
       file,
       text,
       stmt,
-      [{ kind: "spread", why: `the command's words take more than ${mostValues} values here` }],
+      [
+        {
+          kind: "spread",
+          why: `the command's words take more than ${mostValues} values here`,
+          lostEffects: true,
+        },
+      ],
       shell
     );
     return;
@@ -1332,22 +1523,24 @@ function runPrograms(
 ): void {
   for (const program of programsOf(words, evaluatorWords)) {
     if (program.kind !== "string" || program.command === "trap") continue;
-    const alternatives = program.text.kind === "spread" ? undefined : scalars(program.text);
-    if (alternatives === undefined || alternatives.some((each) => each.kind !== "text")) {
-      refuse(
-        walk,
-        file,
-        text,
-        stmt,
-        `${program.command} runs command text this scan cannot name, which may source a library`
-      );
-      if (!program.own)
-        forget(walk, shell, `${program.command} ran unread command text before here`);
-      continue;
-    }
+    const alternatives =
+      program.text.kind === "spread" ? [program.text] : alternativesOf(program.text);
+    const before = copy(shell);
     const results: Shell[] = [];
     for (const alternative of alternatives) {
-      if (alternative.kind !== "text") continue;
+      if (alternative.kind !== "text") {
+        refuse(
+          walk,
+          file,
+          text,
+          stmt,
+          `${program.command} runs command text this scan cannot name, which may source a library`
+        );
+        if (!program.own) {
+          forget(walk, shell, `${program.command} ran unread command text before here`);
+        }
+        continue;
+      }
       const callback = !program.own;
       // Bash appends one index and one quoted input line. These parser forms retain their
       // numeric/unknown domains without inventing literal callback arguments or shell variables.
@@ -1362,8 +1555,9 @@ function runPrograms(
           stmt,
           `${program.command} runs command text that does not parse as shell, which may source a library`
         );
-        if (callback)
+        if (callback) {
           forget(walk, shell, `${program.command} ran unparsed command text before here`);
+        }
         continue;
       }
       const origin = walk.programs.get(file);
@@ -1383,7 +1577,7 @@ function runPrograms(
         continue;
       }
       walk.programStack.add(identity);
-      const inside = copy(shell);
+      const inside = copy(before);
       if (callback) {
         runLoop(walk, key, source, list(parsed.tree, "Stmts"), inside, undefined);
         results.push(inside);
@@ -1423,6 +1617,76 @@ function runPrograms(
   }
 }
 
+const shellName = /^(?:.*\/)?(?:bash|sh|dash|zsh|ksh|mksh)$/;
+const runnerNames: Readonly<Record<string, true>> = {
+  env: true,
+  exec: true,
+  nice: true,
+  nohup: true,
+  setsid: true,
+  timeout: true,
+};
+const optionBuiltins: Readonly<Record<string, true>> = {
+  printf: true,
+  wait: true,
+  read: true,
+  getopts: true,
+  mapfile: true,
+  readarray: true,
+  set: true,
+  shift: true,
+  shopt: true,
+};
+
+function wordSays(word: Word | undefined, matches: (text: string) => boolean): boolean {
+  if (
+    word === undefined ||
+    word.kind === "spread" ||
+    word.kind === "unknown" ||
+    word.kind === "path"
+  )
+    return false;
+  return word.kind === "oneOf"
+    ? word.values.some((value) => value.kind === "text" && matches(value.text))
+    : matches(word.text);
+}
+
+function commandChoice(words: readonly Word[]): number | undefined {
+  if (words[0]?.kind === "oneOf") return 0;
+  const head = isText(words[0]) ? words[0].text.replace(/^.*\//, "") : "";
+  if (
+    head === "builtin" ||
+    head === "command" ||
+    Object.hasOwn(optionBuiltins, head) ||
+    shellName.test(head)
+  ) {
+    for (let at = 1; at < words.length; at++) {
+      if (words[at]?.kind === "oneOf") return at;
+      const word = words[at];
+      if (!isText(word) || word.text === "--" || !/^[-+]/.test(word.text)) break;
+    }
+  }
+  if (Object.hasOwn(runnerNames, head) || runsText(head))
+    for (let at = 1; at < words.length; at++)
+      if (
+        words[at]?.kind === "oneOf" &&
+        wordSays(
+          words[at],
+          (text) => /^[-+]/.test(text) || runsText(text) || Object.hasOwn(runnerNames, text)
+        )
+      )
+        return at;
+  for (let at = 1; at < words.length; at++)
+    if (
+      words[at]?.kind === "oneOf" &&
+      (wordSays(words[at + 1], (text) => /^-[A-Za-z]*c/.test(text)) ||
+        (wordSays(words[at - 1], (text) => shellName.test(text)) &&
+          wordSays(words[at], (text) => /^[-+]/.test(text))))
+    )
+      return at;
+  return undefined;
+}
+
 /** Runs the command `words` hold, once the shell has expanded them. */
 function runWords(
   walk: Walk,
@@ -1432,6 +1696,44 @@ function runWords(
   given: readonly Word[],
   shell: Shell
 ): void {
+  const lists: (readonly Word[])[] = [given];
+  let expanded = false;
+  for (let at = 0; at < lists.length; ) {
+    const words = lists[at] ?? [];
+    const choice = commandChoice(words);
+    if (choice === undefined) {
+      at++;
+      continue;
+    }
+    const word = words[choice];
+    if (word?.kind !== "oneOf") {
+      at++;
+      continue;
+    }
+    if (lists.length + word.values.length - 1 > mostValues) {
+      refuse(walk, file, text, stmt, `command alternatives exceed ${mostValues} lists of words`);
+      recordUnknownCall(walk, shell, [
+        { kind: "spread", why: `command alternatives exceed ${mostValues} lists of words` },
+      ]);
+      forget(walk, shell, "a command's effects could not be resolved");
+      return;
+    }
+    lists.splice(
+      at,
+      1,
+      ...word.values.map((value) => [...words.slice(0, choice), value, ...words.slice(choice + 1)])
+    );
+    expanded = true;
+  }
+  if (expanded) {
+    const branches = lists.map((words) => {
+      const branch = copy(shell);
+      runWords(walk, file, text, stmt, words, branch);
+      return branch;
+    });
+    merge(shell, branches);
+    return;
+  }
   let words = given;
   // `builtin` and `command` run the command after them; `command -v` and `-V` only name it.
   for (
@@ -1450,16 +1752,17 @@ function runWords(
   }
   const head = words[0];
   if (head === undefined) return;
-  // A command whose name is any of a few known values runs each of them.
-  if (head.kind === "oneOf") {
-    const results = head.values.map((value) => {
-      const branch = copy(shell);
-      runWords(walk, file, text, stmt, [value, ...words.slice(1)], branch);
-      return branch;
-    });
-    merge(shell, results);
-    return;
-  }
+  if (isText(head) && (Object.hasOwn(optionBuiltins, head.text) || shellName.test(head.text)))
+    for (let at = 1; at < words.length; at++) {
+      const word = words[at];
+      if (word !== undefined && isLost(word)) {
+        refuse(walk, file, text, stmt, "its command options or effects are not known");
+        if (!shellName.test(head.text))
+          forget(walk, shell, "a command's bindings could not be resolved");
+        break;
+      }
+      if (!isText(word) || word.text === "--" || !/^[-+]/.test(word.text)) break;
+    }
   runPrograms(walk, file, text, stmt, words, shell);
   if (head.kind !== "text") {
     runUnknownHead(walk, file, text, stmt, words, shell);
@@ -1531,7 +1834,9 @@ function runWords(
         count === undefined ||
         positional === undefined ||
         positional.slice(0, count).some((word) => word.kind === "spread")
-          ? undefined
+          ? positional?.some(isLost) === true
+            ? [{ kind: "spread", why: "the arguments here are not known", lostEffects: true }]
+            : undefined
           : positional.slice(count);
       return;
     }
@@ -1679,6 +1984,19 @@ function runUnknownHead(
     );
     return;
   }
+  if (
+    head.lostEffects === true &&
+    (head.kind === "spread" ||
+      head.shape === undefined ||
+      [...shell.functions.keys(), ...evaluatorNames].some((name) =>
+        new RegExp(`^(?:${head.shape})$`).test(name)
+      ))
+  ) {
+    recordUnknownCall(walk, shell, words.slice(1));
+    refuse(walk, file, text, stmt, `its command effects are not known: ${head.why}`);
+    forget(walk, shell, "a command's bindings could not be resolved");
+    return;
+  }
   if (head.kind === "unknown" && head.names !== undefined) {
     const results = [copy(shell)];
     for (const name of head.names) {
@@ -1711,7 +2029,7 @@ function recordUnknownCall(walk: Walk, shell: Shell, args: readonly Word[]): voi
     walk.unknownCalls.set(walk.script, { shell: copy(shell), args: [args], revision: 0 });
     return;
   }
-  const changed = merge(calls.shell, [calls.shell, copy(shell)], "compare");
+  const changed = merge(calls.shell, [calls.shell, shell], "compare");
   const newArgs = calls.widened !== true && !calls.args.some((each) => json(each) === json(args));
   if (newArgs) {
     if (calls.args.length < mostValues) calls.args.push(args);
@@ -1743,11 +2061,17 @@ function runTrap(
 ): void {
   const rest = isText(words[0]) && words[0].text === "--" ? words.slice(1) : words;
   const action = rest[0];
+  if (action?.kind === "oneOf") {
+    for (const alternative of action.values)
+      runTrap(walk, file, text, stmt, [alternative, ...rest.slice(1)], copy(shell));
+    return;
+  }
   if (action === undefined || (isText(action) && (action.text === "-p" || action.text === "-l")))
     return;
   if (rest.length === 1 && isText(action) && /^(?:[0-9]+|SIG[A-Z0-9]+|[A-Z]+)$/.test(action.text))
     return;
-  const template = action.kind === "unknown" ? action.template : undefined;
+  const template =
+    action.kind === "unknown" && action.lostEffects !== true ? action.template : undefined;
   const texts: readonly Scalar[] | undefined =
     template !== undefined
       ? [{ kind: "text", text: template }]
@@ -1835,7 +2159,7 @@ function callFunction(walk: Walk, func: Func, shell: Shell, args: readonly Word[
   const entryFunctions = new Map(shell.functions);
   const frame: Frame = { reads: new Set(), funcs: new Set(), open: false };
   walk.frames.push(frame);
-  const locals = localNames(func.body);
+  const locals = localNames(walk, func.body);
   const saved = new Map([...locals].map((local) => [local, shell.vars.get(local)]));
   const outerSelf = shell.self;
   const outerPositional = shell.positional;
@@ -1880,7 +2204,9 @@ const idsOf = (runs: readonly (Func | null)[] | undefined): (string | null)[] | 
   runs === undefined ? null : runs.map((run) => run?.id ?? null);
 
 /** The names a function body declares `local`, which its return gives back to the caller. */
-function localNames(body: Node): Set<string> {
+function localNames(walk: Walk, body: Node): ReadonlySet<string> {
+  const cached = walk.locals.get(body);
+  if (cached !== undefined) return cached;
   const names = new Set<string>();
   const visit = (node: unknown): void => {
     if (Array.isArray(node)) {
@@ -1902,6 +2228,7 @@ function localNames(body: Node): Set<string> {
     for (const value of Object.values(n)) if (typeof value === "object") visit(value);
   };
   visit(body);
+  walk.locals.set(body, names);
   return names;
 }
 
@@ -1955,8 +2282,8 @@ function runSourceWords(
     );
     return;
   }
-  const alternatives = scalars(word);
-  if (alternatives === undefined || alternatives.length === 1) {
+  const alternatives = alternativesOf(word);
+  if (alternatives.length === 1) {
     runSource(walk, file, text, stmt, word, shell);
     return;
   }
@@ -2113,9 +2440,13 @@ function scalarOf(walk: Walk, shell: Shell, name: string): Value | undefined {
     const firsts = binding.alternatives.map(
       (words) => words[0] ?? { kind: "text" as const, text: "" }
     );
-    if (firsts.some((word) => word.kind === "spread"))
-      return unknown(`the first word of $${name} is not known here`);
-    return anyOf(firsts.filter(isValue));
+    return anyOf(
+      firsts.map((word) =>
+        word.kind === "spread"
+          ? unread(`the first word of $${name} is not known here`, isLost(word))
+          : word
+      )
+    );
   }
   return binding;
 }
@@ -2131,8 +2462,16 @@ function evaluateParam(walk: Walk, file: string, text: string, part: Node, shell
     get(part, "Slice") === undefined &&
     get(part, "Repl") === undefined &&
     get(part, "Names") === undefined;
-  if (!plain)
-    return unknown(`\${${name}…} transforms its value in a way this scan does not follow`);
+  if (!plain) {
+    const lost =
+      part.Length !== true &&
+      (name === "@" || name === "*"
+        ? shell.positional?.some(isLost) === true
+        : /^[0-9]+$/.test(name)
+          ? isLost(positionalAt(shell, Number(name)))
+          : wordsOf(lookup(walk, shell, name) ?? unknown("an unbound value")).some(isLost));
+    return unread(`\${${name}…} transforms its value in a way this scan does not follow`, lost);
+  }
   const special =
     name === "0" ||
     name === "BASH_SOURCE" ||
@@ -2225,16 +2564,21 @@ function evaluateParam(walk: Walk, file: string, text: string, part: Node, shell
     const fallback: Value =
       word === undefined ? { kind: "text", text: "" } : evaluate(walk, file, text, word, shell);
     if (assumedUnset) return fallback;
-    if (base.kind === "unknown") return base;
-    return mapValue(base, (scalar) =>
-      scalar.kind === "text" && scalar.text === "" && op === ":-" ? fallback : scalar
+    return anyOf(
+      alternativesOf(base).flatMap((each): Value[] => {
+        if (each.kind === "unknown") return mayBeEmpty(each) ? [each, fallback] : [each];
+        return [each.kind === "text" && each.text === "" && op === ":-" ? fallback : each];
+      })
     );
   }
   // `${NAME%/*}`, the part before the last `/`: exact on known text, and the directory of a path
   // whose text is absolute. A path whose text may be relative may hold no `/` at all, which
   // leaves it whole, so it is unknown.
   if (op !== "%" || literal(get(exp, "Word")) !== "/*")
-    return unknown(`\${${name}…} transforms its value in a way this scan does not follow`);
+    return unread(
+      `\${${name}…} transforms its value in a way this scan does not follow`,
+      isLost(base)
+    );
   return mapValue(base, (scalar) => {
     if (scalar.kind === "text") {
       const at = scalar.text.lastIndexOf("/");
@@ -2254,7 +2598,10 @@ function positionalAt(shell: Shell, n: number): Value {
     const word = positional[at];
     if (word === undefined) return { kind: "text", text: "" };
     if (word.kind === "spread")
-      return unknown(`$${n}, an argument here, is not known: ${word.why}`);
+      return {
+        ...unknown(`$${n}, an argument here, is not known: ${word.why}`),
+        ...(word.lostEffects === true ? { lostEffects: true as const } : {}),
+      };
     if (at === n - 1) return word;
   }
   return { kind: "text", text: "" };
@@ -2417,6 +2764,8 @@ export function scanSources(
     traps: new Map(),
     programs: new Map(),
     programStack: new Set(),
+    substitutions: new WeakMap(),
+    locals: new WeakMap(),
     unknownCalls: new Map(),
   };
   const start = (path: string, runs: boolean): void => {

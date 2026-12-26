@@ -851,6 +851,70 @@ describe("every shape that hides a source from a line reader is read or refused"
     expect(found.read).toContain("scripts/e2e/lib/demo.sh");
   });
 
+  test("a short-circuit join keeps both caller and taken source paths", () => {
+    for (const op of ["&&", "||"]) {
+      const found = scan([
+        entry(
+          bindDir,
+          'path="$dir/caller.sh"',
+          `test -n "$choice" ${op} path="$dir/taken.sh"`,
+          '. "$path"'
+        ),
+        library("scripts/e2e/caller.sh"),
+        library("scripts/e2e/taken.sh"),
+      ]);
+      expect({ op, refused: found.refused, read: found.read }).toEqual({
+        op,
+        refused: [],
+        read: ["scripts/e2e/caller.sh", "scripts/e2e/entry.sh", "scripts/e2e/taken.sh"],
+      });
+    }
+  });
+
+  test("a case join keeps the untaken path and isolates each arm's bindings", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'path="$dir/caller.sh"',
+        'case "$choice" in a) path="$dir/first.sh" ;; b) path="$dir/second.sh" ;; esac',
+        '. "$path"'
+      ),
+      library("scripts/e2e/caller.sh"),
+      library("scripts/e2e/first.sh"),
+      library("scripts/e2e/second.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual([
+      "scripts/e2e/caller.sh",
+      "scripts/e2e/entry.sh",
+      "scripts/e2e/first.sh",
+      "scripts/e2e/second.sh",
+    ]);
+  });
+
+  test("repeated function syntax uses each call's local binding and restores the caller", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'path="$dir/caller.sh"',
+        'load() { local path="$1"; : "$(. "$path")"; }',
+        'load "$dir/first.sh"',
+        'load "$dir/second.sh"',
+        '. "$path"'
+      ),
+      library("scripts/e2e/caller.sh"),
+      library("scripts/e2e/first.sh"),
+      library("scripts/e2e/second.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual([
+      "scripts/e2e/caller.sh",
+      "scripts/e2e/entry.sh",
+      "scripts/e2e/first.sh",
+      "scripts/e2e/second.sh",
+    ]);
+  });
+
   test("builtin and command in front of eval, cd, read and printf -v are read through", () => {
     for (const [second, at] of [
       [`builtin eval '. "$dir/demo.sh"'`, 4],
@@ -1267,4 +1331,801 @@ test("control: a sourced path that is a link to a library is read", () => {
   const { read, refused } = scanSources(tree, [script]);
   expect(refused).toEqual([]);
   expect(read.map((path) => relative(tree, path))).toContain("scripts/e2e/lib/link.sh");
+});
+
+function expectRefusal(found: Scanned, at: number, command: string, reason: RegExp): void {
+  const prefix = `scripts/e2e/entry.sh:${at}: ${command}: `;
+  const refused = found.refused.filter((refusal) => refusal.startsWith(prefix));
+  expect(refused).toHaveLength(1);
+  expect(refused[0]?.slice(prefix.length)).toMatch(reason);
+}
+
+describe("shared-join effect closure", () => {
+  for (const [name, values] of [
+    ["numeric first", 'if [ -n "$branch" ]; then command=$$; else command="$possible_source"; fi'],
+    [
+      "possible source first",
+      'if [ -n "$branch" ]; then command="$possible_source"; else command=$$; fi',
+    ],
+  ] as const) {
+    test(`a branch join cannot inherit numeric source safety: ${name}`, () => {
+      const found = scan([entry(values, '"$command" "$target"')]);
+      expectRefusal(found, 3, '"$command" "$target"', /source/);
+      expect(found.read).toEqual(["scripts/e2e/entry.sh"]);
+    });
+  }
+
+  for (const [name, values] of [
+    ["numeric first", '"$$" "$possible_source"'],
+    ["possible source first", '"$possible_source" "$$"'],
+  ] as const) {
+    test(`a loop item join cannot inherit numeric source safety: ${name}`, () => {
+      const command = '"$command" "$target"';
+      const found = scan([entry(`for command in ${values}; do ${command}; done`)]);
+      expectRefusal(found, 2, command, /source/);
+    });
+  }
+
+  for (const values of [
+    'if [ -n "$branch" ]; then target="$dir/known.sh"; else target="$unread"; fi',
+    'if [ -n "$branch" ]; then target="$unread"; else target="$dir/known.sh"; fi',
+  ]) {
+    test(`a source keeps its concrete path beside an unknown path: ${values}`, () => {
+      const found = scan([entry(bindDir, values, '. "$target"'), library("scripts/e2e/known.sh")]);
+      expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+      expectRefusal(found, 4, '. "$target"', /known|bound|read/);
+    });
+  }
+
+  for (const [name, commands] of [
+    ["numeric and shaped evaluator", '"$$" "${prefix}file"'],
+    ["shaped evaluator and numeric", '"${prefix}file" "$$"'],
+    ["numeric, shaped evaluator and possible source", '"$$" "${prefix}file" "$possible_source"'],
+    ["possible source, numeric and shaped evaluator", '"$possible_source" "$$" "${prefix}file"'],
+  ] as const) {
+    test(`an item join keeps evaluator reachability: ${name}`, () => {
+      const command = '"$command" -C "$callback" lines';
+      const found = scan([entry(`for command in ${commands}; do ${command}; done`)]);
+      expectRefusal(found, 2, command, /evaluator|command text/);
+    });
+  }
+
+  test("a numeric-only join neither refuses a command nor opens unrelated functions", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'load() { . "$dir/unreachable.sh"; }',
+        'if [ -n "$branch" ]; then command=$$; else command=$?; fi',
+        '"$command" "$target"',
+        'for command in "$$" "$?" "$!"; do "$command" -C "$callback" lines; done'
+      ),
+      library("scripts/e2e/unreachable.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh"]);
+  });
+
+  for (const command of [
+    '"$command" "$target"',
+    'commands=("${command:-fallback}"); "${commands[0]}" "$target"',
+    'commands=("$command"); copied=("${commands[@]}"); "${copied[@]}" "$target"',
+    'command="${command}"; "$command" "$target"',
+  ]) {
+    test(`nested joins preserve source uncertainty through a transform: ${command}`, () => {
+      const invocation = command.includes("; ")
+        ? command.slice(command.lastIndexOf("; ") + 2)
+        : command;
+      const found = scan([
+        entry(
+          'if [ -n "$outer" ]; then command=$$; else',
+          '  if [ -n "$inner" ]; then command="$possible_source"; else command=$?; fi',
+          "fi",
+          command
+        ),
+      ]);
+      expectRefusal(found, 5, invocation, /source/);
+    });
+  }
+
+  for (const [name, binding, source] of [
+    [
+      "array first word",
+      'if [ -n "$branch" ]; then paths=("$(dirname "${BASH_SOURCE[0]}")/known.sh"); else paths=("$unread"); fi',
+      '. "${paths[0]}"',
+    ],
+    [
+      "dirname mapping",
+      'if [ -n "$branch" ]; then path="$dir/known.sh/tail"; else path="$unread"; fi',
+      '. "$(dirname "$path")"',
+    ],
+    [
+      "suffix removal mapping",
+      'if [ -n "$branch" ]; then path="$dir/known.sh/tail"; else path="$unread"; fi',
+      '. "${path%/*}"',
+    ],
+    [
+      "concatenation",
+      'if [ -n "$branch" ]; then folder="$dir/lib"; else folder="$unread"; fi',
+      '. "${folder}/known.sh"',
+    ],
+    [
+      "default mapping",
+      'if [ -n "$branch" ]; then path=; else path="$unread"; fi',
+      '. "${path:-$dir/known.sh}"',
+    ],
+  ] as const) {
+    test(`a transformed source retains the concrete alternative: ${name}`, () => {
+      const found = scan([
+        entry(bindDir, binding, source),
+        library("scripts/e2e/known.sh"),
+        library("scripts/e2e/lib/known.sh"),
+      ]);
+      const known = name === "concatenation" ? "scripts/e2e/lib/known.sh" : "scripts/e2e/known.sh";
+      expect(found.read).toEqual(["scripts/e2e/entry.sh", known]);
+      expectRefusal(found, 4, source, /known|bound|read|transform/);
+    });
+  }
+
+  test("a copied and appended array splice keeps concrete and unknown source alternatives", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then paths=("$dir/known.sh"); else paths=("$unread"); fi',
+        'copied=(--); copied+=("${paths[@]}")',
+        '. "${copied[@]}"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+    expectRefusal(found, 5, '. "${copied[@]}"', /known|bound|read/);
+  });
+
+  for (const join of [
+    'if [ -n "$branch" ]; then command=set_dir; else command="$unknown"; fi',
+    'if [ -n "$branch" ]; then command="$unknown"; else command=set_dir; fi',
+    'for command in set_dir "$unknown"; do selected="$command"; done; command="$selected"',
+  ]) {
+    test(`a concrete function alternative keeps its immediate bindings: ${join}`, () => {
+      const found = scan([
+        entry(
+          bindDir,
+          'set_dir() { dir="$dir/lib"; }',
+          join,
+          '"$command" -invalid',
+          '. "$dir/bound.sh"'
+        ),
+        library("scripts/e2e/bound.sh"),
+        library("scripts/e2e/lib/bound.sh"),
+      ]);
+      if (!found.read.includes("scripts/e2e/lib/bound.sh")) {
+        expectRefusal(found, 5, '"$command" -invalid', /effect|binding|function|command/);
+        expectRefusal(found, 6, '. "$dir/bound.sh"', /known|bound|read/);
+      }
+    });
+  }
+
+  test("a concrete function alternative is retained before its definition becomes visible", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then command=set_dir; else command="$unknown"; fi',
+        'set_dir() { dir="$dir/lib"; }',
+        '"$command" -invalid',
+        '. "$dir/bound.sh"'
+      ),
+      library("scripts/e2e/bound.sh"),
+      library("scripts/e2e/lib/bound.sh"),
+    ]);
+    if (!found.read.includes("scripts/e2e/lib/bound.sh")) {
+      expectRefusal(found, 5, '"$command" -invalid', /effect|binding|function|command/);
+      expectRefusal(found, 6, '. "$dir/bound.sh"', /known|bound|read/);
+    }
+  });
+
+  test("a later-defined concrete function is retained inside deferred dispatch", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'dispatch() { "$2" -invalid; . "$dir/bound.sh"; }',
+        'if [ -n "$branch" ]; then selected=set_dir; else selected="$unknown"; fi',
+        '"$fn" -route "$selected"',
+        'set_dir() { dir="$dir/lib"; }',
+        '"$fn" -route "$selected"'
+      ),
+      library("scripts/e2e/bound.sh"),
+      library("scripts/e2e/lib/bound.sh"),
+    ]);
+    if (!found.read.includes("scripts/e2e/lib/bound.sh")) {
+      expectRefusal(found, 3, '"$2" -invalid', /effect|binding|function|command/);
+      expectRefusal(found, 3, '. "$dir/bound.sh"', /known|bound|read/);
+    }
+  });
+
+  for (const [name, setup, invocation, helper] of [
+    [
+      "callback option",
+      'if [ -n "$branch" ]; then flag=$$; else flag=-C; fi',
+      `mapfile "$flag" 'load "$dir/callback.sh"' lines`,
+      "scripts/e2e/callback.sh",
+    ],
+    [
+      "child-shell option",
+      'if [ -n "$branch" ]; then flag=$$; else flag=-c; fi',
+      `bash "$flag" '. "$1"' bash "$dir/child.sh"`,
+      "scripts/e2e/child.sh",
+    ],
+    [
+      "forwarded child-shell name",
+      'if [ -n "$branch" ]; then shell=$$; else shell=bash; fi',
+      `forward "$shell" -c '. "$1"' bash "$dir/child.sh"`,
+      "scripts/e2e/child.sh",
+    ],
+    [
+      "runner command position",
+      'if [ -n "$branch" ]; then shell=$$; else shell=bash; fi',
+      `env "$shell" -c '. "$1"' bash "$dir/child.sh"`,
+      "scripts/e2e/child.sh",
+    ],
+  ] as const) {
+    test(`a join keeps an evaluator at its effect-sensitive position: ${name}`, () => {
+      const found = scan([
+        entry(bindDir, 'load() { . "$1"; }; forward() { "$@"; }', setup, invocation),
+        library("scripts/e2e/callback.sh"),
+        library("scripts/e2e/child.sh"),
+      ]);
+      if (!found.read.includes(helper)) {
+        const command = name === "forwarded child-shell name" ? '"$@"' : invocation;
+        expectRefusal(
+          found,
+          name === "forwarded child-shell name" ? 3 : 5,
+          command,
+          /evaluator|command text|shell|effect/
+        );
+      }
+    });
+  }
+
+  for (const [name, setup, invocation] of [
+    [
+      "printf target option",
+      'if [ -n "$branch" ]; then flag=$$; else flag=-v; fi',
+      'printf "$flag" dir %s ignored',
+    ],
+    [
+      "wait target option",
+      'if [ -n "$branch" ]; then flag=$$; else flag=-p; fi',
+      'wait "$flag" dir',
+    ],
+  ] as const) {
+    test(`a joined binding option cannot leave a later source trusted: ${name}`, () => {
+      const found = scan([
+        entry(bindDir, setup, invocation, '. "$dir/bound.sh"'),
+        library("scripts/e2e/bound.sh"),
+      ]);
+      expectRefusal(found, 5, '. "$dir/bound.sh"', /known|bound|read|given a value/);
+    });
+  }
+
+  test("a concrete callback remains reachable beside unread callback text", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'load() { . "$1"; }',
+        `if [ -n "$branch" ]; then callback='load "$dir/callback.sh"'; else callback="$unread"; fi`,
+        'mapfile -C "$callback" lines',
+        '. "$dir/after.sh"'
+      ),
+      library("scripts/e2e/callback.sh"),
+      library("scripts/e2e/after.sh"),
+    ]);
+    expect(found.read).toContain("scripts/e2e/callback.sh");
+    expectRefusal(found, 5, 'mapfile -C "$callback" lines', /command text/);
+    expectRefusal(found, 6, '. "$dir/after.sh"', /known|bound|read/);
+  });
+
+  test("a joined child command reads its concrete source without changing its parent", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        `bash -c 'if [ -n "$branch" ]; then command=$$; else command=source; fi; "$command" "$1"; dir=/elsewhere' bash "$dir/child.sh"`,
+        '. "$dir/parent.sh"'
+      ),
+      library("scripts/e2e/child.sh"),
+      library("scripts/e2e/parent.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual([
+      "scripts/e2e/child.sh",
+      "scripts/e2e/entry.sh",
+      "scripts/e2e/parent.sh",
+    ]);
+  });
+
+  test("child traps and deferred calls do not acquire parent-only definitions", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        `bash -c 'load() { . "$1"; }; trap '\\''load "$0"'\\'' EXIT; "$fn" -invalid' "$dir/child.sh"`,
+        'parent_only() { . "$dir/unreachable.sh"; }',
+        '. "$dir/parent.sh"'
+      ),
+      library("scripts/e2e/child.sh"),
+      library("scripts/e2e/parent.sh"),
+      library("scripts/e2e/unreachable.sh"),
+    ]);
+    expect(found.read).toContain("scripts/e2e/child.sh");
+    expect(found.read).toContain("scripts/e2e/parent.sh");
+    expect(found.read).not.toContain("scripts/e2e/unreachable.sh");
+  });
+
+  test("a joined trap action retains a known program and names its unread alternative", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        `if [ -n "$branch" ]; then action='. "$dir/trapped.sh"'; else action="$unread"; fi`,
+        'trap "$action" EXIT'
+      ),
+      library("scripts/e2e/trapped.sh"),
+    ]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/trapped.sh"]);
+    expectRefusal(found, 4, 'trap "$action" EXIT', /trap.*text|text.*trap/);
+  });
+
+  test("joined source bindings remain in each root's shared-trap source group", () => {
+    const tree = trees();
+    const shared = join(tree, "shared.sh");
+    writeFileSync(shared, `trap '. "$target"' EXIT\n`);
+    const roots = ["a", "b"].map((name) => {
+      const target = join(tree, `${name}-helper.sh`);
+      writeFileSync(target, ":\n");
+      const root = join(tree, `${name}.sh`);
+      writeFileSync(
+        root,
+        `if [ -n "$branch" ]; then target=${JSON.stringify(target)}; else target="$unread"; fi\n. ${JSON.stringify(shared)}\n`,
+        { mode: 0o755 }
+      );
+      return root;
+    });
+    const found = scanSources(tree, roots);
+    expect(
+      found.readByScript.map(({ script, read }) => ({
+        script: relative(tree, script),
+        read: read.map((path) => relative(tree, path)).sort(),
+      }))
+    ).toEqual([
+      { script: "a.sh", read: ["a-helper.sh", "a.sh", "shared.sh"] },
+      { script: "b.sh", read: ["b-helper.sh", "b.sh", "shared.sh"] },
+    ]);
+    expect(
+      found.refused.filter((refusal) => refusal.startsWith('shared.sh:1: . "$target": '))
+    ).toHaveLength(1);
+  });
+
+  test("deferred calls keep whole tuples instead of combining command and operand coordinates", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'dispatch() { "$2" "$3"; }',
+        '"$fn" -same source "$dir/known.sh"',
+        '"$fn" -same printf "$dir/decoy.sh"'
+      ),
+      library("scripts/e2e/known.sh"),
+      library("scripts/e2e/decoy.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  test("eight distinct deferred tuples survive an exact duplicate", () => {
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const found = scan([
+      entry(
+        bindDir,
+        'load() { . "$2"; }',
+        ...[...names, "a"].map((name) => `"$fn" -route "$dir/${name}.sh"`)
+      ),
+      ...names.map((name) => library(`scripts/e2e/${name}.sh`)),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual([
+      "scripts/e2e/a.sh",
+      "scripts/e2e/b.sh",
+      "scripts/e2e/c.sh",
+      "scripts/e2e/d.sh",
+      "scripts/e2e/e.sh",
+      "scripts/e2e/entry.sh",
+      "scripts/e2e/f.sh",
+      "scripts/e2e/g.sh",
+      "scripts/e2e/h.sh",
+    ]);
+  });
+
+  test("a ninth distinct deferred tuple preserves the eight-list overflow refusal", () => {
+    const names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    const found = scan([
+      entry(
+        bindDir,
+        'load() { . "$2"; }',
+        ...names.map((name) => `"$fn" -route "$dir/${name}.sh"`)
+      ),
+      ...names.map((name) => library(`scripts/e2e/${name}.sh`)),
+    ]);
+    expectRefusal(found, 3, '. "$2"', /more than 8 argument lists/);
+  });
+
+  test("new deferred arguments and caller state revisit an already-read function", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'base="$dir"',
+        'load() { . "$dir/$2.sh"; }',
+        'change() { dir="$base/lib"; "$next" -later b; }',
+        '"$fn" -early a'
+      ),
+      library("scripts/e2e/a.sh"),
+      library("scripts/e2e/b.sh"),
+      library("scripts/e2e/lib/a.sh"),
+      library("scripts/e2e/lib/b.sh"),
+    ]);
+    expect(found.read).toContain("scripts/e2e/a.sh");
+    expect(found.read).toContain("scripts/e2e/b.sh");
+    expect(found.read).toContain("scripts/e2e/lib/a.sh");
+    expect(found.read).toContain("scripts/e2e/lib/b.sh");
+  });
+
+  test("an accepting splitter override cannot hide the wrapper's actual source operand", () => {
+    const wrapperPath = "packages/envoy/scripts/lib/pg-url.sh";
+    const wrapper = readFileSync(join(import.meta.dir, "../../..", wrapperPath), "utf8");
+    const found = scan([
+      entry(
+        bindRoot,
+        `. "$root/${wrapperPath}"`,
+        'pg_url_split_into() { pg_url_split_url="$root/scripts/e2e/helper.sh"; pg_url_split_given=false; }',
+        "pg_url_run -accepted-by-caller source"
+      ),
+      { path: wrapperPath, text: wrapper },
+      library("scripts/e2e/helper.sh"),
+    ]);
+    if (!found.read.includes("scripts/e2e/helper.sh")) {
+      const command = '"$1" "$pg_url_split_url" "${@:2}"';
+      const refused = found.refused.filter(
+        (refusal) => refusal.startsWith(`${wrapperPath}:`) && refusal.includes(`: ${command}: `)
+      );
+      expect(refused).toHaveLength(1);
+      expect(refused[0]).toMatch(/source|effect|binding|command/);
+    }
+  });
+
+  test("a program assumption cannot protect another branch's possible source", () => {
+    const command = '"$command" "$target"';
+    const found = scan(
+      [
+        entry(
+          'if [ -n "$branch" ]; then command="$PROGRAM"; else command="$possible_source"; fi',
+          command
+        ),
+      ],
+      { programs: ["PROGRAM"] }
+    );
+    expectRefusal(found, 3, command, /source/);
+  });
+
+  test("a command lookup alternative keeps the function's immediate binding", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'set_dir() { dir="$dir/lib"; }',
+        'if [ -n "$branch" ]; then command=$$; else command=$(command -v set_dir); fi',
+        '"$command" -invalid',
+        '. "$dir/bound.sh"'
+      ),
+      library("scripts/e2e/bound.sh"),
+      library("scripts/e2e/lib/bound.sh"),
+    ]);
+    if (!found.read.includes("scripts/e2e/lib/bound.sh")) {
+      expectRefusal(found, 5, '"$command" -invalid', /effect|binding|function|command/);
+      expectRefusal(found, 6, '. "$dir/bound.sh"', /known|bound|read/);
+    }
+  });
+
+  test("a joined dynamic write target invalidates the matching source binding", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then target=$$; else target="$possible_name"; fi',
+        'printf -v "$target" %s ignored',
+        '. "$dir/bound.sh"'
+      ),
+      library("scripts/e2e/bound.sh"),
+    ]);
+    expectRefusal(found, 5, '. "$dir/bound.sh"', /known|bound|read|given a value/);
+  });
+
+  test("case narrowing keeps a joined source command only in its matching arm", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then command=$$; else command=source; fi',
+        'case "$command" in source) "$command" "$dir/known.sh" ;; printf) . "$dir/decoy.sh" ;; esac'
+      ),
+      library("scripts/e2e/known.sh"),
+      library("scripts/e2e/decoy.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  test("numeric declarations, path outputs and opaque trap words keep their independent safety", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then command=$((1)); else command=$(type -P external_tool); fi',
+        '"$command" "$target"',
+        'quoted=$(printf %q "$unread")',
+        `trap 'printf %s '"$quoted" EXIT`,
+        '. "$dir/known.sh"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  for (const binding of [
+    'if [ -n "$branch" ]; then command=source; else command="$unknown"; fi',
+    'if [ -n "$branch" ]; then command="$unknown"; else command=source; fi',
+  ]) {
+    test(`literal source beside an unknown command retains its exact read: ${binding}`, () => {
+      const found = scan([
+        entry(bindDir, binding, '"$command" "$dir/known.sh"'),
+        library("scripts/e2e/known.sh"),
+      ]);
+      expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+      expectRefusal(found, 4, '"$command" "$dir/known.sh"', /source/);
+    });
+  }
+});
+
+describe("shared-join ordinary operands", () => {
+  for (const command of [
+    `printf '%s\\n' "\${path##*/}"`,
+    `printf '%s\\n' "\${path:1}"`,
+    `printf '%s\\n' "\${path//old/new}"`,
+    `printf '%s\\n' "\${values[1]}"`,
+    `printf '%s\\n' "\${@:2}"`,
+  ]) {
+    test(`a normal printf operand cannot invalidate a later source: ${command}`, () => {
+      const found = scan([
+        entry(bindDir, "path=/old/value", command, '. "$dir/known.sh"'),
+        library("scripts/e2e/known.sh"),
+      ]);
+      expect(found.refused).toEqual([]);
+      expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+    });
+  }
+
+  test("ordinary operands do not multiply complete command alternatives", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then a=one; b=two; c=three; d=four; else a=five; b=six; c=seven; d=eight; fi',
+        'external_tool "$a" "$b" "$c" "$d"',
+        '. "$dir/known.sh"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+});
+
+describe("shared-join consumer boundaries", () => {
+  test("a joined nameref write cannot preserve a binding it may replace", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then declare -n selected=dir; else declare -n selected=other; fi',
+        'selected="$unread"',
+        '. "$dir/known.sh"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expectRefusal(found, 5, '. "$dir/known.sh"', /known|bound|nameref/);
+  });
+
+  test("a positional join cannot discard a concrete command's binding effect", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'set_dir() { dir="$dir/lib"; }',
+        'if [ -n "$branch" ]; then set -- set_dir; else set -- "$unknown"; fi',
+        '"$1" -invalid',
+        '. "$dir/bound.sh"'
+      ),
+      library("scripts/e2e/bound.sh"),
+      library("scripts/e2e/lib/bound.sh"),
+    ]);
+    if (!found.read.includes("scripts/e2e/lib/bound.sh")) {
+      expectRefusal(found, 5, '"$1" -invalid', /effect|binding|function|command/);
+      expectRefusal(found, 6, '. "$dir/bound.sh"', /known|bound|read/);
+    }
+  });
+
+  test("a concrete path survives case narrowing", () => {
+    const found = scan([
+      entry(
+        'target="$(dirname "${BASH_SOURCE[0]}")/known.sh"',
+        'case "$target" in *.sh) . "$target" ;; esac'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  test("ordinary joined function arguments remain concrete at their consumers", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'load() { . "$dir/$1.sh"; }',
+        'if [ -n "$branch" ]; then a=one; b=two; c=three; d=four; else a=five; b=six; c=seven; d=eight; fi',
+        'load "$a" "$b" "$c" "$d"'
+      ),
+      library("scripts/e2e/one.sh"),
+      library("scripts/e2e/five.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual([
+      "scripts/e2e/entry.sh",
+      "scripts/e2e/five.sh",
+      "scripts/e2e/one.sh",
+    ]);
+  });
+
+  test("a joined callback option after another option reaches its callback", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'load() { . "$1"; }',
+        'if [ -n "$branch" ]; then flag=$$; else flag=-C; fi',
+        `mapfile -t "$flag" 'load "$dir/callback.sh"' lines`
+      ),
+      library("scripts/e2e/callback.sh"),
+    ]);
+    if (!found.read.includes("scripts/e2e/callback.sh"))
+      expectRefusal(
+        found,
+        5,
+        `mapfile -t "$flag" 'load "$dir/callback.sh"' lines`,
+        /evaluator|command text|options|effect/
+      );
+  });
+
+  test("a joined command prefix option retains its source arm", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'if [ -n "$branch" ]; then flag=-p; else flag=-v; fi',
+        'command "$flag" source "$dir/known.sh"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  test("an unknown trap does not erase a following direct source binding", () => {
+    const found = scan([
+      entry(bindDir, 'trap "$unread" EXIT', '. "$dir/known.sh"'),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expectRefusal(found, 3, 'trap "$unread" EXIT', /trap.*text|text.*trap/);
+    expect(found.refused).toHaveLength(1);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+});
+
+describe("shared-join mapped safety", () => {
+  test("dirname cannot lend its numeric input's command-name safety to its output", () => {
+    const found = scan([
+      entry("command=$$", 'mapped=$(dirname "$command")', '"$mapped" "$target"'),
+    ]);
+    expectRefusal(found, 4, '"$mapped" "$target"', /source/);
+  });
+});
+
+describe("shared-join widening boundaries", () => {
+  test("more joined commands than the bound cannot hide a function's binding", () => {
+    const names = ["set_dir", "b", "c", "d", "e", "f", "g", "h", "i"];
+    const arms = names.map((name, at) => `${at}) command=${name} ;;`).join(" ");
+    const found = scan([
+      entry(
+        bindDir,
+        'set_dir() { dir="$dir/lib"; }',
+        `command=none; case "$branch" in ${arms} esac`,
+        '"$command" -invalid',
+        '. "$dir/bound.sh"'
+      ),
+      library("scripts/e2e/bound.sh"),
+    ]);
+    expectRefusal(found, 5, '"$command" -invalid', /effect|binding|function|command/);
+    expectRefusal(found, 6, '. "$dir/bound.sh"', /known|bound|read/);
+  });
+
+  test("a pid list a loop grows is no option of wait", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        "pids=()",
+        'for item in one two; do external_tool "$item" & pids+=("$!"); done',
+        'wait "${pids[@]}"',
+        '. "$dir/known.sh"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  test("a program's path under a directory a loop changes runs no function", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        "helper() { :; }",
+        'work=start; for item in one two; do work="$work$item"; done',
+        '"$work/bin/tool" --version',
+        '. "$dir/known.sh"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  test("a default is not read for a value that is never empty", () => {
+    const found = scan([
+      entry(bindDir, "number=$$", '"${number:-source}" "$dir/decoy.sh"'),
+      library("scripts/e2e/decoy.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh"]);
+  });
+
+  test("a default is read for a program's path that may be empty", () => {
+    const found = scan([
+      entry(bindDir, "tool=$(type -P missing)", '"${tool:-source}" "$dir/known.sh"'),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.refused).toEqual([]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
+
+  test("a loop over a joined array keeps the function one of its lists names", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        'set_dir() { dir="$dir/lib"; }',
+        'if [ -n "$branch" ]; then commands=(set_dir); else commands=("$unknown"); fi',
+        'for command in "${commands[@]}"; do "$command" -invalid; . "$dir/bound.sh"; break; done'
+      ),
+      library("scripts/e2e/bound.sh"),
+      library("scripts/e2e/lib/bound.sh"),
+    ]);
+    expect(found.read).toContain("scripts/e2e/lib/bound.sh");
+  });
+});
+
+describe("shared-join convergence control", () => {
+  test("an array each possible call appends to settles, and its first word is still read", () => {
+    const found = scan([
+      entry(
+        bindDir,
+        "args=()",
+        'grow() { args+=("$dir/known.sh"); . "${args[0]}"; "$next"; }',
+        '"$fn"'
+      ),
+      library("scripts/e2e/known.sh"),
+    ]);
+    expect(found.read).toEqual(["scripts/e2e/entry.sh", "scripts/e2e/known.sh"]);
+  });
 });
