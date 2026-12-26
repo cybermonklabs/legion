@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -1101,7 +1102,7 @@ func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 
 const ranPastItsLeaseLine = "outbox row ran past its lease; its finish or retry fences on the token, and a drop of its issue's catch-ups keeps a catch-up naming kept decisions while its claim stands"
 
-const lapsingAsk = "dispatch://LEGION-1/ask/ask-1"
+const lapsingAsk = catchUpApprovalText
 
 type lapsingCatchUp struct {
 	pool      *store.Pool
@@ -1121,7 +1122,7 @@ func newLapsingCatchUp(t *testing.T) *lapsingCatchUp {
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)}
-	keepDecision(t, pool, records, "LEGION-1", lapsingAsk, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
+	keepCatchUpApproval(t, pool, records, "LEGION-1")
 	keptCatchUp(t, pool, records, "LEGION-1", 1, clock.Now())
 	rows := catchUpRows(t, pool, "LEGION-1")
 	if naming := catchUpsNaming(t, pool, "LEGION-1", 0, lapsingAsk); len(rows) != 1 || namingRef(naming) != 1 {
@@ -1131,7 +1132,8 @@ func newLapsingCatchUp(t *testing.T) *lapsingCatchUp {
 	publisher := &hookPublisher{}
 	return &lapsingCatchUp{pool: pool, records: records, clock: clock, publisher: publisher, logs: logs, row: rows[0],
 		runner: &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-			notices: publisher, supervisor: sup, project: "legion", now: clock.Now, clock: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}}
+			notices: publisher, supervisor: sup, project: "legion", now: clock.Now, clock: clock, gatedSteps: config.DesignGateRootIssues.Steps(),
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}}
 }
 
 func (l *lapsingCatchUp) drop(launch uint64) error {
@@ -1168,8 +1170,8 @@ func (l *lapsingCatchUp) toldOnce(t *testing.T) {
 		t.Fatalf("%s was told %d times by the catch-ups published, want once: a run past its lease still tells what its row "+
 			"claims, so a drop of the root's catch-ups keeps that row, and the fresh catch-up names nothing of it", lapsingAsk, told)
 	}
-	if left := keptDecisions(t, l.pool, l.records, "LEGION-1"); len(left) != 0 {
-		t.Fatalf("kept after every due row ran = %s, want none: the telling forgets what it named", keptRefs(left))
+	if left, kept := readKeptApproval(t, l.pool, "LEGION-1"); kept {
+		t.Fatalf("approval after every due row ran = %+v, want none", left)
 	}
 	if rows := outboxRows(t, l.pool); rows != 0 {
 		t.Fatalf("%d rows left in the outbox after every due row ran, want none", rows)

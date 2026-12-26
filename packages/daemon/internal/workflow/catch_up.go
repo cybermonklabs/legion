@@ -113,7 +113,7 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 	var kept *record.KeptDecisions
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		var decided string
-		if decided, kept, err = ParkedDecisionTask(ctx, tx, records, steps, issue); err != nil {
+		if decided, kept, err = ReadmittedApprovalTask(ctx, tx, records, steps, issue); err != nil {
 			return err
 		}
 		catchUp.Decided, catchUp.Kept = decided, kept

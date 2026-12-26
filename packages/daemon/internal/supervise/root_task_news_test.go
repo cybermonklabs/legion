@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	heldDecisions = `{"decisions":["LEGION-208","LEGION-209"]}`
-	keptDecisions = `{"decisions":["LEGION-208"]}`
-	wholeText     = "A person decided on LEGION-208 and on LEGION-209 while nobody could hear them. Read each."
-	narrowedText  = "A person decided on LEGION-208 while nobody could hear it. Read it."
+	heldDecisions = `{"step":"spec","approved":2,"latest":6}`
+	keptDecisions = `{"step":"spec","approved":2,"latest":7}`
+	wholeText     = "A person approved version 2. Request approval of version 6."
+	narrowedText  = "A person approved version 2. Request approval of version 7."
 )
 
 type fakeNews struct {
@@ -52,7 +52,7 @@ func heldEntryNews(t *testing.T) []byte {
 
 func narrowingRootTask(t *testing.T) func(context.Context, Claim, Delivery) (string, []byte, []byte, error) {
 	return func(_ context.Context, _ Claim, d Delivery) (string, []byte, []byte, error) {
-		if !strings.Contains(string(d.Kept), "LEGION-209") {
+		if !strings.Contains(string(d.Kept), `"latest":6`) {
 			return d.Task, d.Kept, d.News, nil
 		}
 		if len(d.News) == 0 {
@@ -104,8 +104,8 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	h.must(entry)
 
 	sent := h.wantPrompts(1)[0]
-	if strings.Contains(sent.Message, "LEGION-209") {
-		t.Fatalf("the prompt %q names LEGION-209, which has left the tree", sent.Message)
+	if strings.Contains(sent.Message, "approval of version 6") {
+		t.Fatalf("the prompt %q still asks for version 6", sent.Message)
 	}
 	p := h.pending()
 	wantNamesExactly(t, "at the narrowed task's send", sent.Message, p.News)
@@ -124,8 +124,8 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	h.advance(30 * time.Second)
 	prompts := h.wantPrompts(2)
 	resent := prompts[1]
-	if strings.Contains(resent.Message, "LEGION-209") {
-		t.Fatalf("the prompt sent again after the provider error, %q, names LEGION-209 again", resent.Message)
+	if strings.Contains(resent.Message, "approval of version 6") {
+		t.Fatalf("the prompt sent again after the provider error, %q, asks for version 6 again", resent.Message)
 	}
 	wantNamesExactly(t, "at the send after the provider error", resent.Message, h.pending().News)
 }

@@ -34,7 +34,7 @@ func recordOfReview(t *testing.T, fact Fact) reviewRecord {
 		t.Fatalf("decoded %#v, want a review fact", fact)
 	}
 	return reviewRecord{Kind: review.ReviewKind, CarriesVersion: review.CarriesVersion, CarryKnown: review.CarryKnown,
-		OpensGate: review.OpensGate(), Carry: review.Carry()}
+		OpensGate: review.OpensGate(), Carry: review.CarriesVersion != nil}
 }
 
 func withPayloadKey(t *testing.T, event []byte, key string, value json.RawMessage) []byte {

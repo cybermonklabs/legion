@@ -27,10 +27,8 @@ import (
 )
 
 const (
-	whoRoot      = "LEGION-900"
-	whoDoc       = "artifact-900"
-	whoParked    = "LEGION-901"
-	whoParkedDoc = "artifact-901"
+	whoRoot = "LEGION-900"
+	whoDoc  = "artifact-900"
 )
 
 type whoMaker struct {
@@ -152,35 +150,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 					t.Fatalf("execute the gate seed: %v", err)
 				}
 				return whoGate(t, pool, records, whoRoot), whoLines(t, logs)
-			}},
-		{name: "a person's handover of a parked labelled root", version: 2,
-			want: func(m whoMaker) string {
-				if m.person && m.carries == nil {
-					return "queued=true listings=1"
-				}
-				return "queued=false listings=0"
-			},
-			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
-				pool, records, engine := whoStore(t, log, "", "")
-				client := &eventLogDispatch{}
-				client.issues = map[string]dispatch.Issue{whoParked: {Key: whoParked, Status: "backlog", Title: whoParked, Rank: "A", HandedOver: true,
-					Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: whoParkedDoc, LastSeq: 8}}
-				w := &workflowRuntime{dispatch: client, log: log}
-				prepared, err := w.prepareArtifact(context.Background(), m.fact(whoParked, whoParkedDoc, 2))
-				if err != nil {
-					t.Fatalf("prepare the approval: %v", err)
-				}
-				if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-9", prepared, engine); err != nil {
-					t.Fatalf("apply the approval: %v", err)
-				}
-				var pending bool
-				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-					pending, err = records.PersonHandoverPending(ctx, tx, whoParked)
-					return err
-				}); err != nil {
-					t.Fatalf("read the handover of %s: %v", whoParked, err)
-				}
-				return fmt.Sprintf("queued=%t listings=%d", pending, client.parkedReads["LEGION"]), whoLines(t, logs)
 			}},
 		{name: "the pending-basis seed's read of the ancestor's approval", version: 2, want: opensFor("open", "pending"),
 			run: func(t *testing.T, m whoMaker, _ *syncBuffer, _ *slog.Logger) (string, []string) {

@@ -969,9 +969,6 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), "linger-closed"); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {
-		return intake.Result{}, err
-	}
 	for _, child := range handed {
 		if err := e.handOver(ctx, tx, *issue, child); err != nil {
 			return intake.Result{}, err
@@ -1017,40 +1014,4 @@ func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue
 		}
 	}
 	return nil
-}
-
-func (e *Engine) warnKeptDecisionsOfAClosedTree(ctx context.Context, tx pgx.Tx, root record.Issue, handed []record.Issue) error {
-	goesWithAChild := make(map[string]bool, len(handed))
-	for _, child := range handed {
-		goesWithAChild[child.Key] = true
-	}
-	kept, err := e.store.ParkedDecisions(ctx, tx, root.Key)
-	if err != nil {
-		return err
-	}
-	for _, decision := range kept {
-		e.keptDecisionOfAClosedTree(ctx, root.Key, decision.Ref, decision.Issue, keptDecisionStands(decision), goesWithAChild)
-	}
-	return nil
-}
-
-func keptDecisionStands(decision record.ParkedDecision) string {
-	switch {
-	case decision.HeldBy.Claim != "":
-		return "held by its architect's unconfirmed task"
-	case decision.ClaimedBy != 0:
-		return "claimed by a start or a catch-up"
-	default:
-		return "kept for its issue's tree"
-	}
-}
-
-func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue, where string, goesWithAChild map[string]bool) {
-	if goesWithAChild[issue] {
-		e.logOnCommit(ctx, "workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion",
-			"ref", ref, "root", root, "issue", issue, "where", where)
-		return
-	}
-	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice",
-		"ref", ref, "root", root, "issue", issue, "where", where)
 }

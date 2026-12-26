@@ -55,7 +55,6 @@ type liveDispatch struct {
 	readPaths         map[string]int
 	heldListing       chan struct{}
 	listingArrived    chan struct{}
-	parkedListing     bool
 	fed               map[string]int64
 	reviewLists       map[string]string
 	blocks            []dispatch.DocumentBlock
@@ -488,14 +487,8 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
-	statuses := req.URL.Query()["status"]
-	for key, issue := range b.issues {
-		switch {
-		case b.parkedListing && len(statuses) > 0:
-			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
-				listed = append(listed, b.issueBody(key))
-			}
-		case b.lists:
+	if b.lists {
+		for key := range b.issues {
 			listed = append(listed, b.issueBody(key))
 		}
 	}

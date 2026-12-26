@@ -17,7 +17,7 @@
 ["TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept"]	300
 ["TestAClaimsRunIsARunThatStoresTheClaim"]	300
 ["TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing"]	300
-["TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears"]	300
+["TestAClearHandsItsForgetTheChangesRequestsOfTheIssuesItClears"]	300
 ["TestAClearKeepsAPullRequestItsIssueLeftWhoseEndWasWrittenAlone"]	300
 ["TestAClearKeepsTheMergeOfARowItDeletes"]	300
 ["TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot"]	300
@@ -79,8 +79,6 @@
 ["TestANumberedNameIsOneNoKeyAgentOrRoleHolds"]	300
 ["TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain"]	300
 ["TestAParentlessChildsCloseAndStatusChangeReachTheTreeRoot"]	300
-["TestAParkedDecisionKeepsItsDecisionThroughTheRow"]	300
-["TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed"]	300
 ["TestAPassBuildsItsParentChainOnce"]	300
 ["TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue"]	300
 ["TestAPausedProjectsHeldRowsAreNotClaimable"]	300

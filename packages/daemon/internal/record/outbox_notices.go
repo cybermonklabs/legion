@@ -51,8 +51,6 @@ type Notice struct {
 	Ref              string           `json:"ref,omitempty"`
 	Review           EventMark        `json:"review,omitzero"`
 	Artifact         string           `json:"artifact,omitempty"`
-	Decision         DecisionKind     `json:"decision,omitempty"`
-	Root             string           `json:"root,omitempty"`
 	Update           *UpdateStalled   `json:"update,omitempty"`
 	Pause            *ProjectPause    `json:"pause,omitempty"`
 	Volume           *VolumeNearFull  `json:"volume,omitempty"`

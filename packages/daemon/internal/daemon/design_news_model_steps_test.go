@@ -516,31 +516,12 @@ func (m *newsModel) rootTask() {
 	m.t.Helper()
 	a := m.architect
 	m.entry = max(m.entry, rolePhaseRow(m.t, m.r.pool, pathRoot, claim.RoleArchitect).Entry) + 1
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC).Add(time.Duration(m.entry) * time.Hour)
-	stays := record.DecisionMark{Issue: pathRoot, Ref: fmt.Sprintf("dispatch://%s/ask/entry-%d-stays", pathRoot, m.entry),
-		Decision: record.DecisionAskAnswered, Actor: "user:alice", At: at}
-	replaced := stays
-	replaced.Ref, replaced.At = fmt.Sprintf("dispatch://%s/ask/entry-%d-replaced", pathRoot, m.entry), at.Add(time.Minute)
-	keep := func(marks ...record.DecisionMark) {
-		m.r.inTx(func(tx pgx.Tx) error {
-			for _, mark := range marks {
-				if err := m.r.records.AddParkedDecision(m.r.ctx, tx, record.ParkedDecision{Issue: mark.Issue, Ref: mark.Ref,
-					Decision: mark.Decision, Actor: mark.Actor, At: mark.At}); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-	}
-	keep(stays, replaced)
-	task := fmt.Sprintf("A person decided on the tree of %s while nobody in it could hear them: %s and %s. Read each before you continue.",
-		pathRoot, stays.Ref, replaced.Ref)
+	task := "Read the work record and continue."
 	m.r.architectRow(m.entry, task)
 	if a.machine != nil {
 		m.handle(a, supervise.StreamTurnStart{Claim: a.token})
 	}
-	request := record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: claim.RoleArchitect, Generation: m.rootGen, Entry: m.entry, Task: task,
-		Kept: &record.KeptDecisions{Decisions: []record.DecisionMark{stays, replaced}}}
+	request := record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: claim.RoleArchitect, Generation: m.rootGen, Entry: m.entry, Task: task}
 	mark := m.r.lastRowID()
 	m.r.inTx(func(tx pgx.Tx) error {
 		row, err := record.NewOutboxRow(pathRoot, request, time.Now().UTC())
@@ -555,9 +536,6 @@ func (m *newsModel) rootTask() {
 	}); len(ran) != 1 {
 		m.fail("the root architect's starts of entry %d run = %d, want the one queued", m.entry, len(ran))
 	}
-	newer := replaced
-	newer.At = replaced.At.Add(time.Hour)
-	keep(newer)
 	if a.machine == nil {
 		a.machine, a.conn = m.r.connect(pathRoot, claim.RoleArchitect)
 		m.settle(a)
@@ -568,8 +546,8 @@ func (m *newsModel) rootTask() {
 	if a.next == "" {
 		m.fail("the root's architect was sent no task of entry %d: %+v", m.entry, a.machine.Claim().Pending)
 	}
-	if text := m.root.prompts[a.next].text; !strings.Contains(text, stays.Ref) || strings.Contains(text, replaced.Ref) {
-		m.fail("the root's architect's task of entry %d is %q, want it naming %s alone: the narrowing, the step's own premise", m.entry, text, stays.Ref)
+	if text := m.root.prompts[a.next].text; !strings.Contains(text, task) {
+		m.fail("the root's architect's task of entry %d is %q, want it to carry %q", m.entry, text, task)
 	}
 	m.handle(a, supervise.StreamTurnStart{Claim: a.token})
 	a.turn, a.next = a.next, ""

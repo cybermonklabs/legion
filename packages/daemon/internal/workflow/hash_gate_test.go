@@ -211,32 +211,6 @@ func assertWait(t *testing.T, pool *pgxpool.Pool, waited int, by record.Answer, 
 	}
 }
 
-func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, issue string, notice record.Notice) record.RelayOutcome {
-	t.Helper()
-	decision, ok := record.SpecDecision(notice.Kind)
-	if !ok {
-		t.Fatalf("a %s notice is no spec decision", notice.Kind)
-	}
-	until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
-	parked := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 4, Status: "backlog",
-		DispatchStatus: "backlog", Rank: "U", LingerUntil: &until}
-	var outcome record.RelayOutcome
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		gates, err := record.NewStore().GatesOf(t.Context(), tx, issue)
-		if err != nil {
-			return err
-		}
-		if superseded := NoticeSuperseded(gates, steps, issue, notice, decision); superseded != nil {
-			t.Fatalf("the %s notice %+v reads superseded by %+v, want it the person's word", notice.Kind, notice, superseded)
-		}
-		outcome, err = record.RelayParkedDecision(t.Context(), tx, record.NewStore(), issue, parked, true,
-			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: notice.Review.At, Seq: notice.Review.Seq,
-				Artifact: notice.Artifact, Version: notice.Version}, notice, steps)
-		return err
-	})
-	return outcome
-}
-
 func openedWithVerdict(approved, current int) string {
 	return fmt.Sprintf("The design gate of LEGION-208 opened: a person approved version %d of its spec document (artifact-208), "+
 		"which Dispatch reports current for version %d, and every step the deployment gates now stands open, "+
@@ -324,9 +298,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			}
 			assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
 			assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
-			if outcome := relayOfParked(t, pool, steps, gatedRoot, approved[0]); outcome != record.RelayNoPerson {
-				t.Fatalf("the relay of the opening on a parked tree = %v, want RelayNoPerson", outcome)
-			}
+			assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
 		})
 		t.Run("a root waiting on the gate is answered as an approval answers it", func(t *testing.T) {
 			t.Parallel()
@@ -376,6 +348,8 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 1)
 		assertOutboxCount(t, pool, string(record.OutboxKindRoleMessage), 0)
 		assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder", "LEGION-209/holder")
+
+		assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
 	})
 
 	t.Run("W4b", func(t *testing.T) {
@@ -701,9 +675,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if len(opened) != 1 || opened[0].Actor != "" || opened[0].Version != 3 || !strings.Contains(opened[0].Reason, verdict) {
 			t.Fatalf("carried-gate-opened notices = %+v, want one with no actor whose reason says %q", opened, verdict)
 		}
-		if outcome := relayOfParked(t, pool, steps, "LEGION-209", opened[0]); outcome != record.RelayNoPerson {
-			t.Fatalf("the relay of the opening on a parked tree = %v, want RelayNoPerson", outcome)
-		}
+		assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
 	})
 
 	t.Run("W14", func(t *testing.T) {

@@ -61,7 +61,6 @@
 ["TestADatabaseMainMigratedUpgradesWithEveryRowItHolds"]	300
 ["TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades"]	300
 ["TestADatabaseTodaysMainMigratedTakesTheClaimSessionsMigrationBelowItsNewest"]	300
-["TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion"]	300
 ["TestADeclineOfTheSameWorkKeepsItsMomentAndTellsNobody"]	300
 ["TestADeclineToAnotherRoleIsToldAndAFailedReadKeepsTheWork"]	300
 ["TestADeclineWritesItsRowAndItsMessageOnce"]	300
@@ -73,10 +72,7 @@
 ["TestADeliveryKeepsItsBranch"]	300
 ["TestADeliveryKeepsItsStartAtBranchThroughARestart"]	300
 ["TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID"]	300
-["TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds"]	300
 ["TestADeliveryRoundTripsThePlanTaskItsStartNamed"]	300
-["TestADeliveryWrittenBackUnconfirmedHoldsWhatItsConfirmationTold"]	300
-["TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold"]	300
 ["TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem"]	300
 ["TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter"]	300
 ["TestADesignNewsItemAtARootsNewGenerationCounts"]	300
@@ -88,7 +84,6 @@
 ["TestAGateOfOneDocumentSurvivesTheUpgrade"]	300
 ["TestAGoneSchemaReadsAsNoLegacyClaims"]	300
 ["TestAGrantReadsNoClaimOfAnotherIssue"]	300
-["TestAHoldReleaseLeavesAClaimThatCounts"]	300
 ["TestAHolderThatAsksAgainAtOnceDoesNotPassAWaiter"]	300
 ["TestAHookPromptNamingAClaimIsDecidedByTheClaimItNames"]	300
 ["TestAHookThatPanicsOnTheWatchersGoroutineIsLoggedAndTheRestRun"]	300
@@ -678,7 +673,6 @@
 ["TestTreeScopeRefusesAnUnrecordedIssueOrPullRequest"]	300
 ["TestTreeScopeResolvesRecordedAndOptionalIssues"]	300
 ["TestTurnStepSuspensionAndSessionWritesStayHOT"]	300
-["TestTwoComposersNeverBothNameOneKeptDecision"]	300
 ["TestTwoFinishesOfOneIssueAtOnceBothCommit"]	300
 ["TestTxCommitsWhatTheFunctionWrote"]	300
 ["TestTxRollsBackWhatTheFunctionWroteBeforeFailing"]	300

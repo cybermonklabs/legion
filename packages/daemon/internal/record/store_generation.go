@@ -85,17 +85,7 @@ func (by clearIssueBy) relatedRows() string {
 
 func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string, forget KeptForget, describe string) error {
 	if forget == nil {
-		return fmt.Errorf("%s: no forget to run over the decisions kept on it, which the clear must run before it deletes the gates the forget's rule reads", describe)
-	}
-	decisions, err := s.ParkedDecisions(ctx, tx, tree)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	var owed KeptDecisions
-	for _, d := range decisions {
-		if issue == "" || d.Issue == issue {
-			owed.Decisions = append(owed.Decisions, d.Mark())
-		}
+		return fmt.Errorf("%s: no forget to run over the queued changes requests before deleting the gates it reads", describe)
 	}
 	by, key := clearedTree, tree
 	if issue != "" {
@@ -105,7 +95,7 @@ func (s *Postgres) forgetKept(ctx context.Context, tx pgx.Tx, tree, issue string
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if err := forget(ctx, tx, tree, owed, queued); err != nil {
+	if err := forget(ctx, tx, tree, queued); err != nil {
 		return fmt.Errorf("%s: forget what is no longer the person's word: %w", describe, err)
 	}
 	return nil
@@ -116,10 +106,6 @@ func ChangesRequest(payload OutboxPayload) (Notice, bool) {
 	case Notice:
 		if changesRequestKind(payload.Kind) {
 			return payload, true
-		}
-	case ControllerNotice:
-		if payload.Kind == ParkedDecisionNotice && payload.Decision == DecisionDesignChangesRequested {
-			return Notice(payload), true
 		}
 	}
 	return Notice{}, false
@@ -136,11 +122,8 @@ func changesRequestKind(kind NoticeKind) bool {
 
 func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) ([]QueuedChanges, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+by.relatedRows()+`
-		and ((kind = $2 and payload->>'kind' in ($3, $4))
-			or (kind = $5 and payload->>'kind' = $6 and payload->>'decision' = $7))
-		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested",
-		string(OutboxKindControllerNotice), string(ParkedDecisionNotice),
-		string(DecisionDesignChangesRequested))
+		and kind = $2 and payload->>'kind' in ($3, $4)
+		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested")
 	if err != nil {
 		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
 	}

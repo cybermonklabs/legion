@@ -154,9 +154,8 @@ func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 			t.Errorf("start task %q omits %q", task, detail)
 		}
 	}
-	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/spec",
-		Decision: record.DecisionDesignApproved, Actor: "user:alice"}}})
-	if strings.Contains(decided, "view on an approved ancestor") || strings.Contains(decided, "Request approval") {
+	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{})
+	if decided != "" {
 		t.Fatalf("the start task %q with no approval kept names a request or R1's path", decided)
 	}
 }

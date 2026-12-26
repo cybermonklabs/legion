@@ -92,10 +92,6 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
 		},
-		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.ReleaseHeldDecisions(ctx, tx, "legion-test-test-1-implementer", "delivery-1", []DecisionMark{{Ref: "ref-1"}})
-			return err
-		},
 		"record Postgres.RoleHolders": func(ctx context.Context, tx pgx.Tx) error {
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,

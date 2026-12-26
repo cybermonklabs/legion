@@ -67,10 +67,9 @@
 ["TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot"]	120
 ["TestACatchUpCopyCommittedAfterTheFreshOneIsNotPublished"]	120
 ["TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds"]	120
-["TestACatchUpLeavesOutWhatAQueuedStartClaims"]	120
 ["TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven"]	120
-["TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued"]	120
 ["TestACatchUpReadsFromACursorBelowTheLastHandout"]	120
+["TestACatchUpSettlesOnlyTheReadmittedApprovalItNamedWhenQueued"]	120
 ["TestACatchUpWhoseDigestSettlesDuringItsPublishKeepsTheKeptApprovalItWithheld"]	120
 ["TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld"]	120
 ["TestAChainEndsBeforeItsFirstAncestorOfAnotherProject"]	120
@@ -115,7 +114,6 @@
 ["TestAClosedIssueIsNotReopenedByItsLinks"]	120
 ["TestAClosedPullRequestFromBeforeTheRunIsTheTasksCloseOnlyAtItsMerge"]	120
 ["TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart"]	120
-["TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect"]	120
 ["TestACommitsRefusalForGoodStillSendsTheVariant"]	120
 ["TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"]	120
 ["TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot"]	120
@@ -144,8 +142,6 @@
 ["TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent"]	120
 ["TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast"]	120
 ["TestADeathRelaunchGoesAheadOfRelaunchesAfterEndsFromOutsideThePod"]	120
-["TestADecisionAStaleStartReleasesReachesTheRunningArchitect"]	120
-["TestADecisionASupersededTaskNamedIsToldToTheReadmittedArchitect"]	120
 ["TestADecisionThatFailedOnTheReleasesWaitAloneIsLoggedBelowError"]	120
 ["TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead"]	120
 ["TestADeclineInAReplacedPodEndsWithThePod"]	120
@@ -249,9 +245,7 @@
 ["TestAHookPromptReachesTheClaimItNames"]	120
 ["TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace"]	120
-["TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBeforeIt"]	120
 ["TestAKeptDecidingReviewOfAPersonDecidesOnceItsPullRequestIsRecorded"]	120
-["TestAKeptDecisionToldInALateTurnIsToldOnce"]	120
 ["TestAKeptFactAndARecorderSerializeOnThePullRequest"]	120
 ["TestAKeptFactReadsItsConditionInItsTransaction"]	120
 ["TestAKeptPodIsReadAgainAfterARoleOfItRanAgain"]	120
@@ -268,7 +262,6 @@
 ["TestAKubernetesDaemonRefusesTheBootItsWorkerImageProbeRefuses"]	120
 ["TestALaneRunsOnWhileTheClaimsWakeWaits"]	120
 ["TestALaneThatWaitsHoldsNoPermit"]	120
-["TestALateChangesRequestLeavesTheNewerParkedDecision"]	120
 ["TestALateEventPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed"]	120
 ["TestALateFinalCountsAnEndThatCommitsAfterTheFinal"]	120
 ["TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt"]	120
@@ -405,7 +398,7 @@
 ["TestAPendingGrantForOneOwnerHoldsNoOtherOwnersPermissionRead"]	120
 ["TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites"]	120
 ["TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork"]	120
-["TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason"]	120
+["TestAPersonsApprovalAndItsCarryOpenTheGateRegardlessOfReason"]	120
 ["TestAPhaseEndedMessageReachesTheClaimItNames"]	120
 ["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]	120
@@ -633,11 +626,10 @@
 ["TestASettlementOfANewerHeadMovesTheRecord"]	120
 ["TestASlotWaitOutdatesAStandingDecline"]	120
 ["TestASlowLogReadDoesNotStarveTheReconcile"]	120
-["TestASpecDecisionNobodyInItsTreeHearsGoesToTheController"]	120
-["TestASpecDecisionThatNamesNoPersonIsNotRelayed"]	120
 ["TestAStaleHandOverRowLeavesANewerLingersFence"]	120
 ["TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain"]	120
 ["TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing"]	120
+["TestAStaleStartHandsItsReadmittedApprovalToTheRunningArchitect"]	120
 ["TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone"]	120
 ["TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped"]	120
 ["TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack"]	120
@@ -678,7 +670,6 @@
 ["TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree"]	120
 ["TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce"]	120
 ["TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan"]	120
-["TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce"]	120
 ["TestASubArchitectsCatchUpGoesToItAlone"]	120
 ["TestASubArchitectsStartIsQueuedForItsAcceptingChild"]	120
 ["TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused"]	120
@@ -742,7 +733,6 @@
 ["TestAnAlertWithAnAlertTopicReachesNoController"]	120
 ["TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnswer"]	120
 ["TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds"]	120
-["TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover"]	120
 ["TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds"]	120
 ["TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder"]	120
 ["TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast"]	120
@@ -1306,7 +1296,6 @@
 ["TestTheGatewayClassLaneTakesNoRowOnceItsStopReturns"]	120
 ["TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun"]	120
 ["TestTheGitOriginsBundleIsABundleOfCertificates"]	120
-["TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed"]	120
 ["TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage"]	120
 ["TestTheImageProbeHoldsThePluginToTheContractItIsGiven"]	120
 ["TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi"]	120
@@ -1325,7 +1314,6 @@
 ["TestTheLoadProbeQuotesNoWordOfTheLaunchPrefix"]	120
 ["TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface"]	120
 ["TestTheLookBoundRowOfEachOfTwoChecksEndsThatChecksLook"]	120
-["TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision"]	120
 ["TestTheMergeQueueReadAppliesNoSynchronize"]	120
 ["TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown"]	120
 ["TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown"]	120

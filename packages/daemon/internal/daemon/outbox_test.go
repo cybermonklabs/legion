@@ -357,9 +357,6 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
-func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
@@ -3979,10 +3976,13 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) (bool,
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	held, exists := s.claims[c.Token]
+	if exists {
+		c.Step = held.Step
+	}
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if held.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = held.PodReplacement
 	}
 	s.claims[c.Token] = c
 	hook := s.onPut

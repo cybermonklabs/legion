@@ -246,26 +246,85 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 	}
 }
 
-func TestAParkedRootsCheckStartsAgainWhenASessionThatClaimsNoTreeMovesItIntoTheWorkflow(t *testing.T) {
+func TestOnlyAPersonsTodoRestartsAParkedRootsCheck(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	rig.lastLook(waitRoot)
-	rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
-		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
-	rig.stands(waitRoot, phase.Verifying, "backlog")
-	check := rig.check(waitRoot)
-	rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
-	looks := len(rig.lookStarts(waitRoot))
-	rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: "in_progress", Title: "root", Rank: "U", ActorSession: "ses-outside"})
-	if left := rig.issue(waitRoot); left.Status != "in_progress" || record.VerificationParked(left) {
-		t.Fatalf("%s after an in_progress of a session that claims no tree stands at %s with status %s, want in_progress, out of its park",
-			waitRoot, left.Phase, left.Status)
-	}
-	if got := len(rig.lookStarts(waitRoot)); got != looks+1 {
-		t.Fatalf("look starts of %s once a session that claims no tree moved it out of its park = %d, want %d; the check is %+v",
-			waitRoot, got, looks+1, rig.check(waitRoot))
+	for _, tc := range []struct {
+		name, status, session, person string
+		requester                     claim.Role
+		wantStarts                    int
+	}{
+		{name: "non-owning-session-in-progress", status: "in_progress", session: "ses-outside"},
+		{name: "person-testing", status: "testing", person: "a-person"},
+		{name: "controller-todo", status: "todo", requester: claim.RoleController},
+		{name: "person-todo", status: "todo", person: "a-person", wantStarts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, timing := range []string{"before-restart", "after-restart"} {
+				t.Run(timing, func(t *testing.T) {
+					rig := newWaitRig(t, claim.RoleTester)
+					mergedRoot(t, rig)
+					rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+					rig.lastLook(waitRoot)
+					rig.stands(waitRoot, phase.Verifying, "testing")
+					var original int64
+					if err := rig.pool.QueryRow(t.Context(), `insert into flow_runs (project, issue, began_at, began_by)
+						values ('LEGION', $1, $2, 'admission') returning id`, waitRoot, rig.now.Add(-time.Hour)).Scan(&original); err != nil {
+						t.Fatalf("seed the root's admission run: %v", err)
+					}
+					rig.fact(intake.DispatchIssue{Key: waitRoot, Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U",
+						DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2, StatusChanged: true})
+					check := rig.check(waitRoot)
+					rig.fact(intake.CheckLookEnded{Issue: waitRoot, Look: check.Looks, Cause: "look bound", OpenedAt: check.OpenedAt})
+					looks := len(rig.lookStarts(waitRoot))
+					restart := func() {
+						restarted := newWaitRigOn(t, rig.pool, claim.RoleTester)
+						restarted.now, restarted.facts = rig.now, rig.facts
+						rig = restarted
+						rig.fact(intake.DaemonBooted{Boot: 2})
+					}
+					assertWork := func(at string, wantStarts int) {
+						t.Helper()
+						var open, resumed int
+						if err := rig.pool.QueryRow(t.Context(), `select count(*), count(*) filter (where id <> $2 and began_by = 'resume')
+							from flow_runs where project = 'LEGION' and issue = $1 and ended_at is null`, waitRoot, original).Scan(&open, &resumed); err != nil {
+							t.Fatalf("%s: read open runs: %v", at, err)
+						}
+						starts := len(rig.lookStarts(waitRoot)) - looks
+						if open != wantStarts || resumed != wantStarts || starts != wantStarts {
+							t.Errorf("%s: open runs = %d (%d new resume runs), new checker starts = %d, want %d of each", at, open, resumed, starts, wantStarts)
+						}
+						wantStatus := "backlog"
+						if wantStarts != 0 {
+							wantStatus = "testing"
+						}
+						if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.Status != wantStatus {
+							t.Errorf("%s: root stands at %s with status %s, want verifying with %s", at, got.Phase, got.Status, wantStatus)
+						}
+					}
+					if looks == 0 {
+						t.Fatal("the running root had no checker starts")
+					}
+					if timing == "after-restart" {
+						restart()
+					}
+					if got := rig.check(waitRoot); !got.Open() || got.LookOpen {
+						t.Fatalf("before the move: parked check = %+v, want an open check without a running look", got)
+					}
+					assertWork("before the move", 0)
+					rig.observe(intake.DispatchIssue{Key: waitRoot, Seq: 3, Type: "issue.updated", Status: tc.status, Title: "root", Rank: "U",
+						ActorSession: tc.session, PersonActor: tc.person, Requester: tc.requester, DaemonActor: tc.requester == claim.RoleController,
+						StatusMoveSeq: 3, StatusChanged: true})
+					if got := rig.issue(waitRoot); got.DispatchStatus != tc.status || got.LastDispatchSeq != 3 {
+						t.Errorf("the root's Dispatch observation = %s at %d, want %s at 3", got.DispatchStatus, got.LastDispatchSeq, tc.status)
+					}
+					assertWork("after the move", tc.wantStarts)
+					if timing == "before-restart" {
+						restart()
+						assertWork("after restarting", tc.wantStarts)
+					}
+				})
+			}
+		})
 	}
 }
 

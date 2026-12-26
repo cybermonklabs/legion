@@ -320,7 +320,7 @@ func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, gen
 	return run
 }
 
-func noForget(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error {
+func noForget(context.Context, pgx.Tx, string, []record.QueuedChanges) error {
 	return nil
 }
 

@@ -232,12 +232,12 @@ func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Clien
 	})
 }
 
-func enqueueFenceOrderStatus(t *testing.T, r *causalRig, observed string) int64 {
+func enqueueFenceOrderStatus(t *testing.T, r *causalRig) int64 {
 	t.Helper()
 	var id int64
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		id, err = r.records.EnqueueID(ctx, tx, mustOutboxRow(t, mnwChild, record.PersonHandoverStatusWrite("todo", observed), r.clock()))
+		id, err = r.records.EnqueueID(ctx, tx, mustOutboxRow(t, mnwChild, record.PersonHandoverStatusWrite("todo", "triage"), r.clock()))
 		return err
 	})
 	return id
@@ -262,6 +262,7 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	d.patch(mnwChild, map[string]any{"labels": []string{"legion"}})
 	r := newCausalRig(t, d, client, rootSeq, isolatedOutboxPool(t))
 	if !accepting {
+		d.patch(mnwChild, map[string]any{"status": "triage"})
 		return r
 	}
 	initial := r.beginCausalRoute(t, claim.RoleController, causalLanded)
@@ -429,7 +430,7 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	if accepting {
 		acceptance = startFenceOrderAcceptance(t, r, writer)
 	} else {
-		enqueueFenceOrderStatus(t, r, reading.Status)
+		enqueueFenceOrderStatus(t, r)
 		r.runner.dispatch = writer
 		outboxDone = make(chan error, 1)
 		t.Cleanup(func() {
@@ -601,7 +602,7 @@ func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t 
 			if accepting {
 				acceptance = startFenceOrderAcceptance(t, r, active)
 			} else {
-				id := enqueueFenceOrderStatus(t, r, reading.Status)
+				id := enqueueFenceOrderStatus(t, r)
 				operation = fmt.Sprintf("legion:outbox:%d", id)
 				r.runner.dispatch = active
 				outboxDone = make(chan error, 1)

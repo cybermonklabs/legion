@@ -183,23 +183,6 @@ func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned,
 	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
 }
 
-func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
-	query := url.Values{}
-	query.Set("project", project)
-	query.Set("label", LegionLabel)
-	query["status"] = ParkedStatuses
-
-	var response []issueSummaryResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
-		return nil, err
-	}
-	issues := make([]IssueSummary, len(response))
-	for i, issue := range response {
-		issues[i] = issue.summary()
-	}
-	return issues, nil
-}
-
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {
 	issue, _, err := c.issueRowWithPath(ctx, key)
 	return issue, err

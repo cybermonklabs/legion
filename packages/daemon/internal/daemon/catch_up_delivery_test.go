@@ -234,16 +234,19 @@ func TestACatchUpWhoseRootAdvancedAGenerationBeforeItsDeliveryIsStillSuperseded(
 	}
 }
 
-func TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued(t *testing.T) {
+func TestACatchUpSettlesOnlyTheReadmittedApprovalItNamedWhenQueued(t *testing.T) {
 	t.Parallel()
 	d := newCatchUpDelivery(t)
-	named, later := "dispatch://LEGION-1/ask/ask-named", "dispatch://LEGION-1/ask/ask-later"
-	keepDecision(t, d.pool, d.records, "LEGION-1", named, time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC))
+	const named = catchUpApprovalText
+	keepCatchUpApproval(t, d.pool, d.records, "LEGION-1")
 	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
-	keepDecision(t, d.pool, d.records, "LEGION-1", later, time.Date(2026, 10, 24, 9, 5, 0, 0, time.UTC))
+	later := record.KeptApproval{Step: record.DesignStepSpec, Approved: 4, Latest: 5}
+	d.write(t, "keep the newer approval", func(ctx context.Context, tx pgx.Tx) error {
+		return d.records.KeepReadmittedApproval(ctx, tx, "LEGION-1", later)
+	})
 
 	queued, published := d.deliver(t)
-	if queued.CatchUp.Kept == nil || !strings.Contains(queued.CatchUp.Decided, named) || strings.Contains(queued.CatchUp.Decided, later) {
+	if queued.CatchUp.Kept == nil || !strings.Contains(queued.CatchUp.Decided, named) {
 		t.Fatalf("the queued catch-up names %q (kept %+v), want it to name %s alone", queued.CatchUp.Decided, queued.CatchUp.Kept, named)
 	}
 	if len(published) != 1 {
@@ -258,58 +261,12 @@ func TestACatchUpPublishesAndSettlesTheKeptDecisionsItNamedWhenItWasQueued(t *te
 		t.Fatalf("the delivered catch-up is of launch %d at generation %d, want the row's, launch %d at generation %d",
 			delivered.Launch, delivered.Generation, queued.CatchUp.Launch, queued.CatchUp.Generation)
 	}
-	left := keptDecisions(t, d.pool, d.records, "LEGION-1")
-	if len(left) != 1 || left[0].Ref != later || left[0].ClaimedBy != 0 {
-		t.Fatalf("kept after the publish = %s, want %s alone, unclaimed: the publish forgets what its row named and nothing else", keptRefs(left), later)
+	if left, kept := readKeptApproval(t, d.pool, "LEGION-1"); !kept || left != (keptApprovalRow{approved: later.Approved, latest: later.Latest}) {
+		t.Fatalf("kept after the publish = %+v, %t; want approval %+v unclaimed", left, kept, later)
 	}
 }
 
-func TestACatchUpDeliveredAfterAnApprovalNamesNoChangesRequestTheApprovalFollowed(t *testing.T) {
-	t.Parallel()
-	for _, approve := range []bool{true, false} {
-		t.Run(fmt.Sprintf("approved before the delivery: %v", approve), func(t *testing.T) {
-			d := newCatchUpDelivery(t)
-			ref := "dispatch://LEGION-1/spec"
-			requested := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
-			d.putSpecGate(t, "artifact-1", 3)
-			d.write(t, "keep the person's changes request", func(ctx context.Context, tx pgx.Tx) error {
-				return d.records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-1", Ref: ref,
-					Decision: record.DecisionDesignChangesRequested, Actor: "user:alice", At: requested, Seq: 10})
-			})
-			keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
-			if approve {
-				version := 3
-				d.write(t, "approve version 3", func(ctx context.Context, tx pgx.Tx) error {
-					return d.records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1",
-						LatestVersion: 3, ApprovedVersion: &version, ApprovedMark: record.EventMark{Seq: 12, At: requested.Add(time.Hour)}})
-				})
-			}
-			queued, published := d.deliver(t)
-			if queued.CatchUp.Kept == nil || !strings.Contains(queued.CatchUp.Decided, ref) {
-				t.Fatalf("the queued catch-up names %q (kept %+v), want it to name %s, which stood when it was queued", queued.CatchUp.Decided, queued.CatchUp.Kept, ref)
-			}
-			if len(published) != 1 {
-				t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
-			}
-			delivered := published[0].CatchUp
-			if names := strings.Contains(delivered.Decided, ref); names == approve {
-				t.Fatalf("the delivered catch-up names %q, want the changes request named only while no approval followed it (approved: %v)",
-					delivered.Decided, approve)
-			}
-			if !reflect.DeepEqual(delivered.Kept, queued.CatchUp.Kept) {
-				t.Fatalf("the delivered catch-up keeps %+v, want what its row claimed, %+v, for the settling", delivered.Kept, queued.CatchUp.Kept)
-			}
-			if left := keptDecisions(t, d.pool, d.records, "LEGION-1"); len(left) != 0 {
-				t.Fatalf("kept after the publish = %s, want nothing: the publish forgets what its row claimed", keptRefs(left))
-			}
-		})
-	}
-}
-
-const (
-	fillWindowSentence = "A person approved version 7 of the primary document"
-	fillWindowAsk      = "dispatch://LEGION-1/ask/ask-named"
-)
+const fillWindowSentence = "A person approved version 7 of the primary document"
 
 func fillWindowAsks(version int) string {
 	return fmt.Sprintf("version %d", version)
@@ -329,7 +286,6 @@ func newFillWindow(t *testing.T) *fillWindow {
 	w.write(t, "keep the re-admission's approval", func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.KeepReadmittedApproval(ctx, tx, "LEGION-1", w.pair)
 	})
-	keepDecision(t, w.pool, w.records, "LEGION-1", fillWindowAsk, time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC))
 	keptCatchUp(t, w.pool, w.records, "LEGION-1", 1, w.now)
 	if row, kept := readKeptApproval(t, w.pool, "LEGION-1"); !kept || row.claimedBy == 0 {
 		t.Fatalf("the kept approval after the queueing = %+v (kept %t), want its row claimed by the catch-up", row, kept)
@@ -378,9 +334,6 @@ func (w *fillWindow) digest(ctx context.Context) error {
 
 func (w *fillWindow) keptUnclaimed(t *testing.T, why string) {
 	t.Helper()
-	if left := keptDecisions(t, w.pool, w.records, "LEGION-1"); len(left) != 0 {
-		t.Fatalf("kept after the publish = %s, want nothing: the publish forgets the decision its text named", keptRefs(left))
-	}
 	want := keptApprovalRow{approved: w.pair.Approved, latest: w.pair.Latest}
 	if row, kept := readKeptApproval(t, w.pool, "LEGION-1"); !kept || row != want {
 		t.Fatalf("the kept approval after the settle = %+v (kept %t), want its row standing as %+v, claimed and held by nothing: %s",
@@ -403,7 +356,6 @@ func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testin
 	}
 	delivered := published[0].CatchUp
 	mustNotName(t, "the catch-up delivered in the fill window", delivered.Decided, fillWindowSentence)
-	mustName(t, "the catch-up delivered in the fill window", delivered.Decided, fillWindowAsk)
 	if !reflect.DeepEqual(delivered.Kept, queued.CatchUp.Kept) {
 		t.Fatalf("the delivered catch-up keeps %+v, want what its row claimed, %+v", delivered.Kept, queued.CatchUp.Kept)
 	}
@@ -491,7 +443,6 @@ func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithh
 		t.Fatalf("the listener stored no forward under %s", key)
 	}
 	mustNotName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowSentence)
-	mustName(t, "the forward the listener stored", stored.CatchUp.Decided, fillWindowAsk)
 
 	w.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, w.now, lost.Error(), nil)
@@ -526,6 +477,5 @@ func TestACatchUpWhoseDigestSettlesDuringItsPublishKeepsTheKeptApprovalItWithhel
 		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
 	}
 	mustNotName(t, "the catch-up published while its digest settled", published[0].CatchUp.Decided, fillWindowSentence)
-	mustName(t, "the catch-up published while its digest settled", published[0].CatchUp.Decided, fillWindowAsk)
 	w.keptUnclaimed(t, "the text delivered, read before the digest, did not name it")
 }

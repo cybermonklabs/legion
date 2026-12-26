@@ -19,7 +19,6 @@ type Client interface {
 	ListChildren(ctx context.Context, parent string) ([]IssueSummary, error)
 	DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (DeliveryRankAnswer, error)
 	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
-	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	IssueRow(ctx context.Context, key string) (Issue, error)
 	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	IssueResults(ctx context.Context, key string) (IssueResults, error)
@@ -169,10 +168,6 @@ type AttestationKey struct {
 }
 
 const LegionLabel = "legion"
-
-var ParkedStatuses = []string{"backlog", "icebox"}
-
-func Parked(status string) bool { return slices.Contains(ParkedStatuses, status) }
 
 func CarriesLegionLabel(labels []string) bool {
 	for _, label := range labels {
