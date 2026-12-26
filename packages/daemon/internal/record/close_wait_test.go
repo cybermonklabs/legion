@@ -962,3 +962,32 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 		t.Fatal("a missing recorded source merge counted")
 	}
 }
+
+func TestTheMergeOfEachPairedRepositoryUsesItsOwnEvidence(t *testing.T) {
+	t.Parallel()
+	const from, to = "acme/widgets", "acme/gizmos"
+	old := Merge{Repo: from, Number: 43, Base: "main", SHA: cwMergeSHA, MergedAt: cwEntered.Add(-time.Hour)}
+	moved := old
+	moved.Repo, moved.MergedAt = to, cwEntered
+	facts := CloseFacts{Repo: to, Merge: moved, Merges: []Merge{old},
+		Renames: ghrepo.MustRenames(ghrepo.MustRename(from, to))}
+	for _, pair := range [][2]string{{from, to}, {to, from}} {
+		t.Run(pair[0], func(t *testing.T) {
+			check := cwCheck("paired", dispatch.CheckAfterMerge, cwPass,
+				cwLinkedBranch(pair[1], "main", cwMergeSHA), cwLinkedBranch(pair[0], "main", cwMergeSHA))
+			check.CIRepo = pair[0]
+			if basis, counted := facts.AfterMergeBasis(check, nil); !counted || basis.Repo != pair[0] {
+				t.Errorf("branch evidence = %s, counted=%t; want only %s", basis.Repo, counted, pair[0])
+			}
+			check.ComparedWith = []dispatch.CheckBasis{cwLinkedBranch(pair[0], "main", cwLaterSHA)}
+			proof := []MergeAncestry{{Repo: pair[1], Base: "main", RecordedMerge: cwMergeSHA, BasisMerge: cwLaterSHA}}
+			if _, counted := facts.AfterMergeBasis(check, proof); counted {
+				t.Errorf("ancestry from %s counted for the distinct %s merge", pair[1], pair[0])
+			}
+			proof[0].Repo = pair[0]
+			if _, counted := facts.AfterMergeBasis(check, proof); !counted {
+				t.Errorf("ancestry from %s did not count for its own merge", pair[0])
+			}
+		})
+	}
+}
