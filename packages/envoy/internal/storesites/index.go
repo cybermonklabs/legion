@@ -15,7 +15,7 @@ import (
 )
 
 // IndexVersion identifies the derived semantic index format.
-const IndexVersion = "storesites-semantic-v3"
+const IndexVersion = "storesites-semantic-v4"
 
 // Selection is the production build selection whose untagged sources are judged.
 type Selection struct {
@@ -38,15 +38,16 @@ type Input struct {
 
 // IndexedSite binds one independently allocated obligation to its matched register keys.
 type IndexedSite struct {
-	Package   string     `json:"package"`
-	Function  string     `json:"function"`
-	Call      string     `json:"call"`
-	Origin    Origin     `json:"origin"`
-	Runtime   []Location `json:"runtime"`
-	Keys      []SiteKey  `json:"keys"`
-	Verbs     []Verb     `json:"verbs"`
-	Role      Role       `json:"role,omitempty"`
-	NativeAPI string     `json:"native_api,omitempty"`
+	Package     string     `json:"package"`
+	Function    string     `json:"function"`
+	Call        string     `json:"call"`
+	Origin      Origin     `json:"origin"`
+	Runtime     []Location `json:"runtime"`
+	Keys        []SiteKey  `json:"keys"`
+	Verbs       []Verb     `json:"verbs"`
+	Role        Role       `json:"role,omitempty"`
+	NativeAPI   string     `json:"native_api,omitempty"`
+	NativeCalls []string   `json:"native_calls,omitempty"`
 }
 
 // Index is a derived output of the exact-source typed storesites analysis.

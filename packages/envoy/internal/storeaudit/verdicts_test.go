@@ -1139,18 +1139,32 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 	})
 	t.Run("listed aliases keep attribution", func(t *testing.T) {
 		root := modulePath + "/fixture"
+		const nativePackage = "github.com/nats-io/nats.go"
 		key := storesites.SiteKey{Package: root, Function: "read", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: "S"}
+		binding := storesites.Source{Package: root, Function: "read", Origin: storesites.Origin{Path: "fixture/alias.go", Line: 3, Column: 15}}
+		target := storesites.Source{Package: nativePackage, Function: "JetStreamManager.StreamInfo"}
+		var locations []storesites.Location
+		for _, line := range []int{4, 5} {
+			at := storesites.Invocation{Package: root, Function: "read", Path: "fixture/alias.go", Line: line, EndLine: line}
+			locations = append(locations, storesites.Location{
+				Path: at.Path, Line: line, EndLine: line, Package: root, Function: "read", Binding: &binding, Target: &target,
+				Edges: []storesites.Call{{At: at, Package: target.Package, Function: target.Function}},
+			})
+		}
 		index := &storesites.Index{Version: storesites.IndexVersion, Sites: []storesites.IndexedSite{{
-			Package: root, Function: "read", Call: key.Call, Origin: storesites.Origin{Path: "fixture/alias.go", Line: 3, Column: 15},
-			Verbs:   []storesites.Verb{storesites.VerbInfo},
-			Runtime: []storesites.Location{{Path: "fixture/alias.go", Line: 4, EndLine: 4}, {Path: "fixture/alias.go", Line: 5, EndLine: 5}}, Keys: []storesites.SiteKey{key},
+			Package: root, Function: "read", Call: key.Call, Origin: binding.Origin,
+			Verbs: []storesites.Verb{storesites.VerbInfo}, NativeAPI: nativePackage, NativeCalls: []string{key.Call},
+			Runtime: locations, Keys: []storesites.SiteKey{key},
 		}}}
 		consumer, err := audit.NewAttributor(index)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, line := range []int{4, 5} {
-			reached, unlisted, err := consumer.Attribute(root, []audit.Record{{Store: "S", Verb: storesites.VerbInfo, Frames: []audit.Frame{{Function: root + ".read", File: "alias.go", Line: line}}}})
+			reached, unlisted, err := consumer.Attribute(root, []audit.Record{{Store: "S", Verb: storesites.VerbInfo, Frames: []audit.Frame{
+				{Function: "github.com/nats-io/nats%2ego.(*js).StreamInfo", File: "jsm.go", Line: 1},
+				{Function: root + ".read", File: "alias.go", Line: line},
+			}}})
 			if err != nil || !reached[key] || len(reached) != 1 || len(unlisted) != 0 {
 				t.Fatalf("alias at line %d reached %v, unlisted %v, error %v", line, reached, unlisted, err)
 			}

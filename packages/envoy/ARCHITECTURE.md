@@ -134,16 +134,19 @@ The three share one module, which pins their dependency versions, and one image;
   The code rule follows typed stream, key-value and object-store calls through helpers; an object read that can follow a server-named link needs an entry for that target beside the receiver's, and the target stays unknown rather than taking the receiver's store.
   Concrete helper-to-interface uses retain the interface method's source location across package facts, including unexported interfaces, instantiated generic implementations and constrained generic bindings, so wiring in another package cannot hide a store helper from the register.
   A listed interface helper passed on as another interface keeps its parameter, naming form and verbs, so the second interface needs an entry too; sharing a listed interface's method shape alone creates no such obligation.
-  The analyzer derives the audit's source-origin-to-register-key index from the same typed discovery and matching that judge the register.
-  Callable origins, captured-cell bindings, guarded alternatives and ordered invocation paths stay correlated from typed discovery to attribution, so a forwarded or replaced callback gains no credit merely because its invocation line matches.
-  The audit resolves a compatible execution before crediting its helper-level obligations; genuinely indistinguishable competing origins fail without credit.
-  Independent object receiver and linked-target obligations retain their roles, native APIs and verbs through helper facts and runtime causal frames, including links within one bucket.
+
+- The analyzer derives the audit's source-origin-to-register-key index from the same typed discovery and matching that judge the register.
+  The pinned Go SSA front end owns language evaluation; a package-local provenance and effect analysis retains callable identities, captured cells and control-dependent alternatives across package facts.
+  Unknown effects remain uncertainty rather than restoring an earlier binding.
+  The audit requires a connected typed application path within one confirmed native request before crediting helper-level obligations; indistinguishable competing alternatives fail without credit.
+  An abstract interface edge accepts only concrete implementations established by typed bindings, with each intervening application frame explained by the same connected path.
+  Independent object receiver and linked-target obligations retain native operation, API, role and verb through helper facts and runtime selection, including links back into a constant receiver's bucket.
   One cached Bazel action runs the generator from its staged exact-source tree with the selected Go SDK and offline module proxy.
   The audit reads that declared build input with prebuilt binaries and refuses a missing or mismatched index instead of accepting an external direct-Go index or reconstructing keys from syntax.
   The `ci` job runs the code rule, the audit's tests that run no process and nine of its targets that run one, for each process its untagged run under its production settings on the first hub, on the empty hub and on a hub that lacks one bucket; every other target that runs a process is `manual`, each that records sites and the one that holds Dispatch's run without the added settings to its run with them among them, so a green `ci` is not the whole audit.
   The audit judges writes from untagged processes independently of its tagged recorder, which confirms requests by their replies or a write-error-free round trip on the same physical connection and matches each server observation once.
   Only `internal/bus` calls the recorder's hooks (`internal/siterecord`): an audited process makes each JetStream handle it sends stream requests on through a bus function (`bus.RecordedJetStream`), a goroutine that sends a stream request for its caller runs through bus so it carries the caller's call, and bus's `Close`, `Drain` and `CloseConnection` fence the connection's open requests, so the recorder sees each `$JS.API.STREAM.` request an audited process sends, the only subjects it follows.
-  Nested observer requests retain their own callers beside the wrapper's saved ancestry, with the common outer stack suffix stored once and native object-link recursion kept distinct.
+  Nested trace-observer requests retain caller ancestry, but confirm only their own native invocation, not the caller's outer request.
   A store that a later release adds to such a process is opened after the process is ready, so a release whose row the topology Job has not applied yet still serves and waits for that store.
   A wait of a ready process for a store that is no copied bucket writes the line that names the store again at least every minute, or at each pass where the wait's own period is longer (`clock.Repeat`), since an alert finds a store that stays missing by that line.
 

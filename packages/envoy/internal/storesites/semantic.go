@@ -1,7 +1,5 @@
 package storesites
 
-import "slices"
-
 // Origin identifies the source expression that creates an obligation.
 type Origin struct {
 	Path   string `json:"path"`
@@ -16,7 +14,7 @@ type Source struct {
 	Origin   Origin `json:"origin"`
 }
 
-// Invocation identifies a typed call that must appear inward of a forwarding frame.
+// Invocation identifies a typed call site on a runtime execution path.
 type Invocation struct {
 	Package  string `json:"package"`
 	Function string `json:"function"`
@@ -27,13 +25,14 @@ type Invocation struct {
 
 // Boolean retains a constant or the source cell that controls a callable alternative.
 type Boolean struct {
-	Package   string `json:"package,omitempty"`
-	Function  string `json:"function,omitempty"`
-	Origin    Origin `json:"origin"`
-	Parameter int    `json:"parameter"`
-	Known     bool   `json:"known,omitempty"`
-	Value     bool   `json:"value,omitempty"`
-	Negated   bool   `json:"negated,omitempty"`
+	Package    string `json:"package,omitempty"`
+	Function   string `json:"function,omitempty"`
+	Origin     Origin `json:"origin"`
+	Parameter  int    `json:"parameter"`
+	Known      bool   `json:"known,omitempty"`
+	Value      bool   `json:"value,omitempty"`
+	Negated    bool   `json:"negated,omitempty"`
+	Evaluation string `json:"evaluation,omitempty"`
 }
 
 // Guard is one condition on a reaching callable alternative.
@@ -50,25 +49,27 @@ type BooleanArgument struct {
 
 // Call retains a typed call target and its boolean actuals for runtime path substitution.
 type Call struct {
-	At        Invocation        `json:"at"`
-	Package   string            `json:"package"`
-	Function  string            `json:"function"`
-	Arguments []BooleanArgument `json:"arguments,omitempty"`
-	Guards    []Guard           `json:"guards,omitempty"`
+	At              Invocation        `json:"at"`
+	Package         string            `json:"package"`
+	Function        string            `json:"function"`
+	TargetOrigin    Origin            `json:"target_origin,omitempty"`
+	Arguments       []BooleanArgument `json:"arguments,omitempty"`
+	Guards          []Guard           `json:"guards,omitempty"`
+	Implementations []Source          `json:"implementations,omitempty"`
 }
 
-// Location is a runtime call span and its required inner callback invocations.
+// Location is a correlated runtime call span and its connected inner-to-outer call edges.
 type Location struct {
-	Path      string       `json:"path"`
-	Line      int          `json:"line"`
-	EndLine   int          `json:"end_line"`
-	Invoked   []Invocation `json:"invoked,omitempty"`
-	Callers   []Invocation `json:"callers,omitempty"`
-	Guards    []Guard      `json:"guards,omitempty"`
-	Package   string       `json:"package,omitempty"`
-	Function  string       `json:"function,omitempty"`
-	Binding   *Source      `json:"binding,omitempty"`
-	Uncertain bool         `json:"uncertain,omitempty"`
+	Path      string  `json:"path"`
+	Line      int     `json:"line"`
+	EndLine   int     `json:"end_line"`
+	Edges     []Call  `json:"edges,omitempty"`
+	Guards    []Guard `json:"guards,omitempty"`
+	Package   string  `json:"package,omitempty"`
+	Function  string  `json:"function,omitempty"`
+	Binding   *Source `json:"binding,omitempty"`
+	Target    *Source `json:"target,omitempty"`
+	Uncertain bool    `json:"uncertain,omitempty"`
 }
 
 // Role distinguishes the receiver metadata read from a server-selected linked target.
@@ -83,19 +84,20 @@ const (
 
 // Obligation is one typed discovery, before or after ordinal allocation.
 type Obligation struct {
-	Function  string
-	Call      string
-	Store     string
-	Folded    bool
-	Ordinal   int
-	Verbs     []Verb
-	Role      Role
-	NativeAPI string
-	Origin    Origin
-	Runtime   []Location
+	Function    string
+	Call        string
+	Store       string
+	Folded      bool
+	Ordinal     int
+	Verbs       []Verb
+	Role        Role
+	NativeAPI   string
+	NativeCalls []string
+	Origin      Origin
+	Runtime     []Location
 }
 
-// Allocate assigns register ordinals to discoveries in source order.
+// Allocate assigns source-order ordinals before concrete-store matching.
 func Allocate(sites []Obligation) {
 	type class struct {
 		function, call, store string
@@ -110,40 +112,65 @@ func Allocate(sites []Obligation) {
 	}
 }
 
-// Match associates each independent obligation with its register rows.
-func Match(sites []Obligation, entries []Site) ([][]int, []bool) {
+// Match associates independent obligations with register rows and concrete-store ordinals.
+func Match(sites []Obligation, entries []Site) ([][]int, []bool, []map[string]int) {
+	type class struct {
+		function, call, store string
+	}
+	ownersByClass := make(map[class]map[int]int)
+	for _, entry := range entries {
+		ownersByClass[class{entry.Function, entry.Call, entry.Store}] = nil
+	}
+	for _, site := range sites {
+		if site.Folded {
+			ownersByClass[class{site.Function, site.Call, site.Store}] = nil
+		}
+	}
+	assignments := make([]map[string]int, len(sites))
+	for key := range ownersByClass {
+		owners := make(map[int]int)
+		for i, site := range sites {
+			if site.Folded && site.Function == key.function && site.Call == key.call && site.Store == key.store {
+				owners[site.Ordinal] = i
+			}
+		}
+		for i, site := range sites {
+			if site.Folded || site.Function != key.function || site.Call != key.call {
+				continue
+			}
+			if _, reserved := owners[site.Ordinal]; !reserved {
+				owners[site.Ordinal] = i
+			}
+		}
+		next := 0
+		for i, site := range sites {
+			if site.Folded || site.Function != key.function || site.Call != key.call || owners[site.Ordinal] == i {
+				continue
+			}
+			for {
+				if _, reserved := owners[next]; !reserved {
+					break
+				}
+				next++
+			}
+			owners[next] = i
+			next++
+		}
+		ownersByClass[key] = owners
+		for ordinal, owner := range owners {
+			if assignments[owner] == nil {
+				assignments[owner] = make(map[string]int)
+			}
+			assignments[owner][key.store] = ordinal
+		}
+	}
 	matches := make([][]int, len(sites))
 	matched := make([]bool, len(entries))
-	match := func(site Obligation, entry Site) bool {
-		return entry.Function == site.Function && entry.Call == site.Call && entry.Ordinal == site.Ordinal && (!site.Folded || entry.Store == site.Store)
-	}
-	for i, site := range sites {
-		if !site.Folded {
-			continue
-		}
-		index := slices.IndexFunc(entries, func(entry Site) bool { return match(site, entry) })
-		if index >= 0 {
-			matched[index] = true
-			matches[i] = []int{index}
+	for i, entry := range entries {
+		if owner, allocated := ownersByClass[class{entry.Function, entry.Call, entry.Store}][entry.Ordinal]; allocated {
+			matches[owner] = append(matches[owner], i)
+			matched[i] = true
 		}
 	}
-	for i, site := range sites {
-		if site.Folded {
-			continue
-		}
-		for index, entry := range entries {
-			if matched[index] || !match(site, entry) {
-				continue
-			}
-			folded := slices.ContainsFunc(sites, func(known Obligation) bool {
-				return known.Folded && known.Function == entry.Function && known.Call == entry.Call && known.Store == entry.Store && known.Ordinal == entry.Ordinal
-			})
-			if folded {
-				continue
-			}
-			matched[index] = true
-			matches[i] = append(matches[i], index)
-		}
-	}
-	return matches, matched
+	return matches, matched, assignments
 }

@@ -36,22 +36,23 @@ func TestSemanticIndexRequiresReachingInvocation(t *testing.T) {
 	frame := func(function string, line int) storeaudit.Frame {
 		return storeaudit.Frame{Function: root + "." + function, File: "main.go", Line: line}
 	}
+	native := storeaudit.Frame{Function: "github.com/nats-io/nats%2ego.(*js).StreamInfo", File: "jsm.go", Line: 1}
 	for _, row := range []struct {
 		name, function string
 		frames         []storeaudit.Frame
 		want           []int
 		ambiguous      bool
 	}{
-		{"unused direct argument", "unused", []storeaudit.Frame{frame("ignore", 54), frame("unused", 8)}, nil, false},
-		{"unused alias argument", "ignoredAlias", []storeaudit.Frame{frame("ignore", 54), frame("ignoredAlias", 13)}, nil, false},
-		{"invoked callback", "invoked", []storeaudit.Frame{{Function: "github.com/nats-io/nats.go.(*js).StreamInfo", File: "jsm.go", Line: 1}, frame("invoke", 58), frame("invoked", 17)}, []int{0}, false},
-		{"first reaching assignment", "reassigned", []storeaudit.Frame{frame("reassigned", 22)}, []int{0}, false},
-		{"second reaching assignment", "reassigned", []storeaudit.Frame{frame("reassigned", 24)}, []int{1}, false},
-		{"copied value retains first binding", "captured", []storeaudit.Frame{frame("captured", 31)}, []int{0}, false},
-		{"overwritten original has second binding", "captured", []storeaudit.Frame{frame("captured", 32)}, []int{1}, false},
-		{"branch-local replacement", "branches", []storeaudit.Frame{frame("branches", 39)}, []int{1}, false},
-		{"return excludes replacement", "branches", []storeaudit.Frame{frame("branches", 42)}, []int{0}, false},
-		{"unresolved reaching alternatives refuse", "alternatives", []storeaudit.Frame{frame("alternatives", 50)}, nil, true},
+		{"unused direct argument", "unused", []storeaudit.Frame{native, frame("ignore", 54), frame("unused", 8)}, nil, false},
+		{"unused alias argument", "ignoredAlias", []storeaudit.Frame{native, frame("ignore", 54), frame("ignoredAlias", 13)}, nil, false},
+		{"invoked callback", "invoked", []storeaudit.Frame{native, frame("invoke", 58), frame("invoked", 17)}, []int{0}, false},
+		{"first reaching assignment", "reassigned", []storeaudit.Frame{native, frame("reassigned", 22)}, []int{0}, false},
+		{"second reaching assignment", "reassigned", []storeaudit.Frame{native, frame("reassigned", 24)}, []int{1}, false},
+		{"copied value retains first binding", "captured", []storeaudit.Frame{native, frame("captured", 31)}, []int{0}, false},
+		{"overwritten original has second binding", "captured", []storeaudit.Frame{native, frame("captured", 32)}, []int{1}, false},
+		{"branch-local replacement", "branches", []storeaudit.Frame{native, frame("branches", 39)}, []int{1}, false},
+		{"return excludes replacement", "branches", []storeaudit.Frame{native, frame("branches", 42)}, []int{0}, false},
+		{"unresolved reaching alternatives refuse", "alternatives", []storeaudit.Frame{native, frame("alternatives", 50)}, nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			reached, _, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: row.frames}})
@@ -76,7 +77,7 @@ func TestSemanticIndexRequiresReachingInvocation(t *testing.T) {
 		if function == "captured" {
 			line = 31
 		}
-		reached, _, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: []storeaudit.Frame{frame(function, line)}}})
+		reached, _, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: []storeaudit.Frame{native, frame(function, line)}}})
 		if err != nil {
 			t.Fatal(err)
 		}

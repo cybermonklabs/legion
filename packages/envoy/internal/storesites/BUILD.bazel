@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "export_test.go",
         "index_test.go",
+        "semantic_test.go",
         "storesites_test.go",
     ],
     # TestTheMethodTableNamesTheModulesNATSGoVersion reads nats.go's version from ../../go.mod.

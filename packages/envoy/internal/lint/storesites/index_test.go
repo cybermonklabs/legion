@@ -86,7 +86,10 @@ func TestSemanticIndexKeepsIndependentObjectCalls(t *testing.T) {
 					if i == 1 {
 						frames = append(frames, frames[0])
 					}
-					frames = append(frames, storeaudit.Frame{Function: root + "." + row.function, File: "main.go", Line: line})
+					frames = append(frames,
+						storeaudit.Frame{Function: nativePackage + ".(*obs).GetBytes", File: "object.go", Line: 2},
+						storeaudit.Frame{Function: root + "." + row.function, File: "main.go", Line: line},
+					)
 					records = append(records, storeaudit.Record{Store: store, Verb: register.VerbMsgGet, Frames: frames})
 				}
 			}
@@ -116,7 +119,10 @@ func TestSemanticIndexKeepsIndependentObjectCalls(t *testing.T) {
 		})
 	}
 	for _, line := range []int{32, 33} {
-		reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: []storeaudit.Frame{{Function: root + ".aliases", File: "main.go", Line: line}}}})
+		reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "S", Verb: register.VerbInfo, Frames: []storeaudit.Frame{
+			{Function: "github.com/nats-io/nats%2ego.(*js).StreamInfo", File: "jsm.go", Line: 1},
+			{Function: root + ".aliases", File: "main.go", Line: line},
+		}}})
 		key := register.SiteKey{Package: root, Function: "aliases", Call: streamInfo, Store: "S"}
 		if err != nil || len(unlisted) != 0 || !reached[key] || len(reached) != 1 {
 			t.Fatalf("alias line %d reached %v, unlisted %v, error %v", line, reached, unlisted, err)
@@ -138,7 +144,11 @@ func TestSemanticIndexKeepsIndependentObjectCalls(t *testing.T) {
 			t.Fatalf("ambiguous line with %v reached %v, error %v", frames, reached, err)
 		}
 	}
-	reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "OBJ_A", Verb: register.VerbMsgGet, Frames: []storeaudit.Frame{{Function: root + ".legacy", File: "tag_only.go", Line: 14}}}})
+	reached, unlisted, err := consumer.Attribute(root, []storeaudit.Record{{Store: "OBJ_A", Verb: register.VerbMsgGet, Frames: []storeaudit.Frame{
+		{Function: "github.com/nats-io/nats%2ego.(*obs).Get", File: "object.go", Line: 1},
+		{Function: "github.com/nats-io/nats%2ego.(*obs).GetBytes", File: "object.go", Line: 2},
+		{Function: root + ".legacy", File: "tag_only.go", Line: 14},
+	}}})
 	if err != nil || len(reached) != 0 || len(unlisted) != 1 {
 		t.Fatalf("tag-only frame reached %v, unlisted %v, error %v", reached, unlisted, err)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis"
@@ -70,6 +71,24 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 		for _, store := range []string{"OBJ_A", "OBJ_B", "OBJ_C"} {
 			list.Sites = append(list.Sites, site(root, row.function, row.call, store, 0, register.VerbInfo, register.VerbMsgGet))
 		}
+	}
+	for ordinal := range 2 {
+		list.Sites = append(list.Sites, site(root, "MixedStreamAPIs", root+".mixedStreamAPIs", "OBJ_A", ordinal, register.VerbInfo))
+	}
+	for _, row := range []struct{ function, helper, call string }{
+		{"MixedOperationsLegacy", "mixedOperationsLegacy", legacy},
+		{"MixedOperationsModern", "mixedOperationsModern", modern},
+	} {
+		for ordinal := range 2 {
+			list.Sites = append(list.Sites, site(root, row.function, root+"."+row.helper, "OBJ_A", ordinal, register.VerbMsgGet))
+		}
+		list.Sites = append(list.Sites, site(root, row.helper, row.call, "OBJ_A", 0, register.VerbInfo, register.VerbMsgGet))
+	}
+	for ordinal := range 2 {
+		list.Sites = append(list.Sites, site(root, "MixedReadAPIs", root+".mixedReadAPIs", "OBJ_A", ordinal, register.VerbMsgGet))
+	}
+	for _, call := range []string{legacy, modern} {
+		list.Sites = append(list.Sites, site(root, "mixedReadAPIs", call, "OBJ_A", 0, register.VerbInfo, register.VerbMsgGet))
 	}
 	module, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
@@ -334,4 +353,207 @@ func TestRecordedObjectLinksKeepIndependentObligations(t *testing.T) {
 			}
 		})
 	}
+	recordRequests := func(t *testing.T, wantSubjects []string, run func()) []storeaudit.Record {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "records.jsonl")
+		t.Setenv("ENVOY_STOREAUDIT_SITES", path)
+		run()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidates []objectCandidate
+		ends := map[uint64]string{}
+		for line := range bytes.Lines(data) {
+			var event objectCandidate
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Event == "candidate" {
+				candidates = append(candidates, event)
+			} else {
+				if ends[event.ID] != "" {
+					t.Fatalf("duplicate terminal for %d", event.ID)
+				}
+				ends[event.ID] = event.Event
+			}
+		}
+		var subjects []string
+		var records []storeaudit.Record
+		for _, candidate := range candidates {
+			if ends[candidate.ID] != "confirmed" {
+				t.Fatalf("request %s ended %q", candidate.Subject, ends[candidate.ID])
+			}
+			subjects = append(subjects, candidate.Subject)
+			records = append(records, storeaudit.Record{Store: candidate.Store, Verb: register.Verb(candidate.Verb), Frames: candidate.Frames})
+		}
+		if !slices.Equal(subjects, wantSubjects) {
+			t.Fatalf("confirmed subjects = %v, want %v", subjects, wantSubjects)
+		}
+		return records
+	}
+	assertReached := func(t *testing.T, records []storeaudit.Record, want ...register.SiteKey) {
+		t.Helper()
+		reached, unlisted, err := consumer.Attribute(root, records)
+		if err != nil || len(unlisted) != 0 || len(reached) != len(want) {
+			t.Fatalf("reached %v, unlisted %v, error %v, want %v; actual confirmed records: %+v", reached, unlisted, err, want, records)
+		}
+		for _, entry := range list.Sites {
+			if reached[entry.SiteKey] != slices.Contains(want, entry.SiteKey) {
+				t.Errorf("reached[%s] = %t, want %v", entry.SiteKey, reached[entry.SiteKey], want)
+			}
+		}
+	}
+	withoutFrames := func(t *testing.T, record storeaudit.Record, omit func(storeaudit.Frame) bool) storeaudit.Record {
+		t.Helper()
+		frames := slices.DeleteFunc(slices.Clone(record.Frames), omit)
+		if len(frames) == len(record.Frames) {
+			t.Fatal("native evidence omission removed no frames")
+		}
+		record.Frames = frames
+		return record
+	}
+	assertRefused := func(t *testing.T, record storeaudit.Record) {
+		t.Helper()
+		reached, _, err := consumer.Attribute(root, []storeaudit.Record{record})
+		if err == nil || len(reached) != 0 {
+			t.Fatalf("record without required native evidence reached %v, error %v; record: %+v", reached, err, record)
+		}
+	}
+	key := func(function, call string, ordinal int) register.SiteKey {
+		return register.SiteKey{Package: root, Function: function, Call: call, Store: "OBJ_A", Ordinal: ordinal}
+	}
+	t.Run("mixed stream APIs", func(t *testing.T) {
+		records := recordRequests(t, []string{"$JS.API.STREAM.INFO.OBJ_A", "$JS.API.STREAM.INFO.OBJ_A"}, func() {
+			if err := objectcausal.MixedStreamAPIs(ctx, js, typed); err != nil {
+				t.Fatal(err)
+			}
+		})
+		legacyKey := key("MixedStreamAPIs", root+".mixedStreamAPIs", 0)
+		modernKey := key("MixedStreamAPIs", root+".mixedStreamAPIs", 1)
+		for _, row := range []struct {
+			name     string
+			selected []int
+			want     []register.SiteKey
+		}{
+			{"complete", []int{0, 1}, []register.SiteKey{legacyKey, modernKey}},
+			{"modern omitted", []int{0}, []register.SiteKey{legacyKey}},
+			{"legacy omitted", []int{1}, []register.SiteKey{modernKey}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				var selected []storeaudit.Record
+				for _, i := range row.selected {
+					selected = append(selected, records[i])
+				}
+				assertReached(t, selected, row.want...)
+			})
+		}
+		for i, api := range []string{"legacy", "modern"} {
+			t.Run(api+" native evidence omitted", func(t *testing.T) {
+				incomplete := withoutFrames(t, records[i], func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats")
+				})
+				assertRefused(t, incomplete)
+			})
+		}
+	})
+	for _, api := range []string{"legacy", "modern"} {
+		t.Run("mixed operations "+api, func(t *testing.T) {
+			function, helper := "MixedOperationsLegacy", "mixedOperationsLegacy"
+			if api == "modern" {
+				function, helper = "MixedOperationsModern", "mixedOperationsModern"
+			}
+			records := recordRequests(t, []string{"$JS.API.STREAM.MSG.GET.OBJ_A", "$JS.API.STREAM.MSG.GET.OBJ_A"}, func() {
+				var got []byte
+				var err error
+				if api == "legacy" {
+					got, err = objectcausal.MixedOperationsLegacy()
+				} else {
+					got, err = objectcausal.MixedOperationsModern(ctx)
+				}
+				if err != nil || !bytes.Equal(got, []byte("A")) {
+					t.Fatalf("mixed metadata and receiver read = %q, %v", got, err)
+				}
+			})
+			metadataKey := key(function, root+"."+helper, 0)
+			receiverKey := key(function, root+"."+helper, 1)
+			for _, row := range []struct {
+				name     string
+				selected []int
+				want     []register.SiteKey
+			}{
+				{"complete", []int{0, 1}, []register.SiteKey{metadataKey, receiverKey}},
+				{"receiver omitted", []int{0}, []register.SiteKey{metadataKey}},
+				{"metadata omitted", []int{1}, []register.SiteKey{receiverKey}},
+			} {
+				t.Run(row.name, func(t *testing.T) {
+					var selected []storeaudit.Record
+					for _, i := range row.selected {
+						selected = append(selected, records[i])
+					}
+					assertReached(t, selected, row.want...)
+				})
+			}
+			t.Run("metadata operation evidence omitted", func(t *testing.T) {
+				incomplete := withoutFrames(t, records[0], func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats") && strings.HasSuffix(frame.Function, ".(*obs).GetInfo")
+				})
+				assertRefused(t, incomplete)
+			})
+			t.Run("receiver role evidence omitted", func(t *testing.T) {
+				incomplete := withoutFrames(t, records[1], func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats") &&
+						(strings.HasSuffix(frame.Function, ".(*obs).Get") || strings.HasSuffix(frame.Function, ".(*obs).get"))
+				})
+				assertRefused(t, incomplete)
+			})
+		})
+	}
+	t.Run("mixed object APIs", func(t *testing.T) {
+		records := recordRequests(t, []string{
+			"$JS.API.STREAM.MSG.GET.OBJ_A", "$JS.API.STREAM.MSG.GET.OBJ_A",
+			"$JS.API.STREAM.MSG.GET.OBJ_A", "$JS.API.STREAM.MSG.GET.OBJ_A",
+		}, func() {
+			got, err := objectcausal.MixedReadAPIs(ctx)
+			if err != nil || len(got) != 2 || !bytes.Equal(got[0], []byte("A")) || !bytes.Equal(got[1], []byte("A")) {
+				t.Fatalf("mixed native reads = %q, %v", got, err)
+			}
+		})
+		legacyReceiver := key("MixedReadAPIs", root+".mixedReadAPIs", 0)
+		modernReceiver := key("MixedReadAPIs", root+".mixedReadAPIs", 1)
+		legacyLink := key("mixedReadAPIs", legacy, 0)
+		modernLink := key("mixedReadAPIs", modern, 0)
+		for _, row := range []struct {
+			name     string
+			selected []int
+			want     []register.SiteKey
+		}{
+			{"complete", []int{0, 1, 2, 3}, []register.SiteKey{legacyReceiver, legacyLink, modernReceiver, modernLink}},
+			{"modern omitted", []int{0, 1}, []register.SiteKey{legacyReceiver, legacyLink}},
+			{"legacy omitted", []int{2, 3}, []register.SiteKey{modernReceiver, modernLink}},
+			{"legacy receiver only", []int{0}, []register.SiteKey{legacyReceiver}},
+			{"legacy link only", []int{1}, []register.SiteKey{legacyLink}},
+			{"modern receiver only", []int{2}, []register.SiteKey{modernReceiver}},
+			{"modern link only", []int{3}, []register.SiteKey{modernLink}},
+			{"receivers omitted", []int{1, 3}, []register.SiteKey{legacyLink, modernLink}},
+			{"links omitted", []int{0, 2}, []register.SiteKey{legacyReceiver, modernReceiver}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				var selected []storeaudit.Record
+				for _, i := range row.selected {
+					selected = append(selected, records[i])
+				}
+				assertReached(t, selected, row.want...)
+			})
+		}
+		for i, api := range []string{"legacy", "modern"} {
+			t.Run(api+" role evidence omitted", func(t *testing.T) {
+				incomplete := withoutFrames(t, records[2*i], func(frame storeaudit.Frame) bool {
+					return strings.HasPrefix(frame.Function, "github.com/nats-io/nats") &&
+						(strings.HasSuffix(frame.Function, ".(*obs).Get") || strings.HasSuffix(frame.Function, ".(*obs).get"))
+				})
+				assertRefused(t, incomplete)
+			})
+		}
+	})
 }
