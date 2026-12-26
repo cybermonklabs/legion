@@ -14,7 +14,7 @@ import {
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { DisclosureToggle } from "../DisclosureToggle";
+import { ChevronIcon } from "../DisclosureToggle";
 
 export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
 
@@ -170,15 +170,19 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
   if (props.form === "list") {
     const { expanded, label, onToggle } = props;
     return (
-      <li className="pt-2">
+      <li className={`flex h-9 items-center rounded-md px-2 ${surfaceMutedBg}`}>
         {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
-        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
-          <DisclosureToggle
-            expanded={expanded}
-            label={label}
-            onToggle={onToggle}
-            textClassName={textMutedOnCanvas}
-          />
+        <h2 className={`min-w-0 text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
+          <button
+            aria-expanded={expanded}
+            className="bar-control flex max-w-full items-center gap-1 text-left"
+            data-list-group-toggle=""
+            onClick={onToggle}
+            type="button"
+          >
+            <span className="truncate">{label}</span>
+            <ChevronIcon expanded={expanded} />
+          </button>
         </h2>
       </li>
     );
@@ -201,7 +205,7 @@ function TableGroupLine({
 }: TableGroupRow): ReactNode {
   return (
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
-      <td className="px-2 py-2" colSpan={columns}>
+      <td className="h-9 px-2 py-0" colSpan={columns}>
         <div
           className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
           style={{ width }}
@@ -210,7 +214,8 @@ function TableGroupLine({
           <button
             aria-expanded={expanded}
             aria-label={label}
-            className={`flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
+            className={`bar-control flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
+            data-list-group-toggle=""
             onClick={onToggle}
             type="button"
           >

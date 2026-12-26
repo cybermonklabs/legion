@@ -13,8 +13,11 @@ import {
 
 installInboxApiMocks();
 
-test("at 1024 px an opened item is shown in a column beside the Inbox list", async () => {
-  const restoreWidth = setInboxViewport({ width: 1024 });
+test.each([
+  { active: "inbox-reading-view", hiddenList: true, inactive: "inbox-pane", width: 1023 },
+  { active: "inbox-pane", hiddenList: false, inactive: "inbox-reading-view", width: 1024 },
+])("at $width px the opened item belongs to $active", async ({ active, hiddenList, inactive, width }) => {
+  const restoreWidth = setInboxViewport({ width });
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const reads = [
     spyOn(api, "getInbox").mockResolvedValue(rows),
@@ -32,10 +35,10 @@ test("at 1024 px an opened item is shown in a column beside the Inbox list", asy
   const { unmount } = renderInbox("/?item=ask-a");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
-    expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
-    const pane = await screen.findByTestId("inbox-pane");
-    expect(within(pane).getByTestId("ask-ask-a")).toBeTruthy();
-    expect(screen.queryByTestId("inbox-reading-view")).toBeNull();
+    expect(screen.getByTestId("inbox-list").closest("[hidden]") !== null).toBe(hiddenList);
+    const inside = await screen.findByTestId(active);
+    expect(within(inside).getByTestId("ask-ask-a")).toBeTruthy();
+    expect(screen.queryByTestId(inactive)).toBeNull();
   } finally {
     unmount();
     restoreWidth();

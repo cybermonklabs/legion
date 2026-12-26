@@ -675,7 +675,7 @@ html[data-issue-page-drawn] {
     min-width: var(--bar-control-target);
   }
 
-  [data-control="control-row"] :is(button, a[href])::after {
+  :is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after {
     content: "";
     position: absolute;
     left: 50%;

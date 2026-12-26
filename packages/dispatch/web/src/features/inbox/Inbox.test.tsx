@@ -8023,6 +8023,7 @@ test("Snooze select with Later folded gives the focus to the next item once its 
 });
 
 test("a live update that takes the open item away after the press redraw settled leaves the focus on the body", async () => {
+  const restoreViewport = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
   const user = userEvent.setup();
   const rows = [replyRow("c1"), replyRow("c9", { subject: "Second thread" })];
   let served = rows;
@@ -8074,6 +8075,7 @@ test("a live update that takes the open item away after the press redraw settled
     expect(document.activeElement).toBe(document.body);
   } finally {
     unmount();
+    restoreViewport();
     queryClient.clear();
     stopFixup();
     dismiss.mockRestore();
@@ -11968,7 +11970,7 @@ test("New message is the last control in the phone bar and returns focus on clos
     expect(within(bar).getAllByRole("button").at(-1)).toBe(action);
     expect(action).toHaveAttribute("aria-label", "New message");
     await user.click(action);
-    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "New message" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog", { name: "New message" })).not.toBeInTheDocument();
     await waitFor(() => expect(action).toHaveFocus());
@@ -11981,7 +11983,7 @@ test("New message is the last control in the phone bar and returns focus on clos
 
     await user.click(screen.getByRole("button", { name: "Close search" }));
     await user.keyboard("n");
-    expect(screen.getByRole("dialog", { name: "New message" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "New message" })).toBeInTheDocument();
   } finally {
     restore();
   }

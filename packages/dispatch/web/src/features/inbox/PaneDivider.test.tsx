@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { PaneDivider } from "./PaneDivider";
-import { clampListWidth, DEFAULT_LIST_WIDTH, LIST_MIN_WIDTH, useListWidth } from "./useInboxLayout";
+import { clampListWidth, useListWidth } from "./useInboxLayout";
 
 afterEach(() => {
   cleanup();
@@ -41,8 +41,8 @@ function standsAt(): number {
 
 test("the list starts at its default width, and nothing is kept until the reader moves the line", () => {
   renderDivider();
-  expect(screen.getByTestId("width").textContent).toBe(String(DEFAULT_LIST_WIDTH));
-  expect(standsAt()).toBe(DEFAULT_LIST_WIDTH);
+  expect(screen.getByTestId("width").textContent).toBe("520");
+  expect(standsAt()).toBe(520);
   expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
 });
 
@@ -72,8 +72,8 @@ test("a double-click puts the line back where it started", async () => {
   await user.keyboard("{ArrowLeft}{ArrowLeft}");
   expect(standsAt()).toBe(initialWidth - 2 * 24);
   await user.dblClick(divider);
-  expect(standsAt()).toBe(DEFAULT_LIST_WIDTH);
-  expect(window.localStorage.getItem(STORAGE_KEY)).toBe(String(DEFAULT_LIST_WIDTH));
+  expect(standsAt()).toBe(initialWidth);
+  expect(window.localStorage.getItem(STORAGE_KEY)).toBe(String(initialWidth));
 });
 
 test("the width the reader set is read back on the next load, never below the list's minimum", () => {
@@ -84,18 +84,18 @@ test("the width the reader set is read back on the next load, never below the li
 
   window.localStorage.setItem(STORAGE_KEY, "120");
   renderDivider();
-  expect(standsAt()).toBe(LIST_MIN_WIDTH);
+  expect(standsAt()).toBe(320);
   cleanup();
 
   window.localStorage.setItem(STORAGE_KEY, "not a width");
   renderDivider();
-  expect(standsAt()).toBe(DEFAULT_LIST_WIDTH);
+  expect(standsAt()).toBe(520);
 });
 
 test("a list width is held between the list's minimum and the widest that leaves the pane its own", () => {
-  expect(clampListWidth(100, 700)).toBe(LIST_MIN_WIDTH);
+  expect(clampListWidth(100, 700)).toBe(320);
   expect(clampListWidth(900, 700)).toBe(700);
   expect(clampListWidth(500.4, 700)).toBe(500);
-  expect(clampListWidth(500, 200)).toBe(LIST_MIN_WIDTH);
-  expect(clampListWidth(Number.NaN, 700)).toBe(DEFAULT_LIST_WIDTH);
+  expect(clampListWidth(500, 200)).toBe(320);
+  expect(clampListWidth(Number.NaN, 700)).toBe(520);
 });

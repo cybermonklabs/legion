@@ -9,7 +9,6 @@
  * so a recording of the Inbox's reads answers it
  */
 
-import { expectDesignAudits } from "./design-audits";
 import { nextFrames } from "./frames";
 import {
   boxOf,
@@ -34,6 +33,7 @@ import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 import { stubbed } from "./stub/stub-test";
 import { expect, type Locator, type Page, type TestInfo } from "./test";
+import { assertPageFits } from "./unclipped";
 
 /** Every layout row's seed: the twelve items c-two-layouts and c-no-empty-band read, then a
  *  question three sentences long and one naming CORE-1 by its reference (`seedLayouts`). */
@@ -544,6 +544,7 @@ async function expectCompactHeadings(
     })
   );
   const least = Math.min(...presses);
+  expect(presses.length, `${named}: every measured ${kind} has a fold toggle`).toBe(heights.length);
   numbers[`${kind} press ${named}`] = least;
   expect
     .soft(least, `${named}: the ${kind}'s toggle takes a press of ${least} px under a finger`)
@@ -1078,15 +1079,20 @@ async function hoverCardsHoldOneColumn(page: Page, ask: string, pointer: string)
 // `inline-flex`, which laid the card's one link's heading, pills and body out side by side.
 // A step of each merged row below, with a mouse and with touch on.
 
-/** What row 7 audits: the surfaces this task draws - beside the column its one-row head and the
- *  divider between the columns, and in the phone layout its one bar. The opened item's strip is
- *  `PhoneReadingView`'s, whose owner audits it, and the rows and the card inside are the rows'
- *  and the card's own audits. */
-const HEAD_AND_LAYOUTS = [
-  "[data-inbox-head]",
-  '[data-testid="inbox-pane-divider"]',
-  "[data-inbox-phone-bar]",
-].join(", ");
+async function expectLayoutFits(page: Page, surface: Locator): Promise<void> {
+  await expect(surface).toBeVisible();
+  await assertPageFits(page);
+  const outside = await surface.locator("button, a[href], input").evaluateAll((controls) =>
+    controls
+      .filter((control) => {
+        if (!control.checkVisibility()) return false;
+        const { left, right } = control.getBoundingClientRect();
+        return left < 0 || right > document.documentElement.clientWidth;
+      })
+      .map((control) => control.getAttribute("aria-label") ?? control.textContent)
+  );
+  expect(outside, "visible Inbox controls beyond the viewport").toEqual([]);
+}
 
 // Row 7: with an unread reply, the head's Mark all read action lives under More. Wait for its
 // icon before measuring the head and divider: the head itself renders before the reply list.
@@ -1099,7 +1105,7 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
   ).toBeVisible();
   await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
   await nextFrames(page);
-  await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts");
+  await expectLayoutFits(page, head);
 }
 
 // Row 7 on a phone, with a finger: the phone layout's bar over the list, each control on its
@@ -1107,9 +1113,24 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
 // A step of the merged phone row below.
 async function auditsOnPhone(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator("[data-inbox-phone-bar]")).toBeVisible();
+  const bar = page.locator("[data-inbox-phone-bar]");
   await nextFrames(page);
-  await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's phone bar");
+  await expectLayoutFits(page, bar);
+  const presses = await bar.getByRole("button").evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const box = button.getBoundingClientRect();
+      const target = getComputedStyle(button, "::after");
+      return Math.min(
+        Math.max(box.width, Number.parseFloat(target.width) || 0),
+        Math.max(box.height, Number.parseFloat(target.height) || 0)
+      );
+    })
+  );
+  expect(presses.length).toBeGreaterThan(0);
+  expect(
+    Math.min(...presses),
+    "the smallest phone header button press target"
+  ).toBeGreaterThanOrEqual(TOUCH_TARGET);
 }
 
 // The three rows run each layout check over a shared seed, one row per pointer. A step that fails

@@ -3,7 +3,7 @@
  * `inbox-layout-widths.stub.e2e.ts` and the key and swipe rows of `inbox-layout-widths.e2e.ts`.
  */
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, requestApproval } from "./api";
+import { createAsk, createIssue, createProject, requestApproval, seedAskWithQuestion } from "./api";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Locator, type Page, type TestInfo } from "./test";
 
@@ -141,7 +141,7 @@ export async function seedQuestions(
   for (const [index, [title]] of QUESTIONS.slice(0, count).entries()) {
     const issue = await createIssue({ project: "CORE", title });
     if (index === 0) firstIssue = issue.key;
-    asks.push((await createAsk(issue.key, { question: question(index) }, asSession())).id);
+    asks.push((await seedAskWithQuestion(issue.key, { question: question(index) }, asSession())).id);
   }
   return { asks, firstIssue };
 }
