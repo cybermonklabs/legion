@@ -78,6 +78,13 @@ func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
 		issue.ClosedOnChecksAt != nil && issue.Phase == phase.Done && issue.MergeReadWaits)
 }
 
+// TaskRootTodoWaitsForHistory reports whether a verifying root's todo can still overtake a stored close.
+func (e *Engine) TaskRootTodoWaitsForHistory(issue record.Issue, fact intake.DispatchIssue) bool {
+	read := fact.TaskRootHistory
+	return e.taskSynchronize && fact.Status == "todo" && issue.VerifyingRootNeedsHistory(fact.Seq) &&
+		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
+}
+
 func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) (RequestRoute, error) {
 	if e.NeedsTaskRootReopen(issue) {
 		pending, err := e.store.PendingMergeRead(ctx, tx, issue.Key)

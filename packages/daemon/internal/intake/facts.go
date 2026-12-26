@@ -96,10 +96,17 @@ type DispatchIssue struct {
 
 	StatusChanged   bool
 	VerifiedCloseAt *time.Time
+	TaskRootHistory *TaskRootHistoryRead `json:",omitempty"`
 
 	LabelSetter string
 
 	OutdatedBy int64
+}
+
+// TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
+type TaskRootHistoryRead struct {
+	After   int64
+	Through int64
 }
 
 type PullRequestLink struct {

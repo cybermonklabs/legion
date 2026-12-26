@@ -102,3 +102,36 @@ func TestTaskIssueFactRequiresTheStoredEvent(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskIssueLifecycleRequiresTheStoredReopen(t *testing.T) {
+	hint := IssueHint{Issue: "ACME-1", Event: 108, Revision: 8, Kind: "issue.updated", Lifecycle: true}
+	read := func(_ context.Context, issue string, event int64) (json.RawMessage, bool, error) {
+		if issue != hint.Issue || event != hint.Event {
+			t.Fatalf("read event %d of %s, want event %d of %s", event, issue, hint.Event, hint.Issue)
+		}
+		return nil, false, nil
+	}
+	change, fact, err := ReadTaskIssueLifecycle(t.Context(), read, hint)
+	if err == nil || change.Resumed || fact.Key != "" {
+		t.Fatalf("readback returned change=%+v fact=%+v error=%v, want a read error and no transition", change, fact, err)
+	}
+}
+
+func TestTaskClosedPeriodRequiresHistoryThroughItsBound(t *testing.T) {
+	const issue = "ACME-1"
+	read := func(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+		if key != issue || after != 4 {
+			t.Fatalf("read history of %s after %d, want %s after 4", key, after, issue)
+		}
+		return dispatch.EventPage{Last: 6, Events: []json.RawMessage{
+			json.RawMessage(`{"id":105,"seq":5,"type":"issue.closed","issue_key":"ACME-1","payload":{"key":"ACME-1","status":"done","closed_at":"2026-12-10T12:05:00Z","close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`),
+			json.RawMessage(`{"id":106,"seq":6,"type":"result.recorded","issue_key":"ACME-1","payload":{"verdict":"fail","result_id":"late-fail","check_block_id":"doc"}}`),
+		}}, nil
+	}
+	if facts, err := ReadTaskClosedPeriod(t.Context(), read, issue, 4, 6, false); err != nil || len(facts) != 2 || facts[1].Event != 106 {
+		t.Fatalf("complete history returned facts=%+v error=%v, want the verified close and exact failure", facts, err)
+	}
+	if facts, err := ReadTaskClosedPeriod(t.Context(), read, issue, 4, 7, false); err == nil || len(facts) != 0 {
+		t.Fatalf("short history returned facts=%+v error=%v, want a read error and no partial facts", facts, err)
+	}
+}

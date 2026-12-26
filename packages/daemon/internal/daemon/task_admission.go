@@ -48,12 +48,27 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if !fact.AdmissionBound() {
 			continue
 		}
-		if recorded := records[fact.Key]; fact.Parent == "" && recorded != nil && recorded.VerifiedClosedRoot() {
+		if recorded := records[fact.Key]; fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
-			if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
-				w.taskIssues.deferRead(hint)
+			recoverClose := recorded.VerifiedClosedRoot()
+			if !recoverClose && recorded.VerifyingRootNeedsHistory(fact.Seq) {
+				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
+				if err != nil {
+					w.log.Warn("could not verify the status history of the root before admitting it", "issue", fact.Key, "error", err)
+					w.taskIssues.deferRead(hint)
+					continue
+				}
+				recoverClose = closed.Event != 0
+				if !recoverClose {
+					fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
+				}
 			}
-			continue
+			if recoverClose {
+				if !w.taskIssues.offer(ctx, hint, w.taskIssues.retryAfter(w.life, hint)) && ctx.Err() == nil {
+					w.taskIssues.deferRead(hint)
+				}
+				continue
+			}
 		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)

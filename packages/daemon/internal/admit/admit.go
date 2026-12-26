@@ -1093,7 +1093,8 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
-	if stored != nil && a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus {
+	if stored != nil && (a.engine.TaskRootTodoWaitsForHistory(*stored, summary) ||
+		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
 		return summaryAwaitingReopen, nil
 	}
 	if store.InAdmission(ctx) && NeedsRetainedListing(stored, summary) {
@@ -1273,7 +1274,8 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if stored.Outdates(record.EventSeq, observation.Seq) {
 		return nil
 	}
-	if a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
+	if a.engine.TaskRootTodoWaitsForHistory(stored, observation) ||
+		a.engine.NeedsTaskRootReopen(stored) && observation.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, observation.Key, observation.Seq) {
 		return nil
 	}
 	handed := observation.HandedOver

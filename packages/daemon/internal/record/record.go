@@ -227,6 +227,11 @@ func (i Issue) LingersAt(generation uint64) bool {
 	return i.Lingers() && i.Generation == generation
 }
 
+// VerifyingRootNeedsHistory reports whether a newer todo could follow a close the daemon has not seen.
+func (i Issue) VerifyingRootNeedsHistory(revision int64) bool {
+	return i.Parent == nil && claim.IsTreeRoot(i.Key, i.Tree) && i.Phase == phase.Verifying && i.Behind(revision)
+}
+
 // VerifiedClosedRoot reports whether the root still stands at its verified close.
 func (i Issue) VerifiedClosedRoot() bool {
 	return claim.IsTreeRoot(i.Key, i.Tree) && i.Parent == nil && i.ClosedOnChecksAt != nil && i.Status == DoneStatus

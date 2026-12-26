@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -128,16 +129,20 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	}
 	c := m.View().Claim
 	exact, err := st.HasTaskClaim(ctx, c.Token)
-	if err != nil || !exact || !c.UnfinishedLaunch() && (c.State != supervise.StateFailed || c.Locator != nil) {
+	if err != nil || !exact {
 		return exact, err
-	}
-	finder, ok := s.runtime.(runtime.TaskProcessFinder)
-	if !ok {
-		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
 	}
 	launches, err := st.TaskClaimLaunches(ctx, c.Token)
 	if err != nil {
 		return true, err
+	}
+	recovering := !c.UnfinishedLaunch() && (c.State != supervise.StateFailed || c.Locator != nil)
+	if recovering && !taskProcessSearchOwed(c, launches) {
+		return true, nil
+	}
+	finder, ok := s.runtime.(runtime.TaskProcessFinder)
+	if !ok {
+		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
 	}
 	loc, found, readErr := finder.FindTaskProcess(ctx, c.Token, c.Generation)
 	for _, launch := range launches {
@@ -168,6 +173,12 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if readErr != nil {
 		return true, readErr
 	}
+	if found && recovering {
+		// The claim runs nothing and its reservation is bound, yet a process answers for that
+		// generation. Adoption is not this path's to make, so the launch stays bound and held.
+		return true, fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
+			loc.Incarnation, c.Generation, c.Token)
+	}
 	if found {
 		return true, m.AdoptTaskProcess(ctx, c.Generation, loc)
 	}
@@ -176,6 +187,23 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	}
 	_, err = m.ReleaseUnfinishedLaunch(ctx)
 	return true, err
+}
+
+// taskProcessSearchOwed answers whether the reservation that records this claim's standalone
+// recovery notice is bound to the generation the claim now stands at, while the claim runs nothing
+// and holds no locator. The claim's own launch write and the bind its preparation makes are two
+// writes, so a process may still have been made at that generation and left no locator anywhere: a
+// nil locator is not absence, and the binding is cleared only after the runtime's own search
+// answers for that exact generation. No other bound native launch is probed on its account.
+func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) bool {
+	if c.Locator != nil || c.Generation == 0 || c.Pending == nil || c.Pending.ID == "" ||
+		!slices.Contains(supervise.RunsNothingStates(), c.State) {
+		return false
+	}
+	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
+		return l.RecoveryNotice == c.Pending.ID && l.ProcessGeneration == c.Generation &&
+			l.ProcessLocator == nil && l.Session == "" && l.EndedAt == nil && !isOutsideTaskLaunch(l)
+	})
 }
 
 func recordedDeaths(claims []supervise.Claim) []claim.Token {

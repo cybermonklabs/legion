@@ -17,14 +17,25 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 		name, project string
 		verified      bool
 		retract       bool
+		childRecords  bool
 	}{
 		{name: "verified close", project: "VCRF", verified: true},
+		{name: "verified close with inherited child result", project: "VCRC", verified: true, childRecords: true},
 		{name: "ordinary close", project: "VCRO"},
 		{name: "retracted result", project: "VCRX", verified: true, retract: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newCloseRig(t, tc.project)
 			publishGatedSteps(t, rig.handler, rig.project, []string{model.GatedStepCriteria})
+			recordingIssue := rig.issue
+			if tc.childRecords {
+				child := decodeBody[model.Issue](t, wantStatus(t, "create the child that records on the root's check",
+					dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+						map[string]any{"project": rig.project, "title": "Child records the inherited check", "parent": rig.issue}, "alice"),
+					http.StatusCreated))
+				recordingIssue = child.Key
+				rig.patchDone(t, recordingIssue)
+			}
 			verification := rig.verification(t, closeDocumentCheck)
 			approveVersion(t, rig.handler, verification, "alice", 1)
 			rig.record(t, "d1", "pass", mergeCommit)
@@ -34,9 +45,16 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				rig.patchDone(t, rig.issue)
 			}
 			late := decodeBody[checkResultRecorded](t, wantStatus(t, "record the exact failure while closed",
-				recordResult(t, rig.handler, rig.issue, resultBody("d1", "fail", mergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
+				recordResult(t, rig.handler, recordingIssue, resultBody("d1", "fail", mergeCommit, map[string]any{"observed": "The published handover was wrong."})), http.StatusCreated)).Result
 			if late.ID == "" || rig.status(t) != "done" {
 				t.Fatalf("the exact failure should be stored with the root still closed: %+v", late)
+			}
+			if tc.childRecords {
+				var recording, owner string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select issue_key, check_issue_key from check_results where id = $1`, late.ID).Scan(&recording, &owner); err != nil ||
+					recording != recordingIssue || owner != rig.issue {
+					t.Fatalf("late result recorded on %q for %q, want child %s and root %s: %v", recording, owner, recordingIssue, rig.issue, err)
+				}
 			}
 			if tc.retract {
 				wantStatus(t, "retract the exact late failure", retractAsPerson(t, rig.handler, late.ID, "The stand-in was pointed at the wrong document."), http.StatusCreated)

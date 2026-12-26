@@ -429,7 +429,7 @@ func retainedCheckDefectIDs(ctx context.Context, q queryer, issue string, named 
 		join issue_close_requests receipt on receipt.issue_key = result.check_issue_key
 			and receipt.revision = boundary.seq and receipt.request_id::text = boundary.payload#>>'{close,request_id}'
 			and receipt.outcome = $4
-		where result.issue_key = $1 and result.check_issue_key = $1 and result.verdict = 'fail'
+		where result.check_issue_key = $1 and result.verdict = 'fail'
 			and ($2::uuid[] is null or result.id = any($2::uuid[]))
 			and ($5 or not exists (select 1 from check_result_retractions where result_id = result.id))
 		order by result.event_seq, result.id`, issue, named, model.IssueCloseVerified, closeOutcomeClosed, includeRetracted)

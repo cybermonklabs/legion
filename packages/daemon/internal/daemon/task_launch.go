@@ -241,7 +241,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 			found = true
 		}
-		if c.UnfinishedLaunch() {
+		if c.UnfinishedLaunch() || found && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 			if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
 				return err
@@ -414,7 +414,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		recoverNotice = func(current supervise.Claim) bool {
-			return taskRecoveryNoticeMatches(current, ended, c.Pending.ID) &&
+			return (taskRecoveryNoticeMatches(current, ended, c.Pending.ID) ||
+				taskRecoveryReplacementMatches(current, launch, ended, c.Pending.ID)) &&
 				current.Session == c.Session && current.SessionFile == c.SessionFile && current.Role == c.Role
 		}
 		if !recoverNotice(c) {
@@ -583,6 +584,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		prepare = nil
 	}
+	if recoverNotice != nil && launch.RecoveryNotice != c.Pending.ID {
+		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, launch, c.Pending.ID); err != nil {
+			if errors.Is(err, store.ErrTaskCustodyChanged) {
+				return nil
+			}
+			return err
+		}
+		launch.RecoveryNotice = c.Pending.ID
+	}
 	starting := withTaskLaunch(ctx, launchSpec)
 	if recoverNotice == nil {
 		err = m.StartTaskProcess(starting, prepare)
@@ -623,6 +633,32 @@ func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, n
 	death := c.ProcessEndedAt()
 	// PostgreSQL stores the end receipt at microsecond precision.
 	return !inTurn && !death.IsZero() && ended.EndedAt.UnixMicro() == death.UnixMicro()
+}
+
+// taskRecoveryReplacementMatches answers whether this exact reservation already carries the
+// standalone recovery notice the queued claim still owes. store.MarkTaskRecoveryNotice writes that
+// mark while the claim holds the predecessor's exact end, before the claim's own launch write
+// advances the generation and takes that end with it, so the mark names the reservation, its
+// attempt, team and binding, the predecessor it replaces and the notice that owned the advance. A
+// generation this claim advanced for anything else leaves the mark empty and is refused here. The
+// caller reads the reservation as unbound, which after a bind only the runtime's own search can
+// make it say, so a nil locator is never read as process absence on its own.
+func taskRecoveryReplacementMatches(c supervise.Claim, reservation, ended store.SavedTaskLaunch, notice string) bool {
+	if notice == "" || reservation.RecoveryNotice != notice || reservation.Claim != c.Token ||
+		reservation.EndedAt != nil || reservation.ProcessGeneration != 0 || reservation.ProcessLocator != nil ||
+		reservation.Session != "" || reservation.Launch != ended.Launch+1 || reservation.Issue != ended.Issue ||
+		reservation.Task != ended.Task || reservation.Attempt != ended.Attempt || reservation.TeamRun != ended.TeamRun {
+		return false
+	}
+	if c.State != supervise.StateQueued || supervise.ClaimOver(&c) || c.ProjectReleased() || !c.EndKeptTask ||
+		c.Pending == nil || c.Pending.ID != notice || !c.Pending.Relaunch() || c.Pending.TaskLaunch != nil ||
+		c.Issue != ended.Issue || c.Token != ended.Claim || ended.EndedAt == nil || ended.ProcessGeneration == 0 ||
+		ended.ProcessLocator == nil || c.Generation <= ended.ProcessGeneration ||
+		c.Locator != nil || c.ProcessEnded != (supervise.EndedProcess{}) {
+		return false
+	}
+	_, inTurn := c.OpenTurn()
+	return !inTurn
 }
 
 func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) error {

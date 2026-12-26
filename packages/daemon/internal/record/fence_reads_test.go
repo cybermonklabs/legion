@@ -159,6 +159,11 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessAt(ctx, launch, locator)
 		},
+		"store Store.MarkTaskRecoveryNotice": func(ctx context.Context, _ pgx.Tx) error {
+			replacement := launch
+			replacement.Launch++
+			return st.MarkTaskRecoveryNotice(ctx, replacement, "relaunch:scope-test")
+		},
 		"store Store.RecordObservedTaskExit": func(ctx context.Context, _ pgx.Tx) error {
 			return st.RecordObservedTaskExit(ctx, launch, runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
 		},

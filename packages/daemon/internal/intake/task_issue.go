@@ -127,8 +127,11 @@ func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
-	if err != nil || !found {
+	if err != nil {
 		return TaskIssueLifecycle{}, DispatchIssue{}, err
+	}
+	if !found {
+		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch event %d for %s at revision %d is unavailable", hint.Event, hint.Issue, hint.Revision)
 	}
 	return decodeTaskIssueLifecycle(event)
 }
@@ -169,6 +172,7 @@ type TaskReopenRecovery struct {
 	Hint          IssueHint
 	Issue         DispatchIssue
 	Change        TaskIssueLifecycle
+	Reopen        IssueHint
 	Failures      []TaskCloseObservation
 	Retractions   []TaskCloseObservation
 	CloseRevision int64
@@ -187,7 +191,7 @@ type taskClosedPeriod struct {
 // WithTaskClosedPeriod proves the recovered interval to the local defect writer.
 func WithTaskClosedPeriod(ctx context.Context, recovered TaskReopenRecovery) context.Context {
 	return context.WithValue(ctx, taskClosedPeriodKey{}, taskClosedPeriod{
-		issue: recovered.Issue.Key, closedAt: recovered.ClosedAt, closeRevision: recovered.CloseRevision, reopen: recovered.Hint.Revision,
+		issue: recovered.Issue.Key, closedAt: recovered.ClosedAt, closeRevision: recovered.CloseRevision, reopen: recovered.Reopen.Revision,
 	})
 }
 
@@ -262,11 +266,26 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				if !fact.StatusChanged {
 					continue
 				}
-				if recovered.Hint.Event != 0 || !change.Reopened || !fact.HandedOver || fact.Parent != "" {
+				if recovered.Hint.Event != 0 || !fact.HandedOver || fact.Parent != "" {
 					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
 				}
-				recovered.Hint = IssueHint{Issue: issue, Revision: event.Seq, Event: event.ID, Kind: event.Type, Lifecycle: true}
-				recovered.Issue, recovered.Change = fact, change
+				hint := IssueHint{Issue: issue, Revision: event.Seq, Event: event.ID, Kind: event.Type, Lifecycle: true}
+				if recovered.Reopen.Event == 0 {
+					payload, err := taskLifecyclePayloadOf(event)
+					if err != nil {
+						return TaskReopenRecovery{}, err
+					}
+					clearsClose := change.Reopened || change.Parked && slices.Contains(payload.Changed, "closed_at")
+					if !clearsClose {
+						return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not authorize reopening its verified close", event.Seq, issue)
+					}
+					recovered.Reopen = hint
+				}
+				if change.Resumed {
+					recovered.Hint, recovered.Issue, recovered.Change = hint, fact, change
+				} else if !change.Parked {
+					return TaskReopenRecovery{}, fmt.Errorf("status at revision %d of %s does not continue its authorized reopen", event.Seq, issue)
+				}
 			case event.Type == "result.retracted":
 				observed, err := taskRetractionOf(event)
 				if err != nil {
@@ -274,7 +293,7 @@ func readTaskReopenRecovery(ctx context.Context, read func(context.Context, stri
 				}
 				recovered.Failures = removeRetractedTaskFailure(recovered.Failures, observed.Fact.(DispatchResultChanged))
 				recovered.Retractions = append(recovered.Retractions, observed)
-			case event.Type == "result.recorded" && recovered.Hint.Event == 0:
+			case event.Type == "result.recorded" && recovered.Reopen.Event == 0:
 				fact, err := taskCloseFactOf(event)
 				if err != nil {
 					return TaskReopenRecovery{}, err
@@ -366,6 +385,49 @@ func ReadTaskResultRetraction(ctx context.Context, read func(context.Context, st
 	return TaskCloseObservation{}, nil
 }
 
+// ReadUnobservedTaskClose checks every revision between local verification and the current todo fact.
+func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (TaskCloseObservation, error) {
+	var verified TaskCloseObservation
+	for after < through {
+		start := after
+		page, err := read(ctx, issue, after)
+		if err != nil {
+			return TaskCloseObservation{}, err
+		}
+		for _, raw := range page.Events {
+			if after == through {
+				return verified, nil
+			}
+			var event dispatchEvent
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return TaskCloseObservation{}, err
+			}
+			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
+				return TaskCloseObservation{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			after = event.Seq
+			if event.Type != "issue.closed" {
+				continue
+			}
+			if verified.Event != 0 {
+				return TaskCloseObservation{}, fmt.Errorf("a second close of %s at revision %d supersedes an unobserved verified close", issue, event.Seq)
+			}
+			fact, err := taskCloseFactOf(event)
+			if err != nil {
+				return TaskCloseObservation{}, err
+			}
+			closed := fact.(DispatchIssue)
+			if closed.VerifiedCloseAt != nil && closed.Parent == "" {
+				verified = TaskCloseObservation{Event: event.ID, Fact: closed}
+			}
+		}
+		if after < through && (!page.More || page.Last != after || after == start) {
+			return TaskCloseObservation{}, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+		}
+	}
+	return verified, nil
+}
+
 // TaskCloseObservation is a stored close or check result in one issue's closed period.
 type TaskCloseObservation struct {
 	Event int64
@@ -376,21 +438,26 @@ type TaskCloseObservation struct {
 func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, closed bool) ([]TaskCloseObservation, error) {
 	var facts []TaskCloseObservation
 	for after < through {
+		start := after
 		page, err := read(ctx, issue, after)
 		if err != nil {
 			return nil, err
 		}
 		for _, raw := range page.Events {
+			if after == through {
+				break
+			}
 			var event dispatchEvent
 			if err := json.Unmarshal(raw, &event); err != nil {
 				return nil, err
 			}
-			if event.Seq > through {
-				return facts, nil
-			}
 			if event.ID <= 0 || event.IssueKey != issue {
 				return nil, fmt.Errorf("Dispatch returned event %d of %s while reading the closed period of %s", event.ID, event.IssueKey, issue)
 			}
+			if event.Seq != after+1 {
+				return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			}
+			after = event.Seq
 			switch event.Type {
 			case "issue.closed", "issue.updated":
 				fact, err := taskCloseFactOf(event)
@@ -430,10 +497,9 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 				}
 			}
 		}
-		if !page.More {
-			break
+		if after < through && (!page.More || page.Last != after || after == start) {
+			return nil, fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
 		}
-		after = page.Last
 	}
 	return facts, nil
 }
