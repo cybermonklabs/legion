@@ -238,7 +238,7 @@ type grantClass struct {
 }
 
 func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snapshot, principals []policy.Requester, report *Report) error {
-	rows, ids := convertedRequestProfiles(snapshot)
+	rows, ids := convertedRequestProfiles(snapshot.Rows())
 	oldProfiles := legacyAppProfiles(in)
 	cache := map[[2]string][]string{}
 	groups := in.Groups

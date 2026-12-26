@@ -103,9 +103,15 @@ func readGroups(ctx context.Context, in Inputs, policyGroups []string, report *R
 	return people
 }
 
+// principalKinds are the entity kinds the converter can write to a principal position, and the
+// kinds every comparison owes an outsider of. principalLiteral reads them out of a policy, and
+// the App-operations gate compares one principal just outside its route of each (appOutsiders),
+// so a kind added here is a kind that route must cover before its run can pass.
+var principalKinds = []string{"Person", "Service", "Workload"}
+
 // These are entity literals the converter can write to principal positions, including inside a set.
 // Reading JSON strings here keeps the census independent of whether Cedar admits that principal.
-var principalLiteral = regexp.MustCompile(`\b(Person|Service|Workload)::("(?:[^"\\]|\\.)*")`)
+var principalLiteral = regexp.MustCompile(`\b(` + strings.Join(principalKinds, "|") + `)::("(?:[^"\\]|\\.)*")`)
 
 type policyPrincipal struct {
 	kind, name string
@@ -145,8 +151,12 @@ func policyPrincipals(rows policyrev.Rows) []policyPrincipal {
 	return names
 }
 
-func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report *Report) []policy.Requester {
-	people, services, workloads := map[string]bool{}, map[string]bool{}, map[string]bool{}
+// principalPopulations names every principal the gate's inputs and the converted policies hold,
+// by kind. gatePrincipals compares one of each, and a comparison that needs a principal just
+// outside a kind picks it against this same population (gateOutsiders), so the two cannot drift
+// apart: they were gathered twice by rules that already differed.
+func principalPopulations(in Inputs, rows policyrev.Rows) (people, services, workloads map[string]bool) {
+	people, services, workloads = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	add := func(kind, value string) {
 		if value == "" {
 			return
@@ -213,6 +223,24 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 	for _, p := range policyPrincipals(rows) {
 		add(p.kind, p.name)
 	}
+	return people, services, workloads
+}
+
+// gateOutsiders names one principal of each kind (principalKinds) that no input and no converted
+// policy names: the person in no group, the unlisted service and the workload no rule of the
+// inputs holds. Every comparison takes its outsiders from here, so a kind's outsider is the same
+// principal wherever it is compared, and a kind this names none of is one a comparison reports
+// rather than invents a principal for.
+func gateOutsiders(people, services, workloads map[string]bool) map[string]string {
+	return map[string]string{
+		"Person":   unusedPrincipal("policy-gate-outsider@example.invalid", people),
+		"Service":  unusedPrincipal("policy-gate-outsider", services),
+		"Workload": unusedPrincipal("policy-gate:outsider", workloads),
+	}
+}
+
+func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report *Report) []policy.Requester {
+	people, services, workloads := principalPopulations(in, rows)
 	keys := make(map[string]bool)
 	for _, row := range rows.Credentials {
 		if project := row.Attributes.Project; project != "" {
@@ -277,9 +305,8 @@ func gatePrincipals(ctx context.Context, in Inputs, rows policyrev.Rows, report 
 	report.Sources["named_services"] = Count(len(services))
 	report.Sources["named_workloads"] = Count(len(workloads))
 
-	person := unusedPrincipal("policy-gate-outsider@example.invalid", people)
-	workload := unusedPrincipal("policy-gate:outsider", workloads)
-	service := unusedPrincipal("policy-gate-outsider", services)
+	names := gateOutsiders(people, services, workloads)
+	person, workload, service := names["Person"], names["Workload"], names["Service"]
 	outsiders := []policy.Requester{
 		{Holder: "person:" + person, Operator: person, Person: true},
 		{Holder: workload},

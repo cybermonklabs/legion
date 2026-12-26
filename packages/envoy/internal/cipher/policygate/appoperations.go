@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -22,15 +23,111 @@ import (
 
 const appOperationsRoute = "app-operations"
 
+// apiAccountsSetting names the accounts the App-operations route authenticates a caller as.
+const apiAccountsSetting = "BROKER_API_ACCOUNTS"
+
+// appOperationCallerKinds says, of each principal kind the converter can write (principalKinds),
+// whether an App-operation caller can be one. POST /v1/github/app-operations takes account
+// authentication (api/routes_table.go, accountScopedAuth): the route looks the account the
+// caller's identity token proved up in BROKER_API_ACCOUNTS and refuses an account no entry names,
+// 403 ACCOUNT_NOT_LISTED (api/server.go, accountCaller), before the handler reads the body,
+// checks the caller's operation table or looks its binding up (api/handlers_app_operations.go,
+// appOperation); a credential that is no account identity token at all, a person's session among
+// them, is refused before that, 401 ACCOUNT_TOKEN_INVALID. An account is a ServiceAccount subject
+// or a Google service account and nothing else (config.ParseAccount), the conversion writes it as
+// a Workload principal (cedarconvert/appops.go), and an app-operation request is given no Person
+// and no Service parent (cedarpolicy/entities.go), so no Person:: or Service:: principal decides
+// one. A person's login and a service's name are accounts of neither form, so a caller of those
+// kinds reaches no binding. appOutsiders holds each kind to what this says and checks it against
+// the parser the broker's own settings use, rather than inventing an account for a kind that can
+// hold none.
+var appOperationCallerKinds = map[string]bool{"Person": false, "Service": false, "Workload": true}
+
+// appOutsiderAccounts are the accounts the outsider workloads take: one of each form an identity
+// provider of this build reads (boot.AccountForms), so that one rule's callers do not stand for
+// another's. appOutsiders compares what these parse to against that list, so a form no account
+// here covers blocks the gate.
+var appOutsiderAccounts = []string{
+	"system:serviceaccount:policy-gate-outsider:policy-gate-outsider",
+	"google:policy-gate-outsider@policy-gate-outsider.iam.gserviceaccount.com",
+}
+
+// operationPrincipal is a caller the route's cases are compared for: an account
+// BROKER_API_ACCOUNTS names, or a principal just outside the route, which carries its kind.
+type operationPrincipal struct {
+	account   string           // the spelling the route's caller lookup keys on
+	requester policy.Requester // the principal as a decision reads it
+	kind      string           // an outsider's kind (principalKinds); empty for a listed account
+}
+
 type operationCase struct {
 	test           Case
 	accountIsBound bool
 	patterns       []string
 	body           wire.AppOperationRequest
+	principal      operationPrincipal
+}
+
+// accountNotListed is the refusal the route gives a caller BROKER_API_ACCOUNTS does not name,
+// written where authenticate looks the proved account up and before the handler runs. The
+// conversion moves no step before that lookup, so it is what an outsider principal gets from both
+// sides, whatever a binding profile would have said had it been reached.
+func accountNotListed() routeAnswer { return routeRefusal(403, "ACCOUNT_NOT_LISTED", "") }
+
+func outsiderVariant(kind string) string { return "outside-" + strings.ToLower(kind) }
+
+// appOutsiders builds the principals just outside the route: one of each kind principalKinds
+// names, and of the kind a caller can be, one account of each form this build reads. It holds
+// every kind to what the serving path does with its spelling — a kind the route can see needs one
+// its account parser reads, a kind it cannot see needs one that parser refuses — so that neither
+// an account no caller could hold nor a kind the route has begun to admit passes as a comparison
+// of refusals. A kind it can name no outsider of is reported as a population the run is missing,
+// never invented, and so is an account form no outsider covers.
+func appOutsiders(in Inputs, rows policyrev.Rows, known map[string]bool, report *Report) []operationPrincipal {
+	people, services, workloads := principalPopulations(in, rows)
+	names := gateOutsiders(people, services, workloads)
+	rules := map[string]bool{}
+	var out []operationPrincipal
+	for _, kind := range principalKinds {
+		switch {
+		case appOperationCallerKinds[kind]:
+			for _, form := range appOutsiderAccounts {
+				account := freshProbeName(form, func(name string) bool { return known[name] })
+				parsed, err := config.ParseAccount(apiAccountsSetting, account, account)
+				if err != nil {
+					// The form belongs to a provider this build may not hold; the coverage of
+					// boot.AccountForms below is what decides whether that leaves a rule out.
+					continue
+				}
+				rules[string(parsed.Kind)] = true
+				out = append(out, operationPrincipal{account: account, requester: policyPrincipal{kind: kind, name: account}.requester(), kind: kind})
+			}
+		case names[kind] != "":
+			requester := policyPrincipal{kind: kind, name: names[kind]}.requester()
+			for _, spelling := range []string{names[kind], "google:" + names[kind], requester.Holder} {
+				if _, err := config.ParseAccount(apiAccountsSetting, spelling, spelling); err != nil {
+					continue
+				}
+				report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
+					Case:   Case{Principal: spelling, Variant: outsiderVariant(kind)},
+					Before: "no account of this route, refused where it looks its caller up",
+					After:  "an account " + apiAccountsSetting + " can name, which this gate compares as no caller"})
+			}
+			out = append(out, operationPrincipal{account: requester.Holder, requester: requester, kind: kind})
+		default:
+			report.missingPopulation("an outsider principal of kind " + kind + " for the " + appOperationsRoute + " route")
+		}
+	}
+	if forms := boot.AccountForms(); len(rules) != len(forms) {
+		report.missingPopulation(fmt.Sprintf("outsider workloads of %d of the %d account forms this broker reads", len(rules), len(forms)))
+	}
+	report.Sources["app-operations outsider rules"] = Count(len(rules))
+	return out
 }
 
 func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snapshot, _ []policy.Requester, report *Report) error {
-	profiles, appIDs := convertedRequestProfiles(snap)
+	rows := snap.Rows()
+	profiles, appIDs := convertedRequestProfiles(rows)
 	unconfiguredBindings(in, profiles, appIDs, report)
 	if len(in.Legacy.AppOperations) == 0 {
 		return nil
@@ -44,7 +141,9 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 			known[account] = true
 		}
 	}
-	outsider := freshProbeName("google:policy-gate-outsider@example.invalid", func(s string) bool { return known[s] })
+	outsiders := appOutsiders(in, rows, known, report)
+	kindCases := map[string]int{}
+	askedPolicy := false
 	for _, caller := range slices.Sorted(maps.Keys(in.Legacy.AppOperations)) {
 		binding := in.Legacy.AppOperations[caller]
 		if in.controlCredential != "" && in.controlCredential != binding.Source {
@@ -56,10 +155,14 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 		if len(bound) == 0 {
 			report.missingPopulation("API accounts for App-operation binding " + profile)
 		}
-		accounts := slices.Sorted(maps.Keys(known))
-		accounts = append(accounts, outsider)
+		principals := make([]operationPrincipal, 0, len(known)+len(outsiders))
+		for _, account := range slices.Sorted(maps.Keys(known)) {
+			principals = append(principals, operationPrincipal{account: account, requester: policy.Requester{Holder: account}})
+		}
+		principals = append(principals, outsiders...)
 		var cases []operationCase
-		for _, account := range accounts {
+		for _, p := range principals {
+			account := p.account
 			patterns := in.Legacy.Repositories[account]
 			for _, operation := range operations {
 				variants := []repositoryCase{{}}
@@ -80,13 +183,16 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 					owner, repo, _ := githubname.SplitEntry(variant.repository)
 					c := Case{Principal: account, Credential: binding.Source, Profile: profile, Operation: operation, Repository: variant.repository, Variant: variant.kind}
 					isBound := slices.Contains(bound, account)
-					if !isBound {
+					switch {
+					case p.kind != "":
+						c.Variant = outsiderVariant(p.kind)
+					case !isBound:
 						c.Variant = "outside-account"
 					}
 					if operation == unknownOperation {
 						c.Variant = "outside-operation"
 					}
-					cases = append(cases, operationCase{c, isBound, patterns, operationBody(operation, owner, repo)})
+					cases = append(cases, operationCase{c, isBound, patterns, operationBody(operation, owner, repo), p})
 				}
 			}
 		}
@@ -103,7 +209,32 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 				return fmt.Errorf("app operation %s: %w", c.Operation, err)
 			}
 			after := before
-			if before.status == 0 {
+			row := profiles[profile]
+			switch {
+			case candidate.principal.kind != "":
+				// The route refuses a caller no entry names where it looks the proved account up,
+				// before it reads the body or asks any policy, and the conversion moves no step
+				// before that lookup: that refusal is both sides' answer. What the converted
+				// policy would have said is still asked, so an admission it gives a principal of
+				// this kind, or a policy that decides nothing about one, is reported rather than
+				// left behind the refusal that comes first.
+				before, after = accountNotListed(), accountNotListed()
+				if row.BindingAppID == "" || call.Operation == "" {
+					break
+				}
+				askedPolicy = true
+				kindCases[candidate.principal.kind]++
+				out := ghrequest.DecideAppOperation(snap, candidate.principal.requester, in.Groups, row.Name, call.Operation, call.Repository)
+				if out.Allowed {
+					var actualID string
+					if in.Served(row.Credential) {
+						actualID = appIDs[row.Credential]
+					}
+					after = signingAnswer(row.Credential, row.BindingAppID, actualID)
+				} else if refusal := cedarRefusal("APP_REPOSITORY_NOT_PERMITTED", out); refusal.stage == stageUndecided {
+					after = refusal
+				}
+			case before.status == 0:
 				if !candidate.accountIsBound || call.Repository != "" && len(candidate.patterns) != 0 && !appops.InRepositories(candidate.patterns, call.Repository) {
 					before = routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none")
 				} else {
@@ -113,7 +244,6 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 					}
 					before = signingAnswer(binding.Source, binding.AppID, actualID)
 				}
-				row := profiles[profile]
 				if row.BindingAppID == "" {
 					after = routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none")
 					if row.Name == "" && omitted[binding.Source] {
@@ -123,7 +253,8 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 						after.stage = stageNotAsked
 					}
 				} else {
-					out := ghrequest.DecideAppOperation(snap, policy.Requester{Holder: c.Principal}, in.Groups, row.Name, call.Operation, call.Repository)
+					askedPolicy = true
+					out := ghrequest.DecideAppOperation(snap, candidate.principal.requester, in.Groups, row.Name, call.Operation, call.Repository)
 					if out.Allowed {
 						var actualID string
 						if in.Served(row.Credential) {
@@ -137,6 +268,21 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 			}
 			report.count(appOperationsRoute, profile)
 			report.compare(appOperationsRoute, c, before, after, false)
+		}
+	}
+	// Nonempty coverage, by construction: a kind principalKinds names and this route compared no
+	// case of is a kind nothing here refused, which a census of cases cannot show, since a kind
+	// that contributes nothing lowers what the route expects and what it counts alike. It is
+	// asked only once a policy was asked at all, so a run that compares no binding profile
+	// reports the absent profile rather than three absent kinds.
+	for _, kind := range principalKinds {
+		report.Sources["app-operations outsiders/"+kind] = Count(kindCases[kind])
+		if askedPolicy && kindCases[kind] == 0 {
+			report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
+				Case:   Case{Principal: kind, Variant: outsiderVariant(kind)},
+				Before: "an outsider principal of this kind refused, as today",
+				After:  "no case compared",
+			})
 		}
 	}
 	// The old unbound-caller response is intentionally not a policy difference.
@@ -332,8 +478,7 @@ func freshProbeName(base string, used func(string) bool) string {
 	return name
 }
 
-func convertedRequestProfiles(snapshot *cedarpolicy.Snapshot) (map[string]policyrev.ProfileRow, map[string]string) {
-	rows := snapshot.Rows()
+func convertedRequestProfiles(rows policyrev.Rows) (map[string]policyrev.ProfileRow, map[string]string) {
 	profiles := make(map[string]policyrev.ProfileRow, len(rows.Profiles))
 	ids := make(map[string]string, len(rows.Credentials))
 	for _, row := range rows.Profiles {
