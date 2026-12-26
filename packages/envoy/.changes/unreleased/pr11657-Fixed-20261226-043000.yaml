@@ -46,6 +46,9 @@ body: |-
   Historical-search fixtures build their vector graphs after scenario writes and avoid unused
   mirror updates during crossing-window insertion. Large-project vectors share their unchanged
   zero suffix instead of retaining it in every literal, with corpus and plan assertions intact.
+  The moved catch-up base composes with the public attribution-input contract while retaining
+  its single internal parser, historical inputs and native-removal changes. The launcher census
+  classifies the build-only Job helpers and fixtures that the base adds.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657

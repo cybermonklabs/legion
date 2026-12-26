@@ -98,6 +98,9 @@ scripts/e2e/issue-create-production-kind.sh	via	packages/daemon/internal/daemon/
 scripts/e2e/issue-create-receiver.sh	via	packages/envoy/cmd/dispatch/shutdown_test.go
 scripts/e2e/leading-mark-reads.sh	via	packages/dispatch/e2e/run-server.sh
 scripts/e2e/lib/composed-archive.sh	none	builds the previous release's server; starts no server
+scripts/e2e/lib/daemon-go-job-fakes.sh	none	supplies a fake Go builder for the Job tests; starts no server
+scripts/e2e/lib/daemon-go-job-run.sh	none	builds a named Dispatch revision for script steps; starts no Dispatch server itself
+scripts/e2e/lib/daemon-go-job-script-step.test.sh	none	tests builds and script environments with fake Go and script fixtures; starts no server
 scripts/e2e/lib/dispatch-spec-job-container.sh	via	packages/dispatch/e2e/run-server.sh
 scripts/e2e/lib/hnsw-freeze.sh	via	packages/envoy/cmd/dispatch-freeze-test/main.go
 scripts/e2e/lib/live-conversation-scenarios.ts	none	names a session entry type, not the binary
