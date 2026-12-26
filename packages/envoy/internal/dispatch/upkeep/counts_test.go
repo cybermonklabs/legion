@@ -292,8 +292,8 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 	if settlementXID == answerXID {
 		t.Fatalf("the deferred settlement reused the API answer's transaction %s", answerXID)
 	}
-	if n := number(t, f, `select count(*) from events where type='artifact.version' and payload->>'artifact_id'=$1
-		and (payload->'version'->>'number')::int=(select max(number) from artifact_versions where artifact_id=$1)
+	if n := number(t, f, `select count(*) from events where type='artifact.version' and payload->>'artifact_id'=$1::text
+		and (payload->'version'->>'number')::int=(select max(number) from artifact_versions where artifact_id=$1::text::uuid)
 		and xmin::text=$2`, issue.PrimaryArtifactID, settlementXID); n != 1 {
 		t.Fatalf("the answered document's settlement wrote %d matching version events in transaction %s, want 1", n, settlementXID)
 	}

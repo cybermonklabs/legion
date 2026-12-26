@@ -493,10 +493,13 @@ go_test_part(
         "DISPATCH_READS_ANALYZED",
         "DISPATCH_READS_QUERY_SALT",
     ],
+    services = [],
     shared = True,
     tags = _API_PART_TAGS + [
         "ci-excluded",
         "manual",
+        "no-test-services",
+        "requires-network",
     ],
 )
 

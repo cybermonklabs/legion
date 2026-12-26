@@ -372,8 +372,18 @@ func TestNoWriteOfTheQueueWritesAVectorRow(t *testing.T) {
 			if err != nil || len(rows) != 1 {
 				t.Fatalf("dead mark: %d rows, %v", len(rows), err)
 			}
-			if _, failed := retryRows(t.Context(), deps, rows, true); failed {
-				t.Fatal("dead mark: the retry was not written")
+			written, failed := retryRows(t.Context(), deps, rows, true)
+			if failed || len(written) != 1 || !written[rows[0].key()] {
+				t.Fatalf("dead mark: written %v, failed %t", written, failed)
+			}
+			var queuedDead bool
+			var queuedModel string
+			if err := db.Pool.QueryRow(t.Context(),
+				`select dead, coalesce(dead_model, '') from embedding_queue where kind = 'issue' and id = 'NOWR-2'`).Scan(&queuedDead, &queuedModel); err != nil {
+				t.Fatal(err)
+			}
+			if !queuedDead || queuedModel != deps.Embedder.Identity() {
+				t.Fatalf("queue dead mark: dead=%t dead_model=%q, want true and %q", queuedDead, queuedModel, deps.Embedder.Identity())
 			}
 			wantUpdates := 0
 			if schema == "expand" {
