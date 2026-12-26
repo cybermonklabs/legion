@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Keep the CI-wait ClickHouse fixture within its existing memory budget by using
+  smaller compression blocks during its CI-table inserts, then restoring the
+  table settings before tests read the seeded state.
+time: 2026-12-26T07:45:00Z
+custom:
+  Issue: INFRA-8500
