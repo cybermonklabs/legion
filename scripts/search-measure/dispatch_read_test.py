@@ -244,6 +244,39 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get(ISSUE_PATH, tries=1)
             self.assertEqual(refused.exception.status, 404)
 
+    def test_a_raw_read_keeps_every_byte_the_command_wrote(self):
+        """A file version's bytes can begin with the command's own warning words, so nothing is
+        taken off a raw answer: the command writes its warnings to standard error for these."""
+        artifact = b"dispatch: warning: this line is artifact data\n\x00\xff"
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(returncode=0, stdout=artifact,
+                                                      stderr=b"dispatch: warning: a stale pin\n")
+                self.assertEqual(client.get_bytes("/api/v1/issues/ACME-1/artifacts/a/versions/1"),
+                                 artifact)
+
+    def test_a_refusal_keeps_the_words_of_a_diagnostic_that_names_no_code(self):
+        with self.environment():
+            client = ReadOnlyDispatch()
+            with patch("dispatch_read.subprocess.run") as run:
+                run.return_value = unittest.mock.Mock(
+                    returncode=2, stdout=b"dispatch: no session for this host; run dispatch host\n",
+                    stderr=b"")
+                with self.assertRaises(DispatchRefused) as refused:
+                    client.get(ISSUE_PATH, tries=1)
+            self.assertIn("no session for this host", refused.exception.body)
+
+    def test_a_token_file_keeps_the_bearer_route(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".token", delete=False) as handle:
+            handle.write("a-token\n")
+            named = handle.name
+        self.addCleanup(os.unlink, named)
+        with self.environment(DISPATCH_TOKEN_FILE=named):
+            client = ReadOnlyDispatch()
+            self.assertFalse(client.cli)
+            self.assertEqual(client.token, "a-token")
+
     def test_the_busy_codes_of_the_command_are_tried_again(self):
         for text in (b"DATABASE_BUSY: the database is busy", b"REQUEST_TIMEOUT: it took too long"):
             with self.subTest(text=text), self.environment():

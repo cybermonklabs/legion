@@ -20,6 +20,7 @@ routes, so no URL and no token is ever written into this repository:
   Dispatch alone.
 """
 
+import functools
 import http.client
 import io
 import json
@@ -123,14 +124,17 @@ class ReadOnlyDispatch:
         return self._get(path, tries, json.load)
 
     def get_bytes(self, path, tries=5):
-        return self._get(path, tries, lambda answer: answer.read())
+        # A file version's bytes are the answer itself, so nothing is stripped from them.
+        return self._get(path, tries, lambda answer: answer.read(), raw=True)
 
-    def _get(self, path, tries, decode):
+    def _get(self, path, tries, decode, raw=False):
         last, status = None, None
         headers = {}
         if self.user_agent is not None:
             headers["User-Agent"] = self.user_agent
         send = self._send_proxied if self.proxy_socket else (self._send_cli if self.cli else self._send)
+        if self.cli:
+            send = functools.partial(self._send_cli, raw=raw)
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
@@ -154,7 +158,7 @@ class ReadOnlyDispatch:
         with self.opener.open(request, timeout=self.timeout) as answer:
             return decode(answer)
 
-    def _send_cli(self, path, headers, decode):
+    def _send_cli(self, path, headers, decode, raw=False):
         """One GET as `dispatch api --path <path>`, with the session's own sign-in.
 
         The command sends the same path this client would send and writes its JSON to standard
@@ -171,13 +175,16 @@ class ReadOnlyDispatch:
                                         "command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
-        answered = _cli_warnings(done.stdout)
         if done.returncode == 0:
-            return decode(_CLIAnswer(answered))
-        spoken = answered if _cli_code(answered[:400].decode("utf-8", "replace")) else (
-            done.stderr.strip() and _cli_warnings(done.stderr) or answered)
+            # For a raw read the command writes its warnings to standard error, so standard
+            # output is the answer's own bytes and nothing comes off them.
+            return decode(_CLIAnswer(done.stdout if raw else _cli_warnings(done.stdout)))
+        # The body keeps every word the command said, warnings included, so a diagnostic is not
+        # cut down; the code is read from the view with the warnings off.
+        spoken = done.stdout if _cli_code(_cli_warnings(done.stdout)[:400].decode(
+            "utf-8", "replace")) else (done.stderr.strip() and done.stderr or done.stdout)
         body = spoken[:400].decode("utf-8", "replace")
-        status = _cli_status(body)
+        status = _cli_status(_cli_warnings(spoken)[:400].decode("utf-8", "replace"))
         if status is None or status >= 500:
             # A 5xx is worth another try, as it is on the other routes; a code the map does not
             # name keeps its words and is not tried again, since the command already refused it.
