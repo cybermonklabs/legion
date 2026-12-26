@@ -229,14 +229,16 @@ test("switching media versions releases the previous object @firefox @webkit", a
   });
 });
 
-// SLOW(>=2s): plays a synthetic tone through an authenticated version reread.
-test("a successful reread keeps the same playing media @firefox @webkit", async ({ browser }) => {
+// SLOW(>=2s): plays a synthetic tone through repeated authenticated version rereads.
+test("repeated successful rereads keep the same playing media @firefox @webkit", async ({
+  browser,
+}) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Media reread" });
   const file = await uploadIssueFile(issue.key, {
     name: "long.wav",
     contentType: "audio/wav",
-    bytes: new Uint8Array(testTone(20)),
+    bytes: new Uint8Array(testTone(60)),
   });
   await withAlice(browser, async (page) => {
     const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
@@ -256,24 +258,26 @@ test("a successful reread keeps the same playing media @firefox @webkit", async 
       Reflect.set(window, "originalMediaElement", element);
     });
     const url = await audio.getAttribute("src");
-    const before = await audio.evaluate((element: HTMLAudioElement) => element.currentTime);
-    const refreshed = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === path && response.status() === 200
-    );
-    await focusAfterStale(page);
-    await refreshed;
-    await expectQueriesSettled(page, traffic, async () => {});
-    expect(reads).toBeGreaterThanOrEqual(2);
-    expect(
-      await page.evaluate(
-        () => document.querySelector("audio") === Reflect.get(window, "originalMediaElement")
-      )
-    ).toBe(true);
-    expect(await audio.getAttribute("src")).toBe(url);
-    await expect(audio).toHaveJSProperty("paused", false);
-    await expect
-      .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
-      .toBeGreaterThan(before);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const before = await audio.evaluate((element: HTMLAudioElement) => element.currentTime);
+      const refreshed = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === path && response.status() === 200
+      );
+      await focusAfterStale(page);
+      await refreshed;
+      await expectQueriesSettled(page, traffic, async () => {});
+      expect(reads).toBeGreaterThanOrEqual(attempt + 2);
+      expect(
+        await page.evaluate(
+          () => document.querySelector("audio") === Reflect.get(window, "originalMediaElement")
+        )
+      ).toBe(true);
+      expect(await audio.getAttribute("src")).toBe(url);
+      await expect(audio).toHaveJSProperty("paused", false);
+      await expect
+        .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
+        .toBeGreaterThan(before);
+    }
   });
 });
 
