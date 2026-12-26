@@ -32,24 +32,24 @@ func retroTaskOfTheMerge(t *testing.T, who, task string) {
 	}
 }
 
-func (r *ownerStepsRig) releaseIdlePod(c *stepClaimant) {
+func (r *ownerStepsRig) endIdleWorker(c *stepClaimant) {
 	t := r.t
 	t.Helper()
 	c.waitState(supervise.StateIdle)
 	architect := r.worker(claim.RoleArchitect)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "nothing of "+r.key+" on its way before its pod's release", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "nothing of "+r.key+" on its way before the end of its implementer's session", func() bool {
 		return r.unfinishedRows(record.OutboxKindSupervise) == 0 && r.d.claim(c.token).Pending == nil && r.d.claim(architect.token).Pending == nil
 	})
 	architect.awaitAlone(architect.workedAlone())
 	delete(r.claims, c.token)
 	r.restartWith(func() {
-		r.exec(`update claims set state = $2, suspended_by = $3, locator = null where token = $1`,
-			string(c.token), string(supervise.StateSuspended), string(supervise.SuspendedByReleased))
+		r.exec(`update claims set state = $2, locator = null where token = $1`,
+			string(c.token), string(supervise.StateQueued))
 	})
-	if held := r.d.claim(c.token); held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByReleased) ||
+	if held := r.d.claim(c.token); !claimHeldIn(held, supervise.StateQueued, nil) ||
 		held.Locator != nil || held.Pending != nil {
-		t.Fatalf("the implementer after its pod's release = %s by %q, process %v, holding %+v; want it released with no process and no task",
-			held.State, held.SuspendedBy, held.Locator, held.Pending)
+		t.Fatalf("the implementer after the end of its session = %s, process %v, holding %+v; want it queued with no process and no task",
+			held.State, held.Locator, held.Pending)
 	}
 }
 
@@ -83,7 +83,7 @@ func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	}
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	r.runStep("tester", answerPass, phase.Accepting)
-	r.releaseIdlePod(implementer)
+	r.endIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
