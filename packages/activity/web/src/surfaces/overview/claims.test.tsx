@@ -149,11 +149,17 @@ test("the state cards come first, whole, then the issue rows, then Done beside N
   const container = show(pages.ready);
   expect(
     [...container.querySelectorAll(".overview-kpi dt")].map((node) => node.textContent)
-  ).toEqual(["Done since the checkpoint", "Not merged", "Open work"]);
+  ).toEqual([
+    "Done since the checkpoint",
+    "In production",
+    "Not merged",
+    "Open work",
+    "Should move, does not",
+  ]);
   const cards = container.querySelector(".overview-kpis") ?? expect.unreachable();
   const order = [
     cards,
-    ...["#issue-rows", "#done", "#not-merged", "#open-work", "#records"].map(
+    ...["#issue-rows", "#done", "#not-merged", "#open-work", "#should-move", "#records"].map(
       (id) => container.querySelector(id) ?? expect.unreachable()
     ),
   ];
@@ -208,6 +214,50 @@ test("Done shows its first issues and then Show all N issues; a Not merged group
   const group =
     container.querySelector<HTMLElement>('[data-not-merged="draft"]') ?? expect.unreachable();
   expect(within(group).getByRole("button", { name: /^Show all/ }).textContent).toBe("Show all 9");
+});
+
+test("an issue row shows its own open counts, its tree's hours, and folds its merge titles after the third", () => {
+  const { checkin } = pages.ready;
+  const issue = checkin.doneByIssue?.rows[0] ?? expect.unreachable();
+  const pull = issue.pulls[0] ?? expect.unreachable();
+  const titles = [1, 2, 3, 4, 5].map((number) => ({ ...pull, number, title: `Change ${number}` }));
+  const row = {
+    ...issue,
+    merges: titles.length,
+    pulls: titles,
+    openByReason: [
+      { reason: "draft" as const, label: "Draft", count: 4 },
+      { reason: "failing_check" as const, label: "Failing check", count: 1 },
+    ],
+    agentMs: 5_400_000,
+  };
+  const container = show({
+    ...pages.ready,
+    checkin: { ...checkin, doneByIssue: { total: 1, rows: [row], next: null } },
+  });
+  const node =
+    container.querySelector<HTMLElement>(`[data-done-issue="${row.key}"]`) ?? expect.unreachable();
+  // The row's own counts, never the card's total.
+  expect(node.querySelector("[data-row-open]")?.textContent).toBe(
+    "Open: Draft 4 · Failing check 1"
+  );
+  expect(node.querySelector("[data-row-hours]")?.textContent).toBe("1.5 agent hours");
+  // Three titles stand; the rest wait behind one summary that names the whole count.
+  const shown = [...node.querySelectorAll("[data-merged-pull]")];
+  const folded = [...(node.querySelector("details")?.querySelectorAll("[data-merged-pull]") ?? [])];
+  expect(shown.length - folded.length).toBe(3);
+  expect(folded).toHaveLength(2);
+  expect(node.querySelector("details > summary")?.textContent).toBe(
+    "Show all 5 merged pull requests"
+  );
+  const unknown = show({
+    ...pages.ready,
+    checkin: {
+      ...checkin,
+      doneByIssue: { total: 1, rows: [{ ...row, agentMs: null }], next: null },
+    },
+  });
+  expect(unknown.querySelector("[data-row-hours]")?.textContent).toBe("agent hours not known");
 });
 
 test("open work shows its blocked and in-progress issues, and the rest only after Show all N", async () => {

@@ -492,6 +492,66 @@ test("the issue rows give each issue its merges, order by merges then newest mer
   }
 });
 
+test("a row counts only its own open pull requests, and says when the agent hours are not known", async () => {
+  const open = (number: number, issueKey: string, draft: boolean) => ({
+    repo: "example/one",
+    number,
+    title: `Change ${number}`,
+    decision: null,
+    draft,
+    behind: false,
+    issueKeys: [issueKey],
+    updatedAt: iso(40),
+    url: `https://github.com/example/one/pull/${number}`,
+    hold: null,
+  });
+  const merge = (number: number, issueKey: string) => ({
+    ...open(number, issueKey, false),
+    mergedAt: iso(60),
+  });
+  // Two of VLX-5011's open pull requests are drafts and one is not; VLX-5500 is outside the
+  // selection's rows, so its open pull request is in the card's total and in no row.
+  const rows = [
+    open(1, "VLX-5011", true),
+    open(2, "VLX-5011", true),
+    open(3, "VLX-5011", false),
+    open(4, "VLX-5003", true),
+  ];
+  const merged = [merge(10, "VLX-5003"), merge(11, "VLX-5011")];
+  const pulls: PullHoldsReader = () => ({
+    open: { rows, next: null, total: rows.length, held: 0, unknown: 0 },
+    merged: { rows: merged, next: null, total: merged.length },
+    behind: null,
+    coverage: [],
+  });
+  const f = await fixture([], pulls);
+  try {
+    const checkin = checkinSchema.parse(f.read({ since: iso(30) }));
+    const byKey = new Map((checkin.doneByIssue?.rows ?? []).map((row) => [row.key, row] as const));
+    expect([...byKey.keys()].toSorted()).toEqual(["VLX-5003", "VLX-5011"]);
+    expect(byKey.get("VLX-5011")?.openByReason).toEqual([
+      { reason: "draft", label: "Draft", count: 2 },
+      { reason: "no_approval", label: "No approval recorded", count: 1 },
+    ]);
+    expect(byKey.get("VLX-5003")?.openByReason).toEqual([
+      { reason: "draft", label: "Draft", count: 1 },
+    ]);
+    // The card keeps the total; the rows together never claim to be it.
+    expect(checkin.notMerged?.total).toBe(4);
+    // The prepared hours cover this generation, so a tree with no recorded hour reads zero.
+    expect(byKey.get("VLX-5011")?.agentMs).toBe(0);
+    expect(checkin.claims.agentHours.state).toBe("complete");
+
+    f.dropHours();
+    const unknown = checkinSchema.parse(f.read({ since: iso(30) }));
+    expect(unknown.doneByIssue?.rows.map(({ agentMs }) => agentMs)).toEqual([null, null]);
+    expect(unknown.claims.agentHours.state).toBe("unknown");
+    expect(unknown.claims.agentHours.detail).toContain("prepared no hours");
+  } finally {
+    f.close();
+  }
+});
+
 /** The query of a Not merged read of the fixture's selection. */
 const groupQuery = (more: Record<string, string> = {}) => {
   const params = new URLSearchParams({

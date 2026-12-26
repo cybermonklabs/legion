@@ -379,37 +379,43 @@ export function WorkCards({
                   {work.shouldMove.note}
                 </p>
               )}
-              <PagedRows
-                queryKey={[
-                  "overview-should-move",
-                  receipt.generation,
-                  receipt.scope,
-                  receipt.window,
-                  observedAt,
-                  work.shouldMove.checkpoint,
-                ]}
-                first={{ rows: work.shouldMove.rows, next: work.shouldMove.next }}
-                claim={claims.shouldMove}
-                empty="No critical or high issue of this selection is standing still"
-                more={`Show all ${formatCount(count)}`}
-                all
-                reload={reload}
-                render={(issue) => <ShouldMoveIssue key={issue.key} issue={issue} />}
-                read={async (cursor, signal) => {
-                  const page = await readOverviewPage(
-                    "/api/overview/work/should-move/page",
-                    shouldMovePageSchema,
-                    receipt,
-                    {
-                      cursor,
-                      since: work.shouldMove.checkpoint,
-                      ...(observedAt ? { observedAt } : {}),
-                    },
-                    signal
-                  );
-                  return { page: page.issues, claim: page.claims.shouldMove };
-                }}
-              />
+              {count === 0 ? (
+                <p className="overview-muted" data-should-move-none>
+                  Nothing of these priorities is standing still.
+                </p>
+              ) : (
+                <PagedRows
+                  queryKey={[
+                    "overview-should-move",
+                    receipt.generation,
+                    receipt.scope,
+                    receipt.window,
+                    observedAt,
+                    work.shouldMove.checkpoint,
+                  ]}
+                  first={{ rows: work.shouldMove.rows, next: work.shouldMove.next }}
+                  claim={claims.shouldMove}
+                  empty="No critical or high issue of this selection is standing still"
+                  more={`Show all ${formatCount(count)}`}
+                  all
+                  reload={reload}
+                  render={(issue) => <ShouldMoveIssue key={issue.key} issue={issue} />}
+                  read={async (cursor, signal) => {
+                    const page = await readOverviewPage(
+                      "/api/overview/work/should-move/page",
+                      shouldMovePageSchema,
+                      receipt,
+                      {
+                        cursor,
+                        since: work.shouldMove.checkpoint,
+                        ...(observedAt ? { observedAt } : {}),
+                      },
+                      signal
+                    );
+                    return { page: page.issues, claim: page.claims.shouldMove };
+                  }}
+                />
+              )}
             </>
           )}
         </Claimed>

@@ -7,6 +7,7 @@ import type { StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
 import { migrations as timelineMigrations } from "../../timeline/storage";
 import { stampTargets } from "../../timeline/target-work";
+import { deploysMigrations } from "../deploys";
 import { workMigrations } from "../work";
 import type { CheckinInput } from "./contract";
 import { readIssueHours } from "./hours";
@@ -124,6 +125,7 @@ export async function fixture(dispatchRows: SourceRow[], pulls: PullHoldsReader 
     ...checkinMigrations,
     ...workMigrations,
     ...timelineMigrations,
+    ...deploysMigrations,
   ]);
   const { db } = model;
   db.query(
