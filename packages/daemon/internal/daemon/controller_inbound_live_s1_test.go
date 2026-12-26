@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func init() {
@@ -133,9 +135,16 @@ func (r *controllerInboundRig) keepAddressedContact() {
 		r.person.request(t, http.MethodDelete, path, nil, http.StatusNoContent, nil)
 	})
 	r.step("keep-copies-are-not-repeated", func() {
-		deadline := time.Now().Add(6 * time.Second)
-		for {
+		var assertion, detail string
+		if testwait.Holds(6*time.Second, 100*time.Millisecond, func() bool {
 			inputs := observer.snapshot(r.t)
+			for _, input := range inputs {
+				if strings.Contains(input.Text, wrong) {
+					assertion = "invalid-delivery"
+					detail = fmt.Sprintf("the rejected request reached %s", session)
+					return true
+				}
+			}
 			for _, marker := range markers {
 				copies, turns := 0, 0
 				for _, input := range inputs {
@@ -145,18 +154,16 @@ func (r *controllerInboundRig) keepAddressedContact() {
 							turns++
 						}
 					}
-					if strings.Contains(input.Text, wrong) {
-						r.fails("invalid-delivery", "the rejected request reached %s", session)
-					}
 				}
 				if copies != 1 || turns != 1 {
-					r.fails("one-input", "%s received %d copies and %d answered inputs for %q, want 1 of each", session, copies, turns, marker)
+					assertion = "one-input"
+					detail = fmt.Sprintf("%s received %d copies and %d answered inputs for %q, want 1 of each", session, copies, turns, marker)
+					return true
 				}
 			}
-			if !time.Now().Before(deadline) {
-				break
-			}
-			time.Sleep(100 * time.Millisecond)
+			return false
+		}) {
+			r.fails(assertion, "%s", detail)
 		}
 	})
 }
