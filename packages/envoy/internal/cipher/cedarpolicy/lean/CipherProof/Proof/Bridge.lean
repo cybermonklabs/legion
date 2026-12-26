@@ -17,7 +17,9 @@ public import Perennial.Proof.cmp.Base
 public import Perennial.Proof.errors.Base
 public import Perennial.Proof.math.bits.Base
 public import Perennial.Proof.slices.Base
+public import Perennial.Proof.sync.Base
 public import Perennial.Proof.time.Base
+public import CipherProof.Proof.CedarState
 
 @[expose] public section
 
@@ -35,19 +37,35 @@ variable {hlc : HasLC} {GF : BundledGFunctors} [hG : HeapGS hlc GF]
 variable [sem : go.Semantics]
 variable [package_sem : github_com.sjawhar.envoy.internal.cipher.cedarpolicy.Assumptions]
 
-/-- `define_is_pkg_init` builds a package's fact from `pkgImportedPkgs`, so a package's
-instance needs one for each package it imports, and the instances come in dependency order:
-`types`, then `x/exp/ast`, which imports it, then the envoy package, which imports both. With
-`translate = ["!*"]` the two cedar-go packages contribute types and no functions, so they have
-no initializer and no package-level variable, and their fact is `True`. These are definitions
-this project chooses, as the envoy package's own is, not facts about cedar-go. -/
+/-! ### What each package holds once it is initialised
+
+`define_is_pkg_init` builds a package's fact from the facts of the packages it imports, so these come
+in dependency order. `cmp`, `errors`, `math/bits`, `slices`, `sync`, `time` and `internal/stringslite` are
+Perennial's own modules, and their facts are the ones Perennial proves.
+
+A fact says what has to be shown. That a package's initialiser establishes it is a theorem, and only
+`internal` and `x/exp/ast` have one (`Proof/CedarInternal.lean`, `Proof/Init.lean`), each given the
+packages it imports. -/
+
+/-- A debt. `fmt` has a pool of printers, and this says nothing of it. `fmt` is translated here because
+`Errorf` reaches functions of `fmt/print.go` that differ between Go 1.26.11, which Perennial models,
+and 1.27.3. -/
+instance fmt_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.fmt :=
+  define_is_pkg_init iprop(True)
+
+instance fmt_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.fmt :=
+  build_get_is_pkg_init_wf
+
 instance types_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.types :=
-  define_is_pkg_init iprop(True)
+  define_is_pkg_init cedarGoTypesState
 
 instance types_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.types :=
   build_get_is_pkg_init_wf
+
+/-! `x/exp/ast`, `ast`, the root and `x/exp/schema/resolved` declare no package-level variable and no
+`init` in cedar-go v1.9.4, so `True` is all there is to say of them. -/
 
 instance ast_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.x.exp.ast :=
@@ -65,22 +83,29 @@ instance cedarGoAst_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.ast :=
   build_get_is_pkg_init_wf
 
-/-! `cmp`, `errors`, `math/bits`, `slices` and `time` are Perennial's own modules, and their facts
-are the ones Perennial proves. What `compile` uses of them is the same Go in 1.26.11 and 1.27.3.
+instance cedarGoResolved_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.x.exp.schema.resolved :=
+  define_is_pkg_init iprop(True)
 
-The packages below are translated here with no function body, or with bodies that read no
-package-level variable. Each fact is `True`, in dependency order as above. -/
+instance cedarGoResolved_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.x.exp.schema.resolved :=
+  build_get_is_pkg_init_wf
 
-/-! `internal/eval` does have package-level variables in the Go, its error values. No function of it
-is translated, so nothing here can read one. A proof about a function that does needs a real fact
-in place of `True`. The root package imports it for the type of a field of `Policy`. -/
-
+/-- `internal/eval`'s ten error values. -/
 instance cedarGoEval_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.internal.eval :=
-  define_is_pkg_init iprop(True)
+  define_is_pkg_init cedarGoEvalState
 
 instance cedarGoEval_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.internal.eval :=
+  build_get_is_pkg_init_wf
+
+instance cedarGoValidate_isPkgInit_inst :
+    IsPkgInit (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.x.exp.schema.validate :=
+  define_is_pkg_init cedarGoValidateState
+
+instance cedarGoValidate_get_isPkgInit_wf_inst :
+    GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go.x.exp.schema.validate :=
   build_get_is_pkg_init_wf
 
 instance cedarGo_isPkgInit_inst :
@@ -91,6 +116,13 @@ instance cedarGo_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.cedar_policy.cedar_go :=
   build_get_is_pkg_init_wf
 
+instance regexp_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.regexp :=
+  define_is_pkg_init regexpState
+
+instance regexp_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.regexp :=
+  build_get_is_pkg_init_wf
+
+/-- A debt. `record` has package-level variables, and this says nothing of them. -/
 instance record_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.record :=
   define_is_pkg_init iprop(True)
@@ -99,6 +131,7 @@ instance record_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.record :=
   build_get_is_pkg_init_wf
 
+/-- A debt. `policy` has package-level variables, and this says nothing of them. -/
 instance policy_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policy :=
   define_is_pkg_init iprop(True)
@@ -109,28 +142,21 @@ instance policy_get_isPkgInit_wf_inst :
 
 instance policyrev_isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policyrev :=
-  define_is_pkg_init iprop(True)
+  define_is_pkg_init policyrevState
 
 instance policyrev_get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.policyrev :=
   build_get_is_pkg_init_wf
 
-
-/-- `fmt` is the one library package this project translates itself. `Errorf` reaches functions of
-`fmt/print.go` that differ between Go 1.26.11, which Perennial models, and 1.27.3. Its fact is
-`True`, and that is a debt: `fmt` has a package-level variable, the pool of printers. -/
-instance fmt_isPkgInit_inst : IsPkgInit (IProp GF) pkg_id.fmt :=
-  define_is_pkg_init iprop(True)
-
-instance fmt_get_isPkgInit_wf_inst : GetIsPkgInitWf (IProp GF) pkg_id.fmt :=
-  build_get_is_pkg_init_wf
-
-
-/-- `scopeCanMatch` reads no package-level variable, so this package's initialisation carries
-nothing. -/
+/-- This package's four variables: the schema's text, the pattern of a policy id, and the two functions
+that load the schema and the validator. It does not yet say what the text or the functions are. -/
 instance isPkgInit_inst :
     IsPkgInit (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy :=
-  define_is_pkg_init iprop(True)
+  define_is_pkg_init iprop(
+    holds GoSlice github_com.sjawhar.envoy.internal.cipher.cedarpolicy.schemaText ∗
+    holds Loc github_com.sjawhar.envoy.internal.cipher.cedarpolicy.policyID ∗
+    holds GoFunc github_com.sjawhar.envoy.internal.cipher.cedarpolicy.loadSchema ∗
+    holds GoFunc github_com.sjawhar.envoy.internal.cipher.cedarpolicy.loadValidator)
 
 instance get_isPkgInit_wf_inst :
     GetIsPkgInitWf (IProp GF) pkg_id.github_com.sjawhar.envoy.internal.cipher.cedarpolicy :=
