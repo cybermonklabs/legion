@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,17 +27,23 @@ import (
 )
 
 type ls11WriterEvidence struct {
-	Server     string
-	Client     uint64
-	Publishes  []testnats.PublishEvidence
-	Ingress    []testnats.IngressPublish
-	Exchanges  []fanouttest.Exchange
-	Reconnects uint64
-	CutAt      time.Time
-	Ended      bool
+	Server      string
+	Client      uint64
+	Connections int
+	Publishes   []testnats.PublishEvidence
+	Ingress     []testnats.IngressPublish
+	Exchanges   []fanouttest.Exchange
+	Reconnects  uint64
+	CutAt       time.Time
+	Ended       bool
 }
 
-const ls11OwnedCommitAttempts = 5
+type ls11ConnectionEvidence struct {
+	Server      string
+	Client      uint64
+	Connections int
+	Reconnects  uint64
+}
 
 type ls11RetryBoundary struct {
 	Held                       ls11Batch
@@ -44,6 +52,8 @@ type ls11RetryBoundary struct {
 	FirstSource                uint64
 	Frontier                   time.Time
 	Writer                     ls11WriterEvidence
+	Observer                   ls11ConnectionEvidence
+	Gate                       ls11CommitLedger
 	PublishFrom, PublishHeld   int
 	HeldThrough, PausedThrough int
 	PausedAt                   time.Time
@@ -74,6 +84,10 @@ func ls11RetryFamily(boundary ls11RetryBoundary) (ls11RetryOperation, error) {
 		boundary.RoutedThrough.WroteAt.Before(boundary.WriterBarrier.ReadAt) || boundary.RoutedFrom.ReadAt.After(boundary.Before.At) ||
 		boundary.RoutedThrough.ReceivedBytes <= boundary.RoutedFrom.ReceivedBytes || boundary.RoutedThrough.Read <= boundary.RoutedFrom.Read {
 		return out, errors.New("operation lacks ordered writer and routed-observer barriers")
+	}
+	if w.Connections != 1 || boundary.Observer.Server != w.Server || boundary.Observer.Client == 0 ||
+		boundary.Observer.Client == w.Client || boundary.Observer.Connections != 1 || boundary.Observer.Reconnects != 0 {
+		return out, errors.New("operation lacks distinct same-server writer and observer identities on unchanged single connections")
 	}
 	if w.Server == "" || w.Client == 0 || w.Reconnects != 0 || w.Ended || !w.CutAt.IsZero() || len(w.Publishes) != len(w.Ingress) ||
 		boundary.PublishFrom < 0 || boundary.PublishHeld <= boundary.PublishFrom || boundary.PublishHeld > len(w.Publishes) ||
@@ -144,9 +158,6 @@ func ls11RetryFamily(boundary ls11RetryBoundary) (ls11RetryOperation, error) {
 	batches, err := ls11JoinBatches(raw, w.Ingress[boundary.PublishFrom:], exchanges)
 	if err != nil || len(batches) == 0 || batches[0].ID != boundary.Held.ID {
 		return out, fmt.Errorf("operation has no complete anchored attempt family: %w", err)
-	}
-	if len(batches) > ls11OwnedCommitAttempts {
-		return out, fmt.Errorf("operation holds %d attempts, more than the %d batches one guarded commit invocation sends", len(batches), ls11OwnedCommitAttempts)
 	}
 	batchIDs := make(map[string]bool, len(batches))
 	for _, batch := range batches {
@@ -239,7 +250,117 @@ func ls11RetryFamily(boundary ls11RetryBoundary) (ls11RetryOperation, error) {
 	if routedCount != len(interval) || cursor >= boundary.PausedThrough {
 		return out, errors.New("operation has extra routed work or no final own-key read before its pause")
 	}
+	if err := ls11RetryLedger(boundary, out); err != nil {
+		return out, err
+	}
 	return out, nil
+}
+
+func ls11RetryLedger(boundary ls11RetryBoundary, operation ls11RetryOperation) error {
+	gate := boundary.Gate
+	if gate.State != "closed" || gate.Armed == nil || gate.Armed.Mark < 0 || gate.Armed.At.IsZero() ||
+		gate.Opened != nil || gate.Selected == 0 || len(gate.Invocations) == 0 || len(operation.Attempts) == 0 {
+		return errors.New("operation lacks its independently armed and closed commit ledger")
+	}
+	var selected *ls11CommitInvocation
+	for i := range gate.Invocations {
+		entry := &gate.Invocations[i]
+		if entry.ID != uint64(i+1) || entry.Partition != 0 || entry.Entered.Mark < 0 || entry.Entered.At.IsZero() ||
+			i > 0 && (entry.Entered.Mark < gate.Invocations[i-1].Entered.Mark || entry.Entered.At.Before(gate.Invocations[i-1].Entered.At)) {
+			return errors.New("commit ledger has missing, unordered or wrong-partition invocation identities")
+		}
+		if entry.Admission != "refused" && entry.Refusal != "" {
+			return errors.New("admitted commit carries a synthetic test-gate refusal")
+		}
+		switch entry.Admission {
+		case "unarmed":
+			if selected != nil || entry.ID >= gate.Selected || len(entry.Returns) != 1 || entry.Entered.Mark > gate.Armed.Mark ||
+				entry.Returns[0].Mark > gate.Armed.Mark || entry.Returns[0].At.After(gate.Armed.At) {
+				return errors.New("arming crossed an admitted invocation that had not returned exactly once")
+			}
+		case "selected":
+			if selected != nil || entry.ID != gate.Selected || entry.Entered.Mark < gate.Armed.Mark || entry.Entered.At.Before(gate.Armed.At) || len(entry.Returns) != 1 {
+				return errors.New("selected invocation lacks its unique post-arm entry and exact terminal callback")
+			}
+			selected = entry
+		case "refused":
+			if selected == nil || entry.Refusal == "" || len(entry.Returns) != 0 {
+				return errors.New("test-gate refusal precedes selection or fabricates a real commit return")
+			}
+		default:
+			return errors.New("another real invocation was admitted while the observation gate had to stay closed")
+		}
+		for _, terminal := range entry.Returns {
+			if terminal.Mark < entry.Entered.Mark || terminal.At.IsZero() || terminal.At.Before(entry.Entered.At) {
+				return errors.New("commit return precedes its recorded entry")
+			}
+		}
+	}
+	if selected == nil {
+		return errors.New("commit ledger omits the selected invocation")
+	}
+	terminal := selected.Returns[0]
+	first := operation.Attempts[0].Batch.Entries[0].Exchange
+	if first == nil || selected.Entered.Mark > first.Wrote || selected.Entered.At.After(first.WroteAt) ||
+		terminal.Mark <= boundary.HeldThrough || terminal.Mark > boundary.PausedThrough || terminal.At.After(boundary.PausedAt) ||
+		terminal.Error == "" || !terminal.Unavailable || terminal.Stopped || terminal.Cancelled {
+		return errors.New("selected invocation does not span the held candidate through its real unavailable return before the pause")
+	}
+	inside := func(exchange fanouttest.Exchange) bool {
+		if exchange.Wrote < selected.Entered.Mark || exchange.Wrote >= terminal.Mark || exchange.WroteAt.Before(selected.Entered.At) || exchange.WroteAt.After(terminal.At) {
+			return false
+		}
+		for _, reply := range exchange.Replies {
+			if reply.Read < selected.Entered.Mark || reply.Read >= terminal.Mark || reply.ReadAt.Before(selected.Entered.At) || reply.ReadAt.After(terminal.At) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, attempt := range operation.Attempts {
+		for _, entry := range attempt.Batch.Entries {
+			if entry.Exchange != nil && !inside(*entry.Exchange) {
+				return errors.New("attempt write or reply lies outside the independently recorded invocation")
+			}
+		}
+		if !inside(attempt.OwnerIndex) || !inside(attempt.OwnerRead) {
+			return errors.New("guarded owner read lies outside the independently recorded invocation")
+		}
+	}
+	for _, exchange := range boundary.Writer.Exchanges {
+		if !strings.HasPrefix(exchange.Subject, ls11Prefix) {
+			continue
+		}
+		header, err := natsgo.DecodeHeadersMsg(exchange.Header)
+		if err != nil || header.Get("Nats-Batch-Id") == "" {
+			continue
+		}
+		if exchange.Wrote >= selected.Entered.Mark && exchange.Wrote < first.Wrote {
+			return errors.New("held candidate is not the selected invocation's first batch")
+		}
+		if exchange.Wrote >= terminal.Mark && exchange.Wrote < boundary.PausedThrough {
+			return errors.New("batch write follows the selected invocation's return inside the frozen interval")
+		}
+	}
+	for i, publish := range boundary.Writer.Publishes {
+		if i < boundary.PublishFrom {
+			header, err := natsgo.DecodeHeadersMsg(publish.Header)
+			if err == nil && header.Get("Nats-Batch-Id") != "" && !publish.At.IsZero() && !publish.At.Before(selected.Entered.At) {
+				return errors.New("a raw batch member precedes the held candidate after the selected invocation entered")
+			}
+			continue
+		}
+		if publish.At.IsZero() || publish.At.Before(selected.Entered.At) || publish.At.After(terminal.At) ||
+			boundary.Writer.Ingress[i].At.Before(selected.Entered.At) || boundary.Writer.Ingress[i].At.After(terminal.At) {
+			return errors.New("raw or ingress member lies outside the independently recorded invocation")
+		}
+	}
+	for _, entry := range gate.Invocations {
+		if entry.Admission == "refused" && (entry.Entered.Mark < terminal.Mark || entry.Entered.At.Before(terminal.At)) {
+			return errors.New("gate refusal precedes the selected invocation's terminal callback")
+		}
+	}
+	return nil
 }
 
 func ls11RetryRevision(held ls11Batch) uint64 {
@@ -335,7 +456,7 @@ func ls11RetryOwnerRead(boundary ls11RetryBoundary, after int) (fanouttest.Excha
 
 func (o *ls11Observer) evidence(t *testing.T) ls11WriterEvidence {
 	t.Helper()
-	out := ls11WriterEvidence{Server: o.server, Client: o.client, Publishes: o.raw.Evidence(), Exchanges: o.trace.Exchanges()}
+	out := ls11WriterEvidence{Server: o.server, Client: o.client, Connections: int(o.dialer.connections.Load()), Publishes: o.raw.Evidence(), Exchanges: o.trace.Exchanges()}
 	out.Reconnects = o.conn.Stats().Reconnects
 	out.CutAt, out.Ended = o.cutAt, o.ended
 	for _, recorder := range o.ingress {
@@ -587,9 +708,23 @@ func ls11Inventory(b ls11Baseline) error {
 	return nil
 }
 
+type ls11TraceDialer struct {
+	trace       *fanouttest.SocketTrace
+	connections atomic.Int64
+}
+
+func (d *ls11TraceDialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := d.trace.Dial(network, address)
+	if err == nil {
+		d.connections.Add(1)
+	}
+	return conn, err
+}
+
 type ls11RoutedObserver struct {
 	*fanouttest.SocketTrace
-	conn *natsgo.Conn
+	conn   *natsgo.Conn
+	dialer *ls11TraceDialer
 }
 
 func ls11FlushBoundary(t *testing.T, conn *natsgo.Conn, trace *fanouttest.SocketTrace) fanouttest.SocketBarrier {
@@ -617,7 +752,7 @@ func ls11HeldBoundary(t *testing.T, o *ls11Observer, held ls11Batch) (publishFro
 	return publishFrom, publishHeld, heldThrough
 }
 
-func ls11CloseRetryBoundary(t *testing.T, boundary *ls11RetryBoundary, writer *ls11Observer, routed *ls11RoutedObserver) {
+func ls11CloseRetryBoundary(t *testing.T, boundary *ls11RetryBoundary, writer *ls11Observer, routed *ls11RoutedObserver, gate *ls11CommitGate) {
 	t.Helper()
 	if writer.server != routed.conn.ConnectedServerId() || writer.conn.Stats().Reconnects != 0 || routed.conn.Stats().Reconnects != 0 {
 		t.Fatal("retry boundary requires writer and routed observer on the same unchanged server")
@@ -626,12 +761,24 @@ func ls11CloseRetryBoundary(t *testing.T, boundary *ls11RetryBoundary, writer *l
 	boundary.WriterBarrier = ls11FlushBoundary(t, writer.conn, writer.trace)
 	boundary.RoutedThrough = ls11FlushBoundary(t, routed.conn, routed.SocketTrace)
 	boundary.Writer, boundary.Routed = writer.evidence(t), routed.Deliveries()
+	boundary.Observer = routed.identity(t)
+	boundary.Gate = gate.ledger()
+}
+
+func (o *ls11RoutedObserver) identity(t *testing.T) ls11ConnectionEvidence {
+	t.Helper()
+	client, err := o.conn.GetClientID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ls11ConnectionEvidence{Server: o.conn.ConnectedServerId(), Client: client, Connections: int(o.dialer.connections.Load()), Reconnects: o.conn.Stats().Reconnects}
 }
 
 func ls11StartRouted(t *testing.T, h *heldRun) *ls11RoutedObserver {
 	t.Helper()
 	trace := &fanouttest.SocketTrace{}
-	conn, err := testnats.AwaitConnectSeed(t, h.r.Servers[0].URL(), h.r.OperatorSeed(ls11Stream), trace.Dialer())
+	dialer := &ls11TraceDialer{trace: trace}
+	conn, err := testnats.AwaitConnectSeed(t, h.r.Servers[0].URL(), h.r.OperatorSeed(ls11Stream), natsgo.SetCustomDialer(dialer))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +791,7 @@ func ls11StartRouted(t *testing.T, h *heldRun) *ls11RoutedObserver {
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	return &ls11RoutedObserver{SocketTrace: trace, conn: conn}
+	return &ls11RoutedObserver{SocketTrace: trace, conn: conn, dialer: dialer}
 }
 
 func ls11RoutedBatch(batch ls11Batch, deliveries []fanouttest.SocketDelivery) ([]fanouttest.SocketDelivery, error) {

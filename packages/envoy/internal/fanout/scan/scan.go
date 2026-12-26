@@ -295,6 +295,9 @@ type Config struct {
 	// AfterOwnerKey, which only a test sets, is each owner's contender's store.Config.AfterOwnerKey,
 	// and the read-once arm's router's.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
+	// CommitHook, which only a test sets, is each owner's contender's store.Config.CommitHook, the
+	// seam on each commit of the owner's pending progress (store.CommitHook).
+	CommitHook store.CommitHook
 	// MarksHooks, which only a test sets, are each owner's test seams of its reads (MarksHooks).
 	MarksHooks MarksHooks
 	// HoldHooks, which only a test sets, are each owner's test seams of its session holds

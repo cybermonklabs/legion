@@ -6,10 +6,14 @@ body: |-
   census includes overwritten witness and startup writes.
   Each routed member must carry exactly one allowed import-request header, so a missing header
   cannot qualify an understated admission size.
-  Its refusal boundary now validates the complete checkpoint operation, the fresh-ID retries of
-  one guarded commit invocation, including per-attempt raw, ingress, socket and routed bijection,
-  strict numeric capacity refusals, guarded leader own-key reads through the final refusal, and
-  causally closed writer and same-server observer socket barriers before post-refusal state reads.
+  Its refusal boundary records the real checkpoint invocation under the owner's lock, rather
+  than inferring membership from an attempt count. A test-only gate records pre-arm work,
+  the selected commit's true return and every later refusal, and stays closed through the crash cut.
+  Each real retry keeps its fresh batch ID, complete raw, ingress, socket and routed evidence,
+  numeric capacity refusal and guarded leader own-key read. Ordered socket barriers and both
+  clients' server, connection and reconnect identities qualify the closed observation.
+  The short regression also opens the gate with the partition still paused and records a distinct
+  real ticker invocation, its fresh-ID writes and server outcomes outside the selected-family prefix.
 time: 2026-12-26T17:45:00Z
 custom:
   Issue: INFRA-9512

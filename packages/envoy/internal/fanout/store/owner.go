@@ -403,7 +403,7 @@ func (o *Owner) Checkpoint(ctx context.Context) error {
 	return o.commitLocked(ctx)
 }
 
-func (o *Owner) commitLocked(ctx context.Context) error {
+func (o *Owner) commitLocked(ctx context.Context) (err error) {
 	if stop := o.stopped.Load(); stop != nil {
 		return stop
 	}
@@ -426,6 +426,15 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 		entries = append(entries, batchEntry{key: key, value: value})
 	}
 	entries = append(entries, batchEntry{key: listenerwire.CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
+	if hook := o.cfg.CommitHook; hook != nil {
+		done, refused := hook(o.cfg.Partition)
+		if refused != nil {
+			return fmt.Errorf("store: commit the checkpoint: %w: %w", ErrWriteUnavailable, refused)
+		}
+		if done != nil {
+			defer func() { done(err) }()
+		}
+	}
 	if err := o.commitOwnedLocked(ctx, "commit the checkpoint", entries); err != nil {
 		return err
 	}

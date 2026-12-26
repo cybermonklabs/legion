@@ -52,11 +52,26 @@ type Config struct {
 	// AfterOwnerKey, which only a test sets, runs right after the contender's write of the owner
 	// key, with its partition, before any read the takeover makes after that write.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
+	// CommitHook, which only a test sets, observes and gates each commit of the owner's pending
+	// progress (CommitHook); nil commits as production does.
+	CommitHook CommitHook
 	// Unreadable counts each subject the reads of the expect-empty guard (bus.ReadSubjectMessage)
 	// find listed and unreadable, under writer guardWriter: the replica's
 	// envoy_unreadable_subject_total (bus.RegisterUnreadableSubjects). nil counts nothing.
 	Unreadable *metrics.Counter
 }
+
+// CommitHook is a test's seam on each commit of an owner's pending progress, from Checkpoint and
+// from Advance's commit before an oversized batch. The owner calls it with its partition while it
+// holds its lock, after the commit's own checks and right before the commit's first state batch, so
+// commits of one owner meet it one at a time, in the order they write. A non-nil err refuses that
+// commit before it sends anything: the commit answers ErrWriteUnavailable wrapping err and leaves
+// the progress pending, a refusal of the test's gate and no answer of a server. Otherwise the
+// commit runs as without the hook, and done, where not nil, is called exactly once with the
+// commit's own answer, after its last batch and its last read of the owner key, before the owner
+// lets its lock go. Both calls run under the owner's lock: neither may block, wait for another
+// goroutine, read or write storage, or call the owner.
+type CommitHook func(partition uint32) (done func(error), err error)
 
 // guardWriter is the writer every read of the expect-empty guard fan-out makes is counted under
 // (bus.ReadSubjectMessage, bus.CreateIfAbsent).

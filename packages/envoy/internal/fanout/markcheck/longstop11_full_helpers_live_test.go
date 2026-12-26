@@ -449,7 +449,8 @@ func ls11RetryFixture(t *testing.T, members, attempts int) ls11RetryBoundary {
 	boundary := ls11RetryBoundary{
 		Holder: "holder", FirstSource: 21, Frontier: frontier,
 		Before:     ls11Baseline{At: at, Leader: "leader", Created: at.Add(-time.Hour), Messages: []ls11Stored{owner, checkpoint}},
-		Writer:     ls11WriterEvidence{Server: "server", Client: 9},
+		Writer:     ls11WriterEvidence{Server: "server", Client: 9, Connections: 1},
+		Observer:   ls11ConnectionEvidence{Server: "server", Client: 10, Connections: 1},
 		RoutedFrom: fanouttest.SocketBarrier{Conn: 1, Wrote: 0, Read: 1, WroteAt: at.Add(-time.Second), ReadAt: at.Add(-time.Second), ReceivedBytes: 10},
 	}
 	ls11FixtureTotals(&boundary.Before)
@@ -534,6 +535,16 @@ func ls11RetryFixture(t *testing.T, members, attempts int) ls11RetryBoundary {
 	boundary.PausedThrough, boundary.PausedAt = position, at.Add(time.Duration(position)*time.Millisecond)
 	boundary.WriterBarrier = fanouttest.SocketBarrier{Conn: 1, Wrote: position, Read: position + 1, WroteAt: boundary.PausedAt, ReadAt: boundary.PausedAt.Add(time.Millisecond), ReceivedBytes: 1000}
 	boundary.RoutedThrough = fanouttest.SocketBarrier{Conn: 1, Wrote: position + 2, Read: position + 3, WroteAt: boundary.PausedAt.Add(2 * time.Millisecond), ReadAt: boundary.PausedAt.Add(3 * time.Millisecond), ReceivedBytes: received + 10}
+	armed := ls11CommitPoint{Mark: 2, At: at.Add(2 * time.Millisecond)}
+	returned := ls11CommitPoint{Mark: position, At: boundary.PausedAt}
+	boundary.Gate = ls11CommitLedger{
+		State: "closed", Armed: &armed, Selected: 2,
+		Invocations: []ls11CommitInvocation{
+			{ID: 1, Admission: "unarmed", Entered: ls11CommitPoint{Mark: 0, At: at.Add(-time.Second)}, Returns: []ls11CommitReturn{{ls11CommitPoint: armed}}},
+			{ID: 2, Admission: "selected", Entered: armed, Returns: []ls11CommitReturn{{ls11CommitPoint: returned, Error: "unavailable", Unavailable: true}}},
+			{ID: 3, Admission: "refused", Refusal: ls11CommitGateRefused.Error(), Entered: returned},
+		},
+	}
 	return boundary
 }
 
@@ -612,7 +623,7 @@ func TestLongStop11FullRetryFamilyRejectsUnprovedOperation(t *testing.T) {
 			}
 			switch name {
 			case "unrelated same-body invocation":
-				b = ls11RetryFixture(t, 4, ls11OwnedCommitAttempts+1)
+				ls11RetrySplitInvocation(&b)
 			case "attempt after pause":
 				b.PausedThrough = b.Writer.Exchanges[7].Replies[0].Read + 1
 			case "unanswered tail":
@@ -643,9 +654,20 @@ func TestLongStop11FullRetryFamilyRejectsUnprovedOperation(t *testing.T) {
 			case "changed owner":
 				b.Holder = "another-process"
 			case "extra raw":
-				p := b.Writer.Publishes[0]
-				p.At = b.PausedAt.Add(time.Second)
+				p := b.Writer.Publishes[9]
+				p.Header = bytes.ReplaceAll(p.Header, []byte("Sequence: 2"), []byte("Sequence: 5"))
+				p.At = b.PausedAt
+				header, err := natsgo.DecodeHeadersMsg(p.Header)
+				if err != nil {
+					t.Fatal(err)
+				}
 				b.Writer.Publishes = append(b.Writer.Publishes, p)
+				b.Writer.Ingress = append(b.Writer.Ingress, testnats.IngressPublish{Server: b.Writer.Server, Client: b.Writer.Client, At: p.At, Subject: p.Subject, Header: header, Data: p.Data})
+				d := b.Routed[len(b.Routed)-1]
+				d.Subject, d.Data = p.Subject, p.Data
+				d.Header = append(bytes.Clone(p.Header[:len(p.Header)-2]), []byte("Nats-Request-Info: {\"acc\":\"FANOUT\"}\r\n\r\n")...)
+				d.End++
+				b.Routed = append(b.Routed, d)
 			case "duplicate raw":
 				b.Writer.Publishes = slices.Insert(b.Writer.Publishes, 6, b.Writer.Publishes[5])
 				b.Writer.Ingress = slices.Insert(b.Writer.Ingress, 6, b.Writer.Ingress[5])
@@ -657,7 +679,9 @@ func TestLongStop11FullRetryFamilyRejectsUnprovedOperation(t *testing.T) {
 				b.Writer.Exchanges = b.Writer.Exchanges[:9]
 				b.Routed = b.Routed[:10]
 			case "omitted raw":
-				b.Writer.Publishes = append(b.Writer.Publishes[:1], b.Writer.Publishes[2:]...)
+				b.Writer.Publishes = append(b.Writer.Publishes[:5], b.Writer.Publishes[6:]...)
+				b.Writer.Ingress = append(b.Writer.Ingress[:5], b.Writer.Ingress[6:]...)
+				b.Routed = append(b.Routed[:5], b.Routed[6:]...)
 			case "unordered raw":
 				b.Writer.Publishes[1], b.Writer.Publishes[2] = b.Writer.Publishes[2], b.Writer.Publishes[1]
 			case "unordered ingress":
@@ -737,5 +761,201 @@ func TestLongStop11FullRetryFamilyRejectsUnprovedOperation(t *testing.T) {
 				t.Fatal("accepted an operation without complete causal refusal evidence")
 			}
 		})
+	}
+}
+
+func ls11RetrySplitInvocation(b *ls11RetryBoundary) {
+	selected := &b.Gate.Invocations[1]
+	var point ls11CommitPoint
+	for _, exchange := range b.Writer.Exchanges {
+		if exchange.Subject == "$JS.API.STREAM.MSG.GET."+ls11Stream {
+			point = ls11CommitPoint{Mark: exchange.Replies[0].Read + 1, At: exchange.Replies[0].ReadAt.Add(time.Nanosecond)}
+			break
+		}
+	}
+	selected.Returns[0].ls11CommitPoint = point
+	later := ls11CommitInvocation{ID: 3, Admission: "opened", Entered: point, Returns: []ls11CommitReturn{b.Gate.Invocations[1].Returns[0]}}
+	later.Returns[0].ls11CommitPoint = b.Gate.Invocations[2].Entered
+	b.Gate.Invocations = []ls11CommitInvocation{b.Gate.Invocations[0], *selected, later}
+}
+
+func TestLongStop11FullRetryFamilyInvocationLedger(t *testing.T) {
+	t.Parallel()
+	for _, members := range []int{1, 4} {
+		for _, name := range []string{
+			"two invocations same total attempts and body", "missing ledger", "missing selected entry", "late entry",
+			"prior batch before held candidate", "early done", "absent done", "duplicate done", "late done",
+			"write after return", "admitted later invocation", "refusal before selected return",
+			"terminal success", "terminal stop", "terminal cancellation", "wrong partition", "unfinished pre-arm invocation",
+			"duplicate invocation identity", "missing observer", "wrong observer server", "observer reconnect", "observer extra connection", "observer is writer",
+		} {
+			t.Run(strconv.Itoa(members)+" members/"+name, func(t *testing.T) {
+				b := ls11RetryFixture(t, members, 3)
+				if _, err := ls11RetryFamily(b); err != nil {
+					t.Fatalf("unchanged complete operation: %v", err)
+				}
+				selected := &b.Gate.Invocations[1]
+				lastRead := b.Writer.Exchanges[len(b.Writer.Exchanges)-1].Replies[0]
+				switch name {
+				case "two invocations same total attempts and body":
+					ls11RetrySplitInvocation(&b)
+				case "missing ledger":
+					b.Gate = ls11CommitLedger{}
+				case "missing selected entry":
+					b.Gate.Invocations = append(b.Gate.Invocations[:1], b.Gate.Invocations[2:]...)
+				case "late entry":
+					selected.Entered.Mark = b.Held.Entries[0].Exchange.Wrote + 1
+				case "prior batch before held candidate":
+					b.Writer.Publishes = append([]testnats.PublishEvidence{{
+						Publish: testnats.Publish{Subject: ls11Prefix + "checkpoint.0", Header: []byte("NATS/1.0\r\nNats-Batch-Id: prior\r\nNats-Batch-Sequence: 1\r\nNats-Batch-Commit: 1\r\n\r\n")},
+						Reply:   "reply.prior", Data: []byte("prior"),
+					}}, b.Writer.Publishes...)
+					header, err := natsgo.DecodeHeadersMsg(b.Writer.Publishes[0].Header)
+					if err != nil {
+						t.Fatal(err)
+					}
+					b.Writer.Ingress = append([]testnats.IngressPublish{{Server: b.Writer.Server, Client: b.Writer.Client, At: b.Before.At, Subject: b.Writer.Publishes[0].Subject, Header: header, Data: []byte("prior")}}, b.Writer.Ingress...)
+					b.Writer.Exchanges = append([]fanouttest.Exchange{{Subject: b.Writer.Publishes[0].Subject, Header: b.Writer.Publishes[0].Header, Data: []byte("prior"), Wrote: 0, Replies: []fanouttest.Reply{{Read: 1}}}}, b.Writer.Exchanges...)
+					b.PublishFrom++
+					b.PublishHeld++
+					b.Gate.Invocations = b.Gate.Invocations[1:]
+					b.Gate.Invocations[0].ID, b.Gate.Invocations[1].ID, b.Gate.Selected = 1, 2, 1
+					b.Gate.Armed.Mark, b.Gate.Invocations[0].Entered.Mark = 0, 0
+					b.Gate.Armed.At = b.Before.At.Add(-time.Second)
+					b.Gate.Invocations[0].Entered.At = b.Gate.Armed.At
+				case "early done":
+					selected.Returns[0].Mark = lastRead.Read
+				case "absent done":
+					selected.Returns = nil
+				case "duplicate done":
+					selected.Returns = append(selected.Returns, selected.Returns[0])
+				case "late done":
+					selected.Returns[0].Mark = b.PausedThrough + 1
+				case "write after return":
+					selected.Returns[0].Mark = b.Writer.Exchanges[len(b.Writer.Exchanges)-4].Wrote
+				case "admitted later invocation":
+					b.Gate.Invocations[2].Admission, b.Gate.Invocations[2].Refusal = "opened", ""
+					b.Gate.Invocations[2].Returns = []ls11CommitReturn{selected.Returns[0]}
+				case "refusal before selected return":
+					b.Gate.Invocations[2].Entered.Mark = selected.Returns[0].Mark - 1
+				case "terminal success":
+					selected.Returns[0].Error, selected.Returns[0].Unavailable = "", false
+				case "terminal stop":
+					selected.Returns[0].Stopped = true
+				case "terminal cancellation":
+					selected.Returns[0].Cancelled = true
+				case "wrong partition":
+					selected.Partition = 1
+				case "unfinished pre-arm invocation":
+					b.Gate.Invocations[0].Returns = nil
+				case "duplicate invocation identity":
+					b.Gate.Invocations[2].ID = selected.ID
+				case "missing observer":
+					b.Observer = ls11ConnectionEvidence{}
+				case "wrong observer server":
+					b.Observer.Server = "another-server"
+				case "observer reconnect":
+					b.Observer.Reconnects++
+				case "observer extra connection":
+					b.Observer.Connections++
+				case "observer is writer":
+					b.Observer.Client = b.Writer.Client
+				}
+				if _, err := ls11RetryFamily(b); err == nil {
+					t.Fatal("accepted an operation without its own complete invocation and observer evidence")
+				}
+			})
+		}
+	}
+}
+
+func TestLongStop11FullRetryFamilyOpenTickerTail(t *testing.T) {
+	t.Parallel()
+	for _, members := range []int{1, 4} {
+		for _, name := range []string{"complete", "closed gate", "changed saved prefix", "selected identity reused", "absent done", "stopped", "reused batch ID", "changed pending body", "terminal disagreement", "missing writes"} {
+			t.Run(strconv.Itoa(members)+" members/"+name, func(t *testing.T) {
+				boundary := ls11RetryFixture(t, members, 3)
+				selected, err := ls11RetryFamily(boundary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writer := ls11RetryFixture(t, members, 4).Writer
+				for i := len(boundary.Writer.Publishes); i < len(writer.Publishes); i++ {
+					writer.Publishes[i].At = writer.Publishes[i].At.Add(10 * time.Millisecond)
+					writer.Ingress[i].At = writer.Ingress[i].At.Add(10 * time.Millisecond)
+				}
+				for i := range writer.Exchanges {
+					exchange := &writer.Exchanges[i]
+					if exchange.Wrote < boundary.PausedThrough {
+						continue
+					}
+					exchange.Wrote += 10
+					exchange.WroteAt = exchange.WroteAt.Add(10 * time.Millisecond)
+					for j := range exchange.Replies {
+						exchange.Replies[j].Read += 10
+						exchange.Replies[j].ReadAt = exchange.Replies[j].ReadAt.Add(10 * time.Millisecond)
+					}
+				}
+				ledger := boundary.Gate
+				ledger.Invocations = slices.Clone(ledger.Invocations)
+				opened := ls11CommitPoint{Mark: boundary.PausedThrough + 4, At: boundary.RoutedThrough.ReadAt.Add(time.Millisecond)}
+				entered := ls11CommitPoint{Mark: boundary.PausedThrough + 10, At: boundary.PausedAt.Add(10 * time.Millisecond)}
+				last := writer.Exchanges[len(writer.Exchanges)-1].Replies[0]
+				ledger.State, ledger.Opened = "open", &opened
+				ledger.Invocations = append(ledger.Invocations, ls11CommitInvocation{
+					ID: 4, Admission: "opened", Entered: entered,
+					Returns: []ls11CommitReturn{{ls11CommitPoint: ls11CommitPoint{Mark: last.Read + 1, At: last.ReadAt.Add(time.Millisecond)}, Error: "unavailable", Unavailable: true}},
+				})
+				tail := &ledger.Invocations[len(ledger.Invocations)-1]
+				switch name {
+				case "closed gate":
+					ledger.State, ledger.Opened = "closed", nil
+				case "changed saved prefix":
+					ledger.Invocations[0].Admission = "changed"
+				case "selected identity reused":
+					tail.ID = ledger.Selected
+				case "absent done":
+					tail.Returns = nil
+				case "stopped":
+					tail.Returns[0].Stopped = true
+				case "reused batch ID":
+					for i := len(boundary.Writer.Publishes); i < len(writer.Publishes); i++ {
+						writer.Publishes[i].Header = bytes.ReplaceAll(writer.Publishes[i].Header, []byte("attempt-3"), []byte("attempt-0"))
+						writer.Ingress[i].Header, err = natsgo.DecodeHeadersMsg(writer.Publishes[i].Header)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					for i := range writer.Exchanges {
+						if writer.Exchanges[i].Wrote >= entered.Mark {
+							writer.Exchanges[i].Header = bytes.ReplaceAll(writer.Exchanges[i].Header, []byte("attempt-3"), []byte("attempt-0"))
+						}
+					}
+				case "changed pending body":
+					index := len(writer.Publishes) - 1
+					writer.Publishes[index].Data = bytes.ReplaceAll(writer.Publishes[index].Data, []byte(`"source_seq":21`), []byte(`"source_seq":22`))
+					writer.Ingress[index].Data = writer.Publishes[index].Data
+					for i := range writer.Exchanges {
+						if writer.Exchanges[i].Wrote >= entered.Mark && writer.Exchanges[i].Subject == ls11Prefix+"checkpoint.0" {
+							writer.Exchanges[i].Data = writer.Publishes[index].Data
+						}
+					}
+				case "terminal disagreement":
+					tail.Returns[0].Error, tail.Returns[0].Unavailable = "", false
+				case "missing writes":
+					writer = boundary.Writer
+				}
+				got, err := ls11RetryTail(boundary, selected, ledger, writer)
+				if name != "complete" {
+					if err == nil {
+						t.Fatal("accepted a tail without a distinct real invocation and its own outcome")
+					}
+					return
+				}
+				if err != nil || len(got.Batches) != 1 || len(got.Outcomes) != 1 || got.Outcomes[0] != "maximum-bytes refusal" || got.Invocation.ID == ledger.Selected {
+					t.Fatalf("complete real ticker tail: %+v, %v", got, err)
+				}
+			})
+		}
 	}
 }

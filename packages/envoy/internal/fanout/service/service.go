@@ -85,6 +85,9 @@ type Options struct {
 	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
 	// (scan.HoldHooks).
 	HoldHooks scan.HoldHooks
+	// CommitHook, which only a test sets, is each owner's seam on each commit of its pending
+	// progress (scan.Config.CommitHook, store.CommitHook).
+	CommitHook store.CommitHook
 	// LagReadHooks, which only a test sets, are each owner's test seams of its reads
 	// (scan.MarksHooks): the stored-time seam and every seam of the mark work.
 	LagReadHooks scan.MarksHooks
@@ -207,6 +210,7 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		Unreadable:        unreadable,
 		Omit:              omit,
 		HoldHooks:         o.HoldHooks,
+		CommitHook:        o.CommitHook,
 		MarksHooks:        o.LagReadHooks,
 		RetireEnd:         h.retire,
 		BatchBoundReached: h.batchBoundReached,

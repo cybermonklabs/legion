@@ -267,6 +267,7 @@ type ls11Observer struct {
 	conn    *natsgo.Conn
 	cutAt   time.Time
 	ended   bool
+	dialer  *ls11TraceDialer
 }
 
 func (o *ls11Observer) batches(t *testing.T, id string) []ls11Batch {
@@ -384,10 +385,15 @@ func (o *ls11Observer) held(t *testing.T, held *testnats.Withheld) ls11Batch {
 	return out
 }
 
-func ls11StartObserved(t *testing.T, h *heldRun, opts service.Options, ingress []*testnats.ClientIngress) *ls11Observer {
+func ls11StartObserved(t *testing.T, h *heldRun, opts service.Options, ingress []*testnats.ClientIngress, gate *ls11CommitGate) *ls11Observer {
 	t.Helper()
 	trace := &fanouttest.SocketTrace{}
-	conn, proxy := h.r.ConnectFanout(t, 0, trace.Dialer(), natsgo.CustomInboxPrefix(store.InboxPrefix), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(time.Second))
+	dialer := &ls11TraceDialer{trace: trace}
+	if gate != nil {
+		gate.trace = trace
+		opts.CommitHook = gate.enter
+	}
+	conn, proxy := h.r.ConnectFanout(t, 0, natsgo.SetCustomDialer(dialer), natsgo.CustomInboxPrefix(store.InboxPrefix), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(time.Second))
 	opts.Pinned = h.r.KeepPinned(t, proxy.URL())
 	f := &Fanout{Holder: opts.Settings.Holder, Proxy: proxy, conn: conn, owners: map[uint32]*scan.Partition{}}
 	turn := opts.HoldHooks.Turn
@@ -399,7 +405,7 @@ func ls11StartObserved(t *testing.T, h *heldRun, opts service.Options, ingress [
 			turn(ctx, partition, p)
 		}
 	}
-	observer := &ls11Observer{trace: trace, raw: proxy.RecordPublishEvidence(ls11Prefix), ingress: ingress, server: conn.ConnectedServerId(), pinned: opts.Pinned, conn: conn}
+	observer := &ls11Observer{trace: trace, raw: proxy.RecordPublishEvidence(ls11Prefix), ingress: ingress, server: conn.ConnectedServerId(), pinned: opts.Pinned, conn: conn, dialer: dialer}
 	var err error
 	observer.client, err = conn.GetClientID()
 	if err != nil {
@@ -410,6 +416,9 @@ func ls11StartObserved(t *testing.T, h *heldRun, opts service.Options, ingress [
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { f.Stop(t) })
+	if gate != nil {
+		t.Cleanup(gate.open)
+	}
 	h.f = f
 	h.scraper.Watch(t, f)
 	return observer
@@ -507,17 +516,19 @@ type ls11FullEvidence struct {
 	CensusError                                                                 string
 	CalibrationRouted, CandidateRouted, Routed                                  []fanouttest.SocketDelivery
 
-	RetryBoundary ls11RetryBoundary
-	Retry         ls11RetryOperation
-	RetryError    string
+	RetryBoundary                          ls11RetryBoundary
+	Retry                                  ls11RetryOperation
+	RetryError                             string
+	GateBeforeCut, GateAtCut, GateAfterCut ls11CommitLedger
 }
 
 func ls11FullCase(t *testing.T) {
 	t.Helper()
-	evidence := &ls11FullEvidence{Version: 2}
+	evidence := &ls11FullEvidence{Version: 3}
 	h := startHeldRun(t, RigOptions{MarksMaxBytes: 64 << 10})
 	var observer, restarted *ls11Observer
 	var ingress []*testnats.ClientIngress
+	gate := ls11NewCommitGate(nil)
 	routed := ls11StartRouted(t, h)
 	defer func() {
 		evidence.Samples = h.scraper.Samples()
@@ -525,6 +536,7 @@ func ls11FullCase(t *testing.T) {
 		if observer != nil {
 			evidence.Writers = []ls11WriterEvidence{observer.evidence(t)}
 			evidence.Publishes = observer.raw.Evidence()
+			evidence.GateAfterCut = gate.ledger()
 		}
 		if restarted != nil {
 			evidence.Writers = append(evidence.Writers, restarted.evidence(t))
@@ -562,7 +574,7 @@ func ls11FullCase(t *testing.T) {
 	turns := &longStopTurns{calls: make(chan func(context.Context, *scan.Partition), 1)}
 	opts := h.quietOptions()
 	opts.HoldHooks.Turn = turns.turn
-	observer = ls11StartObserved(t, h, opts, ingress)
+	observer = ls11StartObserved(t, h, opts, ingress, gate)
 	h.started = time.Now()
 	if h.started.Sub(h.stopped) >= h.l.keep {
 		t.Fatal("initial held owner did not start before S + K")
@@ -610,6 +622,7 @@ func ls11FullCase(t *testing.T) {
 		evidence.Room = int64(calibrationWithout + (calibrationFull-calibrationWithout)/2)
 		raise = fanouttest.FillFanoutTo(t, h.r.Ops, evidence.Room)
 		next = h.f.Proxy.Withhold(ls11Prefix+listenerwire.CheckpointKey(0), "Nats-Batch-Commit: 1")
+		ls11ArmCommitGate(t, gate)
 		for i := range 3 {
 			seq, err := h.r.Senders.Daemon(testnats.Context(t), "ses_longstop_11_unfollowed", []byte(`{"test":"unfollowed `+strconv.Itoa(i)+`"}`))
 			if err != nil {
@@ -655,7 +668,7 @@ func ls11FullCase(t *testing.T) {
 	evidence.RetryBoundary.FirstSource, evidence.RetryBoundary.Frontier = evidence.FirstSource, evidence.Frontier
 	resumeOld := ls11Pause(t, turns, next.Release)
 	defer resumeOld()
-	ls11CloseRetryBoundary(t, &evidence.RetryBoundary, observer, routed)
+	ls11CloseRetryBoundary(t, &evidence.RetryBoundary, observer, routed, gate)
 	evidence.Retry, err = ls11RetryFamily(evidence.RetryBoundary)
 	if err != nil {
 		evidence.RetryError = err.Error()
@@ -682,17 +695,30 @@ func ls11FullCase(t *testing.T) {
 		t.Fatal("refused target changed the consumer's delivered or acknowledged state")
 	}
 	ls11RequireNoNonce(t, observer.raw.Evidence(), evidence.Before.At, evidence.After.At)
+	evidence.GateBeforeCut = gate.ledger()
+	closedBoundary := evidence.RetryBoundary
+	closedBoundary.Gate = evidence.GateBeforeCut
+	if err := ls11RetryLedger(closedBoundary, evidence.Retry); err != nil {
+		t.Fatal(err)
+	}
 	old := h.f
 	h.scraper.Watch(t, nil)
 	evidence.CrashAt = time.Now()
 	observer.cutAt = evidence.CrashAt
-	observer.pinned.Close()
-	if err := old.Crash(t, resumeOld); err != nil {
+	if err := old.Crash(t, func() {
+		evidence.GateAtCut = gate.ledger()
+		observer.pinned.Close()
+	}, gate.open, resumeOld); err != nil {
 		evidence.CrashError = err.Error()
 		t.Logf("intentional crash drain returned: %v", err)
 	}
 	testwait.Receive(t, "the crashed writer's process to join", old.Done())
 	observer.ended = true
+	evidence.GateAfterCut = gate.ledger()
+	closedBoundary.Gate = evidence.GateAtCut
+	if err := ls11RetryLedger(closedBoundary, evidence.Retry); err != nil {
+		t.Fatal(err)
+	}
 	evidence.CrashAfter = ls11Read(t, h)
 	if !ls11SameBaseline(evidence.After, evidence.CrashAfter) {
 		t.Fatal("crashed writer changed committed state before the restart")
@@ -700,7 +726,7 @@ func ls11FullCase(t *testing.T) {
 	evidence.RestartAt = time.Now()
 	restartOptions := h.quietOptions()
 	restartOptions.HoldHooks.Turn = turns.turn
-	restarted = ls11StartObserved(t, h, restartOptions, ingress)
+	restarted = ls11StartObserved(t, h, restartOptions, ingress, nil)
 	evidence.RestartHolder = h.f.Holder
 	if h.f == old || h.f.Holder == old.Holder || !h.f.conn.IsConnected() {
 		t.Fatal("constrained restart did not create a new connected process")
