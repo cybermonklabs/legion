@@ -66,7 +66,7 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	later := EntryHandshake{Entry: 2, Generation: 7, QueuedAt: secondQueued}
 	h.wantHandshake("once entry 2's task is queued,", later)
 
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: testToken, Reason: "the tree of LEGION-208 lingers"})
 	if c := h.claim(); c.Pending != nil || c.GivenEntry != 1 {
 		t.Fatalf("after the suspension the claim holds %+v and was given entry %d, want no task and entry 1: the sweep sends entry 2 again only where it is owed",
 			c.Pending, c.GivenEntry)
