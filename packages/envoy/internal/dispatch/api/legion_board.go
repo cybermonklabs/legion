@@ -394,7 +394,7 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 		return nil
 	}
 	rows, err := pool.Query(ctx, `
-		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
+		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved")+`
 		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`
 		from issues i
 		`+refs.IssuePriorityJoin+`

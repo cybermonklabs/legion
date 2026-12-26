@@ -1,0 +1,286 @@
+package store
+
+import (
+	"maps"
+	"slices"
+)
+
+var searchRecordKeyColumns = []RowSecurityColumn{
+	{Name: "filter_project_keys", Type: "text[]"},
+	{Name: "filter_projects_truncated", Type: "boolean"},
+	{Name: "maker_key", Type: "text"},
+	{Name: "maker_project_key", Type: "text"},
+}
+
+var contentRelations = []string{
+	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
+	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
+	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
+	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
+	"check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
+	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
+	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
+	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
+	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
+	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_snapshots",
+	"doc_updates", "document_block_texts", "document_block_versions", "document_blocks", "document_edit_notices",
+	"document_indexed_versions", "document_search", "embedding_issue_sources", "embedding_window_states",
+	"embeddings", "event_write_ids", "events", "file_text", "going_events", "going_plan_rows", "going_plans",
+	"going_request_posts", "going_requests", "going_run_events", "going_run_steps", "going_runs", "handoffs",
+	"issue_component_members", "issue_components", "issue_external_links", "issue_facts", "issue_filings",
+	"issue_links", "issue_role_holders", "issue_role_session_holders", "issue_task_progress_rules",
+	"item_person_mentions", "kept_delivery_expiries",
+	"meaning_vectors", "meaning_vectors_default", "message_block_state", "message_blocks", "message_deliveries",
+	"message_send_request_keys", "messages", "outbox_role_copy_expiries", "podview_metric_cache", "post_body_history",
+	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
+	"reference_excerpt_freshness", "reference_excerpt_owed", "route_roster", "search_coverage_issues",
+	"search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
+	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
+	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
+	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
+	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending", "document_search_backfill",
+	"embeddings_project_key_backfill", "going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
+	"podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"search_coverage_filled", "search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill", "search_items_fill",
+	"search_items_queue", "session_titles_backfill", "server_process_excerpts_owed_by_document",
+	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
+	"projects", "project_access", "project_access_changes", "project_controllers", "project_privacy_acks",
+	"project_privacy_preparations", "project_rank_orders", "project_role_holder_marks",
+	"legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings",
+	"design_gate_changes", "design_gate_publications", "design_gates", "core_outage_effects", "core_outage_items",
+	"user_issue_state",
+	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
+	"issue_sessions_fill", "session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
+	"word_records_cursor", "writing_check_events",
+	"session_projects", "session_reached_projects", "route_roster_session_projects",
+}
+
+func searchItemParents() from {
+	return from{
+		rowOf("issues", "t.kind = 'issue' and p.key = t.id"),
+		rowOf("artifacts", "t.kind = 'document' and p.id::text = t.id"),
+		rowOf("comments", "t.kind = 'comment' and p.id::text = t.id"),
+		rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"),
+		rowOf("messages", "t.kind = 'message' and p.id::text = t.id"),
+	}
+}
+
+func init() {
+	for _, name := range contentRelations {
+		table := RowSecurityClasses[name]
+		table.Unkeyed, table.Surface, table.Activated = false, "content", true
+		RowSecurityClasses[name] = table
+	}
+	for _, name := range []string{"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "message_block_state", "message_blocks", "message_send_request_keys", "item_person_mentions", "kept_delivery_expiries", "post_body_history", "outbox_role_copy_expiries", "user_agent_thread_dismissed", "user_ask_snooze"} {
+		table := RowSecurityClasses[name]
+		table.Class, table.EachTarget = RowSecurityLink, true
+		table.Targets = secondProjectsOf(table.Parents)
+		RowSecurityClasses[name] = table
+	}
+	for _, name := range []string{"decision_keeps", "user_document_reads"} {
+		table := RowSecurityClasses[name]
+		person := "t.kept_by"
+		if name == "user_document_reads" {
+			person = "t.login"
+		}
+		table.WriterActor = "jsonb_build_object('kind', 'user', 'id', " + person + ")"
+		RowSecurityClasses[name] = table
+	}
+	for _, name := range []string{"asks", "comments", "search_items"} {
+		table := RowSecurityClasses[name]
+		table.Reader = true
+		RowSecurityClasses[name] = table
+	}
+	for _, edge := range []struct{ source, child, condition string }{
+		{"messages", "messages", "p.in_reply_to = t.id"},
+		{"comments", "comments", "p.reply_to = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null)"},
+		{"asks", "comments", "p.ask_id = t.id and exists (select from public.artifacts file where file.id = p.artifact_id and file.session_id is not null)"},
+	} {
+		table := RowSecurityClasses[edge.source]
+		table.Changes = append(table.Changes, rowOf(edge.child, edge.condition))
+		RowSecurityClasses[edge.source] = table
+	}
+	for _, name := range []string{"user_agent_state", "user_agent_read", "user_agent_pin", "user_agent_reply_read"} {
+		table := RowSecurityClasses[name]
+		table.Parents, table.Owner = nil, "'person:' || t.login"
+		RowSecurityClasses[name] = table
+	}
+	threads := RowSecurityClasses["user_threads"]
+	threads.Class, threads.Key, threads.Owner = RowSecurityOwned, "subject_project", "'person:' || t.login"
+	threads.Parents = from{
+		rowOf("asks", "t.kind = 'ask' and p.id = t.thread_id"),
+		rowOf("comments", "t.kind = 'comment' and p.id = t.thread_id"),
+		rowOf("messages", "t.kind = 'message' and p.id = t.thread_id"),
+		rowOf("projects", "p.key = t.project_key"),
+	}
+	RowSecurityClasses["user_threads"] = threads
+	for name, columns := range map[string][]string{
+		"messages":           {"in_reply_to", "replies_to_quote", "replies_to_block"},
+		"comments":           {"answers", "reply_to", "ask_id", "replies_to_quote", "replies_to_block"},
+		"comment_deliveries": {"comment_id"},
+		"message_deliveries": {"message_id"},
+		"delivery_intents":   {"post_kind", "post_id"},
+	} {
+		table := RowSecurityClasses[name]
+		table.CopyChanges = columns
+		RowSecurityClasses[name] = table
+	}
+	runs := RowSecurityClasses["going_runs"]
+	runs.Parents = from{
+		rowOf("issues", "p.key = t.context ->> 'issue' and "+visibleToWriter("p.project_key")),
+		rowOf("projects", "p.key = t.context ->> 'project' and "+visibleToWriter("p.key")),
+	}
+	RowSecurityClasses["going_runs"] = runs
+	requests := RowSecurityClasses["going_requests"]
+	requests.Parents = from{rowOf("projects", "p.key = t.project and "+visibleToWriter("p.key"))}
+	RowSecurityClasses["going_requests"] = requests
+	runEvents := RowSecurityClasses["going_run_events"]
+	plan := rowOf("going_plans", "t.name = 'plan' and p.run_id = t.run_id and p.plan::text = t.data ->> 'plan'")
+	runEvents.Targets = append(runEvents.Targets, copiedRowOf(plan), copiedRowOf(secondProjectOf(plan)))
+	RowSecurityClasses["going_run_events"] = runEvents
+	replay := RowSecurityClasses["request_keys"]
+	replay.Source, replay.Key, replay.EachTarget, replay.Reader = true, "subject_project", true, true
+	replay.Parents = copiedRowsOf(from{
+		rowOf("messages", "p.id::text = t.recovery ->> 'message_id'"),
+		rowOf("comments", "p.id::text = t.recovery ->> 'comment_id'"),
+		rowOf("broadcasts", "p.id::text = t.recovery ->> 'broadcast_id'"),
+		rowOf("artifact_versions", "p.artifact_id::text = t.recovery ->> 'artifact_id' and p.number::text = t.recovery ->> 'version'"),
+		rowOf("artifacts", "p.id::text = t.recovery ->> 'artifact_id'"),
+		rowOf("definitions", "p.id::text = t.recovery ->> 'definition_id'"),
+		rowOf("issues", "p.key = t.recovery -> 'issue' ->> 'key' or p.key = t.recovery -> 'answer' ->> 'issue'"),
+		rowOf("projects", "p.key = t.recovery -> 'answer' ->> 'project'"),
+	})
+	identities := map[string]string{
+		"messages":       "p.id::text = t.source_id",
+		"comments":       "p.id::text = t.source_id",
+		"asks":           "p.id::text = t.source_id",
+		"broadcasts":     "p.id::text = t.source_id",
+		"artifacts":      "p.id::text = t.source_id",
+		"definitions":    "p.id::text = t.source_id",
+		"issues":         "p.key = t.source_id",
+		"projects":       "p.key = t.source_id",
+		"check_results":  "p.id::text = t.source_id",
+		"handoffs":       "p.id::text = t.source_id",
+		"going_requests": "p.id::text = t.source_id",
+		"going_runs":     "p.id::text = t.source_id",
+	}
+	for _, relation := range slices.Sorted(maps.Keys(identities)) {
+		replay.Parents = append(replay.Parents, copiedRowOf(rowOf(relation, "t.source_relation = '"+relation+"' and "+identities[relation])))
+	}
+	replay.Targets = append(copiedRowsOf(secondProjectsOf(replay.Parents)), secondProjectOf(rowOf("request_key_steps", "p.login = t.login and p.idempotency_key = t.idempotency_key")))
+	RowSecurityClasses["request_keys"] = replay
+	steps := RowSecurityClasses["request_key_steps"]
+	steps.Source, steps.EachTarget = true, true
+	steps.Parents = copiedRowsOf(from{rowOf("issues", "p.key = t.entry ->> 'key'")})
+	steps.Targets = steps.Parents
+	steps.Changes = from{rowOf("request_keys", "p.login = t.login and p.idempotency_key = t.idempotency_key")}
+	RowSecurityClasses["request_key_steps"] = steps
+	event := RowSecurityClasses["events"]
+	event.WriterActor, event.EachTarget = "t.actor", true
+	comment := rowOf("comments", "t.type like 'comment.%' and p.id::text = coalesce(t.payload ->> 'comment_id', t.payload ->> 'id')")
+	message := rowOf("messages", "t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')")
+	event.Parents = append(copiedRowsOf(from{comment, message}), event.Parents...)
+	ask := rowOf("asks", "t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')")
+	event.Parents = append(copiedRowsOf(from{ask}), event.Parents...)
+	previous := ask
+	previous.On = "t.type = 'ask.edited' and p.id::text = t.payload ->> 'id'"
+	previous.Column = "previous_project_key"
+	event.Targets = append(event.Targets, copiedRowOf(previous))
+	event.Targets = append(event.Targets, copiedRowsOf(from{
+		secondProjectOf(comment), secondProjectOf(message),
+		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and p.message_id::text = t.payload ->> 'message_id' and p.attempt::text = t.payload ->> 'attempt'")),
+		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and p.comment_id::text = t.payload ->> 'comment_id' and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+	})...)
+	RowSecurityClasses["events"] = event
+	for changed := true; changed; {
+		changed = false
+		for name, table := range RowSecurityClasses {
+			if table.Reader || !table.Keyed() || len(table.CustomKeyColumns) != 0 {
+				continue
+			}
+			for _, parent := range slices.Concat(table.Parents, table.Targets) {
+				if RowSecurityClasses[parent.Table].Reader {
+					table.Reader, changed = true, true
+					RowSecurityClasses[name] = table
+					break
+				}
+			}
+		}
+	}
+}
+
+func contentSQLTables() []string {
+	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
+		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
+	})
+}
+
+// RowSecurityRelations lists the canonical relations owned by a work surface.
+func RowSecurityRelations(surface string) []string {
+	var names []string
+	for name, table := range RowSecurityClasses {
+		if table.Surface == surface {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+var rowSecurityInitialActivation = func() map[string]bool {
+	initial := make(map[string]bool, len(RowSecurityClasses))
+	for name, table := range RowSecurityClasses {
+		initial[name] = table.Unkeyed
+	}
+	return initial
+}()
+
+// RegisterRowSecuritySurface activates the relations annotated with surface after its migration is included.
+func RegisterRowSecuritySurface(classes RowSecurityList, surface string) {
+	for name, table := range classes {
+		if table.Surface == surface {
+			table.Unkeyed, table.Activated = false, true
+			classes[name] = table
+		}
+	}
+}
+
+// RowSecuritySurfaceActive reports whether a migration registered the surface's stored-row contract.
+func RowSecuritySurfaceActive(surface string) bool {
+	for _, table := range RowSecurityClasses {
+		if table.Surface == surface && table.Activated {
+			return true
+		}
+	}
+	return false
+}
+
+func contentSQLRegistry() RowSecurityList {
+	classes := maps.Clone(RowSecurityClasses)
+	withoutLiveRowSecurity(classes)
+	for name, table := range classes {
+		if table.Surface != "" && table.Surface != "content" {
+			table.Activated = false
+			if initial, ok := rowSecurityInitialActivation[name]; ok {
+				table.Unkeyed = initial
+			} else {
+				table.Unkeyed = true
+			}
+			classes[name] = table
+		}
+	}
+	return classes
+}
+
+// RowSecurityContentSQL renders the content migration with later surfaces left inactive.
+func RowSecurityContentSQL() (string, error) {
+	rendered, err := RowSecuritySQL(contentSQLRegistry(), contentSQLTables())
+	if err != nil {
+		return "", err
+	}
+	return "-- Stored content keys are stamped and propagated in the writer transaction; request policies compare stored keys only.\n-- Existing rows are filled in committed batches, with no key constraint before completion.\n" + rendered, nil
+}
+
+func visibleToWriter(column string) string {
+	return "(nullif(current_setting('dispatch.viewer_open', true), '') is null or " + column + " = any(public.dispatch_viewer_projects()))"
+}

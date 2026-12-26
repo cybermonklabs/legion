@@ -60,6 +60,14 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
+- Request SQL runs through a separate pool as `dispatch_app` (`NOBYPASSRLS`, non-owner, `NOLOGIN`) inside a transaction carrying its viewer settings (`internal/dispatch/store/viewer.go`), while background work, migrations and ordinary grant resolution use the owner-authorized system pool through `Deps.System`.
+  Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and non-request database logins keep their existing access through `not (select dispatch_request_role())`.
+  Every repeatable-read request transaction resolves authoritative grants inside that same transaction through `store.WithTransactionViewerSource`, restores `dispatch_app` and installs all five fresh raw viewer settings before returning, aborting on any grant or setting failure; `store.SetViewer` replaces all five settings on an open transaction without changing its role.
+  Ordinary reads and repeatable-read snapshots install raw viewer projects; an existing project-listed write admitted by the project check retains its temporary listed-project hold only inside its read-committed write transaction.
+  A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time.
+  Ordinary views in schema `public` set `security_invoker = on`; approved table-owner masking views instead apply the complete canonical reader predicates directly.
+  Every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+
 - A table derived from other rows is kept from a change source that already carries each change - an owed table its writers' triggers fill in their own transactions, a NOTIFY, a cursor - by a loop that source wakes, which also runs a pass at boot and after each LISTEN of the process's listener hub, since Postgres replays no notification sent while nothing listened.
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
@@ -95,6 +103,11 @@ The three share one module, which pins their dependency versions, and one image;
   The notification's data carries the waiting list and its read timestamp, so the worker can use them whether a browser delivers raw push data or a proposed notification.
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
+
+- Dispatch's direct database read login is held by restrictive public-only policies on `dispatch_row_limited` that ignore request viewer settings and admit `dispatch_dump_reader` so exports stay whole across both rollout orders; `dispatch_row_limited` owns no object and holds no privilege or role membership.
+  Approved masking views such as `events_reader` are table-owner `security_barrier` views (`security_invoker=false`) that apply the canonical public, target and actor predicates directly, keeping raw actor and provenance columns withheld from the read login without a separate view-owner role or data-returning owner function.
+  Once those reader policies are active on `text_trees`, runtime partition creation (`internal/dispatch/store`'s `EnsureTextTreePartition`) installs the canonical policies and privilege boundary on each new leaf before attaching it.
+  Switching a project private or a person restricted (`internal/dispatch/access`) requires `store.CheckRowSecurityKeys` to match the full public catalog—relations, runtime partitions, columns, validated checks, composite foreign keys, policies, masking views and completed fills—against the source-versioned PostgreSQL 18 catalog expectation, refusing any absent or partial state.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.

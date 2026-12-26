@@ -310,7 +310,7 @@ func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
 	var through int64
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := s.deps.System.Pool.QueryRow(ctx, `
 		select coalesce(
 			(select min(n) - 1 from (select id, row_number() over (order by id) as n from events) numbered where id <> n),
 			(select max(id) from events),

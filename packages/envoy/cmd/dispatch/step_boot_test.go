@@ -554,6 +554,11 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassVersionCountsFill, bID); err != nil {
 		t.Fatal(err)
 	}
+	if err := releasePasses[deliveryRelationshipsReleasePass].run(testwait.Context(t), releasePassEnv{
+		Database: db, Build: bID,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	unlock := holdServingRegistry(t, db)
 	const waiterName = "decisions-build-b-waiter"

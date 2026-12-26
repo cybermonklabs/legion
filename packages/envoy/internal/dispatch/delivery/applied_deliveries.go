@@ -54,8 +54,8 @@ func deliveryIDOf(ctx context.Context) string {
 }
 
 type dbWriter interface {
+	store.Queryer
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {

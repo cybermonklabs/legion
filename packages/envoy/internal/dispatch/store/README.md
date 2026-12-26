@@ -166,8 +166,8 @@ That section also owns the shared retry budget and selective lock-watch semantic
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-The runner takes the exclusive lock for `20261223223505_document_block_position` with `NOWAIT`.
-If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
+The runner takes the exclusive locks for `20261223223505_document_block_position` on `document_blocks` and `20261225194950_issue_row_security` on `issues` with `NOWAIT`.
+If a transaction holds the table, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
 The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
@@ -271,6 +271,56 @@ When a migration adds a column holding a credential or its hash, name it in the 
 Get the column on that list before the release reaches production, since a deployment's read-only login may otherwise read it as soon as the table or column exists.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
+
+**A request runs as `dispatch_app` under the viewer its context carries.**
+`Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
+`OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
+It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security and owns nothing in schema `public`.
+Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
+
+Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
+`Query`, `QueryRow`, `Exec` and `SendBatch` each run in a transaction of their own, with settings in the statement's round trip; an explicit repeatable-read transaction also resolves its authoritative grants and installs the fresh settings before returning.
+A statement whose arguments name an execution mode or a result format takes two more, since pgx puts neither in a batch.
+A context with no viewer is refused before any SQL (`ErrNoViewer`).
+A context marked as the server's own work (`WithSystemWork`) runs its statements on the system pool.
+The request pool hands out no connection, copy or separate pool, since a statement on one would run outside the viewer.
+A caller that holds a connection of either pool is refused one of the other.
+
+**Every repeatable-read request transaction resolves its viewer inside that snapshot.**
+`WithTransactionViewerSource` registers a callback that `BeginTx` invokes inside the opened repeatable-read transaction, before handing the transaction to the caller.
+The callback resolves authoritative grants on that transaction, restores `dispatch_app` and returns the transaction's fresh raw viewer and context (`TransactionContext`); any grant or setting error rolls back the transaction before `BeginTx` returns.
+`SetViewer` replaces all five `dispatch.viewer_*` settings on an already-open transaction without changing its role.
+Ordinary reads and repeatable-read content snapshots install raw viewer projects only.
+An existing project-listed write admitted by the project check retains its temporary listed-project hold inside its read-committed write transaction, not on standalone statements or content snapshots.
+Row-level security on `issues` (migration `20261225194950_issue_row_security`) is enabled without `FORCE`, with one policy admitting `dispatch_app` only to projects returned by `dispatch_viewer_projects()` and one compatibility policy (`not (select dispatch_request_role())`) preserving non-request logins.
+
+**A request reads or writes as the tables' owner only under a rule that its route declares.**
+Some statements of a request must reach rows that its caller does not see, such as the check that a new parent link makes no cycle or global board-rank placement.
+`AsOwnerIn`, `QueueAsOwner` and `AsOwner` run them as the owner inside the request's transaction and then give it back to `dispatch_app`; a transaction they cannot give back is rolled back.
+Each names an `OwnerRule`, whose comment gives the reason, and a rule that the route's declaration does not list is refused as it runs (`ErrOwnerRuleNotDeclared`).
+An instrumented read decorator implements `OwnerReadProvider`, delegating to its underlying reader while preserving its counters, bounds and error injection around the authorized reader.
+The answer of the request names nothing of a hidden row that it reached this way.
+
+**Ordinary views read as their caller, and owner-run functions are closed to `PUBLIC`.**
+A view without `security_invoker` reads its tables as its owner, past the caller's row policies.
+Ordinary views therefore set `security_invoker`, including when a later migration replaces them.
+The approved `events_reader` masking view instead belongs to the events table's owner and uses `security_barrier=true, security_invoker=false`.
+Its canonical definition applies public-project, target-project and actor predicates directly; it does not rely on the owner's base-table policies.
+`checkReaderMask` checks owner equality and the exact generated view definition and sorted options.
+A `security definer` function reads past every policy too, and Postgres lets `PUBLIC` run each new function.
+So a migration that makes one revokes `EXECUTE` from `PUBLIC`, grants it only where required (`dispatch_app`), and pins `search_path` to `pg_catalog, public, pg_temp`.
+
+**Catalog checks and equality counts do not authorize constraint validation.**
+`CheckRowSecurityKeys` compares the complete live catalog with the source-versioned PostgreSQL 18 expectation, including runtime partitions, policies, validated constraints and completed fills.
+Missing expectations, missing carriers and partial validation refuse activation.
+`ReadKeyEquality` reads both canonical parent and writer mismatch populations in one owner-run, read-only repeatable-read or serializable transaction.
+It refuses unknown provenance rather than exclude rows from the counts.
+`RowSecurityParentUniqueIndexSQL` and `RowSecurityKeyValidationSQL` render DDL without executing it.
+The latter commits `NOT VALID` additions before the separate validation transaction, so the add's stronger lock does not span the validation scan.
+Because `ADD CONSTRAINT ... NOT VALID` checks subsequent inserts and updates immediately, run neither phase until the actual cutovers, completed fills, integrated and rolling writer compatibility, retirement of older serving builds and both zero production counts qualify.
+`ReadContractionComparison` observes merged records, ordered queue answers and staging-prefix results in one owner-run read-only snapshot before contraction.
+Its returned identity and bidirectional differences are evidence, not authorization to remove data.
+Preserve the original instrument and production observation before removing its obsolete source references with contraction.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
@@ -382,18 +432,24 @@ A rollback to that build writes no new announcement if the latest already names 
 Right after its migrations the boot checks `text_trees` (`store.CheckTextTreesPartitioned`), as `envoy-dispatch migrate` does and a step-on boot does with no migrations of its own: a plain table while `schema_migrations` records the three partitioning migrations is the state a rollback of INFRA-9244 leaves, in which no partition can be attached, so the boot refuses to start, and the step fails, with an error naming the state and printing `store.TextTreesRecoveryCommand`, the command after which this build's next migrations (`envoy-dispatch migrate`, or a step-off boot) partition the table again.
 A step-off boot then makes the partition of its version right after it records its build, repairing it where it is detach-pending (below), trying again after a lock timeout, or while another process holds the partition key for a repair, for a minute and then logging `dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one` and serving; a store at a version its pool has not made a partition of makes it first, and one whose insert finds none (23514) makes it again and stores once more (`store.EnsureTextTreePartition`, `store.InsertTextTrees`).
 `envoy-dispatch migrate` runs the same ensure after the same check, logging a failure without failing the step, and a step-on boot runs no ensure of its own: where the step's ensure failed, the first store at the version makes a missing partition, whenever that store comes (a store of a row-writing loop can come before a step-on process's readiness gate opens, as one of a request can after), and the fill, which a step-on process starts once its gate has opened, repairs a pending one.
-An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version. Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
+An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version.
+Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
 Where only a partition whose detach is pending covers its version - a newer build's retention was interrupted detaching it, and a rollback brought back a build at that version - a store never repairs it: `store.InsertTextTrees`, which serves every store of a tree (a request's, a row-writing loop's and the fill's), returns at once with an error that names the partition and says `envoy-dispatch migrate`, a step-off boot or the fill finishes it, since FINALIZE waits for every older snapshot in the database and would hold a connection of the shared pool for as long.
 The repair - FINALIZE, then an attach of the same table for its bound, with its rows - runs only where the work is already single and off the request path: a step-off boot's ensure, `envoy-dispatch migrate`'s, the fill pass's ensure before its first store, and retention.
 A repair holds the partition key at session level (`pg_try_advisory_lock`) on its one connection across the FINALIZE and the attach, so one process repairs at a time; a process that does not get the key skips the repair with `store.ErrTextTreePartitionRepairBusy`, and its caller tries again on its next try or pass (the fill logs that skip at INFO, `dispatch: display tree fill skipped its pass: …`, and every other failure of its ensure at ERROR).
-`store.EnsureTextTreePartition` is the stores' plain ensure with the repair on top: it runs the plain ensure, repairs where that answers the version's partition pending, and runs it again, at most three repairs, after which it answers the plain ensure's last error. Each plain ensure makes up to three tries, dropping a standalone table of the partition's name between them.
+`store.EnsureTextTreePartition` is the stores' plain ensure with the repair on top: it runs the plain ensure, repairs where that answers the version's partition pending, and runs it again, at most three repairs, after which it answers the plain ensure's last error.
+Each plain ensure makes up to three tries, dropping a standalone table of the partition's name between them.
 Retention drops every partition whose upper bound is at or below its bound and reads none of its rows (`store.DropTextTreePartitionsBelow`): first every standalone `text_trees_legacy` or `text_trees_v<N>` below the bound that a pass ending between a detach and its DROP left behind, then a partition whose detach is pending, finished with `detach partition ... finalize` under the partition key, then each partition to drop, detached with `detach partition ... concurrently`.
-A finished pending partition the bound keeps - its detach was interrupted, and a rollback brought back a build that reads its version - is attached again with its rows: FINALIZE leaves a CHECK constraint matching its bound, so that ATTACH reads no row. A pending partition whose key another process holds is left for the next pass, and the pass ends there: Postgres refuses to detach another partition while one is pending (55000, "already pending detach").
+A finished pending partition the bound keeps - its detach was interrupted, and a rollback brought back a build that reads its version - is attached again with its rows: FINALIZE leaves a CHECK constraint matching its bound, so that ATTACH reads no row.
+A pending partition whose key another process holds is left for the next pass, and the pass ends there: Postgres refuses to detach another partition while one is pending (55000, "already pending detach").
 The detach and the FINALIZE run under a session `lock_timeout` of 14 s and `statement_timeout` of 55 s, set and reset on one connection, since neither runs in a transaction block; the lock timeout is set explicitly so a pool's own `lock_timeout` cannot cut a wait shorter.
 Every wait of theirs is a lock wait, and the lock timeout bounds each one on its own: a lock on `text_trees` or the partition, and the wait for older transactions, a `ShareLock` on each one's `virtualxid` (FINALIZE behind an old snapshot waits as `Lock/virtualxid` on PostgreSQL 18.6).
 Each single wait ends at the 14 s lock timeout with 55P03, which is retried: a step-off boot and `envoy-dispatch migrate` try their repair's FINALIZE again within their window (neither runs a detach), and the fill and retention try either on their next pass.
-Besides their waits the two statements do catalog work only, so the statement timeout is long, 55 s, under the 60 s window in which a step-off boot or `envoy-dispatch migrate` tries its ensure again: it ends a statement stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending that way. At 15 s the statement timeout ended a FINALIZE that had waited 2 s for `text_trees` during its wait for an old transaction, and the boot gave up.
-No read or store waits on them: the read of the partitions an ensure makes (`store.TextTreePartitions`) writes each bound with `pg_get_expr(relpartbound, 0)`, which opens no partition, so it does not queue behind FINALIZE's ACCESS EXCLUSIVE on the pending partition (with `pg_get_expr(relpartbound, <partition oid>)` it did, for as long as the FINALIZE waited). An ensure that meanwhile needs the partition key or text_trees' SHARE UPDATE EXCLUSIVE times out at 500 ms and is tried again, by a step-off boot or `envoy-dispatch migrate` for a minute. One that reaches either bound ends the pass with its error and leaves the partition pending for the next.
+Besides their waits the two statements do catalog work only, so the statement timeout is long, 55 s, under the 60 s window in which a step-off boot or `envoy-dispatch migrate` tries its ensure again: it ends a statement stuck in its own catalog work, or a rare chain of four or more lock waits, each ending just under 14 s, that together pass 55 s, with 57014, which no caller tries again, since a statement timeout can be a genuinely slow statement; the next fill pass repairs a partition left pending that way.
+At 15 s the statement timeout ended a FINALIZE that had waited 2 s for `text_trees` during its wait for an old transaction, and the boot gave up.
+No read or store waits on them: the read of the partitions an ensure makes (`store.TextTreePartitions`) writes each bound with `pg_get_expr(relpartbound, 0)`, which opens no partition, so it does not queue behind FINALIZE's ACCESS EXCLUSIVE on the pending partition (with `pg_get_expr(relpartbound, <partition oid>)` it did, for as long as the FINALIZE waited).
+An ensure that meanwhile needs the partition key or text_trees' SHARE UPDATE EXCLUSIVE times out at 500 ms and is tried again, by a step-off boot or `envoy-dispatch migrate` for a minute.
+One that reaches either bound ends the pass with its error and leaves the partition pending for the next.
 Every DROP is guarded, in one transaction under a 1 s lock timeout and a 10 min statement timeout: it locks the table ACCESS EXCLUSIVE and drops it only if `pg_inherits` does not hold it, so it never drops a table an ensure attached again; a guard that times out on its lock skips the table for the next pass.
 The DROP itself then waits up to 10 s for the table's TOAST relation and indexes, which no reader reaches any more but an autovacuum of the detached table can hold: Postgres cancels a routine autovacuum for the waiter after `deadlock_timeout` (1 s), and never an anti-wraparound one, behind which the DROP is a skip too.
 Then it deletes the cursors of the versions below its bound.
@@ -554,7 +610,7 @@ Past it, it logs `dispatch: search_items is too large to build the search indexe
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
 Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready: `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready`, and never fails for them, and a step-on process that finds any index missing or not valid once its readiness opens logs `dispatch: the search indexes are missing; this process builds them in the background now that it is ready` and starts that task, whatever the table's size.
 
-`store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
+`store.BuildSearchIndexes` runs on one connection of the system pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
 The list's order is the order a search of the present gets the indexes back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
@@ -574,9 +630,9 @@ Once the backend has ended, the next try finds that index built.
 The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
 
-The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
+The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the system pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
-Where the shared pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
+Where the system pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
 Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: the migrate run's, or a step-off boot's, for a migration, as the version record after it does, so a slow restore delays the migrate run, or a step-off boot's start, instead of failing a migration that applied, and a server's index retirement task's for a drop (`api.RunIndexRetirement`).
 
@@ -678,11 +734,13 @@ Run each statement on its own, such as one `psql -c` each: psql runs a `-c` stri
 1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
    Use the process-exit evidence above to confirm every build that needs a narrow index has stopped.
    No controller template or rollback target may name one of those builds.
+
 2. In the retiring release, add `public.user_threads_unread` and `public.user_threads_dismissed` to `retiredIndexes` in [`retired_indexes.go`](retired_indexes.go).
    Use each narrow index's catalog definition with `%I` in place of the index name, and its build clause from the migration that created it.
    Leave those migrations unchanged.
    Remove the narrow-index allowances from the Mark all read and filtered restore plan tests, and remove the narrow dismissed index from the restore test's index-drop control.
    Update the covering indexes' [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback scripts so they no longer say the narrow indexes are available.
+
 3. Let the retiring release drop the narrow indexes in the background, not in a drop migration.
    Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
 

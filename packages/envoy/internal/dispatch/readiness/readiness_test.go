@@ -46,6 +46,8 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		{name: "issue sessions incomplete with no dashboard index", change: `insert into issue_sessions_fill default values`, missing: "pass issue-sessions-fill", configure: func(build *readiness.Build) { build.DashboardBuild = "" }},
 		{name: "decisions receipt absent", change: noDecisions, missing: "pass decisions-phase-1"},
 		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
+		{name: "delivery relationship pass absent", change: `delete from release_pass_receipts where pass = 'delivery-relationships'`, missing: "pass delivery-relationships"},
+		{name: "delivery relationship pass belongs to another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'delivery-relationships'`, missing: "pass delivery-relationships"},
 		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
 		{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
 		{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
@@ -92,7 +94,7 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
 	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill",
-		"pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
+		"pass decisions-phase-1", "pass parent-status-repair", "pass delivery-relationships", "pass project-owners", "assets")
 	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRepair: true}, want...)
 }
 
@@ -146,7 +148,10 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
+	if _, err := database.FillDeliveryRelationships(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair, readiness.PassDeliveryRelationships} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

@@ -45,6 +45,7 @@ const (
 	issueSessionsReleasePass
 	decisionsReleasePass
 	parentStatusReleasePass
+	deliveryRelationshipsReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
 )
@@ -115,6 +116,15 @@ var releasePasses = [...]releasePass{
 				return err
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)
+		},
+	},
+	deliveryRelationshipsReleasePass: {
+		Name: readiness.PassDeliveryRelationships,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			if _, err := env.Database.FillDeliveryRelationships(ctx); err != nil {
+				return err
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDeliveryRelationships, env.Build)
 		},
 	},
 	projectOwnersReleasePass: {

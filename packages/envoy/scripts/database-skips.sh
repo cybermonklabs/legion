@@ -16,7 +16,9 @@ github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALo
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
 github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)
-github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset'
+github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/store TestReadLoginCandidateSurface needs the paired server and grants candidate SHAs and a pinned grants source, supplied by the candidate-specific build Job
+github.com/sjawhar/envoy/internal/dispatch/store TestReadLoginWholeDumpCandidate needs the paired server and grants candidate SHAs and a pinned grants source, supplied by the candidate-specific build Job'
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

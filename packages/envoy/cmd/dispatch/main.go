@@ -22,6 +22,8 @@ func runDispatch(startup *startupState) {
 	if !startup.buildAppContext() {
 		return
 	}
+	startup.stopListenerAccess = startup.startListenerSessionAccess()
+	defer startup.stopListenerAccess()
 	if !startup.registerBeforeLoops() {
 		return
 	}

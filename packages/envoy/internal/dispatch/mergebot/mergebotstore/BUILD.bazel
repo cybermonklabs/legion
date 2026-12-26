@@ -51,6 +51,7 @@ go_test(
     name = "mergebotstore_test",
     srcs = [
         "acceptance_gap_regression_test.go",
+        "delivery_relationships_test.go",
         "group_at_test.go",
         "group_database_time_test.go",
         "group_judgement_order_test.go",
@@ -76,6 +77,7 @@ go_test(
         "staging_halves_test.go",
         "staging_members_test.go",
         "staging_ordinal_width_test.go",
+        "staging_prefix_relationships_test.go",
         "staging_stall_fence_test.go",
         "staging_test.go",
         "staging_told_index_test.go",

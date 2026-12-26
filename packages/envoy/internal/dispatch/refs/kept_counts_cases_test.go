@@ -741,10 +741,6 @@ func TestTheKeptCountsPartsServeEachReaderKey(t *testing.T) {
 
 func (w *keptWorld) keptGoKeyed(who model.Actor, ids []string) map[string]int {
 	w.t.Helper()
-	statement, args, err := keptAskCountStatementWith(w.ctx, who, ids, keptChecks{})
-	if err != nil {
-		w.t.Fatalf("build the kept read: %v", err)
-	}
 	name := func(value *string) string {
 		if value == nil {
 			return `null::jsonb`
@@ -755,9 +751,9 @@ func (w *keptWorld) keptGoKeyed(who model.Actor, ids []string) map[string]int {
 	kind, id := store.QuoteLiteral(who.Kind)+`::text`, store.QuoteLiteral(who.ID)+`::text`
 	author := `'a' || jsonb_build_object('kind', ` + kind + `, 'id', ` + id + `)::text`
 	credential := `'c' || jsonb_build_object('kind', ` + kind + `, 'id', ` + id + `, 'owner', ` + name(who.Owner) + `, 'service', ` + name(who.Service) + `)::text`
-	keyed := strings.Replace(statement, keptReaderCount("c"), `c.count + `+part(author)+` + `+part(credential), 1)
-	if keyed == statement {
-		w.t.Fatal("the kept read holds no reader count (keptReaderCount) to build in Go")
+	keyed, args, err := keptControlStatement(w.ctx, who, ids, `c.count + `+part(author)+` + `+part(credential))
+	if err != nil {
+		w.t.Fatal(err)
 	}
 	rows, err := w.pools[0].Query(w.ctx, keyed, args...)
 	if err != nil {
@@ -846,11 +842,16 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		}
 	}
 	slices.Sort(relations)
-	if relations = slices.Compact(relations); !slices.Equal(relations, keptCountedRelations) {
-		t.Fatalf("the count reads %v, and the kept count marks %v", relations, keptCountedRelations)
+	markedRelations := slices.Concat(keptCountedRelations, keptSourceTables, keptUntrackedSourceTables)
+	slices.Sort(markedRelations)
+	markedRelations = slices.Compact(markedRelations)
+	if relations = slices.Compact(relations); !slices.Equal(relations, markedRelations) {
+		t.Fatalf("the count reads %v, and the kept count marks %v", relations, markedRelations)
 	}
-	if slices.Sort(called); !slices.Equal(called, keptCountCalled) {
-		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, keptCountCalled)
+	wantCalled := append(slices.Clone(keptCountCalled), keptSourceCalled()...)
+	slices.Sort(wantCalled)
+	if slices.Sort(called); !slices.Equal(called, wantCalled) {
+		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, wantCalled)
 	}
 	rows, err := tx.Query(ctx, `
 		select t.tgrelid::regclass::text || ' ' || t.tgname from pg_trigger t

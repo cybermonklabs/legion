@@ -50,6 +50,7 @@ go_test(
         "private_projects_test.go",
         "privatehub_test.go",
         "room_subjects_test.go",
+        "session_access_live_test.go",
         "session_fixture_test.go",
         "stream_names_grant_test.go",
         "stream_owners_test.go",
@@ -76,46 +77,57 @@ go_test(
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/bus/bustest",
             "//packages/envoy/internal/intake/bodies",
+            "//packages/envoy/listenerwire",
         ],
         "//conditions:default": [],
     }),

@@ -155,7 +155,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			where `+listed+`
-		), `+refs.IssuePriorityTerms+`
+		), `+refs.IssuePriorityReadTerms(ctx, "subjects", "priority_resolved")+`
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`

@@ -68,6 +68,20 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	}); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
+	for _, j := range judged {
+		if j.write == writeMoveHead {
+			if err := store.CopyKeys(ctx, tx, "pull_request_heads", map[string]any{"repo": j.head.repo, "number": j.number}); err != nil {
+				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+			}
+		}
+	}
+	for _, j := range judged {
+		if j.write != writeNothing {
+			if err := store.CopyKeys(ctx, tx, "delivery_pull_requests", map[string]any{"repo": j.repo, "number": j.number}); err != nil {
+				return 0, fmt.Errorf("attribute stored pull requests: %w", err)
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}

@@ -88,10 +88,11 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 		with shipped as (
 			select * from unnest($2::int[], $3::text[], $4::timestamptz[], $5::bigint[]) with ordinality as pr(number, merge, merged, run, i)
 		), attributed as (
-			insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-			select lower($1), shipped.number, shipped.merge, d.id
+			update delivery_pull_requests pr
+			set deploy_id = d.id, deploy_merge_sha = shipped.merge, deploy_attributed_at = now()
 			from shipped join deploys d on d.source = 'delivery_run' and d.run_id = shipped.run
-			returning number
+			where lower(pr.repo) = lower($1) and pr.number = shipped.number
+			returning pr.number
 		)
 		select delivery_change_log('pull_request', null::text, $1::text, shipped.number::text, shipped.merged, shipped.merged)
 		from attributed join shipped on shipped.number = attributed.number

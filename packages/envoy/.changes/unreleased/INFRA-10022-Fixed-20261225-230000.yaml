@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch verifies the complete options and table-owner identity of its approved reader masking view, rejects noncanonical invoker settings, and keeps raw actor columns unavailable to the limited reader. Catalog validation checks retained ownership keys, policies, runtime partitions and completed fills before activation, while separate owner-run equality observations preserve parent and writer mismatch populations. A pre-drop comparison API records database and snapshot identity alongside bidirectional merged-record, queue-order and staging-prefix differences without authorizing contraction.
+time: 2026-12-25T23:00:00Z
+custom:
+  Issue: INFRA-10022

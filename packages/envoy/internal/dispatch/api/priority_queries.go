@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -52,6 +53,13 @@ var priorityStoredMemberTerms = `members as materialized (
 		select m.issue_key as key, m.priority_id as priority, m.own
 		from priority_members m
 		where m.priority_id = any($1::text[])
+	), members_seed as (
+		select key, priority from members where own
+	)`
+
+var priorityViewerMemberTerms = `members as materialized (
+		select issue_key as key, priority_id as priority, own
+		from public.dispatch_priority_members_for_viewer($1::text[])
 	), members_seed as (
 		select key, priority from members where own
 	)`
@@ -120,7 +128,7 @@ var priorityReadIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `,
 
 var priorityStoredFieldTerms = `members as materialized (
 		select m.issue_key as key, m.priority_id as priority, m.own, m.inherited,
-		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq
+		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.project_key
 		from priority_members m
 		where m.priority_id = any($1::text[])
 			and ` + priorityProjectFilterOn("m") + `
@@ -147,7 +155,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 	), unplaced as (
 		select i.key, i.project_key, i.updated_at` + priorityUnplacedFrom + `
 	), member_counts as materialized (
-		select m.priority, m.status,
+		select m.priority, m.status, m.project_key as project,
 		       count(*) filter (where m.closed_at is null) as open,
 		       count(*) filter (where m.closed_at is null and m.claimed) as claimed,
 		       coalesce(sum(open_asks.total) filter (where m.closed_at is null), 0)::bigint as asks,
@@ -165,7 +173,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 			where a.state = 'open'
 			group by a.issue_key
 		) open_asks on open_asks.issue_key = m.key
-		group by m.priority, m.status
+		group by m.priority, m.status, m.project_key
 	), ` + priorityStoredOriginTerms + `, in_backlog as (
 		select distinct o.key from backlog_origins o
 	), ` + priorityBacklogListTerm + ` as (
@@ -191,7 +199,8 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 			         join issues i on i.key = listed.key`,
 	`listed`,
 	`backlog_listed listed
-			         join issues i on i.key = listed.key`)
+			         join issues i on i.key = listed.key`,
+	`select distinct m.project_key as project from members m join in_backlog b on b.key = m.key`)
 
 var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
@@ -237,7 +246,7 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 		select key from backlog_listed
 	), ` + issueAdvancesTerms + priorityReadSelect(
 	`(
-			select m.priority, i.status,
+			select m.priority, i.status, i.project_key as project,
 			       count(*) filter (where i.closed_at is null) as open,
 			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
 			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
@@ -250,7 +259,7 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 				where a.state = 'open' and a.issue_key in (select key from member_issue)
 				group by a.issue_key
 			) open_asks on open_asks.issue_key = i.key
-			group by m.priority, i.status
+			group by m.priority, i.status, i.project_key
 		 ) counted`,
 	`
 			select m.priority, max(member_event.created_at) as newest_at
@@ -263,14 +272,15 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 			           limit `+strconv.Itoa(priorityFaultRows)+`
 			         ) i`,
 	`i`,
-	`backlog_listed i`)
+	`backlog_listed i`,
+	`select distinct project_key as project from in_backlog`)
 
-func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
+func priorityReadSelect(counts, newest, unplaced, moved, parked, parkedProjects string) string {
 	return `
 	select
 		(select coalesce(jsonb_agg(jsonb_build_object(
 		        'priority', counted.priority, 'status', counted.status, 'open', counted.open,
-		        'claimed', counted.claimed, 'asks', counted.asks, 'closed', counted.closed)), '[]'::jsonb)
+		        'claimed', counted.claimed, 'asks', counted.asks, 'closed', counted.closed, 'project', counted.project)), '[]'::jsonb)
 		 from ` + counts + `) as counts,
 		(select coalesce(jsonb_agg(jsonb_build_object('priority', newest.priority, 'at', newest.newest_at)), '[]'::jsonb)
 		 from (` + newest + `
@@ -283,6 +293,7 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 			         from ` + unplaced + `)) as unplaced,
 		jsonb_build_object(
 			'total', (select count(*) from in_backlog),
+			'projects', (select coalesce(jsonb_agg(source.project), '[]'::jsonb) from (` + parkedProjects + `) source),
 			'counts', (select coalesce(jsonb_object_agg(counted.priority, counted.total), '{}'::jsonb)
 			           from (
 			             select o.priority, count(*) as total
@@ -299,9 +310,16 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked string) string {
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
 	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
 
+var (
+	priorityReadViewerQuery    = strings.Replace(priorityReadWalkQuery, priorityMemberTerms, priorityViewerMemberTerms, 1)
+	prioritySummaryViewerQuery = strings.Replace(prioritySummaryWalkQuery, priorityMemberTerms, priorityViewerMemberTerms, 1)
+)
+
 var prioritySummaryCounts = `
 	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins)
+	       (select count(distinct key) from backlog_origins),
+	       coalesce(array_agg(distinct i.project_key) filter (where member_key.key is null), '{}'::text[]),
+	       array(select distinct parked.project_key from issues parked where parked.key in (select key from backlog_origins))
 	from issues i
 	left join (select distinct key from members) member_key on member_key.key = i.key
 	where i.closed_at is null
@@ -309,14 +327,16 @@ var prioritySummaryCounts = `
 		and ` + priorityProjectFilter
 
 var prioritySummaryIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `, open_issue as materialized (
-		select i.key, i.status, i.closed_at
+		select i.key, i.status, i.closed_at, i.project_key
 		from issues i
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(slices.Concat(priorityInFlightStatuses, priorityBacklogStatuses)) + `)
 			and ` + priorityProjectFilter + `
 	), ` + priorityBacklogTerms(`members_seed s join open_issue i on i.key = s.key`) + `
 	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins)
+	       (select count(distinct key) from backlog_origins),
+	       coalesce(array_agg(distinct i.project_key) filter (where member_key.key is null), '{}'::text[]),
+	       array(select distinct parked.project_key from open_issue parked where parked.key in (select key from backlog_origins))
 	from open_issue i
 	left join (select distinct key from members) member_key on member_key.key = i.key
 	where i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)`
@@ -359,12 +379,22 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	switch {
 	case !s.priorityMembersFilled(ctx):
 		read, summarize = priorityReadWalkQuery, prioritySummaryWalkQuery
+		if _, atCut := asof.CutFrom(ctx); !atCut && viewerHidesRows(ctx) {
+			read, summarize = priorityReadViewerQuery, prioritySummaryViewerQuery
+		}
 	case !s.priorityMembersFieldsFilled(ctx):
+		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery
+	case viewerHidesRows(ctx):
 		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return displaymodel.Priorities{}, 0, err
+	}
+	for _, node := range nodes {
+		collectContentProtection(ctx, displaymodel.SearchProtection{
+			Project: node.Project, Owner: node.Owner, Parties: node.Parties,
+		})
 	}
 	body := displaymodel.Priorities{
 		Priorities:          make([]displaymodel.PriorityRow, 0, len(nodes)),
@@ -380,15 +410,32 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 
 	if summary {
+		var unplacedProjects, parkedProjects []string
 		if err := s.deps.Store.Pool.QueryRow(ctx, summarize, ids, projects).
-			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
+			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count, &unplacedProjects, &parkedProjects); err != nil {
 			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
+		}
+		for _, project := range unplacedProjects {
+			collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+		}
+		for _, project := range parkedProjects {
+			collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
 		}
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
+	read = issueAdvancesReadQuery(ctx, read)
 	if err := s.deps.Store.Pool.SendBatch(ctx, priorityReadBatch(read, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
+	}
+	for _, counted := range answer.counts {
+		collectContentProtection(ctx, displaymodel.SearchProtection{Project: &counted.Project})
+	}
+	for project := range answer.unplaced.Counts {
+		collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+	}
+	for _, project := range answer.parked.Projects {
+		collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
 	}
 	at := make(map[string]int, len(nodes))
 	for _, node := range nodes {
@@ -434,6 +481,7 @@ func (a *priorityReadAnswer) targets() []any {
 
 type priorityStatusCount struct {
 	Priority string `json:"priority"`
+	Project  string `json:"project"`
 	Status   string `json:"status"`
 	Open     int    `json:"open"`
 	Claimed  int    `json:"claimed"`
@@ -478,9 +526,10 @@ func inUTC(t *time.Time) *time.Time {
 }
 
 type priorityFault struct {
-	Total  int                `json:"total"`
-	Counts map[string]int     `json:"counts"`
-	Rows   []priorityFaultRow `json:"rows"`
+	Total    int                `json:"total"`
+	Projects []string           `json:"projects"`
+	Counts   map[string]int     `json:"counts"`
+	Rows     []priorityFaultRow `json:"rows"`
 }
 
 type priorityFaultRow struct {

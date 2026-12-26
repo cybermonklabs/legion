@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/claim", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerRecordsIssueWrites, store.OwnerWalksIssueTree},
+		Method:     http.MethodPut, Pattern: "/issues/{key}/claim", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Claim the issue for the calling session or person, a bearer naming its session in actor: " +
 			"records who is working it. The holder's own claim answers the issue and writes nothing, the claim keeping " +

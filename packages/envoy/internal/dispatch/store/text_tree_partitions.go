@@ -382,13 +382,27 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		if held {
 			return errTextTreeNameHeld
 		}
+		protection, err := textTreePartitionProtectionSQL(ctx, tx, name)
+		if err != nil {
+			return fmt.Errorf("protect %s: %w", name, err)
+		}
 		batch := &pgx.Batch{}
 		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
+		if protection != "" {
+			batch.Queue("do $text_tree_protection$ begin execute " +
+				"'" + strings.ReplaceAll(protection, "'", "''") + "'; end; $text_tree_protection$")
+		}
 		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))
 		results := tx.SendBatch(ctx, batch)
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
 			return fmt.Errorf("create %s: %w", name, err)
+		}
+		if protection != "" {
+			if _, err := results.Exec(); err != nil {
+				_ = results.Close()
+				return fmt.Errorf("protect %s: %w", name, err)
+			}
 		}
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
@@ -399,6 +413,178 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		}
 		return nil
 	})
+}
+
+func textTreePartitionProtectionSQL(ctx context.Context, tx pgx.Tx, name string) (string, error) {
+	var owner string
+	var active int
+	var dumpSelect, readerSelect, policyPrivilege, readerExists bool
+	root := &keyRelation{policies: map[string]keyPolicy{}}
+	if err := tx.QueryRow(ctx, `select pg_catalog.pg_get_userbyid(c.relowner)::text,
+		c.relrowsecurity, c.relforcerowsecurity,
+		(select count(*)::int from pg_catalog.pg_policy where polrelid = c.oid and polname = any($1::text[])),
+		exists(select from pg_catalog.aclexplode(c.relacl) acl join pg_catalog.pg_roles r on r.oid = acl.grantee
+			where r.rolname = $2 and acl.privilege_type = 'SELECT'),
+		exists(select from pg_catalog.aclexplode(c.relacl) acl join pg_catalog.pg_roles r on r.oid = acl.grantee
+			where r.rolname = $3 and acl.privilege_type = 'SELECT')
+			or exists(select from pg_catalog.pg_attribute a cross join lateral pg_catalog.aclexplode(a.attacl) acl
+				join pg_catalog.pg_roles r on r.oid = acl.grantee
+				where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+					and r.rolname = $3 and acl.privilege_type = 'SELECT'),
+		exists(select from pg_catalog.aclexplode(c.relacl) acl join pg_catalog.pg_roles r on r.oid = acl.grantee
+			where r.rolname = $4)
+			or exists(select from pg_catalog.pg_attribute a cross join lateral pg_catalog.aclexplode(a.attacl) acl
+				join pg_catalog.pg_roles r on r.oid = acl.grantee
+				where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and r.rolname = $4),
+		exists(select from pg_catalog.pg_roles where rolname = $3)
+		from pg_catalog.pg_class c where c.oid = 'public.text_trees'::regclass`,
+		[]string{readLoginPolicy, readLoginPermit, readDumpPolicy}, readDumpRole, "dispatch_reader", readLimitedRole).
+		Scan(&owner, &root.rowSecurity, &root.forceRowSecurity, &active, &dumpSelect, &readerSelect, &policyPrivilege, &readerExists); err != nil {
+		return "", fmt.Errorf("read text_trees reader activation: %w", err)
+	}
+	if active == 0 {
+		return "", nil
+	}
+	if active != 3 {
+		return "", keyNotHeld("text_trees", "final reader policy set is incomplete")
+	}
+	if readerSelect || policyPrivilege || owner == readLimitedRole || owner == "dispatch_reader" || owner == readDumpRole {
+		return "", keyNotHeld("text_trees", "reader or policy-only grants differ from the server-only contract")
+	}
+	want, err := expectedRowSecurityRelation("text_trees")
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, "set local search_path = "+rowSecurityCatalogSearchPath); err != nil {
+		return "", err
+	}
+	rows, err := tx.Query(ctx, `select polname::text, polcmd::text, polpermissive,
+		array(select role_name from (
+			select case when role_oid = 0 then 'public' else pg_catalog.pg_get_userbyid(role_oid)::text end as role_name
+			from unnest(polroles) role_oid
+		) roles order by role_name collate "C"),
+		coalesce(pg_catalog.pg_get_expr(polqual, polrelid, false), ''),
+		coalesce(pg_catalog.pg_get_expr(polwithcheck, polrelid, false), '')
+		from pg_catalog.pg_policy where polrelid = 'public.text_trees'::regclass`)
+	if err != nil {
+		return "", err
+	}
+	for rows.Next() {
+		var policyName string
+		var policy keyPolicy
+		if err := rows.Scan(&policyName, &policy.Command, &policy.Permissive, &policy.Roles, &policy.Using, &policy.Check); err != nil {
+			rows.Close()
+			return "", err
+		}
+		root.policies[policyName] = policy
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return "", err
+	}
+	if err := checkExpectedPolicies("text_trees", root, want); err != nil {
+		return "", err
+	}
+	rows, err = tx.Query(ctx, `select a.attname::text, n.nspname::text, t.typname::text, a.atttypmod
+		from pg_catalog.pg_attribute a join pg_catalog.pg_type t on t.oid = a.atttypid
+		join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+		where a.attrelid = 'public.text_trees'::regclass and a.attnum > 0 and not a.attisdropped order by a.attnum`)
+	if err != nil {
+		return "", err
+	}
+	var columns []string
+	seen := make(map[string]bool, len(want.Columns))
+	for rows.Next() {
+		var column string
+		var held rowSecurityExpectedColumn
+		if err := rows.Scan(&column, &held.TypeSchema, &held.TypeName, &held.TypeModifier); err != nil {
+			rows.Close()
+			return "", err
+		}
+		expected, exists := want.Columns[column]
+		if exists && held != expected {
+			rows.Close()
+			return "", keyNotHeld("text_trees", "column "+column+" differs from the generated catalog expectation")
+		}
+		columns = append(columns, pgx.Identifier{column}.Sanitize())
+		seen[column] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return "", err
+	}
+	for column := range want.Columns {
+		if !seen[column] {
+			return "", keyNotHeld("text_trees", "required column "+column+" is absent")
+		}
+	}
+	if len(columns) == 0 {
+		return "", keyNotHeld("text_trees", "runtime projection is absent")
+	}
+	table, exists := RowSecurityClasses["text_trees"]
+	if !exists || table.Class != RowSecurityServer || table.View || table.Unkeyed || table.PartitionOf != "" {
+		return "", keyNotHeld("text_trees", "canonical server-only partition root is unavailable")
+	}
+	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "text_trees")
+	if err != nil {
+		return "", err
+	}
+	if len(metadata.Policies) == 0 {
+		return "", keyNotHeld("text_trees", "canonical application policies are absent")
+	}
+	classes := RowSecurityList{"text_trees": table}
+	table.PartitionOf = "text_trees"
+	classes[name] = table
+	reader, err := readLoginSQL(classes, []string{name})
+	if err != nil {
+		return "", err
+	}
+	relation := pgx.Identifier{"public", name}.Sanitize()
+	var sql strings.Builder
+	fmt.Fprintf(&sql, "alter table only %s owner to %s;\n", relation, pgx.Identifier{owner}.Sanitize())
+	sql.WriteString(reader)
+	for _, policy := range metadata.Policies {
+		if policy.Command != "ALL" || len(policy.Roles) == 0 {
+			return "", keyNotHeld("text_trees", "canonical application policy command or roles are unsupported")
+		}
+		roles := make([]string, len(policy.Roles))
+		for i, role := range policy.Roles {
+			roles[i] = pgx.Identifier{role}.Sanitize()
+			if role == "public" {
+				roles[i] = "public"
+			}
+		}
+		kind := "restrictive"
+		if policy.Permissive {
+			kind = "permissive"
+		}
+		fmt.Fprintf(&sql, "create policy %s on %s as %s for all to %s",
+			pgx.Identifier{policy.Name}.Sanitize(), relation, kind, strings.Join(roles, ", "))
+		if policy.Using != "" {
+			fmt.Fprintf(&sql, " using (%s)", policy.Using)
+		}
+		if policy.WithCheck != "" {
+			fmt.Fprintf(&sql, " with check (%s)", policy.WithCheck)
+		}
+		sql.WriteString(";\n")
+	}
+	force := "no force"
+	if want.ForceRowSecurity {
+		force = "force"
+	}
+	fmt.Fprintf(&sql, "alter table only %s %s row level security;\n", relation, force)
+	roles := "public, " + readDumpRole + ", " + readLimitedRole
+	if readerExists {
+		roles += ", dispatch_reader"
+	}
+	fmt.Fprintf(&sql, "revoke all privileges on table %s from %s;\n", relation, roles)
+	fmt.Fprintf(&sql, "revoke all privileges (%s) on table %s from %s;\n", strings.Join(columns, ", "), relation, roles)
+	if dumpSelect {
+		fmt.Fprintf(&sql, "grant select on table %s to %s;\n", relation, readDumpRole)
+	}
+	return sql.String(), nil
 }
 
 func finalizePendingTextTreePartition(ctx context.Context, conn *pgxpool.Conn, name string) error {

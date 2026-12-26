@@ -1,4 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+ISSUE_RULE = [
+    "TestAGroupWriteTakesALimitedMember",
+    "TestALimitedMemberIsAdmittedThroughAGroup",
+    "TestALimitedMembersGroupRevocationRecordsItsSessionsReach",
+    "TestDirectSignInAdmissionDoesNotIncludeGroupMembership",
+    "TestTheRuleOverTheSeededCallers",
+]
 
 go_library(
     name = "access",
@@ -9,6 +17,7 @@ go_library(
         "items.go",
         "listed.go",
         "members.go",
+        "recipient.go",
         "store.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access",
@@ -32,6 +41,7 @@ go_test(
         "clause_answers_test.go",
         "credential_covers_test.go",
         "document_clause_test.go",
+        "global_project_facts_test.go",
         "group_delete_race_test.go",
         "listed_rule_test.go",
         "listed_test.go",
@@ -40,28 +50,46 @@ go_test(
         "owner_writes_test.go",
         "person_error_test.go",
         "project_lock_test.go",
-        "project_made_private_test.go",
+        "recipient_test.go",
         "session_access_notify_test.go",
         "session_content_function_test.go",
-        "session_projects_filled_test.go",
+        "session_directory_test.go",
         "slack_channels_test.go",
         "store_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ISSUE_RULE),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/access/access_test.tsv",
     embed = [":access"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+)
+
+# keep
+go_test_part(
+    name = "access_issue_rule_test",
+    size = "small",
+    timeout = "short",
+    of = "access_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_RULE),
+    ],
+    deadline = 60,
+    services = ["postgres"],
 )

@@ -64,15 +64,16 @@ type SessionEntry struct {
 	// rewritten the start, ConsumerHoldsStored answers that the consumer holds it. Zero for a
 	// session on the core path, and for one whose entry an earlier release wrote, which the
 	// fan-out reads as today: the consumer holds every stored message of it.
-	ConsumerStart    uint64           `json:"consumer_start,omitempty"`
-	Plugin           string           `json:"plugin,omitempty"`
-	PluginVersion    string           `json:"plugin_version,omitempty"`
-	ClientInstanceID string           `json:"client_instance_id,omitempty"`
-	Projects         []string         `json:"projects"`
-	BrokerToken      bool             `json:"broker_token,omitempty"`
-	CredentialAt     int64            `json:"credential_at,omitempty"`
-	RepositoryGap    string           `json:"repository_gap,omitempty"`
-	ToldResumeGap    *ToldResumePoint `json:"told_resume_gap,omitempty"`
+	ConsumerStart    uint64               `json:"consumer_start,omitempty"`
+	Plugin           string               `json:"plugin,omitempty"`
+	PluginVersion    string               `json:"plugin_version,omitempty"`
+	ClientInstanceID string               `json:"client_instance_id,omitempty"`
+	Projects         []string             `json:"projects"`
+	BrokerToken      bool                 `json:"broker_token,omitempty"`
+	CredentialAt     int64                `json:"credential_at,omitempty"`
+	Receiving        *ReceivingCredential `json:"receiving_credential,omitempty"`
+	RepositoryGap    string               `json:"repository_gap,omitempty"`
+	ToldResumeGap    *ToldResumePoint     `json:"told_resume_gap,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -101,6 +102,9 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	}
 	entry := stored.SessionEntry
 	entry.unknown = unknown
+	if entry.Receiving != nil && entry.Receiving.RecordedAt != entry.UpdatedAt {
+		entry.Receiving = nil
+	}
 	if stored.Projects != nil {
 		if err := json.Unmarshal(stored.Projects, &entry.Projects); err != nil {
 			return SessionEntry{}, err
@@ -812,6 +816,9 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 				return 0, 0, err
 			}
 		}
+		if !receivingRegistrationHolds(ctx, cur, found) {
+			return 0, 0, ErrWriteConflict
+		}
 		entry := merge(cur, found, r.now().UnixMilli())
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
@@ -948,6 +955,7 @@ func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry Ses
 	priorUpdatedAt, priorWrittenAt := entry.UpdatedAt, entry.WrittenAt
 	entry.UpdatedAt = r.now().UnixMilli()
 	entry.CredentialAt = entry.UpdatedAt
+	entry.stampReceiving()
 	kv, epoch := r.watcher.Handle()
 	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, priorUpdatedAt, priorWrittenAt, revision, countedOnce(sent))
 	if err != nil {
@@ -1114,6 +1122,9 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		if err != nil {
 			return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("read session %s from the bucket's stream leader before writing it: %w", sessionID, err)
 		}
+		if !receivingRegistrationHolds(ctx, stored, found) {
+			return SessionEntry{}, false, ClaimRegistration{}, ErrWriteConflict
+		}
 		// Every record but the two the switch keeps - none at all, a marker, one the server wrote -
 		// is written bare: the machine, the self-subscription and the time stamped below, and no
 		// credential and no delivery set. Until the session's next heartbeat
@@ -1133,12 +1144,14 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 			entry = stored
 			entry.MachineID, entry.SelfSubscribed, entry.Port, entry.unknown = machineID, selfSubscribed, 0, nil
 			entry.Projects, entry.BrokerToken, entry.CredentialAt = nil, false, 0
+			entry.Receiving = nil
 		}
 		entry.SessionID = sessionID
 		recorded := own && entry.CredentialRecorded()
 		entry.UpdatedAt = r.now().UnixMilli()
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
+			entry.stampReceiving()
 		}
 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, nil)
 		if err != nil {
@@ -1171,15 +1184,22 @@ func (c ClaimRegistration) Holds(entry SessionEntry) bool {
 	return entry.AdmissionToken == c.AdmissionToken && entry.UpdatedAt == c.UpdatedAt
 }
 
-func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) error {
+func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool, receiving ...ReceivingCredential) error {
 	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
 		if !registration.Holds(*entry) {
 			return false
 		}
-		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
+		var next *ReceivingCredential
+		if len(receiving) != 0 {
+			value := receiving[0]
+			value.Credential = value.Credential.Clone()
+			next = &value
+		}
+		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) && sameReceiving(entry.Receiving, next) {
 			return false
 		}
-		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, entry.UpdatedAt
+		entry.Projects, entry.BrokerToken, entry.CredentialAt, entry.Receiving = projects, brokerToken, entry.UpdatedAt, next
+		entry.stampReceiving()
 		return true
 	}, nil)
 }
@@ -1219,7 +1239,7 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 		if read == nil {
 			first := *entry
 			read = &first
-		} else if entry.AdmissionToken != read.AdmissionToken || entry.BrokerToken != read.BrokerToken || !slices.Equal(entry.Projects, read.Projects) {
+		} else if entry.AdmissionToken != read.AdmissionToken || entry.BrokerToken != read.BrokerToken || !slices.Equal(entry.Projects, read.Projects) || !sameReceiving(entry.Receiving, read.Receiving) {
 			return false
 		}
 		narrowed := slices.DeleteFunc(slices.Clone(entry.Projects), func(project string) bool { return !slices.Contains(projects, project) })
@@ -1227,8 +1247,14 @@ func (r *SessionRegistry) NarrowCredentialWithin(ctx context.Context, sessionID 
 			return false
 		}
 		entry.Projects, wrote, narrows = narrowed, narrowed, true
+		if entry.Receiving != nil {
+			receiving := *entry.Receiving
+			receiving.Credential.Projects = slices.Clone(narrowed)
+			entry.Receiving = &receiving
+		}
 		if len(narrowed) == 0 {
 			entry.CredentialAt = 0
+			entry.Receiving = nil
 		}
 		return true
 	}, nil)
@@ -1294,6 +1320,7 @@ func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, own
 		entry.UpdatedAt = r.now().UnixMilli()
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt
+			entry.stampReceiving()
 		}
 		return true
 	}, sent)

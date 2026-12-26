@@ -294,6 +294,19 @@ test_suite(
     tests = [":dispatch_broker_" + part + "_test" for part in _BROKER_PROOFS],
 )
 
+tool_harness_test(
+    name = "dispatch_contraction_ready_test",
+    size = "small",
+    src = "e2e/dispatch-contraction-ready.test.sh",
+    data = [
+        "e2e/dispatch-contraction-ready.sh",
+        "//packages/envoy/internal/dispatch/processes:processes.go",
+        "//packages/envoy/internal/dispatch/store:ownerlock.go",
+        "//packages/envoy/scripts:lib/pg-url.sh",
+    ],
+    tools = ["jq"],
+)
+
 harness_test(
     name = "daemon_contract_order_test",
     size = "small",

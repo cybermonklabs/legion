@@ -80,6 +80,7 @@ type relaySockets struct {
 	brokers                   *brokerTokens
 	logger                    *logging.Logger
 	repositories              *edgeRepositories
+	recipient                 func(context.Context, string, bus.SessionMessage) frameVerdict
 	upgrader                  websocket.Upgrader
 	relaySocketCheckEvery     time.Duration
 	closeGrace                time.Duration

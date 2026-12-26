@@ -734,3 +734,142 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 		t.Errorf("the guarded drop ran past its context")
 	}
 }
+
+func TestRuntimeTextTreePartitionsKeepTheActivatedReaderBoundary(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	if _, err := store.Pool.Exec(ctx, `revoke all privileges on public.text_trees from dispatch_reader;
+		grant select on public.text_trees to dispatch_dump_reader;
+		alter default privileges in schema public grant select, insert on tables to dispatch_reader, dispatch_dump_reader, dispatch_row_limited`); err != nil {
+		t.Fatal(err)
+	}
+	ensure(t, store, 1000001)
+	insertTextTrees(t, store, 1000001, 1, "protected-runtime")
+	var sameOwner, readerSelect, dumpSelect, policyPrivilege bool
+	if err := store.Pool.QueryRow(ctx, `select
+		leaf.relowner = root.relowner,
+		pg_catalog.has_any_column_privilege('dispatch_reader', leaf.oid, 'SELECT'),
+		pg_catalog.has_table_privilege('dispatch_dump_reader', leaf.oid, 'SELECT'),
+		pg_catalog.has_any_column_privilege('dispatch_row_limited', leaf.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+			or pg_catalog.has_table_privilege('dispatch_row_limited', leaf.oid, 'DELETE,TRUNCATE,TRIGGER')
+		from pg_catalog.pg_class leaf cross join pg_catalog.pg_class root
+		where leaf.oid = 'public.text_trees_v1000001'::regclass and root.oid = 'public.text_trees'::regclass`).
+		Scan(&sameOwner, &readerSelect, &dumpSelect, &policyPrivilege); err != nil {
+		t.Fatal(err)
+	}
+	if !sameOwner || readerSelect || !dumpSelect || policyPrivilege {
+		t.Fatalf("runtime leaf owner/grants: same_owner=%t reader_select=%t dump_select=%t policy_privilege=%t",
+			sameOwner, readerSelect, dumpSelect, policyPrivilege)
+	}
+	var sameProtection bool
+	if err := store.Pool.QueryRow(ctx, `select leaf.relrowsecurity = root.relrowsecurity
+		and leaf.relforcerowsecurity = root.relforcerowsecurity
+		and (select count(*) from pg_catalog.pg_policy where polrelid = leaf.oid)
+			= (select count(*) from pg_catalog.pg_policy where polrelid = root.oid)
+		and not exists(select from pg_catalog.pg_policy parent
+			left join pg_catalog.pg_policy child on child.polrelid = leaf.oid and child.polname = parent.polname
+			where parent.polrelid = root.oid and (child.oid is null
+				or child.polcmd <> parent.polcmd or child.polpermissive <> parent.polpermissive
+				or child.polroles <> parent.polroles
+				or pg_catalog.pg_get_expr(child.polqual, child.polrelid, false)
+					is distinct from pg_catalog.pg_get_expr(parent.polqual, parent.polrelid, false)
+				or pg_catalog.pg_get_expr(child.polwithcheck, child.polrelid, false)
+					is distinct from pg_catalog.pg_get_expr(parent.polwithcheck, parent.polrelid, false)))
+		from pg_catalog.pg_class leaf cross join pg_catalog.pg_class root
+		where leaf.oid = 'public.text_trees_v1000001'::regclass and root.oid = 'public.text_trees'::regclass`).
+		Scan(&sameProtection); err != nil {
+		t.Fatal(err)
+	}
+	if !sameProtection {
+		t.Fatal("runtime leaf policies or RLS flags differ from its activated root")
+	}
+	if _, err := store.Pool.Exec(ctx, `revoke select on public.text_trees from dispatch_dump_reader`); err != nil {
+		t.Fatal(err)
+	}
+	ensure(t, store, 1000003)
+	if err := store.Pool.QueryRow(ctx, `select pg_catalog.has_table_privilege('dispatch_dump_reader',
+		'public.text_trees_v1000003', 'SELECT')`).Scan(&dumpSelect); err != nil {
+		t.Fatal(err)
+	}
+	if dumpSelect {
+		t.Fatal("runtime leaf granted dump SELECT absent from the root")
+	}
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	readerExec(t, tx, `grant dispatch_row_limited to dispatch_reader, dispatch_dump_reader;
+		create table public.text_trees_v1000002 (like public.text_trees including all);
+		revoke all privileges on public.text_trees_v1000002 from public, dispatch_reader, dispatch_dump_reader, dispatch_row_limited;
+		alter table public.text_trees attach partition public.text_trees_v1000002 for values from (1000002) to (1000003);
+		insert into public.text_trees (sum, mode, version, tree) values ('\x01', 0, 1000002, '\x7b7d');
+		grant select (version) on public.text_trees_v1000001, public.text_trees_v1000002 to dispatch_reader;
+		set local role dispatch_reader;
+		select set_config('dispatch.viewer_open', 'true', true),
+			set_config('dispatch.viewer_sees', '["PUB","PRIV"]', true),
+			set_config('dispatch.viewer_person', 'owner', true)`)
+	readerWantStrings(t, tx, `select version::text from public.text_trees_v1000001`, nil)
+	readerWantStrings(t, tx, `select version::text from public.text_trees_v1000002`, []string{"1000002"})
+	readerDenied(t, tx, `select tree from public.text_trees_v1000001`)
+	readerExec(t, tx, `reset role; set local role dispatch_dump_reader`)
+	readerWantStrings(t, tx, `select version::text || ':' || encode(tree, 'hex') from public.text_trees_v1000001`, []string{"1000001:7b7d"})
+	readerDenied(t, tx, `select tree from public.text_trees_v1000002`)
+	readerExec(t, tx, `reset role; revoke dispatch_row_limited from dispatch_dump_reader;
+		set local role dispatch_dump_reader`)
+	readerWantStrings(t, tx, `select version::text || ':' || encode(tree, 'hex') from public.text_trees_v1000001`, []string{"1000001:7b7d"})
+	readerExec(t, tx, `reset role; set local role dispatch_row_limited`)
+	readerDenied(t, tx, `select version from public.text_trees_v1000001`)
+}
+
+func TestRuntimeTextTreePartitionsKeepPreActivationBehavior(t *testing.T) {
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	if _, err := store.Pool.Exec(ctx, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null
+	) partition by range (version);
+		alter table public.text_trees enable row level security;
+		create policy existing_application_policy on public.text_trees using (false)`); err != nil {
+		t.Fatal(err)
+	}
+	ensure(t, store, 12)
+	insertTextTrees(t, store, 12, 1, "pre-activation")
+	var protected bool
+	if err := store.Pool.QueryRow(ctx, `select relrowsecurity or relforcerowsecurity
+		or exists(select from pg_catalog.pg_policy where polrelid = c.oid)
+		from pg_catalog.pg_class c where oid = 'public.text_trees_v12'::regclass`).Scan(&protected); err != nil {
+		t.Fatal(err)
+	}
+	if protected {
+		t.Fatal("an ensure installed leaf protection before the root's final reader activation")
+	}
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	role := pgx.Identifier{"preactivation_reader_" + randomDatabaseSuffix(t)}.Sanitize()
+	readerExec(t, tx, "create role "+role+" nologin nobypassrls; grant usage on schema public to "+role+
+		"; grant select on public.text_trees, public.text_trees_v12 to "+role+"; set local role "+role)
+	readerWantStrings(t, tx, `select version::text from public.text_trees`, nil)
+	readerWantStrings(t, tx, `select version::text from public.text_trees_v12`, []string{"12"})
+}
+
+func TestRuntimeTextTreePartitionsRefusePartialReaderActivation(t *testing.T) {
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	if _, err := store.Pool.Exec(ctx, `create table public.text_trees (version integer not null) partition by range (version);
+		create policy dispatch_read_public on public.text_trees using (true)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureTextTreePartition(ctx, store.Pool, 12); err == nil {
+		t.Fatal("an ensure accepted a root with only one final reader policy")
+	}
+	var exists bool
+	if err := store.Pool.QueryRow(ctx, `select to_regclass('public.text_trees_v12') is not null`).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		t.Fatal("a refused reader activation left a runtime table behind")
+	}
+}

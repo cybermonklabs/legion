@@ -33,19 +33,21 @@ import (
 const maxMessageReplyPreview16 = 160
 
 type createMessageInput struct {
-	Body           string       `json:"body" required:"true"`
-	InReplyTo      *string      `json:"in_reply_to"`
-	InReplyToBlock *string      `json:"in_reply_to_block"`
-	Quote          *string      `json:"quote"`
-	Occurrence     *int         `json:"occurrence"`
-	Target         *string      `json:"target"`
-	Delivery       *string      `json:"delivery"`
-	Urgency        *string      `json:"urgency"`
-	Actor          *model.Actor `json:"actor"`
-	sendRequestKey *string
-	liveView       bool
-	mentionPeople  *[]string
-	recordWith     func(b *store.WriteBatch, messageID string)
+	Body                string       `json:"body" required:"true"`
+	InReplyTo           *string      `json:"in_reply_to"`
+	InReplyToBlock      *string      `json:"in_reply_to_block"`
+	Quote               *string      `json:"quote"`
+	Occurrence          *int         `json:"occurrence"`
+	Target              *string      `json:"target"`
+	Delivery            *string      `json:"delivery"`
+	Urgency             *string      `json:"urgency"`
+	Actor               *model.Actor `json:"actor"`
+	sendRequestKey      *string
+	liveView            bool
+	mentionPeople       *[]string
+	recordWith          func(b *store.WriteBatch, messageID string)
+	undeliveredRole     string
+	undeliveredEventIDs []int64
 }
 
 type messageRead struct {
@@ -444,9 +446,11 @@ func (s *server) createStoredMessage(
 		}
 		graphstore.QueueNodes(b, messageNode)
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
+			                      undelivered_role, undelivered_event_ids)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt,
+			input.undeliveredRole, input.undeliveredEventIDs)
 		if len(mentionTargets) != 0 {
 			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
@@ -1095,7 +1099,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 	if caller.err != nil {
 		return nil, caller.err
 	}
-	viewer, err := access.Resolve(ctx, q, caller.actor)
+	_, viewer, err := snapshotViewerOf(withRequestViewer(ctx, caller.actor), q)
 	if err != nil {
 		return nil, err
 	}

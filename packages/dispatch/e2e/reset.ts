@@ -15,6 +15,7 @@ import { sqlLiteral } from "./seed";
 const tables = [
   "agent_tokens",
   "agent_read_tokens",
+  "agent_sessions",
   "going_runs",
   "architecture_sources",
   "legion_current",
@@ -180,6 +181,8 @@ const tables = [
   "merge_window_post_attempts",
   "check_run_post_attempts",
   "merge_window_queues",
+  "merge_window_readiness_policy_fences",
+  "merge_window_readiness_check_runs",
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
@@ -189,6 +192,7 @@ const tables = [
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
   "merge_group_cancel_runs",
+  "live_undelivered_marks_owed",
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
   "event_horizon",
@@ -211,6 +215,7 @@ const tablesIfPresent = [
   // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
+  "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
   "merge_bot_queue_reads",
@@ -331,6 +336,8 @@ const kept: Readonly<Record<string, string>> = {
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,
   issue_resolved_fill: keptFillRecord,
+  key_fills:
+    "the key fill's per-table progress and completion records, which the boot fill and privacy readiness read across scenarios (internal/dispatch/store/key_fill.go): deleting them would restart completed fills and make KeyFillsDone false",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   document_search_backfill:

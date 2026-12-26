@@ -33,9 +33,9 @@ const SHIP_AS_A_LINEAR_HISTORY = [
    ) job
    WHERE r.repo = s.deploy_repo AND r.kind = 'deploy' AND r.head_branch = 'main'
    ON CONFLICT DO NOTHING`,
-  `WITH attributed AS (
-     INSERT INTO pull_request_deploys (repo, number, merge_sha, deploy_id)
-     SELECT lower(pr.repo), pr.number, coalesce(nullif(pr.merge_commit_sha, ''), lpad(to_hex(pr.number), 40, '0')), holder.id
+  `WITH shipped AS (
+     SELECT pr.repo, pr.number,
+       coalesce(nullif(pr.merge_commit_sha, ''), lpad(to_hex(pr.number), 40, '0')) AS merge_sha, holder.id
      FROM delivery_pull_requests pr
      CROSS JOIN delivery_settings s
      CROSS JOIN LATERAL (
@@ -45,12 +45,16 @@ const SHIP_AS_A_LINEAR_HISTORY = [
        ORDER BY d.deployed_at, d.run_id LIMIT 1
      ) holder
      WHERE pr.repo = s.deploy_repo AND pr.merged_at IS NOT NULL
-     ON CONFLICT DO NOTHING
-     RETURNING repo, number
+       AND pr.deploy_id IS NULL
+   ), attributed AS (
+     UPDATE delivery_pull_requests pr
+     SET deploy_id = shipped.id, deploy_merge_sha = shipped.merge_sha, deploy_attributed_at = now()
+     FROM shipped
+     WHERE pr.repo = shipped.repo AND pr.number = shipped.number AND pr.deploy_id IS NULL
+     RETURNING pr.repo, pr.number, pr.merged_at
    )
-   SELECT delivery_change_log('pull_request', NULL::text, pr.repo, pr.number::text, pr.merged_at, pr.merged_at)
-   FROM attributed a
-   JOIN delivery_pull_requests pr ON lower(pr.repo) = a.repo AND pr.number = a.number`,
+   SELECT delivery_change_log('pull_request', NULL::text, repo, number::text, merged_at, merged_at)
+   FROM attributed`,
 ];
 
 export async function shipAsALinearHistory(): Promise<void> {

@@ -1,6 +1,8 @@
 package inboxsql
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -69,7 +71,7 @@ var (
 var MyRepliesPageRest = `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
-	), ` + refs.IssuePriorityTerms + `,
+	), ` + refs.IssuePriorityReadTerms(context.Background(), "subjects", "priority_resolved") + `,
 	message_replies as (
 		select p.thread_id as root_id, m.id, m.created_at, m.author
 		from page p join messages m on m.in_reply_to = p.thread_id

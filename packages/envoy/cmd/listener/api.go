@@ -1602,6 +1602,11 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			defer cancel()
 			writeLiveMoveRegistration(ctx, w, r, d, sessionID)
 			return
+		case listenerwire.SessionAccessView:
+			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
+			defer cancel()
+			writeSessionAccessRegistration(ctx, w, r, d, sessionID)
+			return
 		case listenerwire.StoppedMoveOwnerView:
 			ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 			defer cancel()
@@ -2024,6 +2029,12 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeStoreError(ctx, w, fmt.Errorf("read session registration: %w", err), http.StatusServiceUnavailable)
 			return
 		}
+		reported, reportErr := d.reportReceiving(ctx, body.SessionID, receivingCredential(r))
+		if reportErr != nil {
+			writeStoreError(ctx, w, reportErr, http.StatusServiceUnavailable)
+			return
+		}
+		ctx = reported
 		claimantInstanceID := body.ClientInstanceID
 		// The refresh names this machine as the session's relay, so a claim made through
 		// another edge replica than the one the session registered through moves the relay
@@ -2270,17 +2281,21 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				return
 			}
 			landed = true
-			if brokerToken || !own {
-				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
+			if brokerToken || !own || d.sessionAccess != nil {
+				var credentials []session.ReceivingCredential
+				if receiving := receivingFromContext(ctx); receiving != nil {
+					credentials = append(credentials, *receiving)
+				}
+				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken, credentials...); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)
 					return
 				}
 			}
-			if brokerToken {
+			if brokerToken || d.sessionAccess != nil {
 				live := func(ctx context.Context) (session.SessionEntry, bool, error) {
 					return d.sessions.StoredByWriter(ctx, body.SessionID)
 				}
-				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")); err != nil {
+				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), d.knownReceivingCredential(r)...); err != nil {
 					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's scope on its known-session record: %w", err), http.StatusServiceUnavailable)
 					return
 				}
@@ -2949,6 +2964,7 @@ func (d *listenerDeps) registerPass(
 	}
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
+	entry.Receiving = receivingFromContext(ctx)
 	entry.AdmissionToken = id.New()
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written uint64
@@ -3049,7 +3065,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		for _, role := range released {
 			warnings = append(warnings, hold.releasedRoleWarning(role))
 		}
-		if registered.returning {
+		if registered.returning || receivingChanged(ctx) {
 			for _, role := range renewal.Set {
 				startHandover(*d.delivery, role, runKeptRoleDrain)
 			}
@@ -3169,6 +3185,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		keyThumbprint := caller.KeyThumbprint
 		presentedProof := body.RegistrationProof
 		body.RegistrationProof = ""
+		var reported context.Context
+		var reportErr error
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
 			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
 			func(held session.Admission) error {
@@ -3176,8 +3194,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					return errRegistrationContinuity
 				}
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
-				return nil
+				reported, reportErr = d.reportReceiving(ctx, body.SessionID, receivingCredential(r))
+				return reportErr
 			})
+		if reportErr != nil {
+			refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, reportErr, http.StatusServiceUnavailable)
+			return
+		}
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 			if errors.Is(err, errRegistrationContinuity) {
 				writeJSONError(w, http.StatusForbidden, err.Error())
@@ -3189,6 +3212,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 			return
 		}
+		if reported == nil {
+			reported, reportErr = d.reportReceiving(ctx, body.SessionID, receivingCredential(r))
+			if reportErr != nil {
+				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, reportErr, http.StatusServiceUnavailable)
+				return
+			}
+		}
+		ctx = reported
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
 		defer func() {
 			if hold != nil && hold.scanCause != nil {
@@ -3301,7 +3332,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		record := session.KnownSession{
 			SessionID: body.SessionID, Title: body.Title, Capabilities: body.Capabilities,
 			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: recordedKey, ProofHash: proofHash,
-			Scope: session.NewKnownScope(principal, projects),
+			Scope: session.NewKnownScope(principal, projects, d.knownReceivingCredential(r)...),
 		}
 		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
 		accepted = stored
