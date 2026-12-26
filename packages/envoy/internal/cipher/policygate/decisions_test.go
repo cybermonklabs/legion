@@ -538,3 +538,23 @@ func TestGateComparesAnAppServedByItsOwnName(t *testing.T) {
 		t.Fatalf("the by-name credential was compared by nothing: %+v", report.Differences)
 	}
 }
+
+// The default Served, which every caller that supplies none gets, must count an App the applied
+// set serves by its own name, as the conversion sources do; otherwise the comparison above is
+// skipped for exactly the credential it exists to catch.
+func TestGateDefaultServedCountsAnAppServedByItsOwnName(t *testing.T) {
+	stored := policytest.TypeSecret(decisionApp, decisionOwner, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS))
+	stored.Tags[policy.TagGitHubOwners] = "acme"
+	in := decisionFixtureFrom(t, stored, policytest.ProfilesFile(`{"name":"EXAMPLE_LOGIN","source":"`+decisionApp+`","loginAlias":true}`))
+	in.Served = nil
+	in.Principals = []policy.Requester{{Person: true, Operator: decisionOwner}}
+	report, err := Run(t.Context(), in, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(report.Differences, func(d Difference) bool {
+		return d.Case.Credential == decisionApp && strings.HasPrefix(d.Before, "automatic ")
+	}) {
+		t.Fatalf("the default Served skipped the by-name App: %+v", report.Differences)
+	}
+}

@@ -218,8 +218,15 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	}
 	if in.Served == nil {
 		served := make(map[string]bool, len(change.Put.Credentials))
-		for _, secret := range in.Set.Secrets {
-			if secret.Profile != nil && policy.ActsAsGitHubApp(secret.Type()) {
+		for name, secret := range in.Set.Secrets {
+			if !policy.ActsAsGitHubApp(secret.Type()) {
+				continue
+			}
+			// An App the applied set serves by its own name carries no profile, and the
+			// conversion sources read it the same way (Set.GitHubAppConversionSources).
+			if secret.Profile == nil {
+				served[name] = true
+			} else {
 				served[secret.Profile.Source] = true
 			}
 		}
