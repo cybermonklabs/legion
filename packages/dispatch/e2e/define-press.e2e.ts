@@ -56,9 +56,9 @@ const EDITOR_KEY: DefineKey = {
 const D_KEY: DefineKey = { event: { code: "KeyD", key: "d" }, press: "d" };
 
 const OFFERS: Record<Access, readonly string[]> = {
-  comment: ["Comment", "Define"],
-  edit: ["Comment", "Suggest", "Ask", "Define"],
-  read: ["Define"],
+  comment: ["Comment", "Define", "Quote reply q"],
+  edit: ["Comment", "Suggest", "Ask", "Define", "Quote reply q"],
+  read: ["Define", "Quote reply q"],
 };
 
 interface Seeded {

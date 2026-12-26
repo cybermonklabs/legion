@@ -12,7 +12,7 @@ import {
 import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { primarySpec } from "../../../api/issue-cache";
+import { artifactAtAddress, primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
 import {
   abortOnReaderAct,
@@ -21,6 +21,8 @@ import {
 } from "../../../components/reader-acts";
 import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
+import { ArtifactDocument } from "../../artifacts/ArtifactDocument";
+import { buildIssuePath } from "../../refs/page-routes";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
@@ -51,9 +53,16 @@ export function StageSlot({
   readonly views?: ViewSlots;
 }): ReactNode {
   const { hash, pathname, search } = useLocation();
+  const navigate = useNavigate();
   const following = useFollowing();
   const press = useViewPress(following);
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
+  const saved =
+    props.route.kind !== "artifact" ||
+    address.version === undefined ||
+    address.document === undefined
+      ? undefined
+      : artifactAtAddress(props.issue.artifacts, address.document);
   const preset = press?.preset ?? address.preset;
   const beside =
     press === undefined && address.target !== undefined && address.document === undefined;
@@ -111,7 +120,31 @@ export function StageSlot({
         </p>
       ) : null}
       <KeptSlot kept={mounting} key={`mount-${mounts}`}>
-        {mounting ? null : View === undefined ? (
+        {mounting ? null : saved?.kind === "doc" ? (
+          <StageBox>
+            <ArtifactDocument
+              artifact={saved}
+              askId={address.documentItem?.kind === "ask" ? address.documentItem.id : undefined}
+              commentId={
+                address.documentItem?.kind === "comment" ? address.documentItem.id : undefined
+              }
+              isClosed={props.issue.closed_at !== null}
+              onVersionChange={(version) =>
+                void navigate(
+                  buildIssuePath({
+                    key: props.issue.key,
+                    kind: "artifact",
+                    slug: saved.slug,
+                    ...(version === null ? {} : { version }),
+                  })
+                )
+              }
+              owner={{ key: props.issue.key, kind: "issue" }}
+              showDiff={false}
+              version={address.version}
+            />
+          </StageBox>
+        ) : View === undefined ? (
           <StageBox>
             <BodySlot
               {...props}
