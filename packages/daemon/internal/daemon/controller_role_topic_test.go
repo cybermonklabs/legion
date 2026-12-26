@@ -57,7 +57,7 @@ func TestAControllerRoleMessageKeepsItsAddressAndKey(t *testing.T) {
 
 }
 
-func TestATopicPublishKeepsEachControllerNoticesOwnKey(t *testing.T) {
+func TestATopicPublishKeepsEachAddressedControllerMessagesOwnKey(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -69,8 +69,8 @@ func TestATopicPublishKeepsEachControllerNoticesOwnKey(t *testing.T) {
 	clock := time.Now().UTC()
 	var keys []string
 	for _, row := range []record.OutboxRow{
-		mustOutboxRow(t, "LEGION-1", historicalControllerQuestion("LEGION-1"), clock),
-		mustOutboxRow(t, "LEGION-2", historicalControllerQuestion("LEGION-2"), clock),
+		mustOutboxRow(t, "LEGION-1", record.RoleMessage{Role: legionController, Body: "Please review LEGION-1"}, clock),
+		mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: legionController, Body: "Please review LEGION-2"}, clock),
 	} {
 		enqueueOutbox(t, pool, records, row)
 		var id int64
@@ -87,19 +87,19 @@ func TestATopicPublishKeepsEachControllerNoticesOwnKey(t *testing.T) {
 	var messages, published []string
 	for _, p := range listener.publishes() {
 		if p.Topic != controllerRoleTopic {
-			t.Fatalf("published %q to %s, want every controller notice on %s", p.Message, p.Topic, controllerRoleTopic)
+			t.Fatalf("published %q to %s, want every addressed message on %s", p.Message, p.Topic, controllerRoleTopic)
 		}
 		messages = append(messages, p.Message)
-		_, issue, _ := strings.Cut(p.Message, " on ")
+		issue := strings.TrimPrefix(p.Message, "Please review ")
 		published = append(published, issue+" "+p.DedupeKey)
 	}
 	slices.Sort(messages)
-	if want := []string{"agent-question on LEGION-1", "agent-question on LEGION-2"}; !slices.Equal(messages, want) {
+	if want := []string{"Please review LEGION-1", "Please review LEGION-2"}; !slices.Equal(messages, want) {
 		t.Fatalf("published %v, want %v on %s", messages, want, controllerRoleTopic)
 	}
 	slices.Sort(published)
 	if slices.Sort(keys); !slices.Equal(published, keys) {
-		t.Fatalf("published under the keys %v, want each notice under its own row's key, %v", published, keys)
+		t.Fatalf("published under the keys %v, want each message under its own row's key, %v", published, keys)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("outbox still holds %d rows after both publishes; want none", rows)

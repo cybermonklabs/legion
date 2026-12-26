@@ -29,6 +29,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+const noticeOrigin = "daemon"
+
+type markedNotice struct {
+	record.Notice
+	Origin string             `json:"origin"`
+	Class  record.NoticeClass `json:"class"`
+	Key    string             `json:"key"`
+}
+
 type holderPublisher struct {
 	fakeRoleListener
 	mu        sync.Mutex

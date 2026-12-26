@@ -140,7 +140,6 @@
 ["TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecordedHead"]	120
 ["TestAConflictNoticesEndDoesNotWaitOnACreateWaitingForItsFactLock"]	120
 ["TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed"]	120
-["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
 ["TestAControllerTurnOpenPastItsBoundIsEnded"]	120
 ["TestACrashBeforeSettlementKeepsOneMerge"]	120
@@ -801,7 +800,7 @@
 ["TestATerminalAttemptLeavesLaterChildrenSIGTTOUsDefault"]	120
 ["TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken"]	120
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
-["TestATopicPublishKeepsEachControllerNoticesOwnKey"]	120
+["TestATopicPublishKeepsEachAddressedControllerMessagesOwnKey"]	120
 ["TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead"]	120
@@ -849,7 +848,6 @@
 ["TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook"]	120
 ["TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere"]	120
 ["TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled"]	120
-["TestAnAlertWithAnAlertTopicReachesNoController"]	120
 ["TestAnAnsweredCloseReadMakesDueTheReadsThatBeganFailingSinceThePreviousAnswer"]	120
 ["TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds"]	120
 ["TestAnArchitectThatReadiesDuringItsIssuesPublicationIsNamedWhenThatPublicationEnds"]	120
@@ -1301,6 +1299,7 @@
 ["TestResolveClaudeNamesEveryGap"]	120
 ["TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool"]	120
 ["TestResolveToolsRefusesAScriptAsTheRealGh"]	120
+["TestRetiredAlertsAreNotSentOrRecordedForTheController"]	120
 ["TestRetiredClaimsLeaveTheSupervisor"]	120
 ["TestRetiredControllerRegistrationMatchesBeforeAndAfterEviction"]	120
 ["TestRetiredHeldTopicMatchesBeforeAndAfterEviction"]	120

@@ -336,22 +336,16 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *testing.T) {
 	t.Parallel()
 	clock := time.Now().UTC()
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", historicalControllerQuestion("LEGION-1"), clock))
-	id := noticeRowID(t, runner.pool)
-	at := rowCreatedAt(t, runner.pool, id).UnixMicro()
-	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if published := listener.publishes(); len(published) != 1 {
-		t.Fatalf("published %+v, want the notice once", published)
-	}
+	pool := isolatedOutboxPool(t)
+	const id = 5
+	const at int64 = 1796011200000000
+	seedHistoricalControllerReadback(t, pool, id, "legion-outbox:5:1796011200000000", clock)
 	grants := credential.New(nil)
 	grant, err := grants.MintController("ses_controller", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
+	handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: pool, Project: "legion", DispatchProject: "LEGION",
 		Grants: grants, Now: func() time.Time { return clock }}).Handler
 	for _, tc := range []struct {
 		name, key string

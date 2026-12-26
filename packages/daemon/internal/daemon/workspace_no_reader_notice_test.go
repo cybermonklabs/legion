@@ -107,7 +107,7 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			controllerRow := mustOutboxRow(t, "LEGION-1", controller, clock)
 			controllerRow.ID, controllerRow.LeaseToken = legacy, leaseOutboxRow(t, pool, legacy)
 
-			runner.settle(ctx, controllerRow, runner.controllerNotice(ctx, controllerRow, controller))
+			runner.settle(ctx, controllerRow, runner.execute(ctx, controllerRow))
 			done := observed()
 			if done.Controller.OutboxID != legacy || done.Controller.Queued || done.Controller.Outcome != "" || !done.Controller.DeliveredAt.IsZero() {
 				t.Fatalf("the controller's record after the earlier release's row = %+v, want row %d kept as history, no longer queued and with no delivery recorded",

@@ -170,9 +170,8 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
 			var logged bytes.Buffer
-			topic := &pubsubStandin{}
 			runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records,
-				notices: publisher, supervisor: sup, project: "legion", now: time.Now, alerts: alertRouteTo(t, &logged, topic), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+				notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}
@@ -181,9 +180,9 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			if tc.architect != "" {
 				topics = append(topics, architectTopic(t, tc.architect))
 			}
-			if _, alerts := topic.state(); len(delivered) != len(topics) || len(alerts) != 0 || outboxRows(t, pool) != 0 {
-				t.Fatalf("delivered %+v and alerted %v with %d rows left, want only the topics %v, no alert and no row left",
-					delivered, alerts, outboxRows(t, pool), topics)
+			if len(delivered) != len(topics) || outboxRows(t, pool) != 0 {
+				t.Fatalf("delivered %+v with %d rows left, want only the topics %v and no row left",
+					delivered, outboxRows(t, pool), topics)
 			}
 			if tc.architect == "" {
 				return

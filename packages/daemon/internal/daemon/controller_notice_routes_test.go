@@ -2,9 +2,7 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -24,12 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
-
-func daemonNoticeFixture(name string) string {
-	return filepath.Join("..", "..", "..", "contracts", "fixtures", "daemon-notice", name)
-}
-
-const daemonNoticeRewrite = "LEGION_TEST_PG_DSN=... go test ./internal/daemon/ -run 'AControllerNoticeIsPublishedWith' -update"
 
 func routedOutbox(t *testing.T, logged *bytes.Buffer, now func() time.Time) (*outbox, *controllerRoleListener) {
 	t.Helper()
@@ -74,10 +65,12 @@ func TestTheOutboxFinishesLateBoardWakesWithoutPublishingThem(t *testing.T) {
 	notice("LEGION", record.ControllerNotice{Kind: "project-resumed", Pause: &resume})
 	notice("LEGION-4", record.ControllerNotice{Kind: "tree-stalled", Reason: "the tree has not moved"})
 	notice("LEGION-5", record.ControllerNotice{Kind: "worker-died", Role: claim.RoleArchitect})
-	notice("LEGION-6", historicalControllerQuestion("LEGION-6"))
+	const addressed = "Please review the priority changes."
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-6",
+		record.RoleMessage{Role: legionController, Body: addressed}, clock))
 	notice("CIVIC-1", record.ControllerNotice{Kind: "todo"})
-	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 10 {
-		t.Fatalf("seeded %d controller rows, want all eight late notices and two controls", rows)
+	if rows := outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice); rows != 9 {
+		t.Fatalf("seeded %d controller rows, want all eight late notices and the foreign notice", rows)
 	}
 	var foreign int64
 	if err := runner.pool.QueryRow(ctx, `select id from outbox where project = 'CIVIC' and payload->>'kind' = 'todo'`).Scan(&foreign); err != nil {
@@ -87,19 +80,10 @@ func TestTheOutboxFinishesLateBoardWakesWithoutPublishingThem(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var kinds []string
-	for _, published := range listener.publishes() {
-		if published.Topic != controllerRoleTopic || published.Payload == nil {
-			t.Fatalf("unexpected controller delivery %+v", published)
-		}
-		var payload struct{ Kind string }
-		if err := json.Unmarshal([]byte(*published.Payload), &payload); err != nil {
-			t.Fatal(err)
-		}
-		kinds = append(kinds, payload.Kind)
-	}
-	if !slices.Equal(kinds, []string{"agent-question"}) {
-		t.Errorf("the live controller received %q, want only the historical question", kinds)
+	published := listener.publishes()
+	if len(published) != 1 || published[0].Topic != controllerRoleTopic || published[0].Message != addressed ||
+		!slices.Equal(listener.attemptedTopics(), []string{controllerRoleTopic}) {
+		t.Errorf("the controller received %+v, want only the explicitly addressed message", published)
 	}
 	if warnings := loggedMessages(t, logged.String(), retiredNoticeDropped); len(warnings) != 0 {
 		t.Errorf("sender warned about %v, want the board copies retired silently", warnings)
@@ -113,60 +97,7 @@ func TestTheOutboxFinishesLateBoardWakesWithoutPublishingThem(t *testing.T) {
 	}
 }
 
-func alertLines(t *testing.T, logged *bytes.Buffer) []map[string]any {
-	t.Helper()
-	return slices.DeleteFunc(loggedMessages(t, logged.String(), alertline.Message), func(entry map[string]any) bool {
-		return entry["msg"] != alertline.Message
-	})
-}
-
-func TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		golden, issue string
-		notice        record.ControllerNotice
-		class         string
-	}{
-		{"controller-wake.json", "LEGION-1", historicalControllerQuestion("LEGION-1"), "wake"},
-	} {
-		t.Run(tc.golden, func(t *testing.T) {
-			t.Parallel()
-			clock := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
-			var logged bytes.Buffer
-			runner, listener := routedOutbox(t, &logged, func() time.Time { return clock })
-			enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, tc.issue, tc.notice, clock))
-			var stored string
-			if err := runner.pool.QueryRow(context.Background(), "select payload::text from outbox where kind = 'controller_notice'").Scan(&stored); err != nil {
-				t.Fatalf("read the stored row: %v", err)
-			}
-			if strings.Contains(stored, "origin") || strings.Contains(stored, `"class"`) {
-				t.Fatalf("the stored row carries the mark, %s; want it added at the publish alone", stored)
-			}
-			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("run the outbox: %v", err)
-			}
-			published := listener.publishes()
-			if len(published) != 1 || published[0].Payload == nil {
-				t.Fatalf("published %+v, want the notice once, with a payload", published)
-			}
-			text := *published[0].Payload
-			var payload map[string]any
-			if err := json.Unmarshal([]byte(text), &payload); err != nil {
-				t.Fatalf("decode the published payload %q: %v", text, err)
-			}
-			if payload["origin"] != "daemon" || payload["class"] != tc.class || payload["kind"] != string(tc.notice.Kind) ||
-				payload["key"] != published[0].DedupeKey {
-				t.Fatalf("published the payload %s, want kind %s with origin daemon and class %s", text, tc.notice.Kind, tc.class)
-			}
-			if lines := alertLines(t, &logged); len(lines) != 0 {
-				t.Fatalf("logged the alert lines %v for a %s, want none: only an alert is one", lines, tc.class)
-			}
-			testgolden.CheckText(t, daemonNoticeFixture(tc.golden), []byte(text+"\n"), *updateStateFixtures, daemonNoticeRewrite)
-		})
-	}
-}
-
-func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
+func TestRetiredAlertsAreNotSentOrRecordedForTheController(t *testing.T) {
 	t.Parallel()
 	for _, notice := range []record.ControllerNotice{
 		{Kind: record.ClaimWriteRefusedNotice, Role: claim.RoleImplementer, Reason: "the store refused the implementer's claim write"},
@@ -180,8 +111,6 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			t.Parallel()
 			var logged bytes.Buffer
 			runner, listener := routedOutbox(t, &logged, time.Now)
-			topic := &pubsubStandin{}
-			runner.alerts = alertRouteTo(t, &logged, topic)
 			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
 			id := noticeRowID(t, runner.pool)
 			if err := runner.RunOnce(t.Context()); err != nil {
@@ -189,9 +118,6 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			}
 			if got := listener.attemptedTopics(); len(got) != 0 {
 				t.Errorf("published to %v, want no send to the controller", got)
-			}
-			if attempts, messages := topic.state(); attempts != 0 || len(messages) != 0 {
-				t.Errorf("the deployment alert topic got %d attempts and messages %v; want no send", attempts, messages)
 			}
 			if kept, found, err := store.PublishedControllerNotice(t.Context(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
 				t.Errorf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
@@ -203,75 +129,12 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 	}
 }
 
-func TestARebuiltProjectsControllerIsToldItsWakes(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		issue  string
-		notice record.ControllerNotice
-		class  record.NoticeClass
-	}{
-		{"LEGION-1", historicalControllerQuestion("LEGION-1"), record.ClassWake},
-	} {
-		for _, withTopic := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, alert topic %t", tc.notice.Kind, withTopic), func(t *testing.T) {
-				t.Parallel()
-				var logged bytes.Buffer
-				runner, listener := routedOutbox(t, &logged, time.Now)
-				if withTopic {
-					runner.alerts = alertRouteTo(t, &logged, &pubsubStandin{})
-				} else {
-					route, err := alertline.NewRoute(context.Background(), runner.log, "LEGION", "")
-					if err != nil {
-						t.Fatalf("NewRoute with no topic: %v", err)
-					}
-					runner.alerts = route
-				}
-				enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, tc.issue, tc.notice, time.Now()))
-				id := noticeRowID(t, runner.pool)
-				if err := runner.RunOnce(context.Background()); err != nil {
-					t.Fatalf("run the outbox: %v", err)
-				}
-				published := listener.publishes()
-				if len(published) != 1 || published[0].Topic != controllerRoleTopic || published[0].Payload == nil {
-					t.Fatalf("published %+v, want the %s notice once on %s", published, tc.notice.Kind, controllerRoleTopic)
-				}
-				var payload map[string]any
-				if err := json.Unmarshal([]byte(*published[0].Payload), &payload); err != nil {
-					t.Fatalf("decode the published payload: %v", err)
-				}
-				if payload["origin"] != "daemon" || payload["class"] != string(tc.class) || payload["kind"] != string(tc.notice.Kind) {
-					t.Fatalf("published the payload %v, want the %s notice marked by the daemon with class %s", payload, tc.notice.Kind, tc.class)
-				}
-				if tc.notice.Reason != "" && payload["reason"] != tc.notice.Reason {
-					t.Fatalf("published reason %q, want the stored reason %q", payload["reason"], tc.notice.Reason)
-				}
-				if _, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, published[0].DedupeKey, time.Now()); err != nil || !found {
-					t.Fatalf("the read-back of row %d is found %t, %v; want the published notice recorded", id, found, err)
-				}
-				if lines := alertLines(t, &logged); len(lines) != 0 {
-					t.Fatalf("logged the alert lines %v for a %s, want none", lines, tc.class)
-				}
-				if rows := outboxRows(t, runner.pool); rows != 0 {
-					t.Fatalf("%d outbox rows once the controller was told, want none", rows)
-				}
-			})
-		}
-	}
-}
-
 func TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice(t *testing.T) {
 	t.Parallel()
 	clock := time.Now().UTC()
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, datedOutboxRow(t, "LEGION-1",
-		historicalControllerQuestion("LEGION-1"), time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)))
-	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	published := listener.publishes()
-	if len(published) != 1 {
-		t.Fatalf("outbox published %d notices, want one", len(published))
-	}
+	pool := isolatedOutboxPool(t)
+	const key = "legion-outbox:1:1796011200000000"
+	seedHistoricalControllerReadback(t, pool, 1, key, clock)
 	for _, tc := range []struct {
 		name, project string
 		at            time.Time
@@ -288,10 +151,10 @@ func TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice(t *testing.T)
 				t.Fatal(err)
 			}
 			handler := api.NewServer("127.0.0.1", 0, api.Options{
-				Pool: runner.pool, Project: strings.ToLower(tc.project), DispatchProject: tc.project,
+				Pool: pool, Project: strings.ToLower(tc.project), DispatchProject: tc.project,
 				Grants: grants, Now: func() time.Time { return tc.at },
 			}).Handler
-			body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: published[0].DedupeKey})
+			body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: key})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -325,5 +188,16 @@ func TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+func seedHistoricalControllerReadback(t *testing.T, pool *store.Pool, id int64, key string, at time.Time) {
+	t.Helper()
+	const payload = `{"kind":"agent-question","role":"tester","class":"wake","origin":"daemon","reason":"not_answered",
+		"question":{"id":"q-legacy","ref":"dispatch://LEGION-1/message/legacy-question","text":"Did the review start?",
+		"asker":"user:operator","issue":"LEGION-1","session":"ses_tester"}}`
+	if _, err := pool.Exec(t.Context(), `insert into published_controller_notices (id, project, issue, payload, published_at)
+		values ($1, 'LEGION', 'LEGION-1', $2::jsonb || jsonb_build_object('key', $3::text), $4)`, id, payload, key, at); err != nil {
+		t.Fatalf("seed a notice published by an earlier daemon: %v", err)
 	}
 }

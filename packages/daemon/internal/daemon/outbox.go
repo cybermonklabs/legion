@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -87,7 +85,6 @@ type outbox struct {
 	gatedSteps              []record.DesignStep
 	engine                  *workflow.Engine
 	log                     *slog.Logger
-	alerts                  *alertline.Route
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	corePoint               func(ctx context.Context, issue string, point record.CorePoint) error
 	coreNow                 func() time.Time
@@ -620,11 +617,6 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
 		}
-	case record.ControllerNotice:
-		told = func() {
-			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and the controller is told no alert",
-				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
-		}
 	case record.CoreOutage:
 		refusal, _ := dispatch.PermanentRefusal(cause)
 		told = func() {
@@ -858,8 +850,6 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindHookPrompt:
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
-	case record.OutboxKindControllerNotice:
-		return errors.Is(err, alertline.ErrNoTopic)
 	default:
 		return false
 	}
@@ -925,8 +915,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return nil
 		}
 		return r.notice(ctx, row, value)
-	case record.ControllerNotice:
-		return r.controllerNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -2470,56 +2458,6 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 }
 
 const retiredNoticeDropped = "outbox dropped a controller notice of a kind this release retired; the words are here because the row is not kept"
-
-func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	class, _ := record.ControllerNoticeClass(payload.Kind)
-	if class == record.ClassAlert {
-		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
-		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
-		if err := r.alerts.Deliver(ctx, alert); err != nil {
-			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
-		}
-		return nil
-	}
-	if r.notices == nil {
-		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	role := claim.ControllerToken(r.project)
-	topic := notify.RoleTopicPrefix + string(role)
-	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
-	marked := markedNotice{Notice: record.Notice(payload), Origin: noticeOrigin, Class: class, Key: key}
-	var encoded []byte
-	if first := row.FirstPublish; first != nil {
-		key, encoded = first.DedupeKey, []byte(first.Payload)
-	} else {
-		var err error
-		encoded, err = json.Marshal(marked)
-		if err != nil {
-			return fmt.Errorf("encode the controller notice for %s: %w", row.Issue, err)
-		}
-	}
-	if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, encoded, r.now()); err != nil {
-		return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
-	}
-	if _, err := r.publishKept(ctx, row, topic, noticeSummary(payload.Kind, row.Issue), marked, key, claim.RoleController); err != nil {
-		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
-	}
-	return nil
-}
-
-func alertText(notice record.Notice) string {
-	rest := notice
-	rest.Kind, rest.Role, rest.Reason = "", "", ""
-	if reflect.ValueOf(rest).IsZero() {
-		return notice.Reason
-	}
-	encoded, err := json.Marshal(notice)
-	if err != nil {
-		return notice.Reason
-	}
-	return notice.Reason + "\nnotice: " + string(encoded)
-}
 
 const stateMessageBound = 900_000
 

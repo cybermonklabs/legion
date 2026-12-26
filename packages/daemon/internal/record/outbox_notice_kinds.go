@@ -148,7 +148,8 @@ func RetiredControllerNoticeKind(kind NoticeKind) bool {
 		kind == PodWaitHeldNotice || kind == UpdateStalledNotice || kind == WorkspaceKeptNotice ||
 		kind == WorkspaceTakenNotice || kind == WorkspaceNoReaderNotice || kind == ClosedCheckFailedNotice ||
 		kind == MergeUnreadNotice || kind == ProductionCheckHeldNotice || kind == "session-store-fault" ||
-		kind == "worker-stalled" || kind == CoreObligationAlertNotice || kind == "held"
+		kind == "worker-stalled" || kind == CoreObligationAlertNotice || kind == "held" ||
+		kind == AgentQuestionNotice || kind == AgentDecisionNotice
 }
 
 // A retired kind whose words reach no other reader: the row the released route wrote was their
