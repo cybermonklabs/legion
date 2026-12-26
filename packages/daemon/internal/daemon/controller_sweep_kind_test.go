@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
@@ -69,14 +68,10 @@ runtime:
 	return path
 }
 
-func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener *stream.Listener, st *store.Store, githubAPI string, log *slog.Logger,
-	leakCheckBuilt func(sandbox.LeakCheckReader)) (runtime.Runtime, error) {
+func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener *stream.Listener, st *store.Store, log *slog.Logger) (runtime.Runtime, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
-		return nil, err
-	}
-	if cfg.LeakCheck, err = liveLeakCheckSetting(); err != nil {
 		return nil, err
 	}
 	rc, err := kubeClient(k)
@@ -89,7 +84,7 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 	}
 	opts.Agent = controllerSweepKindStub
 	repos := newRepositories(cfg.Project, ghrepo.Renames{})
-	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(planRoleOf(st)), nil, st, noRepositories, nil)
+	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), &memoryGuardKills{}, &volumeTrimReports{})(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(planRoleOf(st)), nil, st, noRepositories, nil)
 }
 
 func controllerSweepKindSpec(project, bootToken, prompt string) runtime.SpawnSpec {

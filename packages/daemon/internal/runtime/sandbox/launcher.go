@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,10 +18,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -32,25 +29,16 @@ const (
 	annotationIssue          = "legion.dev/issue"
 )
 
-type LeakCheckReader interface {
-	Get(ctx context.Context, tag string) (leakguard.Served, error)
-}
-
-func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
-
 type launchers struct {
 	mu       sync.Mutex
 	sessions map[claim.Token]*launcherSession
 
-	leakCheckSetting leakguard.Setting
-	leakCheck        LeakCheckReader
-	leakCheckHop     time.Duration
-	beforeStart      func(ctx context.Context, token claim.Token)
-	keptStart        runtime.KeptPodStart
-	memoryKills      memoryKillQueues
-	volume           runtime.VolumeReported
-	reported         func(token claim.Token)
-	log              *slog.Logger
+	beforeStart func(ctx context.Context, token claim.Token)
+	keptStart   runtime.KeptPodStart
+	memoryKills memoryKillQueues
+	volume      runtime.VolumeReported
+	reported    func(token claim.Token)
+	log         *slog.Logger
 }
 
 type launcherSession struct {
@@ -64,28 +52,26 @@ type launcherSession struct {
 	readsWorkspace   bool
 	credentialWait   bool
 
-	mu                 sync.Mutex
-	conn               net.Conn
-	write              *shimwire.Writer
-	state              shimwire.LauncherState
-	ready              chan struct{}
-	waiters            map[string]chan shimwire.Frame
-	closed             bool
-	leakCheckTag       string
-	leakCheckInstalled bool
+	mu      sync.Mutex
+	conn    net.Conn
+	write   *shimwire.Writer
+	state   shimwire.LauncherState
+	ready   chan struct{}
+	waiters map[string]chan shimwire.Frame
+	closed  bool
 }
 
-func newLaunchers(setting leakguard.Setting, leakCheck LeakCheckReader, keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
+func newLaunchers(keptStart runtime.KeptPodStart, guardKilled runtime.MemoryGuardKilled,
 	controllerKilled runtime.ControllerMemoryGuardKilled, volume runtime.VolumeReported, log *slog.Logger) *launchers {
-	return &launchers{sessions: map[claim.Token]*launcherSession{}, leakCheckSetting: setting, leakCheck: leakCheck, leakCheckHop: leakCheckHopBound,
+	return &launchers{sessions: map[claim.Token]*launcherSession{},
 		keptStart: keptStart, memoryKills: newMemoryKillQueues(guardKilled, controllerKilled, log), volume: volume, log: log}
 }
 
 func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *launcherSession {
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
-		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
+		resumesBySession: hello.ResumesBySession,
+		readsWorkspace:   hello.ReadsWorkspace, credentialWait: hello.CredentialWait}
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
@@ -142,8 +128,6 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.deliver(value.ID, value)
 		case shimwire.WorkspaceWorkResult:
 			s.deliver(value.ID, value)
-		case shimwire.LauncherLeakCheckResult:
-			s.deliver(sliceWaiter(value.ID, value.Index), value)
 		case shimwire.LauncherRestored:
 			s.owner.earlierRestoreReport(s, value)
 		case shimwire.LauncherMemoryKill:
@@ -498,84 +482,6 @@ func (d *launchers) start(ctx context.Context, token claim.Token, session *launc
 	return nil
 }
 
-const leakCheckHopBound = 2 * time.Minute
-
-func (d *launchers) serveLeakCheck(ctx context.Context, token claim.Token, podUID string,
-	prepare func(*launcherSession, leakguard.Served) (string, error),
-) (*launcherSession, error) {
-	refuse := func(what string, err error) error {
-		return runtime.LeakCheckRefusal{Cause: leakguard.Cause(what, err)}
-	}
-	session, err := d.await(ctx, token, podUID)
-	if err != nil {
-		return nil, fmt.Errorf("launcher %s did not connect: %w", token, err)
-	}
-	tag := session.leakCheckTag
-	session.mu.Lock()
-	installed := session.leakCheckInstalled
-	session.mu.Unlock()
-	if tag == "" || installed || !d.leakCheckSetting.Configured() {
-		return session, nil
-	}
-	if d.leakCheck == nil {
-		return nil, refuse("the daemon runs with no GitHub App, so it cannot read "+d.leakCheckSetting.Repository.String(), nil)
-	}
-	served, err := d.leakCheck.Get(ctx, tag)
-	if err != nil {
-		if marked := appauth.LaunchFailure(err); errors.As(marked, new(*runtime.CredentialRefused)) || errors.As(marked, new(*runtime.CredentialWaits)) {
-			return nil, fmt.Errorf("read it at %s: %w", tag, marked)
-		}
-		return nil, refuse(err.Error(), nil)
-	}
-	if served.ManifestSHA256 == "" {
-		return nil, refuse("the check the daemon read at "+tag+" has no manifest digest", nil)
-	}
-	if !d.current(session) {
-		return nil, refuse("the pod's launcher reconnected before the shared public leak check could be pushed", nil)
-	}
-	checker, err := prepare(session, served)
-	if err != nil {
-		return nil, refuse("the daemon could not record the shared public leak check it will push", err)
-	}
-	if checker != served.ManifestSHA256 {
-		return nil, refuse(fmt.Sprintf("the check the daemon served at %s has manifest digest %s, but the role would be told %s",
-			tag, served.ManifestSHA256, checker), nil)
-	}
-	hop, cancel := context.WithTimeout(ctx, d.leakCheckHop)
-	defer cancel()
-	for _, frame := range served.Frames {
-		answer, confirmed, err := d.requestSession(hop, session, frame, sliceWaiter(frame.ID, frame.Index))
-		if err != nil {
-			if hop.Err() != nil && ctx.Err() == nil {
-				return nil, refuse(fmt.Sprintf("the pod's launcher did not answer the install of %s within %s", tag, d.leakCheckHop), nil)
-			}
-			return nil, refuse(fmt.Sprintf("the pod's launcher did not answer the install of %s", tag), err)
-		}
-		result, ok := answer.(shimwire.LauncherLeakCheckResult)
-		if !ok {
-			return nil, refuse(fmt.Sprintf("the pod's launcher answered slice %d of %s with a %s frame", frame.Index, tag, answer.FrameType()), nil)
-		}
-		if err := result.Validate(); err != nil {
-			return nil, refuse(fmt.Sprintf("the pod's launcher answered slice %d of %s with a malformed result", frame.Index, tag), err)
-		}
-		if !result.OK {
-			return nil, refuse(result.Error, nil)
-		}
-		if !result.Installed {
-			continue
-		}
-		confirmed.mu.Lock()
-		confirmed.leakCheckInstalled = true
-		confirmed.mu.Unlock()
-		d.log.Info("launcher leak check: the pod's launcher installed the shared public leak check the daemon read",
-			"launcher", token, "pod", podUID, "repository", d.leakCheckSetting.Repository.String(), "tag", tag,
-			"manifest_sha256", served.ManifestSHA256, "configured_manifest_sha256", d.leakCheckSetting.ManifestSHA256,
-			"bytes", len(served.Body), "slices", len(served.Frames))
-		return session, nil
-	}
-	return nil, refuse(fmt.Sprintf("the pod's launcher took every slice of %s without installing it", tag), nil)
-}
-
 const keptPodRecordBound = 2 * time.Minute
 
 func (d *launchers) recordKeptPod(ctx context.Context, session *launcherSession) error {
@@ -641,8 +547,6 @@ func (d *launchers) volumeReported(s *launcherSession, report shimwire.LauncherV
 			"issue", s.issue, "launcher", s.token, "pod", s.podUID, "trimmer", report.Trimmer, "episode", report.Episode, "error", err)
 	}
 }
-
-func sliceWaiter(sequence string, index int) string { return sequence + "/" + strconv.Itoa(index) }
 
 func (d *launchers) stop(ctx context.Context, token claim.Token, podUID string, command shimwire.LauncherStop) error {
 	answer, session, err := d.request(ctx, token, podUID, command, command.ID)

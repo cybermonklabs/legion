@@ -15,10 +15,6 @@
 #     push.go, commitRecords), so this is the door the three path rules are reached through, and
 #     the only one that can answer the frozen script's `search_paths` at all.
 #
-# The shared public leak check the guard resolves first is a stand-in that clears everything, so
-# that the rule file alone decides every verdict here; with no check resolvable the command
-# answers 2 (a setup failure) and nothing would be compared.
-#
 # The corpus is .github/scripts/check-private-names.test.sh's, case for case: its 15 rule cases
 # are ported here with the mapping table below, and its 13 argument-handling cases are run too,
 # each one recording what the engine does instead of the frozen script's own path handling, which
@@ -107,13 +103,6 @@ else
   }
 fi
 
-# The stand-in shared check: it clears every write, so the rule file is the only thing that can
-# refuse one here. PUBLIC_LEAK_CHECK is the first place the guard looks (leakguard's Resolve).
-export PUBLIC_LEAK_CHECK="$work/public-leak-check.sh"
-# The stand-in matches no deployment's manifest digest: under a pod's, the guard refuses each write.
-unset LEGION_LEAK_CHECKER_MANIFEST_SHA256
-printf '#!/usr/bin/env bash\nexit 0\n' > "$PUBLIC_LEAK_CHECK"
-chmod +x "$PUBLIC_LEAK_CHECK"
 # The push door's URL: a bare repository of the suite's own, which the guard reads what it already
 # holds from (leakguard's Guard.advertised). A local path names no GitHub repository, so the guard
 # reads the destination as public (its fail-closed answer) and scans, without a gh call. `legion

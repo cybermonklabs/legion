@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -62,7 +61,6 @@ var runtimeOwned = map[string]bool{
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
 	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 	runtime.PersonTradeVariable: true,
-	leakguard.CheckerVar:        true,
 }
 
 var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
@@ -71,11 +69,9 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_C
 
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
-var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
-
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
-	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
+	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
 		for name := range set {
 			owned[name] = true
 		}
@@ -189,7 +185,6 @@ type PaneInputs struct {
 	PiConfigFiles                                                            []string
 	RoleConfigFiles                                                          []string
 	Variants                                                                 []runtime.Variant
-	LeakCheck, LeakCheckManifestSHA256                                       string
 	DispatchBroker                                                           []string
 }
 
@@ -252,12 +247,6 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
 	add("GIT_TERMINAL_PROMPT", "0")
 	add(runtime.PersonTradeVariable, runtime.PersonTradeOff)
-	if in.LeakCheck != "" {
-		add(leakguard.CheckVar, in.LeakCheck)
-	}
-	if in.LeakCheckManifestSHA256 != "" {
-		add(leakguard.CheckerVar, in.LeakCheckManifestSHA256)
-	}
 	for _, name := range sortedKeys(in.OperatorEnv) {
 		if !composed[name] && name != "PATH" {
 			add(name, in.OperatorEnv[name])
@@ -472,22 +461,12 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
 		sudo: r.pane.Sudo(), paneUser: r.pane.Account().Name, inner: inner,
 	})
-	leakCheck, err := resolveLeakCheck(r.ownEnviron)
-	if err != nil {
-		if broken, ok := leakguard.BrokenAt(err); ok {
-			leakCheck = broken
-		}
-		if r.leakCheckManifestSHA256 != "" || !leakguard.NoneNamed(err) {
-			r.log.Warn("tmux runtime: the shared public leak check could not be resolved on this machine, so this pane's writes to a public GitHub repository will be refused; install it with the check's own installer (docs/deployment.md, \"What a pane's gh, git and jj are\")",
-				"claim", spec.Claim, "why", err)
-		}
-	}
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
-		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
+		Variants:       spec.Variants,
 		DispatchBroker: broker,
 	}, files)
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))

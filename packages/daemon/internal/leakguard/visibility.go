@@ -33,6 +33,8 @@ const rateLimitWaitBound = 2 * time.Minute
 
 const PrivateVisibilityBound = 2 * time.Minute
 
+const RoleStateBase = "/var/run/legion/state"
+
 var roleStateBase = RoleStateBase
 
 type Clock interface {
@@ -67,23 +69,13 @@ const (
 )
 
 func (g *Guard) Visibility(ctx context.Context, slug string) (Visibility, error) {
-	return g.visibility(ctx, slug, true)
-}
-
-func (g *Guard) FreshVisibility(ctx context.Context, slug string) (Visibility, error) {
-	return g.visibility(ctx, slug, false)
-}
-
-func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibility, error) {
-	if kept {
-		if visibility, ok := g.keptVisibility(slug); ok {
-			g.reportVisibility(VisibilityFromCache)
-			return visibility, nil
-		}
-		if visibility, ok := g.daemonVisibility(ctx, slug); ok {
-			g.reportVisibility(VisibilityFromDaemon)
-			return visibility, nil
-		}
+	if visibility, ok := g.keptVisibility(slug); ok {
+		g.reportVisibility(VisibilityFromCache)
+		return visibility, nil
+	}
+	if visibility, ok := g.daemonVisibility(ctx, slug); ok {
+		g.reportVisibility(VisibilityFromDaemon)
+		return visibility, nil
 	}
 	visibility, err := g.readVisibility(ctx, slug)
 	var limited *rateLimitError
@@ -112,9 +104,7 @@ func (g *Guard) visibility(ctx context.Context, slug string, kept bool) (Visibil
 	if err != nil {
 		return "", err
 	}
-	if kept {
-		g.keepVisibility(slug, visibility)
-	}
+	g.keepVisibility(slug, visibility)
 	g.reportVisibility(source)
 	return visibility, nil
 }
@@ -418,17 +408,7 @@ func (g *Guard) privateVisibilityCachePath(slug string) string {
 	return keptVisibilityPath(base, slug)
 }
 
-const VisibilityReadVar = "PUBLIC_LEAK_CHECK_VISIBILITY_READ"
-
-func VisibilityReadArgs(slug string) []string {
-	return []string{"api", "--hostname", "github.com", "repos/" + slug, "--jq", ".visibility"}
-}
-
-const parentLookupJq = "[.full_name, .fork, .parent.full_name, .parent.visibility] | @tsv"
-
-func ParentLookupArgs(slug string) []string {
-	return []string{"api", "--hostname", "github.com", "repos/" + slug, "--jq", parentLookupJq}
-}
+const VisibilityReadVar = "LEGION_GH_VISIBILITY_READ"
 
 func VisibilityReadWithHeadersArgs(slug string) []string {
 	return []string{"api", "--hostname", "github.com", "repos/" + slug, "--include", "--jq", ".visibility"}

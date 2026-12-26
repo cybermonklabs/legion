@@ -8,7 +8,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -208,66 +207,5 @@ func TestTheBootReconciliationHoldsTheControllersPodToTheControllersOwnServiceAc
 				t.Errorf("the boot reconciliation warned of %s, whose pod runs as pod.service_account: %q", issue.Sandbox.Name, logs.String())
 			}
 		})
-	}
-}
-
-func TestTheBootReconciliationWarnsOfEachPodRunningAnotherLeakCheckManifest(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(workerSpec(t))
-	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
-	logs := &lockedLog{}
-	r2 := secondRuntime(t, g, func(o *Options) {
-		o.LeakCheckSetting = moved
-		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	})()
-
-	if err := r2.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, 0); err != nil {
-		t.Fatal(err)
-	}
-	want := "sandbox runtime: " + loc.Sandbox.Name + " runs leak check manifest " + testLeakCheck.ManifestSHA256 +
-		", the configured manifest is " + moved.ManifestSHA256 + "; its agents keep the held check, and the pod keeps it until it is next made, unless the floor rises above the pod's contract"
-	if got := strings.Count(logs.String(), want); got != 1 {
-		t.Fatalf("the boot reconciliation logged %q matching leak-check warning(s), want one in %q", want, logs.String())
-	}
-}
-
-func TestTheBootReconciliationWarnsOfTheLeakCheckOfAPodWhoseLabelsNameNoKind(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil, withWaitsToTheirSpan())
-	loc := g.spawn(workerSpec(t))
-	s := g.sandbox(loc.Sandbox.Name)
-	if s == nil {
-		t.Fatalf("sandbox %s is absent", loc.Sandbox.Name)
-	}
-	delete(s.Labels, labelIssue)
-	if _, err := podKindOf(s.Labels); err == nil {
-		t.Fatalf("labels %v still name a pod kind, want none", s.Labels)
-	}
-	u, err := encodeSandbox(*s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := g.dyn.Tracker().Update(sandboxGVR, u, testNamespace); err != nil {
-		t.Fatal(err)
-	}
-	moved := leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
-	logs := &lockedLog{}
-	r2 := secondRuntime(t, g, func(o *Options) {
-		o.Pod.ServiceAccount = otherAccount
-		o.LeakCheckSetting = moved
-		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	})()
-
-	if err := r2.ReconcileOrphans(g.ctx, nil, 0); err == nil || !strings.Contains(err.Error(), loc.Sandbox.Name) {
-		t.Fatalf("ReconcileOrphans = %v, want it to name %s, whose labels name no kind", err, loc.Sandbox.Name)
-	}
-	leak := "sandbox runtime: " + loc.Sandbox.Name + " runs leak check manifest " + testLeakCheck.ManifestSHA256 +
-		", the configured manifest is " + moved.ManifestSHA256 + "; its agents keep the held check, and its next launch that installs no plugin replaces the pod"
-	if got := strings.Count(logs.String(), leak); got != 1 {
-		t.Errorf("the boot reconciliation logged %d leak-check warnings %q, want one, in %q", got, leak, logs.String())
-	}
-	if account := "sandbox runtime: " + loc.Sandbox.Name + " runs as ServiceAccount "; strings.Contains(logs.String(), account) {
-		t.Errorf("the boot reconciliation held %s, whose labels name no kind, to an account: %q", loc.Sandbox.Name, logs.String())
 	}
 }

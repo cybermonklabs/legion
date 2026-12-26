@@ -112,7 +112,6 @@ type Claim struct {
 	PodEnd                       string
 	FailureCause                 FailureCause
 	FailedAt                     time.Time
-	LeakCheckCause               string
 	PendingCause                 FailureCause
 	Pending                      *Delivery
 	LastTurnStart                time.Time
@@ -1975,10 +1974,6 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		loc, way, specRepository, err := m.start(starting, token)
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			m.awaitsPod = nil
-		}
-		m.claim.LeakCheckCause = ""
-		if starting.Err() == nil {
-			m.claim.LeakCheckCause = storetext.FarSideText(runtime.LeakCheckCause(err))
 		}
 		if err == nil {
 			m.previous = nil

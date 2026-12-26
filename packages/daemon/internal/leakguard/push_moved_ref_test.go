@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
 func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
@@ -21,7 +20,7 @@ func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
 	return guard.RecheckPushRefs(bound(t), req)
 }
 
-func TestPushRefMovedDuringSharedCheck(t *testing.T) {
+func TestPushRefMovedBeforeFinalRecheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -45,7 +44,7 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 			if made == "" {
 				made = tc.ref
 			}
-			root, repo, remote := t.TempDir(), t.TempDir(), t.TempDir()
+			repo, remote := t.TempDir(), t.TempDir()
 			git := fixturegit.Isolated(t, t.TempDir())
 			git.Run(repo, fixturegit.InitWorkTree("", "main")...)
 			git.Run(remote, fixturegit.InitBare("", "main")...)
@@ -55,17 +54,21 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 			later := git.Run(repo, "git", "rev-parse", "HEAD")
 			git.Run(repo, "git", "update-ref", "refs/heads/main", checked)
 			git.Run(repo, "git", "update-ref", tc.ref, checked)
-			check := leakguardtest.Write(t, root, fmt.Sprintf("cat >/dev/null\ngit update-ref %s %s\n", made, later))
 			env := fixtureenv.Isolated(t.TempDir())
 			if tc.rules {
 				env = withRules(t, env)
 			}
-			guard := New(Options{Check: check, Env: env, Visibility: answers(tc.visibility, nil), RoleState: t.TempDir()})
+			guard := New(Options{Env: env, Visibility: answers(tc.visibility, nil), RoleState: t.TempDir()})
 			url := remote
 			if tc.visibility == Private {
 				url = "https://github.com/example/repo.git"
 			}
-			err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: url, Updates: []Update{{LocalRef: tc.ref, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
+			req := PushRequest{Dir: repo, Remote: "origin", URL: url, Updates: []Update{{LocalRef: tc.ref, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}}
+			if err := guard.Push(bound(t), req); err != nil {
+				t.Fatalf("the initial guard refused the push: %v", err)
+			}
+			git.Run(repo, "git", "update-ref", made, later)
+			err := guard.RecheckPushRefs(bound(t), req)
 			if err == nil {
 				t.Fatal("moved source was cleared")
 			}
@@ -94,7 +97,7 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	git.Run(repo, "git", "update-ref", "refs/heads/both", sha)
 	git.Run(repo, "git", "update-ref", "refs/remotes/both", other)
 	fixturegit.PackTwoWeakRefs(t, repo, "pair", sha, sha)
-	guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), passes), Env: fixtureenv.Isolated(t.TempDir())})
+	guard := New(Options{Env: fixtureenv.Isolated(t.TempDir())})
 	for _, tc := range []struct {
 		name, ref, oid string
 		cause          string
@@ -181,12 +184,15 @@ func TestPushAnnotatedTagRecheckedAsObject(t *testing.T) {
 			checked := git.Run(repo, "git", "rev-parse", "refs/tags/first")
 			git.Run(repo, "git", "tag", "-am", "second tag", "second")
 			later := git.Run(repo, "git", "rev-parse", "refs/tags/second")
-			script := passes
-			if moved {
-				script = fmt.Sprintf("cat >/dev/null\ngit update-ref refs/tags/first %s\n", later)
+			guard := New(Options{Env: fixtureenv.Isolated(t.TempDir())})
+			req := PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: "refs/tags/first", LocalSHA: checked, RemoteRef: "refs/tags/first", RemoteSHA: noSHA}}}
+			if err := guard.Push(bound(t), req); err != nil {
+				t.Fatalf("the initial guard refused the push: %v", err)
 			}
-			guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), script), Env: fixtureenv.Isolated(t.TempDir())})
-			err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: "refs/tags/first", LocalSHA: checked, RemoteRef: "refs/tags/first", RemoteSHA: noSHA}}})
+			if moved {
+				git.Run(repo, "git", "update-ref", "refs/tags/first", later)
+			}
+			err := guard.RecheckPushRefs(bound(t), req)
 			if moved {
 				if err == nil || !strings.Contains(err.Error(), checked) || !strings.Contains(err.Error(), later) {
 					t.Errorf("moved tag: got %v, want refusal naming both tag objects", err)

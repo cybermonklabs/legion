@@ -42,15 +42,8 @@ func (a *Answer) toolPath() string {
 	return path
 }
 
-func (a *Answer) leakGuard(ctx context.Context, check, bytecodeEnv string, argv []string, target ghroute.Target, configDir string) error {
-	if check == "" {
-		return &leakguard.SetupFailure{
-			What: leakguard.WhatGhCall,
-			Why:  "the daemon handed the guard no shared public leak check for this call, and the gh tool runs no check but the one the daemon hands it",
-			Err:  errors.New("the check's path is empty"),
-		}
-	}
-	_, err := leakguard.New(leakguard.Options{Check: check, Env: a.guardEnv(configDir, bytecodeEnv), PrivateCopyBase: a.copies}).GhCall(ctx, leakguard.GhRequest{
+func (a *Answer) leakGuard(ctx context.Context, argv []string, target ghroute.Target, configDir string) error {
+	_, err := leakguard.New(leakguard.Options{Env: a.guardEnv(configDir)}).GhCall(ctx, leakguard.GhRequest{
 		Args:  argv,
 		Stdin: nil,
 		Repo:  targetRepo(target),
@@ -66,7 +59,7 @@ func targetRepo(target ghroute.Target) string {
 	return target.Owner + "/" + target.Repo
 }
 
-func (a *Answer) guardEnv(configDir, bytecodeEnv string) []string {
+func (a *Answer) guardEnv(configDir string) []string {
 	base := a.host.Environ
 	if base == nil {
 		base = os.Environ()
@@ -86,12 +79,6 @@ func (a *Answer) guardEnv(configDir, bytecodeEnv string) []string {
 		path = string(filepath.ListSeparator) + path
 	}
 	env = append(env, ghSettings...)
-	if a.host.LeakCheckManifestSHA256 != "" {
-		env = append(env, leakguard.CheckerVar+"="+a.host.LeakCheckManifestSHA256)
-	}
-	if bytecodeEnv != "" {
-		env = append(env, bytecodeEnv)
-	}
 	if a.rules != "" {
 		env = append(env, leakguard.RulesFileVar+"="+a.rules)
 	}

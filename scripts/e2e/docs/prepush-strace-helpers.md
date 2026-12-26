@@ -7,9 +7,9 @@ The control forces one `PTRACE_GETSIGINFO` query of the leak guard's push record
 
 - `supervisor.c`: the seccomp user-notification supervisor of one launch.
 
-- `disposable.c`: the helper the overlay runs before the shared leak check reads its update lines.
+- `disposable.c`: the helper the overlay runs in the push's pre-push hook, before the leak guard reads git's update lines.
 
-- `overlay.sh`: writes the control-only `go test -overlay` of `prepushCheck`.
+- `overlay.sh`: writes the control-only `go test -overlay` of `prepushTrustPrefix`.
 
 - `common.sh`: what both entry scripts run before their first test, and their runner of one `go test`.
 
@@ -29,7 +29,7 @@ go test (the rig)
    └─ outer strace              corrected, no -f: -qq -e trace=ptrace -e signal=none -o outer.trace
       └─ launcher --filtered    no_new_privs, the filter, the listener to the supervisor
          ═exec═> inner strace   the arm's recorder, with the rig's arguments unchanged
-            └─ the push         git or jj, the hook, legion, the leak check, the disposable helper and its child
+            └─ the push         git or jj, the hook, the disposable helper and its child, legion
 ```
 
 The launcher forks the supervisor first, then the outer recorder, and stays the parent of both.
@@ -47,7 +47,7 @@ Waits, continuation requests, `PTRACE_LISTEN` and every other ptrace request are
 ## The selected query and its witness
 
 The supervisor answers every notification with `SECCOMP_USER_NOTIF_FLAG_CONTINUE`, which runs the call in the kernel, but one.
-That one is the first whose target is the pid the disposable helper's child published: the target's environment names `PREPUSH_HARNESS_CHECK_LOG`, and `disposable.pid` beside that file holds the target's pid.
+That one is the first whose target is the pid the disposable helper's child published: the target's environment names `PREPUSH_PUSH_MARK`, the push's directory, and `disposable.pid` in that directory holds the target's pid.
 In the fault mode the supervisor answers it with `-ESRCH`; in the no-fault mode it runs too.
 
 A successful answer is not the witness.
@@ -62,16 +62,16 @@ Nothing synthesizes `EIO`, a call's success or the push's failure: a base record
 
 ## The disposable helper and the overlay
 
-`bash overlay.sh REPOSITORY HELPER OUTPUT` writes a copy of `packages/daemon/internal/leakguard/prepush_kit_test.go` whose one changed line is `prepushCheck`, the shared public leak check both pushes of the case run, the original it was made from, and the overlay JSON that puts the copy in its place.
-The copy's check runs the helper, then `cat` as before: `<helper> || exit "$?"` and then `cat >>"$PREPUSH_HARNESS_CHECK_LOG"`.
+`bash overlay.sh REPOSITORY HELPER OUTPUT` writes a copy of `packages/daemon/internal/leakguard/prepush_kit_test.go` whose one changed line is `prepushTrustPrefix`, the shell the kits' pre-push hook runs before it starts `legion leak-check pre-push` in both pushes of the case, the original it was made from, and the overlay JSON that puts the copy in its place.
+The copy's hook runs the helper first: `<helper> || exit "$?"`, and then the prefix as before.
 The helper's path goes into that shell line and into a Go string unquoted, so the generator takes only a path of letters, digits and `. _ / -`.
-It never runs the stand-in check the case forbids (`bazel/prepush.sh` or `check.sh`), and it refuses a source whose `prepushCheck` is not the line it expects exactly once.
+It never runs the stand-in check the case forbids (`bazel/prepush.sh` or `check.sh`), and it refuses a source whose `prepushTrustPrefix` does not start with the line it expects exactly once.
 
-The helper takes no argument, reads no standard input and writes nothing on success, so both pushes start the same programs with the same argument vectors and `cat` still appends git's update lines.
+The helper takes no argument, reads no standard input and writes nothing on success, so both pushes start the same programs with the same argument vectors and the leak guard still reads git's update lines.
 In the push through the kit with the step (its PATH names no directory ending in `/stepless/bin`) it exits 0 at once.
 In the push through the stepless kit, `untouched(t, without)`'s push, it forks one child that execs nothing, leaves the push's session, puts `/dev/null` on its standard streams, installs a `SIGUSR1` handler that returns, writes its pid whole to `disposable.pid` by a rename, raises `SIGUSR1`, and waits for the kill.
 The parent waits for the child and writes the wait status to `records/<child pid>.status` beside its own file, which outlives the push's directory, and exits 0 only when the child died of `SIGKILL`, so the push leaves no process for `leftOf`.
-If no kill comes within 60 s it kills the child itself, records that, and exits 1, which fails the leak check: a missing kill is never a pass.
+If no kill comes within 60 s it kills the child itself, records that, and exits 1, which fails the pre-push hook: a missing kill is never a pass.
 
 ## The shared shell
 

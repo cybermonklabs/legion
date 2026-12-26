@@ -32,7 +32,7 @@ func Env(home string) []string {
 }
 
 func guarded(key string) bool {
-	for _, prefix := range []string{"GIT_", "JJ_", "LEGION_", "GH_", "GITHUB_", "PUBLIC_LEAK_CHECK"} {
+	for _, prefix := range []string{"GIT_", "JJ_", "LEGION_", "GH_", "GITHUB_"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}

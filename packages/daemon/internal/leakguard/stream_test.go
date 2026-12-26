@@ -54,7 +54,7 @@ func gitFirst(t *testing.T, script string) *Guard {
 	if err := testexec.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public,
+	return guardWith(t, Public,
 		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -132,7 +132,7 @@ func TestEveryAddedLineIsReadWholeAsGitWritesIt(t *testing.T) {
 	}
 	long := strings.Repeat("a long line of nothing ", 192<<10/23) + leakguardtest.RulesHost
 	push := aPushOf(t, map[string]string{"many.md": many.String(), "long.md": "before\n" + long + "\nafter\n"})
-	err := push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))
+	err := push.through(guardWith(t, Public))
 	want := append([]string{"long.md: " + leakguardtest.RulesHostClass}, slices.Repeat([]string{"many.md: " + leakguardtest.RulesHostClass}, 4)...)
 	reports(t, refusal(t, err).Lines, want...)
 }
@@ -188,7 +188,7 @@ func TestTheReadEndsAtOnceAfterAnErrorOfWait(t *testing.T) {
 func TestAReadEndsAfterGitExitsThoughAProcessHoldsItsOutput(t *testing.T) {
 	t.Parallel()
 	push := aPushOf(t, map[string]string{"notes.md": "a line of nothing\nthe runner answers at " + leakguardtest.RulesHost + "\n"})
-	want := refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines
+	want := refusal(t, push.through(guardWith(t, Public))).Lines
 	git := fixturegit.CompiledGit(t)
 	guard := gitFirst(t, "case \" $* \" in\n"+
 		"*\" --raw \"*) ("+holdUntilEnd(t)+") 2>/dev/null &\n  exec "+shQuote(git)+" \"$@\" ;;\n"+
@@ -217,7 +217,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 			name: "git exits 0",
 			then: "exit 0",
 			check: func(t *testing.T, push aPush, err error, waitErr error) {
-				want := refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines
+				want := refusal(t, push.through(guardWith(t, Public))).Lines
 				if got := refusal(t, err).Lines; !slices.Equal(got, want) {
 					t.Errorf("the report is %q, want the one with no holding process, %q", got, want)
 				}
@@ -257,7 +257,7 @@ func TestWaitAnswersAnErrorWhereAProcessHoldsBothOfGitsOutputs(t *testing.T) {
 
 func TestAReadEndsAtThePipesEndOnceTheChildExits(t *testing.T) {
 	t.Parallel()
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	guard.waitDelay = time.Hour
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
@@ -327,7 +327,7 @@ func TestAReadEndsWhenItsContextEnds(t *testing.T) {
 
 func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *testing.T) {
 	t.Parallel()
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	guard.waitDelay = time.Hour
 	argv := []string{"sh", "-c", "(" + holdUntilEnd(t) + ") 2>/dev/null &\nprintf 'a line\\n'\nexit 3"}
 	var read []byte
@@ -347,7 +347,7 @@ func TestReadOutputEndsAtOnceAfterAFailedChildThoughAProcessHoldsItsOutput(t *te
 
 func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
 	t.Parallel()
-	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+	guard := guardWith(t, Public)
 	guard.waitDelay = time.Hour
 	argv := []string{"sh", "-c", "(" + holdUntilEnd(t) + ") 2>/dev/null &\necho $$"}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -552,7 +552,7 @@ func TestARenamedPathIsReadAsItsNewPath(t *testing.T) {
 	fixture.Run(push.req.Dir, "git", "mv", "old.md", path)
 	fixture.Run(push.req.Dir, "git", "commit", "--quiet", "-m", "a rename")
 	push.req.Updates = []Update{{LocalRef: "refs/heads/main", LocalSHA: fixture.Run(push.req.Dir, "git", "rev-parse", "HEAD"), RemoteRef: "refs/heads/main", RemoteSHA: base}}
-	reports(t, refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines,
+	reports(t, refusal(t, push.through(guardWith(t, Public))).Lines,
 		path+": "+leakguardtest.WordPathClass, path+": "+leakguardtest.WordClass)
 }
 
@@ -562,7 +562,7 @@ func TestAPathWithASpaceIsReportedAsItself(t *testing.T) {
 		"a named file.md":     "the runner answers at " + leakguardtest.RulesHost + "\n",
 		"a named\tand tab.md": "the runner answers at " + leakguardtest.RulesHost + "\n",
 	})
-	err := push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))
+	err := push.through(guardWith(t, Public))
 	reports(t, refusal(t, err).Lines, `a named\tand tab.md: `+leakguardtest.RulesHostClass, "a named file.md: "+leakguardtest.RulesHostClass)
 }
 
@@ -595,7 +595,7 @@ func TestARefusalNamesAtMostItsBoundOfLines(t *testing.T) {
 				want = append(today[:maxLinesShown:maxLinesShown], fmt.Sprintf("… and %d more matches not shown", tc.left))
 			}
 			push := aPushOf(t, map[string]string{path: content.String()})
-			got := refusal(t, push.through(guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public))).Lines
+			got := refusal(t, push.through(guardWith(t, Public))).Lines
 			if !slices.Equal(got, want) {
 				t.Fatalf("the report is %d lines ending %q, want %d lines ending %q", len(got), got[max(0, len(got)-2):], len(want), want[max(0, len(want)-2):])
 			}

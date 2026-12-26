@@ -132,28 +132,12 @@ func (f *fakeRecorder) row(question string, seq int) (store.AnswerToolCall, bool
 type fixture struct {
 	t      *testing.T
 	stand  string
-	check  string
-	path   string
-	record string
 	host   Host
 	tokens *fakeTokens
 	calls  *fakeRecorder
 	logs   *bytes.Buffer
 	answer *Answer
 }
-
-var (
-	checkPasses     = leakguardtest.Recording(leakguardtest.Passes)
-	checkRefuses    = leakguardtest.Recording(leakguardtest.Refusing(checkRefusal))
-	checkCannotRun  = leakguardtest.Recording(leakguardtest.CannotFinish)
-	checkReadsStdin = leakguardtest.Recording(leakguardtest.Reading(0, ""))
-)
-
-func recordsIn(record, script string) string {
-	return "LEAK_CHECK_RECORD='" + record + "'\n" + script
-}
-
-const checkRefusal = "LEAK CHECK: refusing the gh call: one of ours"
 
 const question = "dispatch:m-1"
 
@@ -219,15 +203,12 @@ func newRulesFixture(t *testing.T, agent Agent, b behaviour) *fixture {
 
 func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture {
 	t.Helper()
-	f := &fixture{t: t, stand: standInGH(t, b), check: t.TempDir(), tokens: &fakeTokens{}, calls: newFakeRecorder(), logs: &bytes.Buffer{}}
+	f := &fixture{t: t, stand: standInGH(t, b), tokens: &fakeTokens{}, calls: newFakeRecorder(), logs: &bytes.Buffer{}}
 	root := t.TempDir()
-	f.record = filepath.Join(root, "leak-check-record")
-	f.path = leakguardtest.Write(t, f.check, recordsIn(f.record, checkPasses))
 	f.host = Host{
 		GH: filepath.Join(f.stand, "gh"), Git: filepath.Join(root, "gitbin", "git"), Legion: filepath.Join(root, "legion"),
 		StateDir: filepath.Join(root, "state"), Calls: f.calls, Log: slog.New(slog.NewJSONHandler(f.logs, nil)), Now: time.Now,
 		Credential:       appauth.GitHubCredential(f.tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
-		LeakCheck:        installedAt(f.path),
 		PrivateNameRules: rules,
 		Environ:          append(os.Environ(), "XDG_STATE_HOME="+filepath.Join(root, "daemon-state")),
 	}
@@ -238,24 +219,6 @@ func newFixtureOf(t *testing.T, agent Agent, b behaviour, rules string) *fixture
 	t.Cleanup(func() { _ = answer.Close() })
 	f.answer = answer
 	return f
-}
-
-func (f *fixture) leakCheck(script string) {
-	f.t.Helper()
-	leakguardtest.Write(f.t, f.check, recordsIn(f.record, script))
-}
-
-func (f *fixture) checked() string {
-	f.t.Helper()
-	recorded, err := os.ReadFile(f.record)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		f.t.Fatal(err)
-	}
-	return string(recorded)
-}
-
-func checkedCall(words []string) string {
-	return "checked gh-guard -- " + strings.Join(words, " ")
 }
 
 func args(argv ...string) string {
@@ -370,7 +333,7 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 		}
 		tokens := &fakeTokens{}
 		host := Host{
-			GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: stale, LeakCheck: installedAt("/opt/legion/leak-check/public-leak-check.sh"),
+			GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: stale,
 			Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
 			Credential: appauth.GitHubCredential(tokens, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 		}
@@ -408,29 +371,10 @@ func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
 	}
 }
 
-func TestOpenRefusesAHostThatNamesNoLeakCheck(t *testing.T) {
-	state := filepath.Join(t.TempDir(), "state")
-	host := Host{
-		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: state, Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
-		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, ghrepo.Renames{}, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
-	}
-	answer, err := Open(context.Background(), host, implementer, question)
-	const want = "the gh tool's host names no shared public leak check for its guard to run before every call"
-	if err == nil || err.Error() != want {
-		if answer != nil {
-			_ = answer.Close()
-		}
-		t.Fatalf("Open with no check opened an answer (%t) with the error %v; want the refusal %q", answer != nil, err, want)
-	}
-	if _, err := os.Stat(state); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a refused Open made %s (%v), want nothing made", state, err)
-	}
-}
-
 func TestASetupThatFailsLeavesNothing(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	host := Host{
-		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: state, LeakCheck: installedAt("/opt/legion/leak-check/public-leak-check.sh"),
+		GH: "/opt/gh/gh", Legion: "/opt/legion/legion", StateDir: state,
 		Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
 		Credential: func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
 			return ghconfig.Bundle{}, errors.New("no installation answered")
@@ -951,9 +895,6 @@ func TestACallIsRoutedByTheModelsArgumentsAndRunsWithItsFooter(t *testing.T) {
 		if env := f.wantEnv(owner); !slices.Equal(ran[0].Env, env) {
 			t.Errorf("gh %q ran with %q, want %q", tc.argv, ran[0].Env, env)
 		}
-		if checked := f.checked(); !strings.Contains(checked, checkedCall(run)) {
-			t.Errorf("the check was handed %q, want the whole call with its footer, %q", checked, run)
-		}
 	}
 }
 
@@ -963,7 +904,7 @@ func TestACallNamingARenamedRepositoryRunsWithTheDirectoryOfTheOwnerHoldingIt(t 
 	moved := ghrepo.MustRenames(ghrepo.MustRename("acme/legacy", "Sjawhar/legion"))
 	host := Host{
 		GH: filepath.Join(standInGH(t, behaviour{}), "gh"), Legion: filepath.Join(root, "legion"), StateDir: filepath.Join(root, "state"),
-		LeakCheck: installedAt(filepath.Join(root, "leak-check", "public-leak-check.sh")), Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
+		Calls: newFakeRecorder(), Log: slog.New(slog.DiscardHandler), Now: time.Now,
 		Credential: appauth.GitHubCredential(&fakeTokens{}, servedRepositories, moved, nil, nil, appauth.RoleApps{}, slog.New(slog.DiscardHandler)),
 	}
 	answer, err := Open(context.Background(), host, implementer, question)
@@ -1157,8 +1098,8 @@ func TestAReviewPastTheRecordedHeadIsRefusedWithOnlyItsHeadRead(t *testing.T) {
 		if ran := f.invocations(false); len(ran) != 1 || !slices.Equal(ran[0].Argv, headRead) {
 			t.Errorf("gh %q ran gh for %+v; want the read of the head alone", argv, ran)
 		}
-		if reads, checked := f.guardReads(), f.checked(); len(reads) != 0 || checked != "" {
-			t.Errorf("the leak guard ran for gh %q (visibility reads %+v, check %q); a review refused before it runs reaches no guard", argv, reads, checked)
+		if reads := f.guardReads(); len(reads) != 0 {
+			t.Errorf("the leak guard read the visibility for gh %q (%+v); a review refused before it runs reaches no guard", argv, reads)
 		}
 		row, recorded := f.calls.row(question, 1)
 		if !recorded || row.Result == nil || *row.Result != got.Output || row.Exit != nil || row.FinishedAt == nil {
@@ -1380,9 +1321,6 @@ func TestTheGhToolRefusesAWatchAndAsksForOneRead(t *testing.T) {
 		if ran := f.invocations(false); len(ran) != 0 {
 			t.Errorf("gh %q ran gh: %+v", tc.argv, ran)
 		}
-		if checked := f.checked(); checked != "" {
-			t.Errorf("gh %q ran the leak guard's check (%q); want the watch refused before it", tc.argv, checked)
-		}
 	}
 	for _, argv := range [][]string{
 		{"pr", "checks", "1", "-R", "acme/widgets"},
@@ -1397,9 +1335,6 @@ func TestTheGhToolRefusesAWatchAndAsksForOneRead(t *testing.T) {
 		if ran := f.invocations(false); len(ran) != 1 || !slices.Equal(ran[0].Argv, argv) {
 			t.Errorf("gh %q ran gh as %+v; want it once, as written", argv, ran)
 		}
-	}
-	if !strings.Contains(f.checked(), checkedCall([]string{"pr", "checks", "1", "-R", "acme/widgets"})) {
-		t.Errorf("the leak guard's record is %q; want the allowed calls' checks, so its emptiness for a watch means the guard never ran", f.checked())
 	}
 }
 
@@ -1770,81 +1705,6 @@ func (c checkedStore) FinishAnswerToolCall(ctx context.Context, question string,
 	return c.Store.FinishAnswerToolCall(ctx, question, seq, result, exit, at)
 }
 
-func TestACallTheLeakGuardRefusesNeverStartsGh(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-	f.leakCheck(checkRefuses)
-	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
-	got := f.run(1, argv...)
-	if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, checkRefusal) {
-		t.Fatalf("gh %q = %+v; want a refusal carrying the check's report %q, gh never run", argv, got, checkRefusal)
-	}
-	if ran := f.invocations(false); len(ran) != 0 {
-		t.Errorf("gh ran for a call the guard refused: %+v", ran)
-	}
-	if f.checked() == "" {
-		t.Errorf("the shared check was never run for %q", argv)
-	}
-	row, recorded := f.calls.row(question, 1)
-	if !recorded || row.Result == nil || *row.Result != got.Output || row.Exit != nil || row.FinishedAt == nil {
-		t.Errorf("the refused call is recorded as %+v (%t); want the guard's refusal and no exit", row, recorded)
-	}
-	lines := f.logLines("answers: gh call refused by the leak guard")
-	if len(lines) != 1 {
-		t.Fatalf("the guard's refusal logged %d lines, want one: %s", len(lines), f.logs)
-	}
-	line := lines[0]
-	if line["issue"] != "LEG-1" || line["role"] != "implementer" || line["repository"] != "acme/widgets" ||
-		!strings.Contains(fmt.Sprint(line["why"]), checkRefusal) || line["question"] != question || line["seq"] != float64(1) {
-		t.Errorf("the refusal line = %v; want the issue LEG-1, the role implementer, acme/widgets and the guard's reason", line)
-	}
-	if ordinary := f.logLines("answers: gh"); len(ordinary) != 1 {
-		t.Errorf("the refused call logged %d `answers: gh` lines, want the one every call logs: %s", len(ordinary), f.logs)
-	}
-}
-
-func TestACheckThatCannotBeRunRefusesTheCall(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		setUp func(f *fixture)
-		want  string
-	}{
-		{
-			name:  "the check could not finish",
-			setUp: func(f *fixture) { f.leakCheck(checkCannotRun) },
-			want:  "LEAK CHECK SETUP ERROR: the gh call",
-		},
-		{
-			name:  "no check is there to run",
-			setUp: func(f *fixture) { f.answer.host.LeakCheck = installedAt(filepath.Join(f.check, "moved-away.sh")) },
-			want:  "LEAK CHECK SETUP ERROR: the gh call: the shared public leak check could not be found",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-			tc.setUp(f)
-			argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
-			got := f.run(1, argv...)
-			if got.Ran || got.Exit != -1 || !strings.HasPrefix(got.Output, "refused: ") || !strings.Contains(got.Output, tc.want) {
-				t.Fatalf("gh %q = %+v; want a refusal containing %q, gh never run", argv, got, tc.want)
-			}
-			if ran := f.invocations(false); len(ran) != 0 {
-				t.Errorf("gh ran for a call no check cleared: %+v", ran)
-			}
-			row, recorded := f.calls.row(question, 1)
-			if !recorded || row.Result == nil || *row.Result != got.Output || row.Exit != nil {
-				t.Errorf("the refused call is recorded as %+v (%t); want the guard's refusal and no exit", row, recorded)
-			}
-			lines := f.logLines("answers: gh call refused by the leak guard")
-			if len(lines) != 1 || lines[0]["repository"] != "acme/widgets" || !strings.Contains(fmt.Sprint(lines[0]["why"]), tc.want) {
-				t.Errorf("the refusal logged %v; want one line naming acme/widgets and %q", lines, tc.want)
-			}
-		})
-	}
-}
-
 func TestACallWhoseRepositoryGitHubAnswers404ForIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newRulesFixture(t, implementer, behaviour{Stdout: "posted\n", VisibilityRefused: leakguardtest.GhReadNotFound})
@@ -1861,9 +1721,6 @@ func TestACallWhoseRepositoryGitHubAnswers404ForIsRefused(t *testing.T) {
 	}
 	if ran := f.invocations(false); len(ran) != 0 {
 		t.Errorf("gh ran for a call whose repository GitHub answered 404 for: %+v", ran)
-	}
-	if f.checked() == "" {
-		t.Errorf("the shared check was never run for %q", argv)
 	}
 	if reads := f.guardReads(); len(reads) != 1 || !slices.Contains(reads[0].Argv, "repos/acme/widgets") {
 		t.Errorf("the guard's visibility reads were %+v; want one read of repos/acme/widgets", reads)
@@ -1886,45 +1743,26 @@ func TestACallWhoseRepositoryGitHubAnswers404ForIsRefused(t *testing.T) {
 
 func TestACallTheLeakGuardClearsRunsAsBefore(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		check string
-		read  string
-	}{
-		{name: "a check that reads the call alone", check: checkPasses},
-		{name: "a check that asks for the call's standard input", check: checkReadsStdin, read: "checked stdin \n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-			f.leakCheck(tc.check)
-			argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
-			got := f.run(1, argv...)
-			if !got.Ran || got.Exit != 0 || got.Output != "posted\n" {
-				t.Fatalf("gh %q = %+v; want gh's answer, exit 0", argv, got)
-			}
-			ran := f.invocations(false)
-			if len(ran) != 1 {
-				t.Fatalf("gh %q ran gh %d times: %+v", argv, len(ran), ran)
-			}
-			want := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done.\n\n" + footer(implementer, question, 1, "")}
-			if !slices.Equal(ran[0].Argv, want) {
-				t.Errorf("gh ran with %q, want %q", ran[0].Argv, want)
-			}
-			if env := f.wantEnv("acme"); !slices.Equal(ran[0].Env, env) {
-				t.Errorf("gh ran with the environment\n%q\nwant exactly\n%q", ran[0].Env, env)
-			}
-			if checked := f.checked(); !strings.Contains(checked, checkedCall(want)) {
-				t.Errorf("the check was handed %q, want the whole call %q", checked, want)
-			}
-			if tc.read != "" && !strings.Contains(f.checked(), tc.read) {
-				t.Errorf("the check read %q on the call's standard input, want the empty buffer %q", f.checked(), tc.read)
-			}
-			row, _ := f.calls.row(question, 1)
-			if row.Result == nil || *row.Result != got.Output || row.Exit == nil || *row.Exit != 0 {
-				t.Errorf("the call is recorded as %+v; want gh's output and exit 0", row)
-			}
-		})
+	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
+	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
+	got := f.run(1, argv...)
+	if !got.Ran || got.Exit != 0 || got.Output != "posted\n" {
+		t.Fatalf("gh %q = %+v; want gh's answer, exit 0", argv, got)
+	}
+	ran := f.invocations(false)
+	if len(ran) != 1 {
+		t.Fatalf("gh %q ran gh %d times: %+v", argv, len(ran), ran)
+	}
+	want := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done.\n\n" + footer(implementer, question, 1, "")}
+	if !slices.Equal(ran[0].Argv, want) {
+		t.Errorf("gh ran with %q, want %q", ran[0].Argv, want)
+	}
+	if env := f.wantEnv("acme"); !slices.Equal(ran[0].Env, env) {
+		t.Errorf("gh ran with the environment\n%q\nwant exactly\n%q", ran[0].Env, env)
+	}
+	row, _ := f.calls.row(question, 1)
+	if row.Result == nil || *row.Result != got.Output || row.Exit == nil || *row.Exit != 0 {
+		t.Errorf("the call is recorded as %+v; want gh's output and exit 0", row)
 	}
 }
 
@@ -1983,7 +1821,7 @@ func TestTheGuardReadsTheCallsRepositoryAndFiles(t *testing.T) {
 			t.Fatalf("the call's footer: %s", why)
 		}
 		guard := leakguard.New(leakguard.Options{
-			Check: f.path, Env: append(slices.Clone(f.answer.host.Environ), leakguard.RulesFileVar+"="+f.answer.rules),
+			Env:        append(slices.Clone(f.answer.host.Environ), leakguard.RulesFileVar+"="+f.answer.rules),
 			Visibility: func(context.Context, string) (leakguard.Visibility, error) { return leakguard.Public, nil },
 		})
 		_, err := guard.GhCall(context.Background(), leakguard.GhRequest{Args: run, Repo: "acme/widgets"})
@@ -2005,7 +1843,6 @@ func TestTheGuardIsGivenOnlyTheAllowedNamesOfTheDaemonsEnvironment(t *testing.T)
 		"XDG_CONFIG_HOME": t.TempDir(), "XDG_CACHE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "XDG_STATE_HOME": t.TempDir(),
 	}
 	keptOut := map[string]string{"LEGION_TEST_DAEMON_SECRET": "the daemon's own secret", "SSL_CERT_FILE": "/the/daemons/ca.pem",
-		leakguard.CheckVar: f.path, leakguard.BytecodeCheckerVar: "cpython-313:" + strings.Repeat("0", 64),
 		leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir())}
 	daemon := []string{"PATH=" + os.Getenv("PATH")}
 	for name, value := range allowed {
@@ -2083,9 +1920,6 @@ func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testin
 		if ran := f.invocations(false); len(ran) != 0 {
 			t.Errorf("gh ran for a call the deployment's rules refused: %+v", ran)
 		}
-		if f.checked() == "" {
-			t.Errorf("the shared check was never run for %q", argv)
-		}
 		if reads := f.guardReads(); len(reads) != 1 || !slices.Contains(reads[0].Argv, "repos/acme/widgets") {
 			t.Errorf("the guard's visibility reads were %+v; want one read of repos/acme/widgets", reads)
 		}
@@ -2094,8 +1928,15 @@ func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testin
 			t.Errorf("the refused call is recorded as %+v (%t); want the rules' refusal and no exit", row, recorded)
 		}
 		lines := f.logLines("answers: gh call refused by the leak guard")
-		if len(lines) != 1 || lines[0]["repository"] != "acme/widgets" || !strings.Contains(fmt.Sprint(lines[0]["why"]), report) {
-			t.Errorf("the refusal logged %v; want one line naming acme/widgets and %q", lines, report)
+		if len(lines) != 1 {
+			t.Fatalf("the guard's refusal logged %d lines, want one: %s", len(lines), f.logs)
+		}
+		if line := lines[0]; line["issue"] != "LEG-1" || line["role"] != "implementer" || line["repository"] != "acme/widgets" ||
+			!strings.Contains(fmt.Sprint(line["why"]), report) || line["question"] != question || line["seq"] != float64(1) {
+			t.Errorf("the refusal line = %v; want the issue LEG-1, the role implementer, acme/widgets and %q", line, report)
+		}
+		if ordinary := f.logLines("answers: gh"); len(ordinary) != 1 {
+			t.Errorf("the refused call logged %d `answers: gh` lines, want the one every call logs: %s", len(ordinary), f.logs)
 		}
 	})
 	t.Run("the deployment names none", func(t *testing.T) {
@@ -2115,9 +1956,6 @@ func TestALoopWriteNamingAPrivateNameOfTheDeploymentsRuleFileIsRefused(t *testin
 		}
 		if ran := f.invocations(false); len(ran) != 1 {
 			t.Errorf("gh %q ran gh %d times, want once: %+v", argv, len(ran), ran)
-		}
-		if f.checked() == "" {
-			t.Errorf("the shared check was never run for %q", argv)
 		}
 		if reads := f.guardReads(); len(reads) != 0 {
 			t.Errorf("the guard read the visibility %+v with no rule named, want no read", reads)

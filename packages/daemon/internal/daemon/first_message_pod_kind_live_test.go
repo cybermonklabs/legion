@@ -95,8 +95,6 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		_ = client.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
 	})
 	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
-	leakAPI := serveLiveLeakCheck(t)
-
 	seedFirstMessagePod(t, r, issue)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
 	seedFirstMessagePlan(t, r, issue, implementer)
@@ -115,7 +113,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, host, strings.TrimPrefix(address, "tcp://"))
-		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
+		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st

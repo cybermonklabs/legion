@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	renderedIssueVolumePaths = 12
+	renderedIssueVolumePaths = 11
 	newToolCache             = "legion-a-new-tools-cache"
 	newMount                 = TreeRoot + "/artifacts"
 	newAgentCache            = "legion-a-new-agent"
@@ -25,13 +25,13 @@ const (
 var (
 	ompVolumeVariables = []string{
 		"XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR", "GOCACHE", "GOMODCACHE",
-		"BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "PUBLIC_LEAK_CHECK",
+		"BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
 	}
 	renderedVolumeVariables = map[runtime.Backend][]string{
 		runtime.BackendOmp:    ompVolumeVariables,
 		runtime.BackendClaude: append(slices.Clone(ompVolumeVariables), "CLAUDE_CONFIG_DIR"),
 	}
-	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 12, runtime.BackendClaude: 13}
+	renderedIssueVolumePathsOf = map[runtime.Backend]int{runtime.BackendOmp: 11, runtime.BackendClaude: 12}
 )
 
 func TestEveryPathTheRendererPutsOnTheIssueVolumeIsNamedByTheTrimmersLists(t *testing.T) {

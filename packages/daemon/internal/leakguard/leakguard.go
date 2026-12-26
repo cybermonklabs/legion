@@ -22,27 +22,24 @@ const (
 )
 
 type Options struct {
-	Check           string
-	Visibility      func(ctx context.Context, slug string) (Visibility, error)
-	GhRead          func(slug string, environ []string) (GhReadChild, error)
-	Clock           Clock
-	OnVisibility    func(VisibilitySource)
-	OnStep          func(Step)
-	OnTLSTimeout    func(host string, event tlstimeout.Event)
-	Env             []string
-	Curl            string
-	LsRemoteOrigin  string
-	OnCurl          func(path string, response CurlResponse)
-	Stderr          io.Writer
-	RoleState       string
-	PrivateCopyBase string
+	Visibility     func(ctx context.Context, slug string) (Visibility, error)
+	GhRead         func(slug string, environ []string) (GhReadChild, error)
+	Clock          Clock
+	OnVisibility   func(VisibilitySource)
+	OnStep         func(Step)
+	OnTLSTimeout   func(host string, event tlstimeout.Event)
+	Env            []string
+	Curl           string
+	LsRemoteOrigin string
+	OnCurl         func(path string, response CurlResponse)
+	Stderr         io.Writer
+	RoleState      string
 }
 
 type Guard struct {
 	opts                                                                       Options
 	noAnswer                                                                   string
 	curl                                                                       string
-	privateBase, privateFallback                                               string
 	waitDelay                                                                  time.Duration
 	onWait                                                                     func(argv []string, waitErr error)
 	heldReadBound, ghReadBound, curlReserve, lsRemoteBound, pushReadStallBound time.Duration
@@ -55,12 +52,9 @@ type Guard struct {
 }
 
 func New(opts Options) *Guard {
-	g := &Guard{opts: opts, curl: curlProgram, privateBase: PrivateCopyBase, privateFallback: privateCopyFallback, blobBound: 32 << 20, numstatBound: 64 << 10}
+	g := &Guard{opts: opts, curl: curlProgram, blobBound: 32 << 20, numstatBound: 64 << 10}
 	if opts.Curl != "" {
 		g.curl = opts.Curl
-	}
-	if opts.PrivateCopyBase != "" {
-		g.privateBase, g.privateFallback = opts.PrivateCopyBase, opts.PrivateCopyBase
 	}
 	g.noAnswer = noAnswer(g.base())
 	return g
@@ -127,19 +121,6 @@ type TextRequest struct {
 
 func (g *Guard) Text(ctx context.Context, req TextRequest) error {
 	const what = "the text"
-	check, err := g.sharedCheck(what)
-	if err != nil {
-		return err
-	}
-	defer check.remove()
-	if check.path != "" {
-		if err := g.shared(ctx, what, child{
-			argv:  modeArgv(check.path, "check-public-text", "-"),
-			stdin: strings.NewReader(req.Text),
-		}); err != nil {
-			return err
-		}
-	}
 	rules, err := g.rules(what)
 	if err != nil {
 		return err

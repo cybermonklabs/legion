@@ -399,7 +399,7 @@ after boot and at each orphan sweep tick), `controller_credential`
 (the API's build of an operator-run controller's GitHub credential), `close_root_read` (the root
 close check's branch and pull request reads), `pod_update` (the update round's workspace reads),
 `handoff_pull_request`, `review_assign`, `review_submit`,
-`token_identity`, `leak_check`, `rate_reading`, and
+`token_identity`, `rate_reading`, and
 `other` for a call no code path names). A read inside a code path that names a narrower kind keeps
 it: a launch's role file read
 counts as `role_file`. Only the calls made with an installation's token reach `core_own` and

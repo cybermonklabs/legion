@@ -36,8 +36,6 @@ type roleProfileTmux struct {
 type roleProfileKubernetes struct {
 	Image, Kubeconfig, Context string
 	RouteConfigMap             string
-	LeakCheckRepository        string
-	LeakCheckDigest            string
 	Broker                     kindBroker
 }
 
@@ -125,7 +123,6 @@ func writeRoleProfileConfig(t testing.TB, f roleProfileFile) string {
 			"pod":                pod,
 			"agent_secrets":      k.Broker.agentSecrets(),
 		}}
-		file["leak_check"] = map[string]string{"repository": k.LeakCheckRepository, "manifest_sha256": k.LeakCheckDigest}
 	default:
 		t.Fatal("a role-profile proof's file names the tmux runtime or the Kubernetes runtime")
 	}

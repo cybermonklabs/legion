@@ -95,17 +95,13 @@ leak_engine=''
 # command, unless every <text> and every <asset> passes this repository's own
 # private-name rules, the rule file
 # .github/private-names.toml as this checkout holds
-# it. That rule file alone is run, and no shared check: this job holds no
-# credential for the private repository that publishes the shared one and needs
-# none, since every refusal of the measured window was of this repository's own
-# classes.
+# it.
 #
 # <write> names the write in the refusal. It is a fixed phrase, never anything
 # read from the release, so the refusal carries no private name of its own. An
 # <asset> is checked by its own file name and by the member names of the archive
-# it is, which is the shared check's policy for a compressed file; an asset that
-# is no archive this lane lists - the releases ship SHA256SUMS - is checked by
-# its bytes.
+# it is; an asset that is no archive this lane lists - the releases ship
+# SHA256SUMS - is checked by its bytes.
 #
 # A refusal says that it refused and which write it refused, and neither the
 # line that matched nor the class that matched it: a public repository's Actions

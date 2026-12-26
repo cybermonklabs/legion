@@ -1,6 +1,7 @@
 /*
  * disposable: the helper that the prepush strace control's overlay of the leak guard's push tests
- * runs before the shared leak check reads its update lines (scripts/e2e/docs/prepush-strace-helpers.md).
+ * runs in the push's pre-push hook, before the guard reads git's update lines
+ * (scripts/e2e/docs/prepush-strace-helpers.md).
  *
  *   disposable
  *
@@ -11,13 +12,13 @@
  * In the push through the stepless kit it forks one child, which execs nothing, so the recorder
  * logs no program more for it. The child leaves the push's session and puts /dev/null on its
  * standard streams, so it holds none of the push's pipes; installs a SIGUSR1 handler that returns;
- * writes its pid whole to disposable.pid beside the file PREPUSH_HARNESS_CHECK_LOG names, by a
+ * writes its pid whole to disposable.pid in the push's directory, which PREPUSH_PUSH_MARK names, by a
  * rename, so the supervisor never reads half of it; raises SIGUSR1, whose signal-delivery stop is
  * where the inner recorder makes the one PTRACE_GETSIGINFO query the supervisor selects; and waits
  * for SIGKILL. The parent waits for the child and writes its wait status to
  * records/<child pid>.status beside this program's own file, which outlives the push's directory.
  * It exits 0 only when the child died of SIGKILL. If no kill comes within 60 s it kills the child
- * itself, so no process of the push is left, and exits 1, which fails the leak check and so the
+ * itself, so no process of the push is left, and exits 1, which fails the pre-push hook and so the
  * push: a missing kill is never a pass.
  *
  * Build: gcc -std=c11 -O2 -Wall -Wextra -Werror -o disposable disposable.c
@@ -91,14 +92,13 @@ int main(int argc, char **argv) {
     return 2;
   }
   if (!stepless(getenv("PATH"))) return 0;
-  const char *log = getenv("PREPUSH_HARNESS_CHECK_LOG");
-  if (log == NULL || log[0] != '/' || strlen(log) >= PATH_MAX) {
-    fputs("disposable: PREPUSH_HARNESS_CHECK_LOG names no absolute path\n", stderr);
+  const char *mark = getenv("PREPUSH_PUSH_MARK");
+  if (mark == NULL || mark[0] != '/' || strlen(mark) >= PATH_MAX) {
+    fputs("disposable: PREPUSH_PUSH_MARK names no absolute path\n", stderr);
     return 2;
   }
   char push[PATH_MAX], self[PATH_MAX], records[PATH_MAX];
-  strcpy(push, log);
-  *strrchr(push, '/') = '\0';
+  strcpy(push, mark);
   ssize_t length = readlink("/proc/self/exe", self, sizeof self - 1);
   if (length < 0) fail("readlink /proc/self/exe");
   self[length] = '\0';

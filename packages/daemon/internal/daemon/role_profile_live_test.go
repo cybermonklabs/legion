@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -402,15 +401,6 @@ func (r *roleProfileRun) startListener() {
 func (r *roleProfileRun) serveGitHub() string {
 	t := r.t
 	repo := "/repos/" + r.repo.String()
-	var leakRoute string
-	var tarball []byte
-	if !r.tmux {
-		setting, err := liveLeakCheckSetting()
-		if err != nil {
-			t.Fatal(err)
-		}
-		leakRoute, tarball = "/repos/"+setting.Repository.String()+"/tarball/", leakguardtest.GitHubTarball(t, liveLeakCheckMembers())
-	}
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		path := req.URL.Path
 		var number int
@@ -441,8 +431,6 @@ func (r *roleProfileRun) serveGitHub() string {
 		case req.Method == http.MethodPost && path == repo+"/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
-		case leakRoute != "" && req.Method == http.MethodGet && strings.HasPrefix(path, leakRoute):
-			_, _ = w.Write(tarball)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
@@ -770,14 +758,9 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 	} else {
 		var streamPort int
 		workerStream, streamPort = heldPort(t, r.bind)
-		setting, err := liveLeakCheckSetting()
-		if err != nil {
-			t.Fatal(err)
-		}
 		f.AdvertiseHost, f.WorkerStreamPort = r.host, streamPort
 		f.Kubernetes = &roleProfileKubernetes{
 			Image: r.image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, RouteConfigMap: roleProfileRouteConfigMap,
-			LeakCheckRepository: setting.Repository.String(), LeakCheckDigest: setting.ManifestSHA256,
 			Broker: kindBrokerFromEnv(t),
 		}
 	}

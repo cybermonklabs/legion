@@ -15,7 +15,6 @@
 ["TestACommitUnderGitConfigNoSystemFalseKeepsItsTrailers"]	300
 ["TestACompleteAnswerIsStoredAfterGhHangsUp"]	300
 ["TestAConflictedBookmarkIsJJsOwnRefusal"]	300
-["TestACurlVisibilityReadHandsItsActualCountsToTheEnclosingGuard"]	300
 ["TestADeliberateSecondPostIsKeyedOnItsOwn"]	300
 ["TestADescendantOfTheWorkingCopyGoesWithItsWaitingWrite"]	300
 ["TestADispatchDuringAnUnkeyedResendIsJournaledAsNoKeyedAttempt"]	300
@@ -39,7 +38,7 @@
 ["TestAGraphQLAnswerThatSaysNothingLeavesTheAttemptUnanswered"]	300
 ["TestAGraphQLRefusalIsAnsweredSoTheNextRunPostsAtOnce"]	300
 ["TestAGuardCountsFileCarriesTheRelaysCountsAndReadsAnOlderOne"]	300
-["TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRealGhOneEnvironment"]	300
+["TestAGuardedCallAndTheGuardsReadThroughLegionGhHandTheRealGhOneEnvironment"]	300
 ["TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh"]	300
 ["TestAHelpOrVersionClusterRunsNoStep"]	300
 ["TestAJournalThatDoesNotParseIsReported"]	300
@@ -89,12 +88,10 @@
 ["TestARevisionArgumentInSeveralWordsRepeatsItsOption"]	300
 ["TestARevisionArgumentSendsTheCommitsItNamedBeforeTheStep"]	300
 ["TestARevisionJJMovesToTheRewrittenCommitGoesToThePushAsWritten"]	300
-["TestARoleCheckerNamingAnotherDigestGetsTheWholeGuard"]	300
 ["TestARoleIdentityTableThatDoesNotParseChangesNothing"]	300
 ["TestASameSecondRetrySendsTheCommitTheRefusedPushMade"]	300
 ["TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal"]	300
 ["TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus"]	300
-["TestASignalToLeakChecksGroupStopsTheSharedCheck"]	300
 ["TestASignalToLegionGhsGroupStopsWhatItStartedBeforeGh"]	300
 ["TestASignalToThePrePushHookStopsItsPushStep"]	300
 ["TestAStateReadFailsClosed"]	300
@@ -185,7 +182,7 @@
 ["TestEveryReaderOfGHConfigDirInGhsTreeFindsTheRoutedDirectory"]	300
 ["TestEveryRelayEntryRejectsTheCallersTrustOverrides"]	300
 ["TestEveryRoleOfATaskReusesItsOneWorkingCopy"]	300
-["TestGhCallModeDecidesTheUncheckedCallsBeforeTheReadGrammar"]	300
+["TestGhCallModeDecidesTheUnguardedCalls"]	300
 ["TestGhCallerDeadlineIsALaterTimeInUnixMilliseconds"]	300
 ["TestGhChildGitConfigKeepsOnlyTheRuntimesPairs"]	300
 ["TestGhChildGitConfigKeepsPersistedCloneMaintenance"]	300
@@ -215,7 +212,6 @@
 ["TestGhPeriodicLinesCountGuardAndCallerOutcomesOnce"]	300
 ["TestGhPrivateIsTheUsersAlone"]	300
 ["TestGhRESTKeyNamesThePathAfterTheRepository"]	300
-["TestGhReadsUnderTheDeploymentsChecker"]	300
 ["TestGhRefusalShowsMatch"]	300
 ["TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn"]	300
 ["TestGhRepoGitConfigRefusalSeesWhatALaterGitReads"]	300
@@ -223,7 +219,6 @@
 ["TestGhTellsAVisibilityRead404AsNotFound"]	300
 ["TestGhVisibilityReadLetsThroughOnlyTheExactReads"]	300
 ["TestGhsChildEnvironmentGivesGhNeitherOfLegionGhsOwnVariables"]	300
-["TestGhsChildEnvironmentKeepsTheLeakCheckAndItsChecker"]	300
 ["TestGitCredentialAnswersAForksParentToken"]	300
 ["TestGitCredentialAnswersAForksSourceTokenWhenItsParentIsNotServed"]	300
 ["TestGitCredentialAnswersARenamedRepositoryWithTheOwnerItMovedTo"]	300
@@ -280,10 +275,7 @@
 ["TestLeakCheckTextRunsTheGuardOverWhatItIsPiped"]	300
 ["TestLeakCheckWithNoRuleFileRunsNoRuleSilently"]	300
 ["TestLegionConformance"]	300
-["TestLegionGhAnswersTheSharedChecksParentLookup"]	300
-["TestLegionGhAnswersTheSharedChecksVisibilityRead"]	300
 ["TestLegionGhChecksABranchPlaceholderThatSelectsLegion"]	300
-["TestLegionGhChecksAReadAndReadsNoVisibility"]	300
 ["TestLegionGhChecksEveryGraphQLCommitDestination"]	300
 ["TestLegionGhChecksGraphQLCommitAdditionsFromFields"]	300
 ["TestLegionGhChecksGraphQLCommitText"]	300
@@ -294,13 +286,12 @@
 ["TestLegionGhCountsGhAPIVerboseAtTheRelay"]	300
 ["TestLegionGhDistinguishesLookupFromStdinMutation"]	300
 ["TestLegionGhDoesNotClearAnUnexpandedGraphQLIDList"]	300
-["TestLegionGhEndsTheParentLookupOnASignal"]	300
 ["TestLegionGhExecsTheRealGhWithTheOwnersDirectory"]	300
 ["TestLegionGhFindsDefaultPrivateNamesRules"]	300
 ["TestLegionGhForwardsATerminatingSignalToGh"]	300
 ["TestLegionGhGraphQLQuotaReceiptsFromChildRelay"]	300
 ["TestLegionGhGraphQLQuotaStreamsDataBeforeLateRefusal"]	300
-["TestLegionGhGuardsAReadWholeUnderAnUnprovenCheck"]	300
+["TestLegionGhGuardsAReadWhole"]	300
 ["TestLegionGhGuardsEveryWrite"]	300
 ["TestLegionGhHandlesGraphQLRequestShapes"]	300
 ["TestLegionGhHandsGhTheBodyFileBytesItScanned"]	300
@@ -330,9 +321,6 @@
 ["TestLegionGhReadsNoHelpForTheGuardsVisibilityReads"]	300
 ["TestLegionGhRecordsTheGuardsGhTLSHandshakeTimeoutWhenTheCallIsOver"]	300
 ["TestLegionGhRefusesAHelpFlagBeforeTheCommandAndRunsNothing"]	300
-["TestLegionGhRefusesAReadThatCarriesACredential"]	300
-["TestLegionGhRefusesAReadWhoseGuardCannotRun"]	300
-["TestLegionGhRefusesAReadWhoseGuardIsStopped"]	300
 ["TestLegionGhRefusesARealGhThatRunsLegionGhAgain"]	300
 ["TestLegionGhRefusesAWatchAndNamesTheEnvoyEventThatEndsIt"]	300
 ["TestLegionGhRefusesDuplicateRESTHistoryKeys"]	300
@@ -348,7 +336,6 @@
 ["TestLegionGhScansAFileAsEachInputNamedByTheCall"]	300
 ["TestLegionGhScansTheValueOfAnAttachedTitle"]	300
 ["TestLegionGhScopesTypedGraphQLPlaceholders"]	300
-["TestLegionGhStopsTheGuardsReadAndEndsOnASignalThatCameBeforeTheForwarding"]	300
 ["TestLegionGhTakesGraphQLDestinationFromSentBody"]	300
 ["TestLegionGhUsesSuppliedGraphQLIDAfterAttachedBoolean"]	300
 ["TestLegionGhWritesTheStepItStarts"]	300
@@ -358,7 +345,6 @@
 ["TestModelTokenPrintsTheAccessTokenOrExitsWithTheReason"]	300
 ["TestModelTokenRefusesAMissingFlagBeforeCallingCognito"]	300
 ["TestNoRefusalPathPrintsACanary"]	300
-["TestNumberedPullRequestsWithTheInstalledLeakChecker"]	300
 ["TestOnlyAPipeIsOpenedAsTheContainersLog"]	300
 ["TestOnlyTheDeploymentsOwnOwnersAreKeyed"]	300
 ["TestP0BoundCommands"]	300
@@ -450,7 +436,6 @@
 ["TestSessionsImportRefusesSymlinkedSessionDirectory"]	300
 ["TestSessionsImportRefusesSymlinkedSessionFiles"]	300
 ["TestSessionsImportRefusesWhatIsNotAClaimsList"]	300
-["TestSharedCheckParentLookupTakesOnlyTheExactLookup"]	300
 ["TestShippedLegionYAMLExamplePassesCheckConfig"]	300
 ["TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity"]	300
 ["TestStartLogsEachConfigurationWarningOnceAsItBoots"]	300
@@ -500,7 +485,6 @@
 ["TestTheCacheTreatsMissingStorageAsANonfatalMiss"]	300
 ["TestTheCacheWaitsForEveryPublisherOfTheSameKey"]	300
 ["TestTheClaimsListPrintsTheCause"]	300
-["TestTheClaimsListPrintsTheLeakCheckCause"]	300
 ["TestTheCredentialHelpersForkReadIsCountedOnItsLine"]	300
 ["TestTheDryRunParserNamesABlockWithNoLine"]	300
 ["TestTheDryRunParserPlacesEveryCapturedLine"]	300
@@ -535,8 +519,6 @@
 ["TestTheP0LineNeedsBothP0KeysAndShowsTheReasonAsTerminalText"]	300
 ["TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsTheirOwn"]	300
 ["TestThePanesJJNeverRunsItselfAgain"]	300
-["TestTheParentLookupGoesThroughTheRelay"]	300
-["TestTheParentLookupIsStoppedAtItsBound"]	300
 ["TestThePauseLinesShowAReasonAsTerminalText"]	300
 ["TestThePodWrappersFilterOfJJsOutputIsLegionJJs"]	300
 ["TestThePodsRecordOfFinishedReadsDropsTheLeastRecentlyRead"]	300
@@ -567,7 +549,6 @@
 ["TestTheRelaysConfigDirectoryHoldsNoTokenWhileGhRuns"]	300
 ["TestTheRoleConfigFilesFlagTakesARoleOncePerArmAndReadsEach"]	300
 ["TestTheRuntimesGhWrappersAreOnesLegionGhAccepts"]	300
-["TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh"]	300
 ["TestTheShippedWordsNameTheWaitingLineCount"]	300
 ["TestTheSlotsLineTheJSONAndTheTickAgree"]	300
 ["TestTheStateLineCountsEachOpenCheckOfAnIssue"]	300

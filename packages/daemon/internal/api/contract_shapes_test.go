@@ -1166,6 +1166,11 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims"}:   heldPodsNoLongerWritten,
 	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}: heldPodsNoLongerWritten,
+
+	{answer: AnswerState, path: "issues.*.workers.*.claim.leakCheckCause"}: leakCheckCauseNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.claims.*.claim.leakCheckCause"}:  leakCheckCauseNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "workers.*.claim.leakCheckCause"}:    leakCheckCauseNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "claims.*.claim.leakCheckCause"}:     leakCheckCauseNoLongerWritten,
 }
 
 const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause holds a pod after the project's resume, so no " +
@@ -1173,6 +1178,11 @@ const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
 	"reads a refusal's code and sentence alone)"
+
+const leakCheckCauseNoLongerWritten = "leak-check-cause-removed (20261226173841): Legion runs no shared public leak check, so no " +
+	"launch is refused for want of one and no claim view carries the cause; the key was `omitempty` on api.ClaimView, " +
+	"and every reader since contract 87 takes it as optional (leakCheckCause: nonEmptyString.optional() in the contracts' " +
+	"legionClaimView)"
 
 func TestEveryOptionalKeyNoLongerWrittenIsDescribedAndUnwritten(t *testing.T) {
 	records := shapeRecordsOfBuild(t)

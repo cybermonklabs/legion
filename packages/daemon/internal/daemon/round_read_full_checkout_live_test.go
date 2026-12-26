@@ -119,7 +119,6 @@ type fullCheckoutRun struct {
 	gitCA                                []byte
 	model                                *fullCheckoutModel
 	tokens                               *firstMessagePodTokens
-	leakAPI                              string
 	streamSocket                         *os.File
 	streamPort                           int
 	streamURL                            string

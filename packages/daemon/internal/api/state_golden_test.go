@@ -668,14 +668,13 @@ func TestOperatorClaimsGolden(t *testing.T) {
 		},
 		operatorClaim(),
 		{
-			Token:          "legion-legion-legion-211-tester",
-			Tree:           "LEGION-211",
-			Issue:          "LEGION-211",
-			Role:           claim.RoleTester,
-			Generation:     3,
-			State:          string(ClaimStarting),
-			Budgets:        BudgetsView{LaunchFailures: 2},
-			LeakCheckCause: "the shared public leak check could not be installed: the pod's launcher did not answer the install of leak-check-v3 within 2m0s",
+			Token:      "legion-legion-legion-211-tester",
+			Tree:       "LEGION-211",
+			Issue:      "LEGION-211",
+			Role:       claim.RoleTester,
+			Generation: 3,
+			State:      string(ClaimStarting),
+			Budgets:    BudgetsView{LaunchFailures: 2},
 		},
 	}})
 }

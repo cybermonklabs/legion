@@ -55,7 +55,7 @@ func retryKillLaunchers(t *testing.T, receive func(context.Context, memoryKillCa
 	t.Helper()
 	logs := &lockedLog{}
 	killed, controllerKilled := retryKillReceivers(receive)
-	launchers := newLaunchers(testLeakCheck, nil, nil, killed, controllerKilled, nil, slogTo(logs))
+	launchers := newLaunchers(nil, killed, controllerKilled, nil, slogTo(logs))
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
 	fc := clocktest.New(rigNow)
@@ -372,7 +372,7 @@ func TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore(t *
 					<-receiverReturn
 					return ctx.Err()
 				})
-				launchers := newLaunchers(testLeakCheck, nil, nil, killed, controllerKilled, nil, slogTo(&logs))
+				launchers := newLaunchers(nil, killed, controllerKilled, nil, slogTo(&logs))
 				ctx, cancel := context.WithCancel(context.Background())
 				t.Cleanup(cancel)
 				launchers.memoryKills.ctx = ctx

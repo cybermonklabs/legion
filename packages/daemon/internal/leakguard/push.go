@@ -94,11 +94,6 @@ func PushName(remote string) string {
 
 func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
-	check, err := g.sharedCheck(what)
-	if err != nil {
-		return err
-	}
-	defer check.remove()
 	rules, rulesErr := g.rules(what)
 	plan := sync.OnceValues(func() (*pushRead, error) { return g.planPush(ctx, req, what) })
 	var remotes []string
@@ -115,20 +110,6 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 					return &SetupFailure{What: what, Why: pushReadFailed, Err: err}
 				}
 			}
-		}
-	}
-	if check.path != "" {
-		var lines strings.Builder
-		for _, update := range req.Updates {
-			lines.WriteString(update.Line())
-			lines.WriteString("\n")
-		}
-		if err := g.shared(ctx, what, child{
-			argv:  []string{"bash", check.path, req.Remote, req.URL},
-			dir:   req.Dir,
-			stdin: strings.NewReader(lines.String()),
-		}); err != nil {
-			return err
 		}
 	}
 	if rulesErr != nil {

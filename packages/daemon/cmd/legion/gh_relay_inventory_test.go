@@ -27,9 +27,8 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 		{"08 guard curl after unanswered gh", "guard-curl", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 1, 0},
 		{"09 public push parent curl", "public-parent", "GET", "api.github.com", "/repos/acme/widgets", 2, 0, 0, 0, 1, 0},
 		{"10 credential fork curl", "credential", "GET", "api.github.com", "/repos/outside-author/sample-project", 1, 0, 0, 0, 0, 0},
-		{"11 shared check read", "shared", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 0, 0},
-		{"12 pre-push guard", "pre-push", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 1, 0},
-		{"13 older guard invokes PATH gh", "old-guard", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 0, 0},
+		{"11 pre-push guard", "pre-push", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 1, 0},
+		{"12 older guard invokes PATH gh", "old-guard", "GET", "api.github.com", "/repos/acme/widgets", 1, 0, 0, 0, 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,9 +57,6 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 					env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
 					env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
 				}
-			case "shared":
-				env[leakguard.VisibilityReadVar] = "acme/widgets"
-				args = leakguard.VisibilityReadArgs("acme/widgets")
 			case "old-guard":
 				env[leakguard.VisibilityReadVar] = "acme/widgets"
 				args = leakguard.VisibilityReadWithHeadersArgs("acme/widgets")
@@ -154,19 +150,4 @@ func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line str
 	env["LEGION_TEST_SHIM_PRE_PUSH"] = "1"
 	_, wait := ghShim(t, dir, "", env, line, "origin", "https://github.com/acme/widgets.git")
 	return wait()
-}
-
-func TestTheParentLookupGoesThroughTheRelay(t *testing.T) {
-	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	env["GH_HOST"] = "github.com"
-	ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/repos/acme/widgets"})
-	run := ghRelayRun(t, env, leakguard.ParentLookupArgs("acme/widgets")...)
-	if run.code != 0 || run.stdout != ghRelayBody {
-		t.Errorf("the lookup = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", run.code, run.stdout, run.stderr, ghRelayBody)
-	}
-	if sent := proxy.relayTake(); len(sent) != 1 || sent[0].uri != "/repos/acme/widgets" {
-		t.Errorf("the lookup sent %+v upstream, want its one GET of /repos/acme/widgets", sent)
-	}
-	ghRelayRequireSocket(t, env)
 }

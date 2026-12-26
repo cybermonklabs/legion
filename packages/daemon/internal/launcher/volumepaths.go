@@ -1,7 +1,5 @@
 package launcher
 
-import "github.com/sjawhar/legion/daemon/internal/leakguard"
-
 const VolumeRoot = "/legion"
 
 type EntryRule string
@@ -44,5 +42,4 @@ var ProtectedPaths = []string{
 	VolumeRoot + "/uv/python",
 	VolumeRoot + "/scratch/cache/" + playwrightRegistryDir,
 	VolumeRoot + "/scratch/cache/" + claudeCodeCacheDir,
-	leakguard.InstallDir,
 }

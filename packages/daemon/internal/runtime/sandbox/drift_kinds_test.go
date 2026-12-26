@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -59,9 +58,6 @@ func facetCases() map[string]facetCase {
 		"a shape it cannot read": {edit: func(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) {
 			holdPodShape(t, g, r, loc.Sandbox.Name, "{not a shape")
 		}, kind: runtime.DriftUnreadableShape},
-		"another leak check digest": {now: func(o *Options) {
-			o.LeakCheckSetting = leakguard.Setting{Repository: testLeakCheck.Repository, ManifestSHA256: strings.Repeat("7c", 32)}
-		}, kind: runtime.DriftLeakCheck},
 		"another account": {now: func(o *Options) { o.Pod.ServiceAccount = otherAccount }, kind: runtime.DriftAccount},
 		"a role's overlays": {before: func(o *Options) {
 			withOperatorMount(o)
