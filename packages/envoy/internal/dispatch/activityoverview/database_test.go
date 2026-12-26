@@ -172,3 +172,66 @@ func TestNoFigureCountsAProjectTheCallerCannotSee(t *testing.T) {
 		t.Errorf("counts = %+v for a caller that names the project, want its two issues", byName)
 	}
 }
+
+// TestAFailedAttemptNeverMarksAnotherProcessesPass is finding 9, executed. A worker whose pass
+// fails records the attempt, and marks the published pass only while that is still the pass it
+// read: a pass another process finished in the meantime keeps its own state, because telling
+// every reader that current data is stale is the worse fault.
+func TestAFailedAttemptNeverMarksAnotherProcessesPass(t *testing.T) {
+	seed := openSeeded(t)
+	ctx := context.Background()
+	// Before any pass, a failure is the attempt it was, and the surface reads missing with the
+	// reason rather than missing with none - there is no pass row to update.
+	before, err := seed.tables.LastPass(ctx)
+	if err != nil || !before.Missing {
+		t.Fatalf("last pass before any fill = %+v, %v; want missing", before, err)
+	}
+	if err := seed.tables.recordFailure(ctx, before, "its last pass did not finish", time.Now().UTC()); err != nil {
+		t.Fatalf("record the first failure: %v", err)
+	}
+	first, err := seed.tables.LastPass(ctx)
+	if err != nil {
+		t.Fatalf("last pass: %v", err)
+	}
+	if !first.Missing || first.Reason != "its last pass did not finish" {
+		t.Errorf("after the first failed attempt the surface reads %+v, want missing with its reason", first)
+	}
+	// One pass finishes; a worker reads it, and while that worker runs another process finishes
+	// a later pass. The first worker's failure must not mark the pass it never ran.
+	if _, err := seed.tables.fill(ctx, time.Now().UTC()); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+	stale, err := seed.tables.LastPass(ctx)
+	if err != nil || stale.Missing {
+		t.Fatalf("the pass a worker reads = %+v, %v; want a pass", stale, err)
+	}
+	if _, err := seed.tables.fill(ctx, time.Now().UTC().Add(time.Minute)); err != nil {
+		t.Fatalf("the later pass: %v", err)
+	}
+	published, err := seed.tables.LastPass(ctx)
+	if err != nil || published.Observed.Equal(stale.Observed) {
+		t.Fatalf("the later pass did not move observed_at (%v), so the fence is not exercised", err)
+	}
+	if err := seed.tables.recordFailure(ctx, stale, "its last pass did not finish", time.Now().UTC()); err != nil {
+		t.Fatalf("record the stale failure: %v", err)
+	}
+	after, err := seed.tables.LastPass(ctx)
+	if err != nil {
+		t.Fatalf("last pass after the stale failure: %v", err)
+	}
+	if after.Behind {
+		t.Error("a worker's stale failure marked a pass it did not run: the fence did not hold")
+	}
+	// The control: a failure that names the published pass does mark it, so the fence is not
+	// simply refusing every write.
+	if err := seed.tables.recordFailure(ctx, published, "its last pass did not finish", time.Now().UTC()); err != nil {
+		t.Fatalf("record the current failure: %v", err)
+	}
+	marked, err := seed.tables.LastPass(ctx)
+	if err != nil {
+		t.Fatalf("last pass after the current failure: %v", err)
+	}
+	if !marked.Behind || marked.Reason == "" {
+		t.Errorf("a failure of the published pass left %+v, want it behind with its reason", marked)
+	}
+}

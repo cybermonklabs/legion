@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Every relation this package's statements name, read from its own source: the name after from,
@@ -37,8 +40,9 @@ var createsARelation = regexp.MustCompile(`(?is)create\s+(?:or\s+replace\s+)?(?:
 // kept list with.
 var notRelations = []string{"select", "lateral", "unnest", "json_each", "generate_series", "values"}
 
-// migrationsDir is where the server keeps the statements that create its relations.
-const migrationsDir = "../store/migrations"
+// The migrations are read from the set the server embeds (store.Migrations), not from the
+// source tree: a test runs in a sandbox that holds its runfiles and not the repository, and a
+// check that cannot find the schema must not be mistaken for one that found no fault in it.
 
 func TestEveryRelationThisPackageNamesExistsInTheSchema(t *testing.T) {
 	created := relationsTheSchemaCreates(t)
@@ -161,22 +165,26 @@ func relationsIn(text string) []string {
 // relationsTheSchemaCreates is every relation the migrations create.
 func relationsTheSchemaCreates(t *testing.T) map[string]bool {
 	t.Helper()
-	entries, err := os.ReadDir(migrationsDir)
-	if err != nil {
-		t.Fatalf("read the migrations: %v", err)
-	}
 	created := map[string]bool{}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".up.sql") {
-			continue
+	migrations := store.Migrations()
+	err := fs.WalkDir(migrations, ".", func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case entry.IsDir() || !strings.HasSuffix(path, ".up.sql"):
+			return nil
 		}
-		source, err := os.ReadFile(filepath.Join(migrationsDir, entry.Name()))
+		source, err := fs.ReadFile(migrations, path)
 		if err != nil {
-			t.Fatalf("read %s: %v", entry.Name(), err)
+			return err
 		}
 		for _, match := range createsARelation.FindAllStringSubmatch(string(source), -1) {
 			created[strings.ToLower(match[1])] = true
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	if len(created) == 0 {
 		t.Fatal("the migrations create no relation at all, so the check read nothing")

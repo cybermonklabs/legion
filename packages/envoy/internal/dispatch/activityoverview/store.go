@@ -41,7 +41,9 @@ func (t *Tables) LastPass(ctx context.Context) (Source, error) {
 		Scan(&observed, &completeFrom, &reason)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return Source{Missing: true, Reason: noPass}, nil
+		// No pass has published. Where an attempt failed, that is why, and a reader is told so
+		// rather than being left with a figure that is missing for no stated reason.
+		return t.missingPass(ctx)
 	case err != nil:
 		return Source{}, err
 	}
@@ -58,6 +60,20 @@ func (t *Tables) LastPass(ctx context.Context) (Source, error) {
 // state the rows do not name counts as unknown, never as open or done.
 type counts struct {
 	Total, Open, Done, ClosedOther, Unknown, Blocked int
+}
+
+// missingPass is the source of a surface no pass has published: missing, with the reason the
+// last attempt failed where one did.
+func (t *Tables) missingPass(ctx context.Context) (Source, error) {
+	var reason string
+	err := t.Pool.QueryRow(ctx, `select reason from activity_overview_attempt`).Scan(&reason)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return Source{Missing: true, Reason: noPass}, nil
+	case err != nil:
+		return Source{}, err
+	}
+	return Source{Missing: true, Reason: reason}, nil
 }
 
 // Counts reads the issues of the selection at the cut from the derived rows alone.
@@ -156,9 +172,34 @@ func (t *Tables) fill(ctx context.Context, now time.Time) (int, error) {
 	return int(tag.RowsAffected()), nil
 }
 
+// failureWriteTimeout bounds the failure write on its own. The pass it describes has already run
+// out of its budget, and the context it ran under belongs to the loop: a failure write that
+// waited on that context could hold the wake loop open for as long as the server runs.
+const failureWriteTimeout = 5 * time.Second
+
 // recordFailure leaves the rows of the pass before this one and says why they are the newest
 // there are, so every figure of the next read states its age rather than showing nothing.
-func (t *Tables) recordFailure(ctx context.Context, reason string) error {
-	_, err := t.Pool.Exec(ctx, `update activity_overview_pass set failed_reason = $1 where one`, reason)
+//
+// It is fenced by the pass it describes. `saw` is the pass this worker read before it tried, and
+// the mark lands only while that is still the published pass: another process that finished a
+// pass in the meantime has moved observed_at, and marking its successful pass as failed would
+// tell every reader that current data is stale. A failure before any pass ever finished has no
+// row to mark, so it is recorded as the attempt it was, and a read with no pass answers missing
+// with this reason rather than missing with none.
+func (t *Tables) recordFailure(ctx context.Context, saw Source, reason string, at time.Time) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureWriteTimeout)
+	defer cancel()
+	if _, err := t.Pool.Exec(ctx, `insert into activity_overview_attempt (one, failed_at, reason)
+		values (true, $1, $2)
+		on conflict (one) do update set failed_at = excluded.failed_at, reason = excluded.reason`,
+		at, reason); err != nil {
+		return err
+	}
+	if saw.Missing {
+		// No pass was published when this one began, so there is nothing of a pass to mark.
+		return nil
+	}
+	_, err := t.Pool.Exec(ctx, `update activity_overview_pass set failed_reason = $1
+		where one and observed_at = $2`, reason, saw.Observed)
 	return err
 }

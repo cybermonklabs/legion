@@ -50,6 +50,12 @@ type pass struct {
 func (p *pass) run(ctx context.Context) {
 	passCtx, cancel := context.WithTimeout(ctx, PassTimeout)
 	defer cancel()
+	// The pass this worker read before it tried, which fences the failure write below: a mark
+	// lands only while this is still the published pass.
+	saw, read := p.tables.LastPass(passCtx)
+	if read != nil {
+		saw = Source{Missing: true}
+	}
 	changed, err := p.tables.fill(passCtx, time.Now().UTC())
 	switch {
 	case ctx.Err() != nil:
@@ -59,7 +65,7 @@ func (p *pass) run(ctx context.Context) {
 			slog.Error(passFailedLine, "timeout", PassTimeout.String(), "error", err)
 		}
 		p.behind = true
-		if noted := p.tables.recordFailure(ctx, "its last pass did not finish"); noted != nil {
+		if noted := p.tables.recordFailure(ctx, saw, "its last pass did not finish", time.Now().UTC()); noted != nil {
 			slog.Error("dispatch: the Overview could not record its failed pass", "error", noted)
 		}
 	default:
