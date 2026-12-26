@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -374,6 +375,17 @@ select coalesce(string_agg(g, E'\n' order by g), '') from (
 
 func openMessageIDReaderStore(t *testing.T) *Store {
 	t.Helper()
+	setupStarted := time.Now()
+	phaseStarted := setupStarted
+	phase := "locate Postgres and create directories"
+	finishPhase := func(next string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("private reader-grant setup: phase=%q elapsed=%s total=%s at=%s next=%q",
+			phase, now.Sub(phaseStarted), now.Sub(setupStarted), now.UTC().Format(time.RFC3339Nano), next)
+		phase, phaseStarted = next, now
+	}
+	defer finishPhase("return")
 	postgres := ""
 	env := []string{"TZ=UTC"}
 	if rel := os.Getenv("DISPATCH_TEST_POSTGRES"); rel != "" {
@@ -403,6 +415,10 @@ func openMessageIDReaderStore(t *testing.T) *Store {
 	data := filepath.Join(t.TempDir(), "data")
 	sockets := testtmp.Dir(t, ".s.PGSQL.5432")
 	ctx := testwait.Context(t)
+	if deadline, bounded := ctx.Deadline(); bounded {
+		t.Logf("private reader-grant setup context deadline: %s", deadline.UTC().Format(time.RFC3339Nano))
+	}
+	finishPhase("initdb")
 	initdb := exec.CommandContext(ctx, filepath.Join(filepath.Dir(postgres), "initdb"),
 		"-D", data, "-U", "postgres", "--auth=trust", "--encoding=UTF8", "--locale=en_US.utf8", "--no-sync",
 		"-c", "dynamic_shared_memory_type=mmap")
@@ -410,13 +426,19 @@ func openMessageIDReaderStore(t *testing.T) *Store {
 	if out, err := initdb.CombinedOutput(); err != nil {
 		t.Fatalf("init the private reader-grant Postgres: %v\n%s", err, out)
 	}
+	finishPhase("start Postgres")
 	cmd := exec.Command(postgres, "-D", data, "-p", "5432", "-c", "listen_addresses=",
 		"-c", "unix_socket_directories="+sockets, "-c", "shared_preload_libraries=pg_textsearch",
 		"-c", "pg_textsearch.compress_segments=off", "-c", "dynamic_shared_memory_type=mmap",
-		"-c", "fsync=off", "-c", "max_connections=100")
+		"-c", "fsync=off", "-c", "max_connections=100",
+		"-c", "log_min_duration_statement=25ms", "-c", "log_lock_waits=on",
+		"-c", "log_line_prefix=%m [%p] db=%d app=%a xid=%x ")
 	cmd.Env = env
 	server := cmdtest.Start(t, "private reader-grant Postgres", cmd)
 	t.Cleanup(func() {
+		defer func() {
+			t.Logf("private reader-grant Postgres log:\n%s", server.Output)
+		}()
 		select {
 		case <-server.Exited:
 		default:
@@ -427,6 +449,7 @@ func openMessageIDReaderStore(t *testing.T) *Store {
 			t.Errorf("private reader-grant Postgres exited with %v:\n%s", server.Cmd.ProcessState, server.Output)
 		}
 	})
+	finishPhase("wait for Postgres to accept a connection")
 	dsn := url.URL{
 		Scheme:   "postgres",
 		User:     url.User("postgres"),
@@ -446,7 +469,9 @@ func openMessageIDReaderStore(t *testing.T) *Store {
 		}
 		return conn.Close(ctx), true
 	})
+	finishPhase("create database")
 	databaseURL := testdb.DatabaseOn(t, serverURL, "", "dispatch_reader_companion")
+	finishPhase("open store")
 	st, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -455,9 +480,11 @@ func openMessageIDReaderStore(t *testing.T) *Store {
 		testwait.Returns(t, "every private reader-grant pool connection to close", st.Pool.Close)
 	})
 	withTestDeadline(t, st)
+	finishPhase("select prerequisite migrations")
 	prerequisites := migrationSubset(t, migrationFiles, func(version int) bool {
 		return version < readerGrantVersion && version != messageIDReaderCompanionVersion
 	})
+	finishPhase("migrate prerequisites")
 	err = st.migrate(ctx, prerequisites)
 	if err != nil {
 		t.Fatalf("migrate the private reader-grant prerequisites: %v", err)

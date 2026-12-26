@@ -188,7 +188,10 @@ go_test_part(
         "//bazel/postgres:locale",
     ],
     deadline = 45,
-    env = {"DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)"},
+    env = {
+        "DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)",
+        "DISPATCH_TEST_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
     services = [],
     shared = True,
     tags = ["cpu:3"],
