@@ -80,16 +80,21 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
 	ctx, stop := context.WithCancel(context.Background())
+	wake := make(chan struct{}, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		service.RunBlockIndexReconciliation(ctx, leases)
+		service.RunBlockIndexReconciliationOnWake(ctx, leases, wake)
 	}()
 	defer func() {
 		stop()
 		<-done
 	}()
 	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
 		var scopes, documents, items int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from refs_grammar_owed where kind = 'scope'),
