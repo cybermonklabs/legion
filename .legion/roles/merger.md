@@ -2,7 +2,8 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A merge group or a required check that fails | `skill://systematic-debugging` |
+| A merge-only hold from the train, `merge-window`, `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
+| A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
 - **For a pull request of cybermonklabs/legion whose trunk is `main`, read GitHub's rules for `main` before choosing the first matching route:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.

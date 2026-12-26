@@ -140,6 +140,7 @@ A fact passes through one pipeline:
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run.
 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
+  The daemon writes the rules of that submission into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
 
 - A CI settlement relays conclusions to the workers and moves no issue's phase.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
@@ -287,7 +288,13 @@ A fact passes through one pipeline:
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
-- A repository's `.legion/roles/<role>.md` overlays or replaces a built-in role prompt but keeps its `Working with Legion` section.
+- The daemon joins whole files without reading headings.
+  Issue roles get their own parts plus `pod.md` and `common.md`.
+  The controller gets its own part plus `common.md` and its headless or terminal launch part.
+  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts and keeps the issue guidance or the controller's `common.md` and launch part.
+  Both architects keep the root goal-check instructions in `architect-operations.md`, even under `mode: replace`.
+  A role's text can be replaced, so what the daemon reads from a role's work travels in its task or a refusal, never only in its role text: the reviewer's round rules, and a merger's completion before a merge.
+  A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   A launch's role file is one the daemon read from GitHub, and when a read fails a launch can carry the copy the daemon last kept (`readFile` in `internal/daemon/repository_role.go`).
   The daemon holds a commit for the default branch, learned from head reads and the pushes it hears, and while it trusts the commit it holds (`knownHead`) and keeps a copy of a role file at it, `readCurrent` gives a launch that copy instead of reading the file from GitHub.
   A 404 saying GitHub knows no such commit is not evidence that the role file is absent (`commitUnknown` and `roleFileMissing` in `internal/daemon/repository_role.go`).

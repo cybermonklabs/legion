@@ -2,31 +2,23 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| Any change | `skill://requesting-code-review` for each review subagent |
-| A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
+| Any change | Use `skill://requesting-code-review` to prepare each review subagent's brief. |
+| A change to a role prompt, a skill or a task agent definition (such as a file in `packages/pi-legion/agents/`) | `skill://writing-skills` |
 
-- **CI lanes.**
-  A pull request's run builds the targets the change reaches and runs the reached tests whose timeout is short or moderate and that are not tagged `external`; the merge group or the merge bot's train runs every required test before the merge, the others among them, `.github/workflows/ci.yaml` keeps `private-names` off pull requests, and no label changes that.
-  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
-  A `before_merge` `ci_check` names no test job or leg, `private-names`, or `ci-ok`: for a test result, run `bazel test` on its label at the head or use `"$LEGION_REMOTE_TEST"` when the pod cannot run it.
-  A change that puts a slow suite on the pull request is a smaller finding.
-  So is a job that runs the same tests twice on one tree.
+- **CI lanes.** A pull request builds affected targets. Its selected tests have short or moderate timeouts and no `external` tag. See `docs/testing/running-tests-with-bazel.md` for selection and exclusions. The merge group or merge bot train runs all required tests. `.github/workflows/ci.yaml` keeps its `private-names` job off pull requests. `merge-window:held` pauses pull request builds and tests.
+  - Find a test's result by its Bazel label in the run's `bazel-bep-*` artifacts.
+  - In Dispatch Verification, a `before_merge` `ci_check` names neither a test job nor a test leg such as `test-arm64 (3)`. It also names neither `private-names` nor `ci-ok`.
+  - A Dispatch Verification check that needs an individual test result runs `bazel test` on its Bazel label at the commit under review. Use the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the pod cannot run the test, use `"$LEGION_REMOTE_TEST"` as described below.
+  - Report a smaller finding if the change adds a slow suite to pull request CI. Also report a smaller finding for a job that runs the same tests twice on one tree with the same inputs.
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
-- **The architecture records.**
-  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
-  A change to one of those updates its package's `ARCHITECTURE.md` in the same pull request, and a change to the code layout or dependencies also updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
-  The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
-  A missing update is a finding, and so is a line that lists a file or restates what code does.
+- **Architecture records.** `ARCHITECTURE.md` records what the code cannot show: the component's purpose, boundaries and what crosses them, invariants, decisions behind them, and how to build and run it.
+  - A change to any of those updates the package's `ARCHITECTURE.md` in the same pull request.
+  - If code layout or dependencies change, update the affected `paths`, `parent` and `depends_on` fields in the component's `.dispatch/architecture/<id>.md` note. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
+  - Report a missing update. Delete new file inventories or lines that restate the code under the role's neutral-cleanup rules.
 
-- **A change to the daemon API** adds one contract entry and edits no contract number.
+- **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
 
-- **A changelog fragment** goes to each changed package that `.github/changelog-packages` lists, and no `CHANGELOG.md` is edited.
-
-- **No test of a prompt's words.**
-  A test that compares the words of a role prompt, a skill or a task agent is a circular test.
-
-- **This repository is public.**
-  A name of the private infrastructure that Legion deploys into, in a file, a path or a commit, is a finding.
+- **Changelog fragments.** Each changed package that `.github/changelog-packages` lists needs a fragment in its `.changes/unreleased/` directory. The change edits no `CHANGELOG.md`.

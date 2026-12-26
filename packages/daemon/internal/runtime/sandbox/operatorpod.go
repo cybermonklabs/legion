@@ -108,6 +108,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
 	add(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)", false)
+	add(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)", false)
 	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
 	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {

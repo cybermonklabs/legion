@@ -1847,7 +1847,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			ended: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: tested},
 			want: "LEGION-208: the daemon ended your testing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
 				" A completion of testing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on testing." +
+				" Commit and push what you have to your task's branch, and do no more work on testing." +
 				" The daemon gives the issue its next task once its children are finished." +
 				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
 				" Reason: " + tested + "."},
@@ -1855,7 +1855,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			ended: PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: implemented},
 			want: "LEGION-208: the daemon ended your implementing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
 				" A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on implementing." +
+				" Commit and push what you have to your task's branch, and do no more work on implementing." +
 				" The daemon gives the issue its next task once its children are finished." +
 				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
 				" Reason: " + implemented + "."},
