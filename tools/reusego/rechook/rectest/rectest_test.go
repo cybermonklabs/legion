@@ -1,0 +1,303 @@
+package rectest_test
+
+import (
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/tools/reusego/rechook"
+	"github.com/sjawhar/legion/tools/reusego/rechook/rectest"
+)
+
+// marks stands for the registration a rewritten package's generated file holds. It registers
+// before any test runs, as a package variable does, and gives nothing in the process that runs
+// the tests of this file itself, which does not record.
+var marks = rechook.Package("example.com/rectest", declarations(), hashes())
+
+func declarations() []string {
+	ids := make([]string, 10)
+	for at := range ids {
+		ids[at] = "example.com/rectest.d" + strconv.Itoa(at)
+	}
+	return ids
+}
+
+func hashes() []string {
+	held := make([]string, 10)
+	for at := range held {
+		held[at] = "h" + strconv.Itoa(at)
+	}
+	return held
+}
+
+// line is one line of a raw file.
+type line struct {
+	Kind    string   `json:"kind"`
+	Base    int      `json:"base"`
+	Path    string   `json:"path"`
+	Decls   []string `json:"decls"`
+	Hashes  []string `json:"hashes"`
+	Name    string   `json:"name"`
+	Package string   `json:"package"`
+	Result  string   `json:"result"`
+	IDs     string   `json:"ids"`
+}
+
+// child runs the tests that pattern names in a process of this binary that records, and returns
+// the lines of the raw file it wrote. A test of this file runs in that process too, so each one
+// that starts a child stops where it is the child.
+func child(t *testing.T, pattern string, pass bool) []line {
+	t.Helper()
+	if rechook.Recording() {
+		t.Skip("this process is the recorded child")
+	}
+	dir := t.TempDir()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := exec.Command(binary, "-test.run="+pattern)
+	run.Env = append(os.Environ(), "LEGION_RECORD_RAW="+dir)
+	out, err := run.CombinedOutput()
+	if pass != (err == nil) {
+		t.Fatalf("the child of %s ended with %v, and it should %s:\n%s", pattern, err, map[bool]string{true: "pass", false: "fail"}[pass], out)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("the child of %s left %d files in %s, and a process writes one:\n%s", pattern, len(entries), dir, out)
+	}
+	if want := strconv.Itoa(run.Process.Pid) + ".jsonl"; entries[0].Name() != want {
+		t.Fatalf("the child wrote %s, and its process id names %s", entries[0].Name(), want)
+	}
+	data, err := os.ReadFile(dir + "/" + entries[0].Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []line
+	for _, text := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		var held line
+		if err := json.Unmarshal([]byte(text), &held); err != nil {
+			t.Fatalf("%s does not parse: %v", text, err)
+		}
+		lines = append(lines, held)
+	}
+	return lines
+}
+
+// records are the declarations each test of the file holds, by name.
+func records(t *testing.T, lines []line) map[string][]int {
+	t.Helper()
+	held := map[string][]int{}
+	for _, line := range lines {
+		if line.Kind != "test" {
+			continue
+		}
+		if _, twice := held[line.Name]; twice {
+			t.Fatalf("%s has two lines, and each test has one", line.Name)
+		}
+		held[line.Name] = decode(t, line.IDs)
+	}
+	return held
+}
+
+func decode(t *testing.T, encoded string) []int {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []int
+	last := 0
+	for at := 0; at < len(data); {
+		delta, size := binary.Uvarint(data[at:])
+		if size <= 0 {
+			t.Fatalf("%q stops mid-number at byte %d", encoded, at)
+		}
+		at += size
+		last += int(delta)
+		ids = append(ids, last)
+	}
+	return ids
+}
+
+func TestTheRawFileOfATwoTestRunHoldsALineOfEachTestAndOneOfThePackage(t *testing.T) {
+	lines := child(t, "^(TestRecordedFirst|TestRecordedSecond)$", true)
+	want := []line{
+		{Kind: "pkg", Base: 0, Path: "example.com/rectest", Decls: declarations(), Hashes: hashes()},
+		{Kind: "test", Name: "TestRecordedFirst/inner", Package: "example.com/rectest", Result: "pass", IDs: "AQ=="},
+		{Kind: "test", Name: "TestRecordedFirst", Package: "example.com/rectest", Result: "pass", IDs: "AAI="},
+		{Kind: "test", Name: "TestRecordedSecond", Package: "example.com/rectest", Result: "pass", IDs: "Aw=="},
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("the file holds %d lines, and wants %d:\n%v", len(lines), len(want), lines)
+	}
+	for at := range want {
+		if lines[at].Kind != want[at].Kind || lines[at].Name != want[at].Name || lines[at].Package != want[at].Package ||
+			lines[at].Result != want[at].Result || lines[at].IDs != want[at].IDs ||
+			lines[at].Base != want[at].Base || lines[at].Path != want[at].Path ||
+			!slices.Equal(lines[at].Decls, want[at].Decls) || !slices.Equal(lines[at].Hashes, want[at].Hashes) {
+			t.Fatalf("line %d is %v, and wants %v", at+1, lines[at], want[at])
+		}
+	}
+}
+
+func TestEachSubtestHoldsItsOwnRecordWhereverItRuns(t *testing.T) {
+	held := records(t, child(t, "^TestRecordedNesting$", true))
+	want := map[string][]int{
+		"TestRecordedNesting":             {0, 5},
+		"TestRecordedNesting/outer":       {1, 3},
+		"TestRecordedNesting/outer/inner": {2},
+		"TestRecordedNesting/parallel":    {4},
+	}
+	compare(t, held, want)
+}
+
+func TestTheNameOfASubtestIsTheNameTheRunPrints(t *testing.T) {
+	held := records(t, child(t, "^TestRecordedNames$", true))
+	want := map[string][]int{
+		"TestRecordedNames":            nil,
+		"TestRecordedNames/same":       {0},
+		"TestRecordedNames/same#01":    {1},
+		"TestRecordedNames/has_space":  {2},
+		"TestRecordedNames/holds/part": {3},
+	}
+	compare(t, held, want)
+}
+
+func TestACleanupIsInTheRecordAndInTheResult(t *testing.T) {
+	lines := child(t, "^TestRecordedCleanup$", false)
+	compare(t, records(t, lines), map[string][]int{"TestRecordedCleanup": {5, 6}})
+	for _, held := range lines {
+		if held.Kind == "test" && held.Result != "fail" {
+			t.Fatalf("%s ends %q, and its cleanup failed it", held.Name, held.Result)
+		}
+	}
+}
+
+func TestRunReportsWhatTheSubtestDid(t *testing.T) {
+	if !rectest.Run(marks, t, "a subtest that passes", func(t *testing.T) {}) {
+		t.Error("Run reported that a subtest that passes did not")
+	}
+	held := records(t, child(t, "^TestRecordedFailing$", false))
+	compare(t, held, map[string][]int{
+		"TestRecordedFailing":        nil,
+		"TestRecordedFailing/failed": {7},
+	})
+}
+
+func TestAFuzzTargetHoldsTheSeedsItRuns(t *testing.T) {
+	held := records(t, child(t, "^FuzzRecorded$", true))
+	compare(t, held, map[string][]int{"FuzzRecorded": {8, 9}})
+}
+
+func compare(t *testing.T, held, want map[string][]int) {
+	t.Helper()
+	for name, ids := range want {
+		got, ok := held[name]
+		if !ok {
+			t.Fatalf("no record of %s, and the file holds %v", name, held)
+		}
+		if !slices.Equal(got, ids) {
+			t.Fatalf("the record of %s holds %v, and wants %v", name, got, ids)
+		}
+	}
+	if len(held) != len(want) {
+		t.Fatalf("the file holds the records %v, and wants %v", held, want)
+	}
+}
+
+// The tests below are the ones a child runs. Each is written as the rewriter writes it: Start
+// first in the body, and every subtest registered through Run.
+
+func TestRecordedFirst(t *testing.T) {
+	rectest.Start(marks, t)
+	marks.F(0)
+	rectest.Run(marks, t, "inner", func(t *testing.T) {
+		marks.F(1)
+	})
+	markFrom(t)
+}
+
+// markFrom is a helper the test hands its own testing.T to, whose marks are the test's own.
+func markFrom(t *testing.T) {
+	t.Helper()
+	marks.F(2)
+}
+
+func TestRecordedSecond(t *testing.T) {
+	rectest.Start(marks, t)
+	marks.F(3)
+}
+
+func TestRecordedNesting(t *testing.T) {
+	rectest.Start(marks, t)
+	marks.F(0)
+	rectest.Run(marks, t, "outer", func(t *testing.T) {
+		marks.F(1)
+		rectest.Run(marks, t, "inner", func(t *testing.T) {
+			marks.F(2)
+		})
+		marks.F(3)
+	})
+	rectest.Run(marks, t, "parallel", func(t *testing.T) {
+		t.Parallel()
+		marks.F(4)
+	})
+	marks.F(5)
+}
+
+func TestRecordedNames(t *testing.T) {
+	rectest.Start(marks, t)
+	rectest.Run(marks, t, "same", func(t *testing.T) { marks.F(0) })
+	rectest.Run(marks, t, "same", func(t *testing.T) { marks.F(1) })
+	rectest.Run(marks, t, "has space", func(t *testing.T) { marks.F(2) })
+	rectest.Run(marks, t, "holds/part", func(t *testing.T) { marks.F(3) })
+}
+
+// childOnly stops a test that is written to fail where this process is not the recorded child
+// that another test reads the record of.
+func childOnly(t *testing.T) {
+	t.Helper()
+	if !rechook.Recording() {
+		t.Skip("this test fails on purpose, and only the child that records reads it")
+	}
+}
+
+func TestRecordedCleanup(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	t.Cleanup(func() {
+		marks.F(6)
+		t.Error("a cleanup fails the test")
+	})
+	marks.F(5)
+}
+
+func TestRecordedFailing(t *testing.T) {
+	childOnly(t)
+	rectest.Start(marks, t)
+	if rectest.Run(marks, t, "failed", func(t *testing.T) {
+		marks.F(7)
+		t.Error("a subtest that fails")
+	}) {
+		marks.F(0)
+	}
+}
+
+func FuzzRecorded(f *testing.F) {
+	rectest.Start(marks, f)
+	marks.F(8)
+	f.Add([]byte("seed"))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		marks.F(9)
+	})
+}

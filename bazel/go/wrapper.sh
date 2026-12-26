@@ -211,16 +211,20 @@ if [ -n "${LEGION_RECORD_CONVERTER:-}" ]; then
   export LEGION_RECORD_RAW
 fi
 
+# A test whose body panics or calls runtime.Goexit is written as a pass, because the testing
+# package runs cleanups before it marks the test failed, so the record's own result is only as
+# good as a run that ended cleanly. The converter takes the run's exit status and holds every
+# record of a run that did not end cleanly to be incomplete.
 write_records() {
+  inner_exit=$1
   [ -n "$record_raw" ] || return 0
   set -- "$record_raw"/*.jsonl
   [ -e "$1" ] || return 0
   [ -n "$record_commit" ] && [ -n "$record_run" ] ||
     case_error "$target recorded its run: give it --test_arg=--legion-record-commit=<commit> and --test_arg=--legion-record-run=<run>"
   mkdir -p "$record_store"
-  set -- -store "$record_store" -target "$LEGION_RECORD_TARGET" \
+  set -- -store "$record_store" -target "$LEGION_RECORD_TARGET" -exit "$inner_exit" \
     -run "$record_run" -commit "$record_commit" -writer "$record_writer"
-  [ -z "$shards" ] || set -- "$@" -shard "$((shard + 1))"
   # The converter can itself be a recorded build; it must not add a file to the run it reads.
   LEGION_RECORD_RAW= "$converter" "$@" "$record_raw"
 }
@@ -255,7 +259,7 @@ check_case_records() {
 if [ -z "$check" ]; then
   inner_status=0
   run_inner "$@" || inner_status=$?
-  write_records || exit "$?"
+  write_records "$inner_status" || exit "$?"
   [ "$inner_status" -eq 0 ] || exit "$inner_status"
   if [ -n "$shard_filter" ]; then
     check_case_records
@@ -275,7 +279,7 @@ tee_status=0
   printf '%s\n' "$status" > "$status_file"
 ) 2>&1 | (trap '' TERM; exec tee "$log") || tee_status=$?
 read -r status < "$status_file" || case_error "$target: could not read Go converter status"
-write_records || exit "$?"
+write_records "$status" || exit "$?"
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
 check_case_records

@@ -154,6 +154,6 @@ record_wrapper
 
 rm -rf "$work/converter-args" "$work/outputs/reuse"
 record_wrapper WRAPPER_TEST_WRITES_RAW=1
-printf '%s\n' -store "$work/outputs/reuse/store" -target //fixture:go_test \
+printf '%s\n' -store "$work/outputs/reuse/store" -target //fixture:go_test -exit 0 \
   -run run-1 -commit abc -writer who "$work/outputs/reuse/raw" > "$work/converter-expected"
 cmp "$work/converter-expected" "$work/converter-args"

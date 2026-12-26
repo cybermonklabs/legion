@@ -1,0 +1,565 @@
+package rechook
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"os"
+	"runtime/pprof"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"unsafe"
+)
+
+// TestMain gives the process a directory to record into, which it reads once as it starts.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "rechook")
+	if err != nil {
+		os.Stderr.WriteString(err.Error() + "\n")
+		os.Exit(1)
+	}
+	raw.dir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// recordInto gives the process a raw file of this test's own and returns what has been written
+// to it. The tests of this package share what a process has one of, so none of them is parallel.
+func recordInto(t *testing.T) func() []map[string]any {
+	t.Helper()
+	path := t.TempDir() + "/raw.jsonl"
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.mu.Lock()
+	previous, stopped := raw.file, raw.stopped
+	raw.file, raw.stopped = file, false
+	raw.mu.Unlock()
+	t.Cleanup(func() {
+		raw.mu.Lock()
+		defer raw.mu.Unlock()
+		file.Close()
+		raw.file, raw.stopped = previous, stopped
+	})
+	return func() []map[string]any {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []map[string]any
+		for _, text := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+			if text == "" {
+				continue
+			}
+			var line map[string]any
+			if err := json.Unmarshal([]byte(text), &line); err != nil {
+				t.Fatalf("%s does not parse: %v", text, err)
+			}
+			lines = append(lines, line)
+		}
+		return lines
+	}
+}
+
+// ids are the declarations the first line of that kind holds.
+func ids(t *testing.T, lines []map[string]any, kind string) []int {
+	t.Helper()
+	for _, line := range lines {
+		if line["kind"] == kind {
+			return decodeIDs(t, line["ids"].(string))
+		}
+	}
+	t.Fatalf("no %s line in %v", kind, lines)
+	return nil
+}
+
+func decodeIDs(t *testing.T, encoded string) []int {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held []int
+	last := 0
+	for at := 0; at < len(data); {
+		delta, size := binary.Uvarint(data[at:])
+		if size <= 0 {
+			t.Fatalf("%q stops mid-number at byte %d", encoded, at)
+		}
+		at += size
+		last += int(delta)
+		held = append(held, last)
+	}
+	return held
+}
+
+// table registers a package of n declarations, as a rewritten package's generated file does.
+func table(t *testing.T, n int) *Pkg {
+	t.Helper()
+	decls := make([]string, n)
+	hashes := make([]string, n)
+	for i := range decls {
+		decls[i] = "example.com/" + t.Name() + "." + strconv.Itoa(i)
+		hashes[i] = strconv.Itoa(i)
+	}
+	p := Package("example.com/"+t.Name(), decls, hashes)
+	if p == nil {
+		t.Fatal("Package gave no handle while the process records")
+	}
+	return p
+}
+
+func pass() bool { return false }
+
+func TestAGoroutineTheTestStartsMarksIntoTheTestsRecord(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	done := Enter(p, "TestChild", pass)
+	marked := make(chan struct{})
+	go func() {
+		p.F(3)
+		close(marked)
+	}()
+	<-marked
+	done()
+
+	if got := ids(t, read(), "test"); !slices.Equal(got, []int{p.base + 3}) {
+		t.Fatalf("the record holds %v, and the goroutine it started marked %d", got, p.base+3)
+	}
+}
+
+func TestAGoroutineStartedBeforeTheTestIsNotInItsRecord(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	mark, marked := make(chan int), make(chan struct{})
+	go func() {
+		for at := range mark {
+			p.F(at)
+			marked <- struct{}{}
+		}
+	}()
+	t.Cleanup(func() { close(mark) })
+
+	done := Enter(p, "TestElsewhere", pass)
+	p.F(1)
+	mark <- 2
+	<-marked
+	done()
+
+	lines := read()
+	if got := ids(t, lines, "test"); !slices.Equal(got, []int{p.base + 1}) {
+		t.Fatalf("the record holds %v, and the test itself marked only %d", got, p.base+1)
+	}
+	if got := ids(t, lines, "unattributed"); !slices.Contains(got, p.base+2) {
+		t.Fatalf("the marks no record held are %v, and the older goroutine marked %d", got, p.base+2)
+	}
+}
+
+func TestAGoroutineThatOutlivesItsTestLeavesTheRecord(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	mark, marked := make(chan int), make(chan struct{})
+	done := Enter(p, "TestOutlived", pass)
+	go func() {
+		for at := range mark {
+			p.F(at)
+			marked <- struct{}{}
+		}
+	}()
+	mark <- 1
+	<-marked
+	done()
+	mark <- 2
+	<-marked
+	close(mark)
+
+	next := Enter(p, "TestAfter", pass)
+	next()
+
+	lines := read()
+	if got := ids(t, lines, "test"); !slices.Equal(got, []int{p.base + 1}) {
+		t.Fatalf("the record holds %v, and only the mark before its end is the test's", got)
+	}
+	if got := ids(t, lines, "unattributed"); !slices.Equal(got, []int{p.base + 2}) {
+		t.Fatalf("the marks no record held are %v, and the goroutine marked %d after the record ended", got, p.base+2)
+	}
+}
+
+func TestPprofDoTakesTheRecordAwayForTheRestOfTheTest(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	done := Enter(p, "TestPprofDo", pass)
+	p.F(0)
+	pprof.Do(context.Background(), pprof.Labels("k", "v"), func(context.Context) { p.F(1) })
+	p.F(2)
+	done()
+
+	lines := read()
+	if got := ids(t, lines, "test"); !slices.Equal(got, []int{p.base}) {
+		t.Fatalf("the record holds %v, and only the mark before Do is the test's", got)
+	}
+	got := ids(t, lines, "unattributed")
+	if !slices.Contains(got, p.base+1) || !slices.Contains(got, p.base+2) {
+		t.Fatalf("the marks no record held are %v, and Do took both %d and %d", got, p.base+1, p.base+2)
+	}
+}
+
+func TestANestedRecordTakesItsOwnMarksAndGivesTheOuterOneBack(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	outer := Enter(p, "TestOuter", pass)
+	p.F(0)
+	inner := Enter(p, "TestOuter/inner", func() bool { return true })
+	p.F(1)
+	inner()
+	p.F(2)
+	outer()
+
+	var held [][]int
+	results := map[string]string{}
+	for _, line := range read() {
+		if line["kind"] == "test" {
+			held = append(held, decodeIDs(t, line["ids"].(string)))
+			results[line["name"].(string)] = line["result"].(string)
+		}
+	}
+	want := [][]int{{p.base + 1}, {p.base, p.base + 2}}
+	if len(held) != 2 || !slices.Equal(held[0], want[0]) || !slices.Equal(held[1], want[1]) {
+		t.Fatalf("the records hold %v, and want %v", held, want)
+	}
+	if results["TestOuter/inner"] != "fail" || results["TestOuter"] != "pass" {
+		t.Fatalf("the results are %v, and the inner test failed while the outer one did not", results)
+	}
+}
+
+func TestEveryGoroutineMarksIntoTheRecordItHolds(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 64)
+
+	var wg sync.WaitGroup
+	for at := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer Enter(p, "TestParallel/"+strconv.Itoa(at), pass)()
+			for mark := range 8 {
+				p.F(at*8 + mark)
+			}
+		}()
+	}
+	wg.Wait()
+
+	held := map[string][]int{}
+	for _, line := range read() {
+		if line["kind"] == "test" {
+			held[line["name"].(string)] = decodeIDs(t, line["ids"].(string))
+		}
+	}
+	if len(held) != 8 {
+		t.Fatalf("%d records, and 8 goroutines each opened one", len(held))
+	}
+	for at := range 8 {
+		want := make([]int, 8)
+		for mark := range want {
+			want[mark] = p.base + at*8 + mark
+		}
+		if got := held["TestParallel/"+strconv.Itoa(at)]; !slices.Equal(got, want) {
+			t.Fatalf("the record of goroutine %d holds %v, and wants %v", at, got, want)
+		}
+	}
+}
+
+func TestATestLineNamesThePackageOfItsRegistration(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 4)
+
+	done := Enter(p, "TestNamed", pass)
+	p.F(0)
+	done()
+	none := Enter(nil, "TestUnnamed", pass)
+	none()
+
+	named := map[string]string{}
+	for _, line := range read() {
+		if line["kind"] == "test" {
+			named[line["name"].(string)] = line["package"].(string)
+		}
+	}
+	if named["TestNamed"] != p.path {
+		t.Fatalf("the record of TestNamed names %q, and its package is %q", named["TestNamed"], p.path)
+	}
+	if named["TestUnnamed"] != "" {
+		t.Fatalf("the record of a test of no registration names %q, and it knows no package", named["TestUnnamed"])
+	}
+}
+
+func TestAPackageLineComesBeforeTheFirstLineThatMarksIntoIt(t *testing.T) {
+	read := recordInto(t)
+	quiet := table(t, 4)
+	p := table(t, 4)
+
+	done := Enter(p, "TestLazy", pass)
+	p.F(2)
+	done()
+
+	lines := read()
+	if len(lines) != 2 || lines[0]["kind"] != "pkg" || lines[1]["kind"] != "test" {
+		t.Fatalf("the file holds %v, and wants the line of the package marked and nothing of the package no mark names", lines)
+	}
+	if lines[0]["base"] != float64(p.base) {
+		t.Fatalf("the package line gives base %v, and the package marked starts at %d", lines[0]["base"], p.base)
+	}
+	if quiet.base == p.base {
+		t.Fatal("two registrations took one base")
+	}
+}
+
+func TestAProcessThatEndsNoTestLeavesNoFile(t *testing.T) {
+	dir := t.TempDir()
+	raw.mu.Lock()
+	held, file := raw.dir, raw.file
+	raw.dir, raw.file = dir+"/made", nil
+	raw.mu.Unlock()
+	t.Cleanup(func() {
+		raw.mu.Lock()
+		defer raw.mu.Unlock()
+		raw.dir, raw.file = held, file
+	})
+
+	p := table(t, 4)
+	p.F(0)
+
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("%s holds %v (%v), and no test of this process has ended", dir, entries, err)
+	}
+}
+
+func TestAProcessThatDoesNotRecordHasNoHandleAndMarksNothing(t *testing.T) {
+	raw.mu.Lock()
+	held := raw.dir
+	raw.dir = ""
+	raw.mu.Unlock()
+	t.Cleanup(func() {
+		raw.mu.Lock()
+		defer raw.mu.Unlock()
+		raw.dir = held
+	})
+
+	if Recording() {
+		t.Fatal("the process records while no directory is named")
+	}
+	p := Package("example.com/none", []string{"example.com/none.A"}, []string{"a"})
+	if p != nil {
+		t.Fatalf("Package gave the handle %v while the process does not record", p)
+	}
+	done := Enter(p, "TestNothing", func() bool { panic("the result of a test that holds no record") })
+	p.F(0)
+	done()
+	if getProfLabel() != nil {
+		t.Fatal("a process that does not record left a label on its goroutine")
+	}
+}
+
+func TestAnUnattributedLineHoldsWhatTheOneBeforeItDidNot(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 8)
+
+	p.F(0)
+	first := Enter(p, "TestFirst", pass)
+	first()
+	p.F(1)
+	p.F(0)
+	second := Enter(p, "TestSecond", pass)
+	second()
+
+	var held [][]int
+	for _, line := range read() {
+		if line["kind"] == "unattributed" {
+			held = append(held, decodeIDs(t, line["ids"].(string)))
+		}
+	}
+	if len(held) != 2 {
+		t.Fatalf("%d unattributed lines, and a line goes with each of the two tests: %v", len(held), held)
+	}
+	if !slices.Contains(held[0], p.base) || slices.Contains(held[0], p.base+1) {
+		t.Fatalf("the first unattributed line holds %v, which should hold %d and not %d", held[0], p.base, p.base+1)
+	}
+	if !slices.Equal(held[1], []int{p.base + 1}) {
+		t.Fatalf("the second unattributed line holds %v, and only %d was first marked between the two tests", held[1], p.base+1)
+	}
+}
+
+func TestAnIndexOutsideThePackageMarksNothing(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 4)
+
+	done := Enter(p, "TestBeyond", pass)
+	p.F(4)
+	p.F(-1)
+	done()
+
+	if got := ids(t, read(), "test"); len(got) != 0 {
+		t.Fatalf("the record holds %v, and both marks are outside the four declarations of the package", got)
+	}
+}
+
+func TestAFileOfAnEarlierProcessOfTheSameIdIsNotWrittenInto(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/" + strconv.Itoa(os.Getpid()) + ".jsonl"
+	if err := os.WriteFile(path, []byte("{\"kind\":\"pkg\"}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw.mu.Lock()
+	heldDir, heldFile, heldStopped := raw.dir, raw.file, raw.stopped
+	raw.dir, raw.file, raw.stopped = dir, nil, false
+	raw.mu.Unlock()
+	t.Cleanup(func() {
+		raw.mu.Lock()
+		defer raw.mu.Unlock()
+		raw.dir, raw.file, raw.stopped = heldDir, heldFile, heldStopped
+	})
+
+	p := table(t, 4)
+	done := Enter(p, "TestSameID", pass)
+	p.F(0)
+	done()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "{\"kind\":\"pkg\"}\n" {
+		t.Fatalf("%s now holds %q, and it was another process's file", path, data)
+	}
+	raw.mu.Lock()
+	defer raw.mu.Unlock()
+	if !raw.stopped {
+		t.Fatal("the process records on after it could not make its own file")
+	}
+}
+
+func TestAFileThatLosesALineIsTakenAway(t *testing.T) {
+	read := recordInto(t)
+	p := table(t, 4)
+
+	raw.mu.Lock()
+	path := raw.file.Name()
+	raw.file.Close()
+	raw.mu.Unlock()
+
+	done := Enter(p, "TestLost", pass)
+	p.F(0)
+	done()
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		lines := read()
+		t.Fatalf("%s is still there (%v) holding %v, and a line of it was lost", path, err, lines)
+	}
+	raw.mu.Lock()
+	defer raw.mu.Unlock()
+	if !raw.stopped {
+		t.Fatal("the process records on after a line was lost")
+	}
+}
+
+func TestTheDeltasRiseFromTheFirstIndex(t *testing.T) {
+	for _, held := range []struct {
+		ids  []int
+		want string
+	}{
+		{ids: nil, want: ""},
+		{ids: []int{0}, want: "AA=="},
+		{ids: []int{3, 7, 10}, want: "AwQD"},
+		{ids: []int{300}, want: "rAI="},
+	} {
+		if got := encodeIDs(held.ids); got != held.want {
+			t.Fatalf("%v renders as %q, and wants %q", held.ids, got, held.want)
+		}
+	}
+}
+
+func TestALabelOfOtherCodeHoldsNoRecordOfOurs(t *testing.T) {
+	foreign := &labels{labelSet: labelSet{list: []label{{labelKey, "elsewhere"}}}}
+	if got := ownLabels(unsafe.Pointer(foreign)); got != nil {
+		t.Fatalf("a label set made outside this package reads as the record %v", got)
+	}
+	if got := ownLabels(nil); got != nil {
+		t.Fatalf("no label reads as the record %v", got)
+	}
+	ours := newLabels(nil, "TestOurs", &record{})
+	if got := ownLabels(unsafe.Pointer(ours)); got != ours {
+		t.Fatalf("a label set of this package's own reads as %v", got)
+	}
+}
+
+func TestARecordKeepsTheLabelsAroundIt(t *testing.T) {
+	recordInto(t)
+	pprof.Do(context.Background(), pprof.Labels("beside", "kept", "zz", "last"), func(context.Context) {
+		done := Enter(nil, "TestKept", pass)
+		defer done()
+		var out strings.Builder
+		if err := pprof.Lookup("goroutine").WriteTo(&out, 1); err != nil {
+			t.Fatal(err)
+		}
+		want := `# labels: {"beside":"kept", "` + labelKey + `":"TestKept", "zz":"last"}`
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("no goroutine of the profile carries %s:\n%s", want, out.String())
+		}
+	})
+}
+
+func BenchmarkFWithARecord(b *testing.B) {
+	p := benchPackage(b)
+	defer Enter(p, "BenchmarkF", pass)()
+	for b.Loop() {
+		p.F(0)
+	}
+}
+
+func BenchmarkFWithNoRecord(b *testing.B) {
+	p := benchPackage(b)
+	for b.Loop() {
+		p.F(0)
+	}
+}
+
+func BenchmarkFWhileTheProcessDoesNotRecord(b *testing.B) {
+	var p *Pkg
+	for b.Loop() {
+		p.F(0)
+	}
+}
+
+func benchPackage(b *testing.B) *Pkg {
+	b.Helper()
+	file, err := os.OpenFile(b.TempDir()+"/raw.jsonl", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		b.Fatal(err)
+	}
+	raw.mu.Lock()
+	previous := raw.file
+	raw.file = file
+	raw.mu.Unlock()
+	b.Cleanup(func() {
+		raw.mu.Lock()
+		defer raw.mu.Unlock()
+		file.Close()
+		raw.file = previous
+	})
+	p := Package("example.com/bench", []string{"example.com/bench.F"}, []string{"f"})
+	if p == nil {
+		b.Fatal("Package gave no handle while the process records")
+	}
+	return p
+}

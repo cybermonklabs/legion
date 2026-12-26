@@ -87,7 +87,10 @@ def _identifier(name):
     out = ""
     for ch in name.elems():
         out += ch if (ch.isalnum() or ch == "_") else "_"
-    return out
+
+    # The generated file is named after this, and Go reads the last underscore-separated word of
+    # a file name as a build constraint, so a target named after a platform would lose it.
+    return out + "_rec"
 
 def records_itself():
     """Whether this package holds the recorder itself, which no rewrite may reach."""
