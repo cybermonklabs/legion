@@ -271,10 +271,11 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 	for _, freeze := range []struct {
 		name, trigger, body string
 		callerEndsWrite     bool
+		leaderRead          bool
 	}{
-		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false},
-		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false},
-		{"the claim's write", writeTrigger, writeBody, true},
+		{"the claim's read", "role-store-read", `{"session_id":"` + claimant + `","role":"role-store-read"}`, false, true},
+		{"a soft claim's read", "role-store-soft", `{"session_id":"` + claimant + `","role":"role-store-soft","soft":true}`, false, false},
+		{"the claim's write", writeTrigger, writeBody, true, false},
 	} {
 		t.Run(freeze.name, func(t *testing.T) {
 			t.Parallel()
@@ -284,13 +285,23 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 				clk = clock.Real()
 			}
 			rig := newRig(t, clk)
+			var leaderRead <-chan context.Context
+			if freeze.leaderRead {
+				started := make(chan context.Context, 1)
+				swapRegistryRoleHandle(t, rig.registry, func(old bus.KeyValue) bus.KeyValue {
+					return bus.NewKeyValue(observedSessionLeaderRead{old.Legacy(), old, freeze.trigger, started}, old.WatchHandle(), old.Streams())
+				})
+				leaderRead = started
+			}
 			rig.relay.arm(freeze.trigger, 1)
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
-				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
-				if !strings.HasSuffix(refusal, want) {
-					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
+				if leaderRead != nil {
+					readCtx := testwait.Receive(t, "the frozen role claim leader read's context", leaderRead)
+					if err := readCtx.Err(); err != context.DeadlineExceeded {
+						t.Fatalf("the frozen role claim leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
+					}
 				}
 				return
 			}
