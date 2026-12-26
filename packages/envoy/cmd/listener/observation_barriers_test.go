@@ -417,7 +417,7 @@ func tapPullRequests(t *testing.T, uri, consumer string) *pullTap {
 	if err != nil {
 		t.Fatalf("tap the pull requests of %s: %v", consumer, err)
 	}
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the tap of %s: %v", consumer, err)
 	}
 	return &pullTap{sub: sub}

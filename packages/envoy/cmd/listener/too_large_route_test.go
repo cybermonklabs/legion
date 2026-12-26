@@ -294,7 +294,7 @@ func inventoryEnvelopeBytes(t *testing.T, path string, fields map[string]any, te
 	}
 	headerBytes := 0
 	if path == "send" && contracts.DedupeKeyNamesTheUpstreamEvent(item) {
-		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.ForwardMsgID(item.DedupeKey, item.Topic)}}
+		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(item, item.Topic)}}
 		headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
 	}
 	return len(marshalListenerEnvelope(t, item)), headerBytes
@@ -621,7 +621,7 @@ func storedSize(t *testing.T, item contracts.Envelope) int {
 	if err != nil {
 		t.Fatalf("encode the envelope: %v", err)
 	}
-	msgID := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.ForwardMsgID(item.DedupeKey, item.Topic)}}})
+	msgID := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(item, item.Topic)}}})
 	return len(encoded) + max(msgID, bus.RelayFrameHeaderBytes(item.Topic))
 }
 
@@ -707,7 +707,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	headerEnvelope := func(text string) contracts.Envelope {
 		return contracts.MessageEnvelope(listenerMessage(listenerwire.MessageBody{Source: "agent", SourceSession: limited, Message: text}, contracts.ExpectsReplyUnset), topic, headerKey)
 	}
-	msgIDReserve := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.ForwardMsgID(headerKey, topic)}}})
+	msgIDReserve := bus.MessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.KeyedMsgID(headerEnvelope(""), topic)}}})
 	if frameReserve := bus.RelayFrameHeaderBytes(topic); msgIDReserve <= frameReserve {
 		t.Fatalf("UNKNOWN: the header band's Nats-Msg-Id header takes %d bytes, not more than the relay's %d, so the frame's room and not the header would refuse it", msgIDReserve, frameReserve)
 	}
