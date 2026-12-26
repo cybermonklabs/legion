@@ -57,6 +57,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_design_gate_test": [
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
+        "TestARecoveredLaunchStartsAtItsLaunch",
     ],
     "telemetry_containers_prerequisite_edges_test": [
         "TestPrerequisiteEdges",
@@ -70,7 +71,6 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_handoff_waits_test": [
         "TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits",
-        "TestARecoveredLaunchStartsAtItsLaunch",
         "TestAStageEndedWithNoExitCodeEndsItsVisit",
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
