@@ -62,7 +62,7 @@ run with one recorded line removed must fail.
 
 `translation-mutation-control.sh` asks whether a one-token change to this package's Go reaches the
 translation at all: a proof over a translation that cannot see the change would be worth nothing.
-It runs on a build Job, with the module's source as its input. Measured on 2026-12-26, with Goose
+It takes the module's source as its input. Measured on 2026-12-26, with Goose
 at the pinned Perennial revision:
 
 | Edit | Translation |

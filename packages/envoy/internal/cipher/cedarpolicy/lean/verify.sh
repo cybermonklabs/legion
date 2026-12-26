@@ -74,11 +74,12 @@ trap publish EXIT
 gcloud storage cp "$IN/tree.tar.gz" "$W/tree.tar.gz" >"$L/inputs.txt" 2>&1 || { failed inputs "tree.tar.gz missing"; exit 5; }
 tar -xzf "$W/tree.tar.gz" -C "$P" || { failed inputs "tree.tar.gz did not unpack"; exit 5; }
 record tree-archive "$(sha256sum "$W/tree.tar.gz" | cut -d' ' -f1)"
-# Every file of the tree, by digest, so the run is bound to the content of a commit and not to one
-# number whose source nobody can recompute.
+# The tree by content, three ways. The git tree id is the number a reader compares with
+# `git rev-parse COMMIT:PATH` without this run; the listing names every file and its digest.
 find "$P" -type f -exec sha256sum {} + | sed "s#$P/##" | sort -k2 >"$L/tree-listing.txt"
 record tree-files "$(wc -l <"$L/tree-listing.txt")"
 record tree-listing "$(sha256sum "$L/tree-listing.txt" | cut -d' ' -f1)"
+record git-tree "$(git -C "$P" init -q && git -C "$P" -c core.excludesFile=/dev/null add -A -f && git -C "$P" write-tree && rm -rf "$P/.git")"
 
 curl -fsSL "https://go.dev/dl/go${GO_VER}.linux-amd64.tar.gz" -o "$W/go.tgz" >"$L/go.txt" 2>&1
 [ "$(sha256sum "$W/go.tgz" | cut -d' ' -f1)" = "$GO_SHA" ] || { failed go-digest mismatch; exit 4; }

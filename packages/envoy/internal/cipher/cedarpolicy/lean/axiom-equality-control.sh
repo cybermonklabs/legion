@@ -10,7 +10,7 @@
 # Exit 0: the only differences are the recorded ones. Exit 1: another difference.
 # Exit 2: unknown, because a side did not build, a readout is incomplete or a control did not fire.
 #
-# It builds cedar-spec four times, so run it on a build Job, with elan on PATH.
+# It builds cedar-spec four times, with elan on PATH.
 set -uo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
