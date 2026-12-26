@@ -67,6 +67,7 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 			}
 		}
 	}
+	slices.SortStableFunc(pairs, func(a, b applyOrderPair) int { return cmp.Compare(b.base.Version, a.base.Version) })
 	return pairs, added, nil
 }
 
@@ -424,7 +425,7 @@ func readApplyOrderDifference(ctx context.Context, deployed, fresh *Store, varyi
 		evidence.tables[table] = [2]rowDigest{left, right}
 	}
 	evidence.summary = strings.Join(summaries, "\n")
-	return evidence, ctx.Err()
+	return evidence, nil
 }
 
 func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pairs []applyOrderPair, varying runVaryingColumns, whole applyOrderEvidence) string {
@@ -448,9 +449,6 @@ func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded stri
 			t.Logf("apply order: could not replay %s and %s: %v", pair.added.Name, pair.base.Name, err)
 			continue
 		}
-		if replayCtx.Err() != nil {
-			break
-		}
 		t.Logf("apply order: replay of %s and %s: %s",
 			pair.added.Name, pair.base.Name, cmp.Or(difference.summary, "orders agree"))
 		if difference.schemas == whole.schemas && maps.Equal(difference.tables, whole.tables) {
@@ -465,7 +463,7 @@ func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded stri
 	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
 }
 
-func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, schemaMismatch bool) (_ applyOrderEvidence, replayErr error) {
+func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, schemaMismatch bool) (applyOrderEvidence, error) {
 	t.Helper()
 	added, merged := pair.added.Version, pair.base.Version
 	below := func(version int) bool { return version < merged && version != added }
@@ -482,12 +480,12 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 				continue
 			}
 			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
+				t.Logf("apply order: drop replay database %s: %v", copy.name, err)
 				t.Cleanup(func() {
 					if err := dropApplyOrderReplayCopy(admin, copy.name, nil); err != nil {
 						t.Errorf("retry drop of replay database %s: %v", copy.name, err)
 					}
 				})
-				replayErr = errors.Join(replayErr, fmt.Errorf("drop replay database %s: %w", copy.name, err))
 			}
 		}
 	}()
@@ -1968,6 +1966,20 @@ func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	return files, "the change base's migrations in @dispatch_migrations_base"
 }
 
+// TestTheApplyOrderTestPrioritizesNewerMergedMigrations checks the order across multiple additions.
+func TestTheApplyOrderTestPrioritizesNewerMergedMigrations(t *testing.T) {
+	t.Parallel()
+	base := []pgmigrate.Migration{{Version: 3, Name: "older"}, {Version: 5, Name: "newer"}}
+	head := []pgmigrate.Migration{{Version: 1, Name: "first"}, {Version: 2, Name: "second"}, base[0], base[1]}
+	pairs, _, err := applyOrderPairs(base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requirePairs(t, applyOrderResult{pairs: pairs},
+		[2]string{"first", "newer"}, [2]string{"second", "newer"},
+		[2]string{"first", "older"}, [2]string{"second", "older"})
+}
+
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and
 // the head adds n + 1 at a lower one, over the seeded row n = 1. A deployed database doubles first
 // and leaves 3, a fresh one adds first and leaves 4. The comparison finds the one pair, and its
@@ -2203,8 +2215,8 @@ func TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas(t *testing.
 	result := compareApplyOrders(t, context.Background(), craftedSet(base),
 		craftedSet(base, map[string]string{"0002_default_1.up.sql": "alter table t alter column c set default 1"}),
 		seedStatements("insert into t (c) values (0)"), nil)
-	requirePairs(t, result, [2]string{"0002_default_1.up.sql", "0003_default_2.up.sql"},
-		[2]string{"0002_default_1.up.sql", "0004_later.up.sql"})
+	requirePairs(t, result, [2]string{"0002_default_1.up.sql", "0004_later.up.sql"},
+		[2]string{"0002_default_1.up.sql", "0003_default_2.up.sql"})
 	requireDifferenceNames(t, result, "the pair 0002_default_1.up.sql and 0003_default_2.up.sql",
 		"\n-    c integer DEFAULT 1\n", "\n+    c integer DEFAULT 2\n")
 }
@@ -2408,15 +2420,15 @@ func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			base := map[string]string{
-				"0001_t.up.sql": "create table t (n integer not null)",
-				"0003_receipt.up.sql": `create table receipt (id bigint not null);
+				"0001_t.up.sql":      "create table t (n integer not null)",
+				"0005_double.up.sql": "update t set n = 2 * n",
+				"0006_receipt.up.sql": `create table receipt (id bigint not null);
 					insert into receipt values (txid_current())`,
-				"0004_drop_receipt.up.sql": "drop table receipt",
-				"0005_double.up.sql":       "update t set n = 2 * n",
+				"0007_drop_receipt.up.sql": "drop table receipt",
 			}
 			wantDeployed, wantFresh := 3, 4
 			if test.doubleAgain {
-				base["0006_double_again.up.sql"] = "update t set n = 2 * n"
+				base["0008_double_again.up.sql"] = "update t set n = 2 * n"
 				wantDeployed, wantFresh = 5, 8
 			}
 			head := craftedSet(base, map[string]string{
@@ -2593,7 +2605,7 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
 	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
 	var want [][2]string
-	for _, migration := range shippedMigrations(t) {
+	for _, migration := range slices.Backward(shippedMigrations(t)) {
 		if migration.Version > addedVersion && migration.Baseline == nil {
 			want = append(want, [2]string{added, migration.Name})
 		}
@@ -2637,7 +2649,7 @@ func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.
 				transactions[order] = append(transactions[order], count)
 				return err
 			})
-		requirePairs(t, result, [2]string{"0001_v.up.sql", "0002_t.up.sql"}, [2]string{"0001_v.up.sql", "0003_u.up.sql"})
+		requirePairs(t, result, [2]string{"0001_v.up.sql", "0003_u.up.sql"}, [2]string{"0001_v.up.sql", "0002_t.up.sql"})
 		if fresh := transactions["fresh"]; !slices.Equal(fresh, []int{1}) {
 			t.Errorf("the fresh order's clone records its rows in %v transactions, want the baseline's one", fresh)
 		}

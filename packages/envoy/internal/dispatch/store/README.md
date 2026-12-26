@@ -40,9 +40,13 @@ It preserves the sequence numbers on other graph facts, including findings that 
 A failure reports the whole migration set's schema difference or the first differing row of each differing table.
 For a schema comparison, a replay whose prefixes leave different schemas applies the remaining migrations in the same order to both databases.
 The test names the pair if the resulting schema dumps match the corresponding whole-set dumps.
+This attributes the schema difference alone. When the schemas differ, the test does not compare row contents.
+A difference that depends on a third migration can remain unattributed.
+For example, a later `CREATE TABLE u (LIKE t)` can copy a different column type if the added migration changes `t` before the copy.
 For a row comparison, the shorter replay must match both digests of every differing table.
 Later changes to the contents of a differing table in both orders can leave a row difference unattributed.
-The replay logs its result for each pair and stops starting pairs after two minutes or when the test must give up to leave time for cleanup.
+The replay tries pairs with newer merged versions first, logs each result, and stops starting new pairs after two minutes or when the test must give up to leave time for cleanup.
+Cleanup failures are reported separately from replay results.
 The replay uses the run-varying columns learned from the whole set, so a table dropped by a later migration can still show a clock difference during a replay.
 For example, `20261217064910_drop_search_items_bm25_counts.up.sql` drops `search_items_bm25_fill` before `runVaryingOf` can classify its `completed_at` column.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
