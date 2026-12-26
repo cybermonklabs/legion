@@ -934,6 +934,36 @@ module promise {
 
   action systemStep: bool = any { environmentStep, fanoutStep, clientStep }
 
+  val progressVars = (env, stream, mailbox, fanout, clients, fate)
+
+  action forcedRestart: bool = all { fencedOut, restartOwner }
+  action requiredPass(t: int): bool = all {
+    passRequired,
+    any { writerPass(t, false), writerPass(t, true) },
+  }
+
+  temporal fairFanout = and {
+    TERMS.forall(t =>
+      weakFair(copyStep(t), progressVars) and
+      weakFair(commitStep(t), progressVars) and
+      weakFair(acquireStep(t), progressVars) and
+      weakFair(rebuildStep(t), progressVars) and
+      weakFair(requiredPass(t), progressVars)),
+    weakFair(forcedRestart, progressVars),
+  }
+
+  temporal fairClients = and {
+    CONTEXTS.forall(c =>
+      weakFair(readNext(c), progressVars) and
+      weakFair(handleLive(c), progressVars) and
+      weakFair(heartbeat(c), progressVars) and
+      weakFair(connect(c), progressVars) and
+      weakFair(unstall(c), progressVars)),
+    weakFair(startN, progressVars),
+  }
+
+  temporal fairDelivery = fairFanout and fairClients
+
 
   val fanoutBusy: bool =
     TERMS.exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired or
@@ -992,9 +1022,11 @@ module promise {
   def markersApart(a: int, b: int): bool =
     items[b].kind == "register" and (endMarker(a) != endMarker(b) or (a + 1 <= mailbox.restoredThrough and b + 1 > mailbox.restoredThrough))
 
-  def copiesOnceHolds: bool = items.indices().forall(a => items.indices().forall(b =>
-    (a < b and (items[a].src > 0 or items[a].kind == "register") and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
-      items[a].src == items[b].src and not(markersApart(a, b))) implies items[a].expired))
+  def copiesOnceHolds: bool = items.indices().forall(a =>
+    ((items[a].src > 0 or items[a].kind == "register") and not(items[a].expired)) implies
+      (a + 1).to(items.length() - 1).forall(b =>
+        (items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and
+          items[a].src == items[b].src) implies markersApart(a, b)))
 
   def markedBefore(b: int): bool =
     val pair = boundaryPair(everything, items[b].ctx, fanout.rebuiltTo)
