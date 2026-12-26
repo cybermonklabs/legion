@@ -890,6 +890,11 @@ An image predating the setting ignores it, so deploying the input alone does not
 While `issueCreateScope` is on, a named project's proven Legion daemon can open its own outage issue through `POST /api/v2/projects/{key}/legion-outages`. The grant does not allow either issue-create API or any other project. The daemon's broker token does not hold `issue-create`. If the project is absent, the daemon cannot open the outage issue and retries the join.
 The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode. An empty list leaves the variable unset. An image that predates the setting ignores it.
 
+`requireOutsideTaskArchitectSession`, `false` by default, renders `DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION=on` on the Dispatch container when true.
+Set it after every daemon that takes outside tasks sends `architect_session` with those requests.
+While the input is false, a proven daemon may omit the field only under the named run's active native plan grant and a proven current architect.
+`clusterOnly` refuses the input because that mode runs no Dispatch.
+
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.

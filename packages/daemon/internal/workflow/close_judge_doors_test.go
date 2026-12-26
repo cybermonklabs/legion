@@ -289,6 +289,7 @@ var closeDoorSites = map[string]string{
 	"stopTask: moveTask(from, record.TaskRunning)":              "n: the task remains in its assigned phase",
 	"waitAtNoAct: moveTask(phase.Admitted, record.TaskWaiting)": "n: the task has not started",
 	"moveTask: OwnState = own":                                  "the shared writer; done comes only from a move to done",
+	"leave: leave(status)":                                      "the shared leave; it hands its caller's status to leaveCutting",
 	"moveIntoTree: OwnState = record.IssueDone":                 "n: forget a prior run while adopting an unstarted issue",
 	"StartNextChange: OwnState = record.IssueAdmitted":          "n: admit the next generation",
 	"enterChild: OwnState: record.IssueAdmitted":                "n: admit a new child",
@@ -454,7 +455,7 @@ func doneSite(node ast.Node, coreWriter bool) string {
 			}
 		case "endTasks":
 			return fmt.Sprintf("endTasks(%s, %s)", arg(n, 3), arg(n, 4))
-		case "leave":
+		case "leave", "leaveCutting":
 			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "e" {
 				return fmt.Sprintf("leave(%s)", arg(n, 3))
 			}

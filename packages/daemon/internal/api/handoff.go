@@ -736,12 +736,15 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
 		return
 	}
 	if req.WakeAt != nil && (req.Verdict != "pending" || check.Last) {
-		why := fmt.Sprintf("a %s report closes the check", req.Verdict)
+		why := fmt.Sprintf("and no look follows it: a %s report closes the check", req.Verdict)
 		if req.Verdict == "pending" {
-			why = fmt.Sprintf("look %d is the check's last, after which it closes as not run", check.Looks)
+			why = fmt.Sprintf("and no look follows it: look %d is the check's last, after which it closes as not run", check.Looks)
+			if recorded != nil && record.VerificationParked(*recorded) {
+				why = fmt.Sprintf("for the check's last look, look %d, which names no wake: while the issue is parked the check stays open until the issue's resume starts that look again", check.Looks)
+			}
 		}
 		s.writeFailure(w, r, http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED", fmt.Sprintf(
-			"this report names wakeAt and no look follows it: %s; send it again without a time, and nothing was recorded", why))
+			"this report names wakeAt %s; send it again without a time, and nothing was recorded", why))
 		return
 	}
 	if req.Commit != "" || req.Report != "" {

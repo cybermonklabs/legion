@@ -271,8 +271,8 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 `
 
 const (
-	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
-         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+	searchHeadlineSQL       = `ts_headline('english', src.text, q.tsq, 'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || `
+	searchHeadlineSelectSQL = searchHeadlineSQL + `$5) as headline,
        src.text, sel.start_sel, sel.stop_sel, sel.is_free,
        src.window_start, origin.text as origin_text, origin.pieces as origin_pieces`
 	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
@@ -288,15 +288,31 @@ const (
 `
 )
 
-const searchPartsSelectSQL = `case when ` + searchPartsGateSQL + `
+var searchPartsSelectSQL = searchPartsSelect("$5")
+
+func searchPartsSelect(options string) string {
+	return `case when ` + searchPartsGateSQL + `
             then ts_headline('english',
                              regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g'),
                              (select q.tsq from q),
-                             'StartSel=' || p.start_sel || ', StopSel=' || p.stop_sel || ', ' || $5)
+                             'StartSel=' || p.start_sel || ', StopSel=' || p.stop_sel || ', ' || ` + options + `)
        end as headline_parts,
        case when ` + searchPartsGateSQL + `
             then regexp_replace(p.text, '([[:alnum:]])[.:/](?=[[:alnum:]])', '\1 ', 'g')
        end as text_parts`
+}
+
+var searchSourceWindowSQL = fmt.Sprintf(`  -- Cut a window around the first term, or from the head of the source.
+  left join lateral (
+    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
+             else 1 end as window_start
+  ) source_start on true
+  left join lateral (
+    select search_text(substr(txt.text, source_start.window_start, %d)) as text,
+           source_start.window_start
+  ) src on true
+`, pmdoc.SearchWindowChars)
 
 const searchPartsGateSQL = `p.is_free and strpos(p.headline, p.start_sel) = 0
        and p.text ~ '[[:alnum:]][.:/][[:alnum:]]'
@@ -343,21 +359,7 @@ func searchSnippetLaterals(texts string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
 		true, searchParam(seen))
-	return fmt.Sprintf(`%[1]s  -- The window of the text the headline is cut from: the %[5]d characters from 1500 before the
-  -- query's first term, or the text's head. It is selected beside the headline as well, so the
-  -- scan has the very text ts_headline read and can set the headline back into it
-  -- (pmdoc.SearchSnippet).
-  left join lateral (
-    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
-             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
-             else 1 end as window_start
-  ) source_start on true
-  left join lateral (
-    select search_text(substr(txt.text, source_start.window_start, %[5]d)) as text,
-           source_start.window_start
-  ) src on true
-%[3]s
-%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+	return fmt.Sprintf(`%[1]s%[2]s%[3]s%[4]s  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -381,11 +383,11 @@ func searchSnippetLaterals(texts string, seen int) string {
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
-     where %[2]s
+     where %[5]s
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
+`, texts, searchSourceWindowSQL, searchOriginLateralWithPlans(seen), searchSentinelLateralSQL, visibleBlock)
 }
 
 func searchPresentPageAndTail(seen int) string {
@@ -1962,7 +1964,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters, bound, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2073,7 +2075,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters, bound, searchSnippetQuery{term: parameters.queryReading().firstTerm()})
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -2159,16 +2161,29 @@ const embeddingProjectKeysFilledQuery = `select done from embeddings_project_key
 const searchLabelFillDone = `(select done from embeddings_project_key_backfill)`
 
 func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	return scanSearchRowsWithDocuments(rows, q, limit, offset, trees, nil)
+}
+
+type searchSnippetRead struct {
+	headline, source, headlineParts, textParts *string
+	start, stop                                string
+	pairFree                                   bool
+	windowStart                                int
+	originText                                 *string
+	originPieces                               []string
+}
+
+type searchDocumentDisplay struct {
+	index int
+	read  searchSnippetRead
+}
+
+func scanSearchRowsWithDocuments(rows pgx.Rows, q string, limit, offset int, trees bool, documents *[]searchDocumentDisplay) (displaymodel.SearchResponse, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var result displaymodel.SearchResult
-		var kind, ownerKind, id, headline, source *string
-		var start, stop string
-		var pairFree bool
-		var windowStart int
-		var originText *string
-		var originPieces []string
-		var headlineParts, textParts *string
+		var kind, ownerKind, id *string
+		var display searchSnippetRead
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -2193,16 +2208,16 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&blockID,
 			&matchBlockID,
 			&rank,
-			&headline,
-			&source,
-			&start,
-			&stop,
-			&pairFree,
-			&windowStart,
-			&originText,
-			&originPieces,
-			&headlineParts,
-			&textParts,
+			&display.headline,
+			&display.source,
+			&display.start,
+			&display.stop,
+			&display.pairFree,
+			&display.windowStart,
+			&display.originText,
+			&display.originPieces,
+			&display.headlineParts,
+			&display.textParts,
 			&response.TotalCapped,
 		); err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -2226,35 +2241,11 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		if slug != nil {
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: *name}
 		}
-		headlineText := deref(headline)
-		mode := texttrees.ModeOfKind(result.Kind)
-		setBackInto := deref(source)
-		if !pairFree {
-			setBackInto = ""
-		}
-		if headlineParts != nil && textParts != nil && pairFree && strings.Contains(*headlineParts, start) {
-			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, setBackInto, start, stop); ok {
-				headlineText = parts
-			}
-		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
-		result.Snippet = markSnippet(snippet.Markdown, start, stop)
-		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
-			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, deref(source), start, stop, mode,
-					pmdoc.SearchSource{Text: deref(originText), WindowStart: windowStart, Pieces: originPieces})
-			}
-			if err != nil {
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
-			}
-			result.SnippetTree = displaymodel.DisplayTree(tree)
-			result.SnippetTreeTaskComments = eligible
+		documentSource := result.Kind == "document" || result.Kind == "issue" && deref(display.originText) != deref(ownerTitle)
+		if documents != nil && documentSource && strings.Contains(deref(display.originText), savedPlanTaskOpener) {
+			*documents = append(*documents, searchDocumentDisplay{index: len(response.Results), read: display})
+		} else {
+			display.draw(&result, trees)
 		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
@@ -2263,6 +2254,129 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		return displaymodel.SearchResponse{}, err
 	}
 	return response, nil
+}
+
+func (read searchSnippetRead) draw(result *displaymodel.SearchResult, trees bool) {
+	headline := deref(read.headline)
+	mode := texttrees.ModeOfKind(result.Kind)
+	source := deref(read.source)
+	setBackInto := source
+	if !read.pairFree {
+		setBackInto = ""
+	}
+	if read.headlineParts != nil && read.textParts != nil && read.pairFree && strings.Contains(*read.headlineParts, read.start) {
+		if parts, ok := pmdoc.PartsHeadline(*read.headlineParts, *read.textParts, setBackInto, read.start, read.stop); ok {
+			headline = parts
+		}
+	}
+	snippet := pmdoc.SearchSnippet(headline, setBackInto, read.start, read.stop, mode)
+	result.Snippet = markSnippet(snippet.Markdown, read.start, read.stop)
+	if !trees {
+		return
+	}
+	var tree json.RawMessage
+	var eligible []int
+	var err error
+	if result.Kind == "ask" && read.originText != nil && read.originPieces == nil {
+		err = errors.New("search snippet origin: ask source has no authored pieces")
+	} else {
+		tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, source, read.start, read.stop, mode,
+			pmdoc.SearchSource{Text: deref(read.originText), WindowStart: read.windowStart, Pieces: read.originPieces})
+	}
+	if err != nil {
+		slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
+		tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, read.start, read.stop, mode), nil
+	}
+	result.SnippetTree = displaymodel.DisplayTree(tree)
+	result.SnippetTreeTaskComments = eligible
+}
+
+type searchSnippetQuery struct {
+	term    string
+	tsquery *string
+}
+
+func (s *server) scanVisibleSearchRows(ctx context.Context, tx pgx.Tx, rows pgx.Rows, parameters searchParameters, bound time.Duration, snippet searchSnippetQuery) (displaymodel.SearchResponse, error) {
+	var documents []searchDocumentDisplay
+	response, err := scanSearchRowsWithDocuments(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees, &documents)
+	if err != nil || len(documents) == 0 {
+		return response, err
+	}
+	var query store.Queryer = tx
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		if err := tx.Rollback(context.WithoutCancel(ctx)); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+		query = s.deps.Store.Pool
+	}
+	displayCtx, cancel := context.WithTimeout(asof.WithoutCut(ctx), bound)
+	defer cancel()
+	sources := make([]string, len(documents))
+	for i, document := range documents {
+		sources[i] = deref(document.read.originText)
+	}
+	projected, err := s.visiblePlanMarkdowns(displayCtx, query, sources)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	var changedTexts []string
+	var changedResults []int
+	for i, document := range documents {
+		if projected[i] == sources[i] {
+			if !strings.Contains(deref(document.read.source), pmdoc.TaskFormComment) {
+				document.read.originText = nil
+			}
+			document.read.draw(&response.Results[document.index], parameters.trees)
+		} else {
+			changedTexts = append(changedTexts, projected[i])
+			changedResults = append(changedResults, document.index)
+		}
+	}
+	if len(changedTexts) != 0 {
+		if err := drawProjectedSearchSnippets(displayCtx, query, parameters, snippet, changedTexts, changedResults, response.Results); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	}
+	return response, nil
+}
+
+var projectedSearchSnippetSQL = `
+with q as (select coalesce($5::tsquery, websearch_to_tsquery('english', ` + searchWebsearchText + `)) as tsq, $2::text as term),
+p as (
+  select txt.pos, ` + searchHeadlineSQL + `$4) as headline, src.text,
+         sel.start_sel, sel.stop_sel, sel.is_free, src.window_start
+    from unnest($3::text[]) with ordinality txt(text, pos) cross join q
+` + searchSourceWindowSQL + searchSentinelLateralSQL + `
+)
+select p.headline, p.text, p.start_sel, p.stop_sel, p.is_free, p.window_start, ` + searchPartsSelect("$4") + `
+  from p order by p.pos`
+
+func drawProjectedSearchSnippets(ctx context.Context, q store.Queryer, parameters searchParameters, snippet searchSnippetQuery, texts []string, positions []int, results []displaymodel.SearchResult) error {
+	rows, err := q.Query(ctx, projectedSearchSnippetSQL, parameters.text, snippet.term, texts, headlineOptions, snippet.tsquery)
+	if err != nil {
+		return fmt.Errorf("read projected search headlines: %w", err)
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		if i == len(positions) {
+			return errors.New("read more projected search headlines than documents")
+		}
+		read := searchSnippetRead{originText: &texts[i]}
+		if err := rows.Scan(&read.headline, &read.source, &read.start, &read.stop, &read.pairFree, &read.windowStart,
+			&read.headlineParts, &read.textParts); err != nil {
+			return fmt.Errorf("read a projected search headline: %w", err)
+		}
+		read.draw(&results[positions[i]], parameters.trees)
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read projected search headlines: %w", err)
+	}
+	if i != len(positions) {
+		return errors.New("read fewer projected search headlines than documents")
+	}
+	return nil
 }
 
 const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavailable, answering keyword-only"

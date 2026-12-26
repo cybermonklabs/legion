@@ -74,34 +74,35 @@ type AttemptLaunch struct {
 }
 
 type TaskAttempt struct {
-	ID              string            `json:"id"`
-	Task            string            `json:"task"`
-	TaskKey         string            `json:"task_key"`
-	TeamRun         string            `json:"team_run,omitempty"`
-	TeamProject     string            `json:"team_project,omitempty"`
-	TeamIssue       string            `json:"team_issue,omitempty"`
-	Authority       TaskAuthority     `json:"-"`
-	PlanID          string            `json:"plan_id,omitempty"`
-	PlanVersion     int               `json:"plan_version,omitempty"`
-	Definition      PlanTask          `json:"definition"`
-	RoleType        string            `json:"role_type,omitempty"`
-	Previous        string            `json:"previous_attempt,omitempty"`
-	StartedAt       *time.Time        `json:"started_at,omitempty"`
-	FixCheck        string            `json:"fix_check,omitempty"`
-	Inputs          []AttemptInput    `json:"inputs" nullable:"false"`
-	Launches        []AttemptLaunch   `json:"launches" nullable:"false"`
-	Report          *report.Receipt   `json:"report,omitempty"`
-	Decision        string            `json:"decision,omitempty"`
-	CheckSerial     int64             `json:"check_serial,omitempty"`
-	Current         bool              `json:"current"`
-	PassStands      bool              `json:"pass_stands"`
-	Delivered       bool              `json:"delivered"`
-	Independent     []string          `json:"independent_for" nullable:"false"`
-	Findings        []string          `json:"findings" nullable:"false"`
-	Step            *model.StepRecord `json:"step,omitempty"`
-	storedDecision  string
-	failureRound    string
-	launchRoleTypes map[int64]string
+	ID                    string            `json:"id"`
+	Task                  string            `json:"task"`
+	TaskKey               string            `json:"task_key"`
+	TeamRun               string            `json:"team_run,omitempty"`
+	TeamProject           string            `json:"team_project,omitempty"`
+	TeamIssue             string            `json:"team_issue,omitempty"`
+	Authority             TaskAuthority     `json:"-"`
+	PlanID                string            `json:"plan_id,omitempty"`
+	PlanVersion           int               `json:"plan_version,omitempty"`
+	Definition            PlanTask          `json:"definition"`
+	RoleType              string            `json:"role_type,omitempty"`
+	Previous              string            `json:"previous_attempt,omitempty"`
+	StartedAt             *time.Time        `json:"started_at,omitempty"`
+	FixCheck              string            `json:"fix_check,omitempty"`
+	Inputs                []AttemptInput    `json:"inputs" nullable:"false"`
+	Launches              []AttemptLaunch   `json:"launches" nullable:"false"`
+	Report                *report.Receipt   `json:"report,omitempty"`
+	Decision              string            `json:"decision,omitempty"`
+	CheckSerial           int64             `json:"check_serial,omitempty"`
+	Current               bool              `json:"current"`
+	PassStands            bool              `json:"pass_stands"`
+	Delivered             bool              `json:"delivered"`
+	Independent           []string          `json:"independent_for" nullable:"false"`
+	Findings              []string          `json:"findings" nullable:"false"`
+	Step                  *model.StepRecord `json:"step,omitempty"`
+	storedDecision        string
+	protectedTestEvidence *protectedTestEvidence
+	failureRound          string
+	launchRoleTypes       map[int64]string
 }
 
 func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
@@ -306,7 +307,10 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
-			attempt.TeamProject, attempt.TeamIssue = "", ""
+			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
+			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
+				slot.TeamRun = ""
+			}
 		}
 	}
 }
@@ -486,22 +490,25 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
-		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, '')
+		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
+		       r.protected_test_evidence
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
 		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
 		r := report.Receipt{Issue: issue}
 		var launch, serial int64
 		var decision string
+		var protectedTest *protectedTestEvidence
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
 			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason,
-			&serial, &decision); err != nil {
+			&serial, &decision, &protectedTest); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
 		if a := w.Attempt(r.Run); a != nil {
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
 			a.storedDecision = decision
+			a.protectedTestEvidence = protectedTest
 		}
 		return nil
 	}); err != nil {
@@ -656,11 +663,21 @@ func (w *TaskWorkflow) deriveAttempts() {
 		pull := w.ReportedPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
 		a.Delivered = !generated && pull != nil && pull.Protected && pull.holdsReport(a.Report)
+	}
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
+		if a.protectedTestEvidence != nil &&
+			(a.Report == nil || latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch) {
+			a.Decision = "waiting"
+			continue
+		}
 		if a.Report != nil && latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch &&
 			a.Definition.Testing() && a.storedDecision == "pass" && !w.testingDecisionFinal(a) {
 			decision, serial := w.TestingDecision(latest.Placement, a.Report.Commit, false)
-			if decision != "pass" || serial < a.CheckSerial {
+			if w.protectedTestPassStands(a) {
+				a.Decision = "pass"
+			} else if decision != "pass" || serial < a.CheckSerial {
 				a.Decision = "waiting"
 			}
 		}

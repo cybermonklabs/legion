@@ -62,7 +62,7 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 		t.Fatal(err)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
-	if err != nil || !found || launch.Claim != owner || launch.Session == "" || launch.ProcessGeneration == 0 {
+	if err != nil || !found || launch.Claim != owner || launch.Session == "" || launch.ProcessGeneration == 0 || launch.ProcessLocator == nil {
 		t.Fatalf("the original architect's exact task was not delivered: %+v, found %t, %v", launch, found, err)
 	}
 	snapshot.Attempts[0].Report = &report.Receipt{ID: "the-architects-implementation-receipt", Issue: custodyTestIssue,
@@ -82,15 +82,16 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	}
 
 	start := supervise.StartWork{Phase: phase.Admitted, Generation: 2, PlanTask: bootstrap}
-	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: owner, Reason: "a superseded bootstrap", Start: start}); !errors.Is(err, supervise.ErrStartLeft) {
-		t.Fatalf("resume a superseded phase = %v, want refusal before launch", err)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: owner, Start: start}); !errors.Is(err, supervise.ErrStartLeft) {
+		t.Fatalf("start a superseded phase = %v, want refusal before launch", err)
 	}
-	if c := machine.View().Claim; c.Generation != launch.ProcessGeneration || c.State != supervise.StateSuspended {
-		t.Fatalf("a superseded bootstrap changed the architect to generation %d, state %s", c.Generation, c.State)
+	if c := machine.View().Claim; c.Generation != launch.ProcessGeneration || c.State != supervise.StateQueued ||
+		c.ProcessEndedAt().IsZero() || c.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation {
+		t.Fatalf("a superseded bootstrap did not leave the exact architect process ended and queued: %+v", c)
 	}
 	start.Generation = 1
-	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: owner, Reason: "the standing old phase needs its architect", Start: start}); err != nil {
-		t.Fatal(err)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: owner, Start: start}); err != nil {
+		t.Fatalf("start the standing legacy bootstrap: %v", err)
 	}
 	if c := machine.View().Claim; c.Generation == launch.ProcessGeneration || c.Locator == nil || c.State != supervise.StateLaunching {
 		t.Fatalf("the standing legacy bootstrap left the architect at generation %d, state %s, locator %+v", c.Generation, c.State, c.Locator)

@@ -180,10 +180,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Supervision records that a role took its delivery before it asks admission to run another pass.
   On a normal stop, supervision waits for this work before the daemon closes the store.
   Work that is still in flight at the shutdown's drain deadline is cancelled.
-  `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to; catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+  `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
+  Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
 
 - The worker host checks the current launch authority before exposing a task message.
-  A paused or released launch cannot deliver work.
+  A project pause, a project release and a stop each block delivery from the affected launch.
   The daemon learns that a launch ended from the runtime before it starts a replacement.
 
 - A phase worker between turns can ask for its task through its plugin (`POST /legion/v1/claims/task`).
@@ -191,12 +192,19 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
   At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
   The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-  Silence alone sends no task. The backstop can wake a released acceptance owner once its silence passes the bound.
+  Silence alone sends no task.
   An `owner-step` notice is an Envoy notice and carries no floor.
-  `worker_silence_minutes` bounds only the controller tick's `silent` list, the stalled-tree measure and the backstop of a released acceptance owner, whose pod runs no plugin to ask; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
+  `worker_silence_minutes` bounds only the controller tick's `silent` list and the stalled-tree measure; `worker_background_hours` bounds only the tick's naming of a worker whose own background work runs on.
 
-- A declared wait belongs to the current task attempt and names the event or deadline that wakes it.
+- A declared wait belongs to the current task attempt and names what the worker waits for and when it wants to wake.
+  The daemon checks the claim's session and secret and accepts a wake time up to 24 hours after it records the wait.
+  A wake time that has passed is due immediately.
   A later declaration has its own identity, so a delayed end applies only to its original wait.
+  The daemon's owed answer names the wait, so the plugin sends no ordinary reminder or task request.
+  The daemon gives no task to a plugin that asks before the wake time.
+  The wait survives restarting the same session or replacing its pod.
+  News that reaches the session, new work, the wake time, a later declaration or a fresh session can end the wait.
+  Ending the attempt, including through completion, a stop or a new generation, also ends its wait.
   The retro has its own wait, independent of the merge and close.
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
@@ -243,24 +251,31 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A pod's home and `/tmp` go with the pod.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
 
+- A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
+  The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.
+  This trusts the cache no further than the pod already does, since the pod takes the cache's indexes to name every object it reads.
+
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
   Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
-- Idle release ends the role processes and keeps each claim's session, phase and pending task.
-  It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch.
-  Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
-  A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.
-  The worker lane's five-minute tick asks each machine to write its owed results.
-  A machine drops an owed result it finds a day old, and logs it (`dropAgedOwedEvents` in `internal/supervise/worker_events.go`).
+- An admitted issue keeps its pod between turns.
+  The daemon closes the pod of a child that left the workflow while its tree runs on only once a read of the workspace finds no unpushed work; the close deletes the pod and its volume, so durable work belongs in pushed commits or Dispatch.
+  Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
+  The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
+  The worker lane's five-minute tick also asks each machine to write its owed results that way, so an idle machine writes one within minutes of the store's recovery.
+  A machine keeps an owed result at most a day; after that it logs the result as dropped and never writes it.
   The result carries an id that every write of it repeats, and the transaction that queues it records the id in `worker_event_ids` and queues nothing when the id is already there, so a write whose commit reply was lost and is made again queues one row.
   The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
   Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
-- Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
+- Before an update round replaces a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID.
+  Shutdown can report a turn's end before the runtime sees the pod displaced.
+  That report leaves the current task for the session that resumes.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
   The sweep reconciles it apart from the replacement notices, which a success may already have deleted.
-  An act that was not made releases it durably before work is sent or retired.
+  If the replacement is cancelled, the daemon clears the record durably before it sends or ends work.
   It reaches no API, tool or state projection.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
@@ -279,10 +294,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, resume or compact an agent, or give it a fresh session.
+- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
-- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
+- A failed role-lane delivery is the daemon's liveness signal.
+  The outbox can retry the notice until it is delivered or a delivery rule ends it.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

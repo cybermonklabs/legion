@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -55,19 +57,27 @@ func taskSourceScope(ctx context.Context, q queryer, writer issueWriter, issue s
 	return nil
 }
 
-func currentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, error) {
+func recordedTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, bool, error) {
 	var session string
 	var proven bool
 	err := q.QueryRow(ctx, `select session, daemon_proven from issue_role_session_holders
 		where issue_key = $1 and role = 'architect'
 		order by works_step desc, recorded_at desc, session collate "C" desc limit 1`, issue).Scan(&session, &proven)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !proven {
-		return "", nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return session, proven, err
+}
+
+func currentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, error) {
+	session, proven, err := recordedTaskArchitect(ctx, q, issue)
+	if !proven {
+		return "", err
 	}
 	return session, err
 }
 
-func activeTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
+func readActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
 	var attempt string
 	err := q.QueryRow(ctx, `select a.id::text
 		from issues i join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $4
@@ -79,10 +89,18 @@ func activeTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run
 			and slot.closed_at is null and not slot.cancelled`, issue, project, run,
 		workflowstore.PlanningTaskKey, model.IssueStatusesInFlight).Scan(&attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+		return "", nil
 	}
+	return attempt, err
+}
+
+func activeTaskTeamRun(ctx context.Context, q store.Queryer, issue, project, run string) (string, error) {
+	attempt, err := readActiveTaskTeamRun(ctx, q, issue, project, run)
 	if err != nil {
 		return "", err
+	}
+	if attempt == "" {
+		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
 	}
 	architect, err := currentTaskArchitect(ctx, q, issue)
 	if err == nil && architect == "" {
@@ -118,20 +136,20 @@ func taskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 	return ""
 }
 
-func authorizeTaskTake(ctx context.Context, q store.Queryer, writer issueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.provesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
 			return authority, errReportDaemon
 		}
 		if task.TaskKey() == workflowstore.PlanningTaskKey {
-			return authority, requireActiveTaskIssue(ctx, q, workflow.Issue)
+			return authority, requireActiveTaskIssue(ctx, tx, workflow.Issue)
 		}
 		if held := workflow.Attempt(workflow.PlanCustody.Attempt); held != nil {
 			if !held.Current || held.TeamProject != workflow.Project || held.TeamRun != input.TeamRun || held.TeamIssue != "" {
 				return authority, errorf(apicode.RunReportForbidden, "the local take requires the current plan team's run")
 			}
-			attempt, err := activeTaskTeamRun(ctx, q, workflow.Issue, workflow.Project, input.TeamRun)
+			attempt, err := activeTaskTeamRun(ctx, tx, workflow.Issue, workflow.Project, input.TeamRun)
 			if err != nil {
 				return authority, err
 			}
@@ -145,26 +163,88 @@ func authorizeTaskTake(ctx context.Context, q store.Queryer, writer issueWriter,
 	if !writer.provesProjectDaemon(writer.callerProject) {
 		return authority, errReportDaemon
 	}
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.callerProject, requireArchitectSession)
+	if err != nil {
+		return authority, err
+	}
 	repository := taskSourceRepository(workflow, task)
 	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
 		return authority, errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")
 	}
-	attempt, err := activeTaskTeamRun(ctx, q, input.TeamIssue, writer.callerProject, input.TeamRun)
-	if err != nil {
-		return authority, err
-	}
 	if task.TaskKey() == workflowstore.PlanningTaskKey &&
 		workflow.PlanCustody.Attempt == "" && workflow.PlanCustody.ReleaseID == "" &&
 		workflow.Open && slices.Contains(model.IssueStatusesInFlight, workflow.Status) {
-		architect, err := currentTaskArchitect(ctx, q, workflow.Issue)
+		architect, _, err := recordedTaskArchitect(ctx, tx, workflow.Issue)
 		if err != nil {
 			return authority, err
 		}
 		if architect != "" {
-			return authority, errorf(apicode.RunReportConflict, "the original source architect %s still holds its plan", architect)
+			return authority, errorf(apicode.RunReportConflict, "the original source architect still holds its plan")
 		}
 	}
+	if attempt == "" {
+		attempt, err = takeNativeTeamPlan(ctx, tx, writer, input)
+		if err != nil {
+			return authority, err
+		}
+		*tookNativePlan = true
+	}
 	return workflowstore.TaskAuthority{TeamIssue: input.TeamIssue, TeamPlanAttempt: attempt, Capability: input.Capability}, nil
+}
+
+func (s *server) requiresOutsideTaskArchitectSession(r *http.Request) bool {
+	if !s.deps.AllowOmittedArchitectSession {
+		return true
+	}
+	decoded, _ := decodedV2(r)
+	for key := range decoded.members {
+		if strings.EqualFold(key, "architect_session") {
+			return true
+		}
+	}
+	return false
+}
+
+func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession bool) (string, error) {
+	architect, err := currentTaskArchitect(ctx, tx, input.TeamIssue)
+	if err != nil {
+		return "", err
+	}
+	omitted := !requireArchitectSession && input.ArchitectSession == ""
+	if architect == "" || !omitted && architect != input.ArchitectSession {
+		return "", errorf(apicode.RunReportForbidden, "the take requires the executing team's proven current architect session")
+	}
+	attempt, err := readActiveTaskTeamRun(ctx, tx, input.TeamIssue, project, input.TeamRun)
+	if err == nil && omitted && attempt == "" {
+		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+	}
+	return attempt, err
+}
+
+func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer issueWriter, input workflowstore.TaskTake) (string, error) {
+	if err := requireActiveTaskIssue(ctx, tx, input.TeamIssue); err != nil {
+		return "", err
+	}
+	team, err := workflowstore.ReadTaskWorkflow(taskDependencyContext(ctx, writer.callerProject), tx, input.TeamIssue)
+	if err != nil {
+		return "", err
+	}
+	slot, definition := team.MatchTask(workflowstore.PlanningTaskKey)
+	if !writer.provesProjectDaemon(team.Project) || slot == nil || definition == nil || !slot.Ready {
+		return "", errorf(apicode.RunReportForbidden, "the team run needs its own active issue's current plan grant")
+	}
+	grant, changed, err := team.Take(ctx, tx, slot.Key, team.Project, workflowstore.TaskTake{
+		TeamRun: input.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+	}, workflowstore.TaskAuthority{}, func() error {
+		return requireTaskSourceApproval(ctx, tx, team, *definition)
+	})
+	if err != nil {
+		return "", err
+	}
+	if !changed {
+		return "", workflowstore.ErrTaskStale
+	}
+	return grant.Attempt, nil
 }
 
 func taskAttemptTeamCurrent(ctx context.Context, q store.Queryer, source string, attempt *workflowstore.TaskAttempt) error {

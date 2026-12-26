@@ -34,7 +34,6 @@ type Config struct {
 	IssueLocks           *issuelock.Locks
 	Steps                []record.DesignStep
 	Linger               time.Duration
-	WorkerSilence        time.Duration
 	GoalCheckInterval    time.Duration
 	TaskPluginFloor      int
 	LaunchFailureLimit   int
@@ -59,6 +58,7 @@ type Config struct {
 	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
+	BootRelaunches       func(token claim.Token) bool
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	Hooks                []Hook
 	Experiments          []config.Experiment
@@ -194,11 +194,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -279,8 +275,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
-	case intake.CutoverMergerRepair:
-		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
@@ -305,8 +301,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitDue(ctx, tx, fact)
 	case intake.GoalCheckDue:
 		return e.goalCheckDue(ctx, tx, fact)
-	case intake.PodBackstopDue:
-		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:

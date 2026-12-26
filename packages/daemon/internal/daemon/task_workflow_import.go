@@ -381,6 +381,15 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	}
 	for i, row := range converted {
 		input.Attempts[i].Inputs = source.inputs(i, row, converted, input.Attempts)
+		if row.run.Kind == "merge" && row.run.State == "open" && input.Attempts[i].Current {
+			for p := range input.Plan.Tasks {
+				task := &input.Plan.Tasks[p]
+				if task.ID == row.task.ID {
+					task.Repository, task.PullRequest = row.run.PRRepo, row.run.PRNumber
+					break
+				}
+			}
+		}
 	}
 	if len(input.Plan.Tasks) == 0 {
 		input.Plan = nil

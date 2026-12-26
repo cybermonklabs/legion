@@ -866,3 +866,57 @@ func TestSignedRetroReportRating(t *testing.T) {
 		}
 	})
 }
+
+func TestRunReportRejectsNewDecisionBlocksAndReplaysStoredSummary(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	issue := rig.issue(t, nil, "", "")
+	daemon := rig.credential(t, legionDaemonToken)
+	run, binding := uuid.NewString(), uuid.NewString()
+	const session = "ses-report-summary-worker"
+	worker := newBrokerCaller(t)
+	token := liveNamedToken(worker.jkt)
+	token.Session = session
+	rig.broker.Says("report-summary-worker", token)
+
+	prefix := "/api/v2/issues/" + issue
+	runPath := prefix + "/runs/" + run
+	wantStatus(t, "record the implementation run", daemon.send(t, http.MethodPut, prefix+"/steps/"+run,
+		implementerStart(daemonSessionOf(brokerTestProject))), http.StatusOK)
+	wantStatus(t, "bind the worker's launch", daemon.send(t, http.MethodPut, runPath+"/launches/1",
+		map[string]any{"session": session, "start": 1, "binding_id": binding}), http.StatusOK)
+	submit := func(summary string) *httptest.ResponseRecorder {
+		return rig.serve(worker.presenting(t, http.MethodPut, runPath+"/report", "report-summary-worker", map[string]any{
+			"launch": 1, "binding_id": binding, "summary": summary,
+			"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"The handoff is ready."}`,
+		}))
+	}
+	requireWrites := func(want int64) {
+		t.Helper()
+		for _, query := range []string{
+			`select count(*) from workflow_run_reports where issue_key = $1`,
+			`select count(*) from handoffs where issue_key = $1`,
+			`select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`,
+		} {
+			if got := countRows(t, rig.database, query, issue); got != want {
+				t.Errorf("%s returned %d, want %d", query, got, want)
+			}
+		}
+	}
+	requireRefused(t, submit(theDecisionBlock), http.StatusBadRequest, "DECISION_BLOCK_IN_BODY")
+	requireWrites(0)
+
+	accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept an ordinary summary", submit("Ready for review"), http.StatusOK))
+	// Model a receipt committed by a build that accepted an ask block in its summary.
+	tag, err := rig.database.Pool.Exec(t.Context(), `update workflow_run_reports set summary = $2 where id = $1`,
+		accepted.ID, theDecisionBlock)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the prior build's summary: changed %d rows: %v", tag.RowsAffected(), err)
+	}
+	response := wantStatus(t, "retry the stored summary without an HTTP idempotency key", submit(theDecisionBlock), http.StatusOK)
+	replayed := decodeBody[report.Receipt](t, response)
+	if replayed.ID != accepted.ID || replayed.Summary != theDecisionBlock || replayed.Status != report.Accepted {
+		t.Fatalf("replayed receipt = %+v, want accepted receipt %s with its stored summary", replayed, accepted.ID)
+	}
+	requireWrites(1)
+}

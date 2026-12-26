@@ -72,9 +72,11 @@ func (g *Guard) Serve(logf func(format string, args ...any)) (stop func(), err e
 	}, nil
 }
 
-// EndScope runs after the shim stopped creating children. A subreaper adopts
-// descendants that detached, including ones with a new session or environment.
+// EndScope seals child starts and reaps descendants, including detached ones.
 func (g *Guard) EndScope(ctx context.Context) error {
+	g.mu.Lock()
+	g.sealed = true
+	g.mu.Unlock()
 	exits := make(chan os.Signal, 1)
 	signal.Notify(exits, syscall.SIGCHLD)
 	defer signal.Stop(exits)

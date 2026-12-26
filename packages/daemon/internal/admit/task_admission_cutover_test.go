@@ -102,7 +102,7 @@ func TestTaskAdmissionWakesReturningMemberWithoutPositionalStart(t *testing.T) {
 	const root, member, withoutLegacyRun = "LEGION-900", "LEGION-901", "LEGION-902"
 	seedConvergeRow(t, pool, convergeRow{
 		root: root, key: member, stands: phase.Testing, claimed: true,
-		state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon,
+		state: supervise.StateQueued,
 	})
 	seedTreeAndMember(t, pool, root, withoutLegacyRun, phase.Admitted, convergeGeneration, false)
 	admission := quiet(t, 1)

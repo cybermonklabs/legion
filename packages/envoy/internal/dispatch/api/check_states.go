@@ -955,12 +955,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		return nil, err
 	}
 	var noticeBasis workflowstore.TaskNoticeBasis
+	var beforeTasks *workflowstore.TaskWorkflow
 	if taskWorkflow {
 		before, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
 			return nil, err
 		}
 		noticeBasis = before.TaskNoticeBasis()
+		beforeTasks = before
 	}
 	artifact := computed.artifact
 	var events []model.Event
@@ -1050,6 +1052,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, serial); err != nil {
 			return nil, err
+		}
+	}
+	if beforeTasks != nil && beforeTasks.Plan.TaskForm() {
+		if err := beforeTasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head string) bool {
+			return keptSets[checkSetKey{strings.ToLower(repo), head}]
+		}); err != nil {
+			return nil, fmt.Errorf("retain the evidence of a protected test of %s: %w", issue, err)
 		}
 	}
 	for key := range published {

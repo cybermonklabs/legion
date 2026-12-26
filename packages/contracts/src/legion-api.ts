@@ -72,6 +72,9 @@ export type LegionPhase = (typeof LEGION_PHASES)[number];
 
 export const LEGION_CLAIM_STATES = [
   "queued",
+  "starting",
+  "running",
+  "failed to start",
   "launch_uncertain",
   "launching",
   "shim_connected",
@@ -190,6 +193,7 @@ const legionWaitView = z.object({
 const legionClaimView = z.object({
   session: z.string().optional(),
   state: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean().optional(),
   locator: legionLocator.optional(),
   capabilities: legionCapabilityReportView.optional(),
   servingGeneration: z.number().int().positive().optional(),
@@ -213,6 +217,9 @@ const legionClaimView = z.object({
   pendingCause: legionFailureCause.optional(),
   leakCheckCause: nonEmptyString.optional(),
   launchProfile: nonEmptyString.optional(),
+  registrationDeadline: timestamp.optional(),
+  launchFailures: z.number().int().nonnegative().optional(),
+  launchFailureLimit: z.number().int().positive().optional(),
 });
 
 const legionHandoffRecordView = z.object({
@@ -427,12 +434,6 @@ const legionPendingStatusWrite = z.object({
   attempts: z.number().int().nonnegative().optional(),
   nextAt: timestamp.optional(),
   lastError: z.string().optional(),
-});
-
-const legionStrandedClaim = z.object({
-  issue: issueKey.optional(),
-  role: stepRole.optional(),
-  state: z.enum(["suspended", "failed", "retired"]).optional(),
 });
 
 const legionHeldOutboxRow = z.object({
@@ -1097,7 +1098,6 @@ export const LegionStateResponse = z.object({
   issues: z.record(z.string(), legionIssue),
   pendingStatusWrites: z.array(legionPendingStatusWrite).optional(),
   heldOutboxRows: z.array(legionHeldOutboxRow).optional(),
-  strandedClaims: z.array(legionStrandedClaim).optional(),
   wakesWaiting: z.array(legionWakeWaiting).optional(),
   claimsToRefresh: z.number().int().nonnegative().optional(),
   paused: legionPaused.optional(),
@@ -1119,6 +1119,7 @@ export type LegionIssue = LegionState["issues"][string];
 
 const legionObservedClaim = z.object({
   state: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean().optional(),
 });
 
 const legionObservedIssue = z.object({
@@ -1148,6 +1149,7 @@ const LEGION_STATE_FIELDS = [
   "slot",
   "waitingOn",
   "claim",
+  "inTurn",
   "stepRole",
   "generation",
   "designGate",
@@ -1159,6 +1161,7 @@ const legionStateFieldValues = {
   slot: z.number().int().nonnegative(),
   waitingOn: legionWaitingOn,
   claim: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean(),
   stepRole: stepRole,
   generation: z.number().int().positive(),
   designGate: z.enum(["open", "closed"]),
@@ -1171,11 +1174,17 @@ const legionStateValue = z
     legionStateFieldValues.slot,
     legionStateFieldValues.waitingOn,
     legionStateFieldValues.claim,
+    legionStateFieldValues.inTurn,
     legionStateFieldValues.stepRole,
     legionStateFieldValues.generation,
     legionStateFieldValues.designGate,
   ])
   .nullable();
+
+const CLAIM_STATE_FIELDS: Partial<Record<(typeof LEGION_STATE_FIELDS)[number], true>> = {
+  claim: true,
+  inTurn: true,
+};
 
 const legionStateChange = z
   .object({
@@ -1186,11 +1195,12 @@ const legionStateChange = z
     new: legionStateValue,
   })
   .superRefine((change, ctx) => {
-    if ((change.role !== undefined) !== (change.field === "claim")) {
+    if ((change.role !== undefined) !== (CLAIM_STATE_FIELDS[change.field] === true)) {
       ctx.addIssue({
         code: "custom",
         path: ["role"],
-        message: "a claim change names its role, and a change of any other field names none",
+        message:
+          "a claim or an inTurn change names its role, and a change of any other field names none",
       });
     }
     if ((change.step !== undefined) !== (change.field === "designGate")) {
@@ -1219,7 +1229,7 @@ const legionStateEvent = z.discriminatedUnion("kind", [
     seq: legionStateSeq,
     kind: z.literal("change"),
     issue: issueKey,
-    changes: z.array(legionStateChange).min(1),
+    changes: z.array(legionStateChange),
   }),
   z.object({ seq: legionStateSeq, kind: z.literal("admission"), admission: legionAdmission }),
   z.object({
@@ -1522,54 +1532,6 @@ export const LegionClaimTaskResponse = z.object({
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
-const legionReleaseRecord = z.object({
-  id: z.number().int().positive(),
-  issue: issueKey,
-  generation: z.number().int().nonnegative().optional(),
-  roles: z.array(nonEmptyString),
-  at: timestamp,
-  bundleBytes: z.number().int().nonnegative().optional(),
-});
-
-const legionResumeRecord = z.object({
-  id: z.number().int().positive().optional(),
-  release: z.number().int().nonnegative(),
-  issue: issueKey,
-  role: nonEmptyString.optional(),
-  kind: nonEmptyString,
-  at: timestamp,
-  podReadyAt: timestamp.optional(),
-  firstTurnAt: timestamp.optional(),
-  stuck: z.boolean().optional(),
-  pause: z.number().int().positive().optional(),
-});
-
-const legionHoldRecord = z.object({
-  id: z.number().int().positive().optional(),
-  issue: issueKey.optional(),
-  reason: nonEmptyString,
-  detail: nonEmptyString.optional(),
-  firstAt: timestamp.optional(),
-  at: timestamp.optional(),
-  passes: z.number().int().positive().optional(),
-});
-
-export const LegionReleaseRecordsRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  secret: nonEmptyString,
-  since: LegionInstant,
-});
-
-export type LegionReleaseRecordsRequestBody = z.output<typeof LegionReleaseRecordsRequest>;
-
-export const LegionReleaseRecordsResponse = z.object({
-  releases: z.array(legionReleaseRecord),
-  resumes: z.array(legionResumeRecord),
-  holds: z.array(legionHoldRecord),
-});
-
-export type LegionReleaseRecords = z.output<typeof LegionReleaseRecordsResponse>;
-
 const legionWatchedWorkflow = z.object({
   owner: nonEmptyString,
   repo: nonEmptyString,
@@ -1637,22 +1599,9 @@ const legionDeliveryView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
-const legionSuspendedBy = z.enum([
-  "unknown",
-  "operator",
-  "controller",
-  "daemon",
-  "exit",
-  "released",
-  "project_release",
-]);
-
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
   claim: nonEmptyString.optional(),
-  suspendedBy: legionSuspendedBy.optional(),
-  suspensionHeld: z.literal(true).optional(),
-  suspensionHeldBy: legionSuspendedBy.optional(),
   phaseNotRestarted: z.string().optional(),
 });
 
@@ -1666,8 +1615,6 @@ export const LegionPodUpdateResponse = z.object({
   reasons: z.string().optional(),
   opened: z.boolean().optional(),
 });
-
-export const LEGION_POD_RELEASE_WARNING_HEADER = "Legion-Pod-Release-Warning";
 
 export const LegionControllerNoticeRequest = z.strictObject({
   grantId: nonEmptyString,
@@ -1697,10 +1644,9 @@ export const LegionOperatorClaimResponse = z.object({
   role: stepRole,
   generation: z.number().int().nonnegative(),
   state: z.enum(LEGION_CLAIM_STATES),
+  inTurn: z.boolean(),
   session: z.string(),
   sessionFile: z.string(),
-  forgottenSession: nonEmptyString.optional(),
-  forgottenSessionFile: nonEmptyString.optional(),
   phaseNotRestarted: nonEmptyString.optional(),
   locator: legionLocator.optional(),
   budgets: z.object({
@@ -1711,9 +1657,6 @@ export const LegionOperatorClaimResponse = z.object({
   }),
   uncertainStreak: z.number().int().nonnegative(),
   pending: legionDeliveryView.optional(),
-  suspendedBy: legionSuspendedBy.optional(),
-  suspensionHeld: z.literal(true).optional(),
-  suspensionHeldBy: legionSuspendedBy.optional(),
   compacting: z.literal(true).optional(),
   processGone: z.literal(true).optional(),
   pluginContract: z.number().int().nonnegative(),
@@ -1822,20 +1765,11 @@ export const LegionProjectResumeResponse = z.object({
 
 export const LegionP0BoundResponse = legionP0Bound;
 
-const legionPauseHeldPod = z.object({
-  issue: issueKey,
-  pause: z.number().int().positive(),
-  heldAt: timestamp,
-  claims: z.array(nonEmptyString),
-});
-
 export const LegionPauseFailureResponse = z.object({
   code: nonEmptyString,
   error: nonEmptyString,
-  setting: nonEmptyString.optional(),
   pause: legionPause.optional(),
   lastPause: legionEndedPause.optional(),
-  heldPods: z.array(legionPauseHeldPod).optional(),
 });
 
 const LEGION_INTAKE_REPLAY_OUTCOMES = ["applied", "already applied", "no fact", "failed"] as const;
@@ -2346,22 +2280,6 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   LegionGrantResponse: ["grantId"],
   LegionControllerNoticeResponse: ["issue", "notice"],
   LegionErrorResponse: ["error", "code"],
-  LegionReleaseRecordsResponse: [
-    "releases",
-    "releases[].id",
-    "releases[].issue",
-    "releases[].roles",
-    "releases[].at",
-    "resumes",
-    "resumes[].release",
-    "resumes[].issue",
-    "resumes[].at",
-    "resumes[].kind",
-    "resumes[].firstTurnAt",
-    "resumes[].pause",
-    "holds",
-    "holds[].reason",
-  ],
   LegionWaveReleaseResponse: ["held[].issue"],
   LegionProjectPauseResponse: [
     "pause.by|0.kind",

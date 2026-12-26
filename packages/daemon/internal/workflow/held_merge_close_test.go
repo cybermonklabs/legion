@@ -186,7 +186,7 @@ func TestAWorkerCloseRequestLeavesAHeldMergedChildHeld(t *testing.T) {
 func TestTheChildsOwnArchitectRequestsVerifiedCloseWithoutUnholdingIt(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
-	seedArchitectClaimIn(t, rig.pool, waitRoot, waitChild, waitGeneration, supervise.StateWorking, "")
+	seedArchitectClaimIn(t, rig.pool, waitRoot, waitChild, waitGeneration, supervise.StateWorking)
 	requestHeldChildClose(rig, waitChild)
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
 	rig.dispatchCloses(waitChild)

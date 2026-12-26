@@ -76,10 +76,16 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 	if token == nil {
 		leaveOut(ctx, "/token")
 	}
+	original := stored.Text
+	stored.Text, err = s.visiblePlanMarkdown(ctx, s.deps.Store.Pool, original)
+	if err != nil {
+		return docs.AskedText{}, nil, err
+	}
 	text, err := s.deps.Docs.VersionAskedText(ctx, artifactID, stored, blocks, kept)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the text of document %s at the cut: %w", artifactID, err)
 	}
+	text.Kept = original
 	text.Token = deref(token)
 	if !blocks {
 		return text, nil, nil
@@ -96,6 +102,10 @@ func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) 
 	stored, _, recorded, err := s.versionAtTheCut(ctx, artifactID, 0, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
+	}
+	stored.Text, err = s.visiblePlanMarkdown(ctx, s.deps.Store.Pool, stored.Text)
+	if err != nil {
+		return nil, err
 	}
 	rendered, blocks, err := docs.VersionRenderingBlocks(stored)
 	if err != nil {

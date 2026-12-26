@@ -175,6 +175,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.Repository = repo
 		}
 		spec.TaskScope = task.Outside
+		spec.TaskPodUID = task.PodUID
 		if task.Outside {
 			spec.DefaultBranch = task.DefaultBranch
 		}
@@ -185,6 +186,26 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		}
 		if !claim.IsBuiltin(c.Role) && task.Definition.RolePrompt == nil {
 			spec.RoleType = string(resolved.def.Type)
+		}
+		if task.PreparePod != nil {
+			roleType := spec.RoleType
+			spec.PrepareTaskPodStart = func(ctx context.Context, loc runtime.Locator) error {
+				return task.PreparePod(ctx, loc, roleType)
+			}
+		}
+	}
+	if exact && task.Outside {
+		scoped, err := s.scopesTaskRepository(ctx, c.Issue, spec.Repository)
+		if err != nil {
+			return runtime.SpawnSpec{}, err
+		}
+		if scoped {
+			planned := appauth.Planned{Defines: resolved.source == stepplan.SourcePlan, Type: resolved.def.Type}
+			profile, err := appauth.LeaseRoleFor(c.Role, planned)
+			if err != nil {
+				return runtime.SpawnSpec{}, err
+			}
+			spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: string(resolved.app), Profile: profile}
 		}
 	}
 	commits := resolved.commits
@@ -285,6 +306,20 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	maps.Copy(spec.Env, reviewerEnv)
 	return spec, nil
+}
+
+func (s specs) scopesTaskRepository(ctx context.Context, teamIssue string, repo ghrepo.Repository) (bool, error) {
+	if s.runtimeName != "kubernetes" || s.repository == nil {
+		return false, nil
+	}
+	team, err := s.repository(ctx, teamIssue)
+	if err != nil {
+		return false, fmt.Errorf("read the repository of the executing team %s: %w", teamIssue, err)
+	}
+	if s.same != nil {
+		return !s.same(team.Repo.String(), repo.String()), nil
+	}
+	return !strings.EqualFold(team.Repo.String(), repo.String()), nil
 }
 
 func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec runtime.SpawnSpec) (map[string]string, error) {

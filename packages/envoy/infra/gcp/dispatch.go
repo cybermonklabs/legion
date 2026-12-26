@@ -154,6 +154,8 @@ type DispatchArgs struct {
 	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
+	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
@@ -634,6 +636,7 @@ type dispatchSettings struct {
 	migrateJobConnections                       int
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	requireOutsideTaskArchitectSession          bool
 	issueCreateOutageProjects                   []string
 	nativeRemovalStep                           bool
 	legionStateTokens                           []string
@@ -921,6 +924,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
@@ -1889,6 +1893,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}

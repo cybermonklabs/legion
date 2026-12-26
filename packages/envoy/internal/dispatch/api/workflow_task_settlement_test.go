@@ -6,11 +6,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -80,6 +82,169 @@ func (f taskSettlementFixture) requireStoredDecision(t *testing.T, receipt, want
 	if err := f.database.Pool.QueryRow(t.Context(), `select task_decision, check_serial from workflow_run_reports where issue_key = $1 and id = $2`,
 		f.issue.Key, receipt).Scan(&decision, &serial); err != nil || decision != want || serial <= 0 {
 		t.Fatalf("receipt %s has stored decision %q at cursor %d, want %q at a positive cursor: %v", receipt, decision, serial, want, err)
+	}
+}
+
+func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []string{"exact delivery", "changed head", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
+		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch"} {
+		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			f := newTaskSettlementFixture(t, map[string]any{"id": "build", "role": "implementer", "merges": true},
+				map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}},
+				map[string]any{"id": "other", "role": "implementer", "merges": false})
+			ctx := t.Context()
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
+			seedExec(t, f.database, "record the protected branch for both merge controls", `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`, settlementRepo, strings.Repeat("b", 40))
+			seedExec(t, f.database, "attribute the tested pull to this issue", `
+				update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+				settlementRepo, settlementPull, f.issue.Key)
+			verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+			source := f.take(t, "build", f.team)
+			author := f.worker(t, "session-tested-work")
+			f.reportFor(t, source, f.confirmAt(t, source, author, taskWorkflowHead), author, report.Facts{
+				Summary: "The build is ready", Commit: taskWorkflowHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+			})
+			test := f.take(t, "test", f.team)
+			tester := f.worker(t, "session-exact-tester")
+			binding := f.confirmAt(t, test, tester, taskWorkflowHead)
+			f.publishAt(t, taskWorkflowHead, nil)
+			receipt := f.reportFor(t, test, binding, tester, report.Facts{
+				Summary: "I tested the original head", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}",
+			})
+			standing := taskAttemptIn(t, f.workflow(t), test)
+			if !standing.PassStands || standing.Decision != "pass" || standing.CheckSerial != 1 ||
+				!slices.Equal(standing.Inputs, []workflowstore.AttemptInput{{Attempt: source, Attests: true}}) ||
+				len(standing.Independent) != 1 {
+				t.Fatalf("before finalization the exact independent tester did not stand at check serial 1: %+v", standing)
+			}
+
+			finalize := func(number int, head, base, state string) {
+				t.Helper()
+				now := time.Now()
+				merge := ""
+				var mergedAt *time.Time
+				if state == "merged" {
+					merge, mergedAt = strings.Repeat("c", 40), &now
+				}
+				if err := delivery.UpsertPullRequestHead(ctx, f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
+					Repo: settlementRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + f.issue.Key,
+					BaseRef: base, IssueKey: &f.issue.Key, AttributionSource: "branch", AttributionComplete: true,
+					State: state, MergeCommitSHA: merge, MergedAt: mergedAt, EventAt: &now, CheckedAt: &now,
+					VerifiedHeadRepository: settlementRepo,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			changeInput := func() {
+				t.Helper()
+				other := f.take(t, "other", f.team)
+				f.reportFor(t, other, f.confirm(t, other, f.team, author), author,
+					report.Facts{Summary: "Other work", Commit: taskWorkflowHead, Body: "{}"})
+				seedExec(t, f.database, "replace the tester's recorded input for the fault control", `
+					update workflow_task_attempt_inputs set input_attempt = $3 where issue_key = $1 and attempt = $2`,
+					f.issue.Key, test, other)
+			}
+			replaceChecks := func() {
+				t.Helper()
+				f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "new-check", state: "no", reason: "no_result", version: 1})
+			}
+			revokeTester := func() {
+				t.Helper()
+				seedExec(t, f.database, "revoke the launch that reported the pass", `
+					update workflow_run_launches set retired = true where issue_key = $1 and run_id = $2 and launch = 1`,
+					f.issue.Key, test)
+			}
+			afterPrune := strings.HasPrefix(tc, "after prune/")
+			head, base, state := taskWorkflowHead, "main", "merged"
+			switch tc {
+			case "changed head":
+				head = lifecycleNextHead
+			case "different input":
+				changeInput()
+			case "replaced checks":
+				replaceChecks()
+			case "revoked tester":
+				revokeTester()
+			case "unrelated merge":
+				state = "closed"
+				finalize(settlementPull+1, taskWorkflowHead, "main", "merged")
+			case "unprotected merge":
+				base = "integration"
+			}
+			finalize(settlementPull, head, base, state)
+			before := f.workflow(t)
+			if (tc == "exact delivery" || afterPrune) && (!taskAttemptIn(t, before, source).Delivered ||
+				!taskAttemptIn(t, before, test).PassStands || len(before.Checks) != 1 || !before.Checks[0].Current) {
+				t.Fatalf("before pruning, expected protected delivery and the current tested check set: %+v", before)
+			}
+			computed, err := f.settler.compute(ctx, f.issue.Key)
+			if err != nil || len(computed.heads) != 0 {
+				t.Fatalf("a closed pull is still a live check subject: %d heads, %v", len(computed.heads), err)
+			}
+			for range 2 {
+				if _, err := f.settler.publish(ctx, f.issue.Key, nil, 0, computed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			after := f.workflow(t)
+			if len(after.Checks) != 0 {
+				t.Fatalf("pruning still exposes live check sets: %+v", after.Checks)
+			}
+			result := taskAttemptIn(t, after, test)
+			if result.Report == nil || result.Report.ID != receipt.ID || result.Report.Commit != standing.Report.Commit ||
+				result.CheckSerial != standing.CheckSerial {
+				t.Fatalf("the same report and check serial were not preserved: before %+v, after %+v", standing, result)
+			}
+			want := tc == "exact delivery" || afterPrune
+			if result.PassStands != want || (result.Decision == "pass") != want {
+				t.Fatalf("after the live check set was pruned, recorded tester pass stands=%t decision=%q, want standing=%t", result.PassStands, result.Decision, want)
+			}
+			if !afterPrune {
+				return
+			}
+			requireNoStanding := func(stage string) {
+				t.Helper()
+				result := taskAttemptIn(t, f.workflow(t), test)
+				if result.Report == nil || result.Report.ID != receipt.ID || result.PassStands || result.Decision != "waiting" {
+					t.Fatalf("%s should invalidate the retained pass of receipt %s: %+v", stage, receipt.ID, result)
+				}
+			}
+			switch tc {
+			case "after prune/changed head":
+				finalize(settlementPull, lifecycleNextHead, "main", "merged")
+			case "after prune/different input":
+				changeInput()
+			case "after prune/replaced checks":
+				replaceChecks()
+				requireNoStanding("publishing a replacement check set")
+				if _, err := f.settler.publish(ctx, f.issue.Key, nil, 0, computed); err != nil {
+					t.Fatal(err)
+				}
+				if checks := f.workflow(t).Checks; len(checks) != 0 {
+					t.Fatalf("the replacement set survived pruning: %+v", checks)
+				}
+			case "after prune/revoked tester":
+				revokeTester()
+			case "after prune/replaced launch":
+				revokeTester()
+				seedExec(t, f.database, "record a replacement launch without a tester report", `
+					insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+					select issue_key, run_id, 2, task, kind, place, start_no, 'session-replacement-tester', gen_random_uuid()
+					from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`,
+					f.issue.Key, test)
+				result := taskAttemptIn(t, f.workflow(t), test)
+				replacement := result.LatestLaunch()
+				if replacement == nil || replacement.Number != 2 || replacement.Session != "session-replacement-tester" {
+					t.Fatalf("replacement launch control did not become the latest launch: %+v", replacement)
+				}
+			}
+			requireNoStanding(tc)
+		})
 	}
 }
 

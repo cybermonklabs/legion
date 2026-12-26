@@ -1000,8 +1000,8 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 		t.Fatalf("stop the root at its tree's close: %v", err)
 	}
 
-	if got := machine.Claim().State; got != supervise.StateRetired {
-		t.Fatalf("root claim state after the tree's close = %s, want retired", got)
+	if got := machine.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("root claim state after the tree's close = %s, want queued", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
 		t.Fatalf("releases = %+v, want the root released once", releases)
@@ -1033,8 +1033,8 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	if !errors.As(operatorClose, &refused) || !strings.Contains(refused.Error(), "closes when its linger expires") {
 		t.Fatalf("operator close = %v, want the workflow-tree refusal", operatorClose)
 	}
-	if got := machine.Claim().State; got == supervise.StateRetired {
-		t.Fatal("a refused operator close retired the root claim")
+	if got := machine.Claim().State; got != supervise.StateQueued || len(runtime.CallsOf("Release")) != 0 {
+		t.Fatalf("a refused operator close left the root claim %s after %d releases, want it queued as it stood and never released", got, len(runtime.CallsOf("Release")))
 	}
 
 	runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -1043,8 +1043,8 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}, time.Now())); err != nil {
 		t.Fatalf("the workflow's tree close: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired {
-		t.Fatalf("root claim state after the workflow's tree close = %s, want retired", got)
+	if got := machine.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("root claim state after the workflow's tree close = %s, want queued", got)
 	}
 	if releases := runtime.CallsOf("Release"); len(releases) != 1 || releases[0].Released.Claim != token {
 		t.Fatalf("releases = %+v, want the root released once", releases)

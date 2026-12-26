@@ -156,6 +156,10 @@ A reused agent runs one task at a time.
 The project default runs a planner, then an implementer, then a tester and reviewer together, then the architect's acceptance.
 A custom plan runs the tasks it names.
 
+Under Kubernetes, the daemon keeps the issue's pod between turns.
+A worker can keep its saved session across assignments and pod replacements.
+When a claim is over, it is `queued` and no longer holds its role.
+
 An architect can ask the Legion tool to `take_task` on another issue by giving the original issue key and task key.
 The taking team uses its existing capacity, and the task, worker reports and results stay on the original issue.
 The daemon checks that team's repository access and tools, and Dispatch checks the task's original approval and custody.
@@ -331,7 +335,7 @@ phase after an acceptance that held no slot.
 A slot stops
 nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
 questions until the issue closes, and giving a slot back for a wait stops nothing either — no
-claim is suspended, no session ends, no phase moves, and no Dispatch status is written.
+session ends, no phase moves, and no Dispatch status is written.
 The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
 a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
 a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
@@ -374,10 +378,10 @@ When the decision is current, `partPlace` and `partLength` count within the same
 The entry also carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
 `reason` explains the wait.
 Every issue that is not working now carries
-`why` beside that: a `state`, one of `claim_stopped` (a claim nothing will wake), `waiting`,
+`why` beside that: a `state`, one of `waiting`,
 `blocked` and `unlisted` (the record holds it in the workflow and no list places it), with a
 `reason` sentence. An issue holding an admission slot carries no `why` unless it
-also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
+also stands in `admission.waiting` or `admission.blocked`, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
 until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root whose ask a person has
@@ -683,7 +687,7 @@ Its pull request needs the applicable checks at its own head.
 A change that only corrects an external record can use the independent-result procedure below.
 An earlier merge keeps its delivery even when a new task is needed.
 A `todo` on a live tree's child whose next change runs does not restart it.
-The daemon keeps its generation, task, gates and carried reports, then reasserts the workflow status.
+The daemon keeps its generation, task, gates and carried reports, and the Dispatch status stands.
 The same rule applies to a newer `todo` recovered at boot.
 Legion stops no next change for a count: each next change starts as the one before it did.
 The tree's architect keeps its run through a next change of its root: its pending task and a
@@ -807,11 +811,10 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
 When merged work awaits verification, the controller can pause verification with `backlog` or
-`icebox`; the pause keeps the agreed checks, and `todo` resumes verification.
-The daemon closes nothing itself and sets no status back: `close_root`, on a root or a child, and
-the issue's own close on its checks ask Dispatch's verified close, which closes the issue only
-when its pull requests have merged into their protected bases, its checks pass, and no child,
-defect or ask of it is open. The daemon leaves the workflow when Dispatch's close reaches it.
+`icebox`. The pause keeps the agreed checks. Set the issue to `todo` to resume verification.
+The daemon asks Dispatch for verified close when the checks pass or when the architect calls
+`close_root` on a root or a child. Dispatch checks delivery, results and open children, defects
+and asks. The daemon leaves the workflow when it receives the close from Dispatch.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
@@ -869,7 +872,7 @@ The notice links to the spec, the plan Legion runs and `goal-check.md`, where th
 `legion state --json` shows the open goal's start and next check under `goal`.
 
 Closing the root ends the timer.
-Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project suspends it and discards any waiting goal check.
+Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project pauses the timer and discards any waiting goal check.
 When the root is eligible again, the next check is one full interval away; a root that returns to `todo` from backlog waits until its design gate opens again.
 A next change that starts before the root closes leaves its existing check time in place.
 
@@ -887,8 +890,6 @@ A next change opens its own production check when it merges, or when it ends
 The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
 one.
 A project that sets `off` opens no production check, but its close still waits on the checks of its Verification document.
-On close the daemon retires the claims of a child and releases its pod.
-It suspends the claims of a root's tree, then retires them at the end of the linger, except for the agent of a [retro after the close](#the-retro-after-a-close).
 The loader refuses any other value, naming the key and the value it read. The check's record
 carries the role, written when the check opened, so changing the setting leaves an open check with
 the role it started under, and only that role may report on it.
@@ -946,12 +947,11 @@ Checks of different merges in the same run stay open together; the close waits f
 Nothing waits for the deploy, and the agent names its own next look. A `pending` on any look but
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
 look ends, and the checking session stays live and reachable between looks.
-The daemon keeps the pod while the issue verifies.
-A verifying member of a lingering tree is the exception: the close of its last open check suspends its Sandbox, unless a retro after the close still uses it.
-After the issue closes, the ordinary idle-release rules can free the pod of a checking session that has no work due.
+The checking session keeps its pod while it is live, including after the issue closes or the tree
+starts to linger. In a lingering tree, the daemon releases the pod when the last open check closes
+and any retro using it has ended.
 The conversation stays in the session database. A role-topic message, direct Envoy message or
-Dispatch-routed human comment or answer reaches the live session, or resumes that same session
-after release. No controller resume is needed, including for a done issue or a lingering tree.
+Dispatch-routed human comment or answer reaches the live session.
 A message changes no check, look identifier, next-look time, bound or verdict and opens no look.
 At the named time, Legion sends the next look to the role the check records.
 It starts that role if needed. It sends no look to another role.
@@ -985,24 +985,24 @@ A requirement observed as not met is a `fail`.
 A check closed as not run is no pass, so the issue stays open, and its owning architect is told
 once.
 After that, each result recorded for a check without a pass opens one more look.
+While the controller has paused verification with `backlog` or `icebox`, no look starts.
+A last look that ends during the pause leaves the check open rather than closing it as not run.
+Setting the issue to `todo` resumes verification and makes the look held by the pause due again.
 `legion state` prints how many checks
 are open and the oldest of them, with when its next look is due.
 
 A child's close deletes its pod, or the end of its retro after the close does, and the disk goes
 with it.
-Where a merged child closes while a production check remains open, its waiting checker stays
-messageable. Ordinary idle release frees its unused pod, and a message or scheduled look resumes
-its saved session. When the last check closes, the ordinary close takes the remaining resources.
-Independent operator/controller holds, a project pause, a new run, and failed or retired claims
-keep their existing rules. An open check makes no other role of a done issue wakeable.
+Where a merged child closes while a production check remains open, its waiting checker stays live and messageable, and its pod stays with it.
+When the last check closes, the ordinary close takes the remaining resources.
+Independent operator/controller holds, a project pause, a new run, and claims that failed to start keep their existing rules.
 A root's close releases any admission
 slot its issues still held, which happens once no other issue of its tree is still in the
 workflow, and the finished tree **lingers** for
 `linger_hours` (72 by default) in case work resumes, each member's conversation kept in the session
 database.
-Its Sandboxes are deleted at the root's close unless an open production check or retro still uses
-that member's session. Ordinary idle release frees such a member's unused pod. A message or
-scheduled look resumes the saved checker without reopening the issue or tree.
+Its Sandboxes are deleted at the root's close unless an open production check or retro still uses that member's session, whose pod then stays until that check or retro ends.
+A message or scheduled look reaches the checker without reopening the issue or tree.
 Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
@@ -1068,7 +1068,7 @@ hour is not launched again until the oldest of them is an hour old, and it takes
 wake pacing while it waits, so a role that cannot start takes no turns from the roles that can.
 The workflow's own retry of the failed claim, such as the one a start makes every minute while its
 task cannot be delivered, starts the launch budget over but launches nothing inside that hour. The
-claim waits `launching` with no process, and the daemon logs one WARN line, `supervise: this
+claim waits to launch with no process, and the daemon logs one WARN line, `supervise: this
 claim's launches failed launch_failure_limit times within the hour; …`, with `failedLaunches`,
 `limit`, `until` (the moment the claim is launched again) and the `cause` of the latest failure.
 `legion state --json` shows the claim's `wake` as `launch-held`, due at that moment, and does not
@@ -1121,7 +1121,7 @@ lists all eleven reasons.
 
 A launch failure that is charged is spaced from the next try by a backoff: 2 s after the first,
 doubling after each further one, each wait drawn between half its step and the whole of it. A
-launch the runtime refused is tried again after it, and so is a process that died or was retired at
+launch the runtime refused is tried again after it, as is a launch whose process died or was stopped at
 its registration deadline, so the three tries of `launch_failure_limit`'s default span three
 seconds at least, never the moment one fault lasts. The wait logs `supervise: waiting before the
 next launch` with its length. The try it waits for is stored, with the charge, before the wait

@@ -83,15 +83,16 @@ func (r LegacyTaskRun) ID(issue string) string {
 }
 
 type LegacyTaskClaim struct {
-	Token             string     `json:"token"`
-	Session           string     `json:"session"`
-	Generation        uint64     `json:"generation"`
-	Role              string     `json:"role"`
-	State             string     `json:"state"`
-	EndedAt           *time.Time `json:"ended_at"`
-	EndedGeneration   uint64     `json:"ended_generation"`
-	ServingGeneration int64      `json:"serving_generation"`
-	ServedEntry       int64      `json:"served_entry"`
+	Token             string           `json:"token"`
+	Session           string           `json:"session"`
+	Generation        uint64           `json:"generation"`
+	Role              string           `json:"role"`
+	State             string           `json:"state"`
+	Locator           *json.RawMessage `json:"locator"`
+	EndedAt           *time.Time       `json:"ended_at"`
+	EndedGeneration   uint64           `json:"ended_generation"`
+	ServingGeneration int64            `json:"serving_generation"`
+	ServedEntry       int64            `json:"served_entry"`
 	RoleEntries       map[string]struct {
 		Served int64 `json:"served"`
 	} `json:"role_entries"`
@@ -233,6 +234,9 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 		var unknown []LegacyTaskRun
 		for _, run := range s.Runs {
 			if run.Claim != c.Token || !s.open(run) {
+				continue
+			}
+			if run.Kind == "merge" && c.State == "queued" && c.Locator == nil {
 				continue
 			}
 			id := run.ID(issue)

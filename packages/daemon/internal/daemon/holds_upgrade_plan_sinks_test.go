@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -92,13 +91,7 @@ func planOfTwoTasksThroughMigration(t *testing.T, reason string, needs bool) {
 	}); err != nil {
 		t.Fatalf("load the predecessor's held plan of two tasks: %v", err)
 	}
-	failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
-		Role: role, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
-		State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
-		FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
-	if err := st.PutClaim(ctx, failed); err != nil {
-		t.Fatalf("record the failed implementing claim: %v", err)
-	}
+	putFailedClaimAsMain(t, pool, failedClaimAsMain{token: token, key: key, role: role, generation: int64(generation), given: int64(entry)}, now)
 
 	read := func() (issuePhase, from, hold, a, b string, obligations, points int) {
 		t.Helper()

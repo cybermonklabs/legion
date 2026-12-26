@@ -34,7 +34,6 @@ type Inputs struct {
 	Experiments  []config.Experiment
 	Claims       []supervise.Claim
 	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	Stranded     []supervise.Claim
 	Reports      map[claim.Token]capabilities.Report
 	Wakes        []api.WakeWaiting
 	Now          time.Time
@@ -457,7 +456,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {
@@ -486,7 +485,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		projected.Issues[issue.Key] = view
 	}
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, rows, facts)
 	for _, issue := range own {
 		view, shown := projected.Issues[issue.Key]
 		if !shown {

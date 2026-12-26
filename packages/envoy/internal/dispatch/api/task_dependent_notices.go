@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,6 +75,11 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if len(notices) == 0 {
 		return nil, nil
 	}
+	if issue != nil {
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(*issue)); err != nil {
+			return nil, err
+		}
+	}
 	actor := model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
 	author, err := json.Marshal(actor)
 	if err != nil {
@@ -82,8 +89,9 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&createdAt); err != nil {
 		return nil, err
 	}
-	var emitted []model.Event
-	for _, notice := range notices {
+	messages := make([]model.Message, len(notices))
+	nodes := make([]graphstore.Uncaused, len(notices))
+	for i, notice := range notices {
 		target := "session:" + notice.session
 		message := model.Message{
 			ID: uuid.NewString(), IssueKey: issue, Author: actor, Target: &target,
@@ -93,6 +101,25 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if err != nil {
 			return nil, err
 		}
+		messages[i], nodes[i] = message, node
+	}
+	nodeOrder := slices.Clone(nodes)
+	slices.SortFunc(nodeOrder, func(a, b graphstore.Uncaused) int {
+		return strings.Compare(a.Nodes[0].ID, b.Nodes[0].ID)
+	})
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for _, node := range nodeOrder {
+			graphstore.QueueNodes(batch, node)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	emitted := make([]model.Event, 0, len(notices))
+	for i, notice := range notices {
+		message := messages[i]
+		target := *message.Target
 		index, err := refs.PlanNewItemIndex(refs.ItemMessage, message.Body, text.Origins{}, nil)
 		if err != nil {
 			return nil, err
@@ -110,7 +137,6 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			intent.dedupeID = notice.dedupeID
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-			graphstore.QueueNodes(batch, node)
 			batch.Queue("insert task notice message", `
 				insert into messages (id, issue_key, author, body, target, created_at)
 				values ($1, $2, $3, $4, $5, $6)`, message.ID, issue, author, message.Body, target, createdAt)
@@ -124,7 +150,7 @@ func appendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			if issue != nil {
 				refs.QueueStamp(batch, "message", message.ID)
 			}
-			graphstore.QueueCaused(batch, node, cause)
+			graphstore.QueueCaused(batch, nodes[i], cause)
 			batch.Queue("claim task notice delivery", `
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
 				values ($1, 1, $2, $3, 'pending', now(), $4)`, message.ID, delivery, session, author)

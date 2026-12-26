@@ -78,7 +78,7 @@ var FailureCauses = []FailureCause{
 
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
 	if held, err := m.taskProcessHeld(ctx); held || err != nil {
-		if err != nil || m.claim.State == StateSuspended {
+		if err != nil || m.claim.State == StateQueued && !m.claim.ProcessEndedAt().IsZero() {
 			return err
 		}
 		if err := m.endTaskProcessForRecovery(ctx, ending); err != nil {
@@ -105,10 +105,25 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 }
 
 func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
-	if !m.spendRelaunchBudget(o) {
+	if !m.launchExhausted(ctx, m.spendRelaunchBudget(o)) {
 		return false, nil
 	}
 	return true, m.fail(ctx, failureCause(o), "launch failures ran out")
+}
+
+func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
+	if !spent {
+		return false
+	}
+	if !m.claim.treeRoot() || m.deps.HeldRefreshPending == nil {
+		return true
+	}
+	pending, err := m.deps.HeldRefreshPending(ctx, m.claim.Issue)
+	if err != nil {
+		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh", err)
+		return false
+	}
+	return !pending
 }
 
 func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
@@ -127,7 +142,7 @@ func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome
 	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
 		return m.persistFailedClaim(ctx, failureCause(o), "launch failures ran out")
 	}
-	return m.suspendEndedTaskProcess(ctx)
+	return m.queueEndedTaskProcess(ctx)
 }
 
 func (m *Machine) deathLaunchFailureCharged(cause FailureCause) bool {
@@ -324,21 +339,43 @@ func (m *Machine) endLaunchFailureHold() {
 	m.arm(TimerRelaunch, 0, "")
 }
 
-func (m *Machine) ForgetLaunchFailures(ctx context.Context, by string) error {
+func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "ForgetLaunchFailures"
+	m.section = "PrepareAskedRetry"
 	if err := m.rereadWait(); err != nil {
-		return err
+		return "", err
 	}
-	if len(m.claim.LaunchFailureTimes) == 0 {
-		return nil
+	if fresh && (!RunsNothingState(m.claim.State) || m.claim.Locator != nil) {
+		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
-	m.log.Info("supervise: a retry asked outside the workflow starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
-		"by", by, "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
-	m.clearLaunchFailures()
-	m.endLaunchFailureHold()
-	return m.persist(ctx)
+	changed := false
+	if len(m.claim.LaunchFailureTimes) > 0 {
+		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
+			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
+		m.clearLaunchFailures()
+		m.endLaunchFailureHold()
+		changed = true
+	}
+	if fresh && m.claim.Session != "" {
+		why, err := forgottenBy(by)
+		if err != nil {
+			return "", err
+		}
+		forgot = m.claim.Session
+		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
+			"by", string(by), "session", forgot, "state", m.claim.State)
+		m.forgetSession(why)
+		changed = true
+	}
+	if !changed {
+		return "", nil
+	}
+	if err := m.persist(ctx); err != nil {
+		return "", err
+	}
+	return forgot, nil
 }
 
 func (m *Machine) launchBudgetSpent() bool {
@@ -395,9 +432,6 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 			"limit", m.deps.Limits.PromptFailures)
 		return m.persist(ctx)
 	}
-	if m.held != nil {
-		return m.suspendHeld(ctx)
-	}
 	task, err := m.taskProcessHeld(ctx)
 	if err != nil {
 		return err
@@ -414,8 +448,8 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		if err := m.checkLaunch(ctx); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
 		}
-		if err := m.suspendProcess(ctx, endRetired); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: suspend: %w", m.claim.Token, failures, err)
+		if err := m.stopProcess(ctx, endRetired); err != nil {
+			return fmt.Errorf("retire %s after %d prompt failures: stop: %w", m.claim.Token, failures, err)
 		}
 	}
 	m.claim.Budgets.PromptRetires = retires
@@ -430,7 +464,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	}
 	m.claim.Budgets.PromptFailures = 0
 	if task {
-		return m.suspendEndedTaskProcess(ctx)
+		return m.queueEndedTaskProcess(ctx)
 	}
 	return m.launch(ctx, noEnd)
 }
@@ -613,13 +647,13 @@ func (m *Machine) tellAnsweredFailures(ctx context.Context) {
 		reason += " The last failed send's error was: " + p.LastSendError
 	}
 	told := false
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		_, err := m.deps.Store.TellAnsweredFailures(ctx, m.claim.Token, m.forStore(*p), func(ctx context.Context) error {
 			var err error
 			told, err = m.deps.PromptAnswersReached(ctx, m.current(), reason)
 			return err
 		})
-		return err
+		return false, err
 	})
 	if err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelWarn, answeredNoticeUnwritten, "delivery", p.ID, "answeredFailures", p.AnsweredFailures)

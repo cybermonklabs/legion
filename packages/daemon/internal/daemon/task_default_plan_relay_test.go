@@ -39,7 +39,7 @@ func TestClaimedDefaultPlanRelaysTheProvenArchitectSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Issue: issue, Tree: issue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Issue: issue, Tree: issue,
 		Role: claim.RoleArchitect, Session: session, Generation: 1, State: supervise.StateReady}); err != nil {
 		t.Fatal(err)
 	}

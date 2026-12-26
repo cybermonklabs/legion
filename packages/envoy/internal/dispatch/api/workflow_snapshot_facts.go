@@ -56,7 +56,7 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	if err != nil {
 		return workflowIssueFacts{}, err
 	}
-	facts.Admission.Eligible = workflow.Open && facts.Labeled && len(blockedBy) == 0 &&
+	facts.Admission.Eligible = workflow.Open && (facts.Labeled || parent != nil) && len(blockedBy) == 0 &&
 		(facts.Status == "todo" || slices.Contains(model.IssueStatusesInFlight, facts.Status))
 	visible, err := seenIssueKeys(ctx, tx, blockedBy)
 	if err != nil {

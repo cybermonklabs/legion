@@ -5,10 +5,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
+func TestTheMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 	t.Parallel()
 	for _, ran := range []bool{false, true} {
 		name := "before the first run"
@@ -57,19 +56,14 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			if own == nil || own.Number != want {
 				t.Fatalf("the run-owned merge row = %+v, want #%d (has an ended run: %t)", own, want, ran)
 			}
-			claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
-			must(t, FillIdleClaimsAt(ctx, records, tx, issue.Key, issue.Generation, phase.Merging, claims))
-			if claims[0].MergedInMerging != !ran {
-				t.Fatalf("the merger's idle view has MergedInMerging %t, want %t (has an ended run: %t)",
-					claims[0].MergedInMerging, !ran, ran)
-			}
-			if ran && claims[0].RowEntry != 1 {
-				t.Fatalf("the merger's idle view reads entry %d, want entry 1 of the ended run", claims[0].RowEntry)
+			if got := MergedInMerging(own, phase.Merging); got != !ran {
+				t.Fatalf("the run-owned pull request reads merged %t, want %t", got, !ran)
 			}
 			first.State, first.MergeSHA, first.MergedAt = PullRequestMerged, "merge-41", planGivenAt
 			must(t, records.PutPullRequest(ctx, tx, first))
-			must(t, FillIdleClaimsAt(ctx, records, tx, issue.Key, issue.Generation, phase.Merging, claims))
-			if !claims[0].MergedInMerging {
+			own, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
+			if !MergedInMerging(own, phase.Merging) {
 				t.Fatal("the merger is still owed merging after its own pull request merged")
 			}
 		})

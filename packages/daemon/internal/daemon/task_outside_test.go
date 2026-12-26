@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -76,7 +79,7 @@ func TestOutsideTaskWakeSurvivesTheTakeRequest(t *testing.T) {
 		wantTakes int32
 	}{
 		{name: "new take", fresh: true, wantTakes: 1},
-		{name: "current grant"},
+		{name: "current grant", wantTakes: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newBusRig(t)
@@ -87,6 +90,15 @@ func TestOutsideTaskWakeSurvivesTheTakeRequest(t *testing.T) {
 			queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
 				if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/SOURCE-102/tasks/needed/take" {
 					return false
+				}
+				var take map[string]any
+				if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take["architect_session"] != "session-authenticated-architect" {
+					t.Errorf("the HTTP take did not carry the authenticated architect: %+v, %v", take, err)
+					w.WriteHeader(http.StatusForbidden)
+					return true
+				}
+				if !row.fresh && take["held_attempt"] != attempt {
+					t.Errorf("the checked replay did not identify its exact held attempt: %+v", take)
 				}
 				takes.Add(1)
 				writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: "needed", Attempt: attempt, TeamRun: run})
@@ -121,7 +133,7 @@ func TestOutsideTaskWakeSurvivesTheTakeRequest(t *testing.T) {
 			request, cancel := context.WithCancel(ctx)
 			defer cancel()
 			check := func(context.Context, string, dispatch.WorkflowTask, ghrepo.Repository) error { return nil }
-			granted, err := queue.takeOutsideTask(request, team, run, source, "needed", check, request.Err)
+			granted, err := queue.takeOutsideTask(request, team, run, "session-authenticated-architect", source, "needed", check, request.Err)
 			if err != nil || granted.Attempt != attempt || takes.Load() != row.wantTakes {
 				t.Fatalf("take returned %+v, %v after %d POSTs", granted, err, takes.Load())
 			}
@@ -169,7 +181,7 @@ func TestOutsideTaskTakeRechecksTheArchitectAfterReadsAndBeforeDispatch(t *testi
 			}
 			return nil
 		}
-		if _, err := queue.takeOutsideTask(ctx, team, run, source, "other", check, authorize); !errors.Is(err, revoked) || takes.Load() != 0 {
+		if _, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", source, "other", check, authorize); !errors.Is(err, revoked) || takes.Load() != 0 {
 			t.Fatalf("revocation at check %d returned %v and submitted %d takes", after, err, takes.Load())
 		}
 		var reserved int
@@ -288,6 +300,7 @@ func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string,
 	if err != nil {
 		t.Fatal(err)
 	}
+	queue.life = w.life
 	return queue, applied
 }
 
@@ -320,5 +333,116 @@ func assertOutsideTaskQueueAdmission(t *testing.T, r *busRig, team string) {
 	}
 	if slots != 1 || sourceIssues != 0 || sourceClaims != 0 {
 		t.Fatalf("executing team slots=%d, source admission records=%d, source claims=%d", slots, sourceIssues, sourceClaims)
+	}
+}
+
+func TestScopedTeamWakeDiscoversACommittedOutsideGrant(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true)
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
+	defer consumers.Close()
+	if queue.tracksOutsideIssue("SOURCE-102") {
+		t.Fatal("the source was already tracked without the scoped team notification")
+	}
+	sourceChange := r.publishForeign(r.event("SOURCE-102", "workflow.task.changed", 8, busPerson, map[string]any{"task": "needed"}))
+	r.handled(sourceChange)
+	if queue.tracksOutsideIssue("SOURCE-102") {
+		t.Fatal("the foreign source event alone taught the executing daemon the grant")
+	}
+	wake := report.TaskDependencyWake{ID: r.freshID(), IssueKey: team, Project: r.cfg.Project, Type: report.TaskDependencyChangedEvent}
+	raw, err := json.Marshal(wake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.%s", r.cfg.Project, team, wake.Type)
+	through := r.publishEnvelope(subject, dispatchEnvelope(subject, wake.ID, raw))
+	for range 2 {
+		snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the outside grant discovered by the executing issue wake",
+			"the daemon must reach the held original task without boot, reconnect, or a caller reservation", applied)
+		if snapshot.Issue != team {
+			assertOutsideTaskQueueSnapshot(t, snapshot, run)
+			r.handled(through)
+			return
+		}
+	}
+	t.Fatal("only the executing team's own workflow reached the worker")
+}
+
+func TestRefusedOutsideTakeLeavesTheTeamsOwnPlanUnclaimed(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	var planAttempts, outsideAttempts atomic.Int32
+	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
+		switch {
+		case cutoverSnapshot(req, team) && planAttempts.Load() == 0:
+			writeOutsideTaskTestJSON(t, w, dispatch.WorkflowSnapshot{Issue: team, Project: r.cfg.Project, Open: true, Labeled: true, Status: "in_progress",
+				PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Ready: true, ReadinessRevision: 1}})
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+team+"/tasks/@plan/take":
+			planAttempts.Add(1)
+			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: "@plan", Attempt: outsideQueuePlanAttempt, TeamRun: run})
+		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/SOURCE-102/tasks/other/take":
+			outsideAttempts.Add(1)
+			w.WriteHeader(http.StatusConflict)
+		default:
+			return false
+		}
+		return true
+	})
+	ctx := t.Context()
+	source, err := queue.client.WorkflowSnapshot(ctx, "SOURCE-102")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(context.Context, string, dispatch.WorkflowTask, ghrepo.Repository) error { return nil }
+	_, err = queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", source, "other", check, ctx.Err)
+	var refusal *dispatch.Error
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || outsideAttempts.Load() != 1 || planAttempts.Load() != 0 {
+		t.Fatalf("outside take returned %v after %d outside writes and %d native plan writes", err, outsideAttempts.Load(), planAttempts.Load())
+	}
+}
+
+func TestOutsideTaskTakesReadyReplacementInsteadOfObservingTheOldGrant(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	const currentInput = "PRODUCER-17"
+	const nextAttempt = "d2a331cc-1038-4946-a59b-72288c859817"
+	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/SOURCE-102/tasks/needed/take" {
+			return false
+		}
+		var take dispatch.TaskTake
+		if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
+			t.Errorf("decode the outside take: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if take.HeldAttempt != "" || len(take.DependencyInputs) != 1 || take.DependencyInputs[0].Issue != currentInput {
+			t.Errorf("the Ready slot requested its old grant or lost its input: %+v", take)
+			w.WriteHeader(http.StatusConflict)
+			return true
+		}
+		writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: "needed", Attempt: nextAttempt, TeamRun: run})
+		return true
+	})
+	ctx := t.Context()
+	source, err := queue.client.WorkflowSnapshot(ctx, "SOURCE-102")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := &source.Tasks[1]
+	if slot.Attempt == "" || slot.Ready {
+		t.Fatalf("fixture needs an occupied source slot: %+v", slot)
+	}
+	slot.Ready = true
+	slot.DependencyInputs = []dispatch.WorkflowDependencyInput{{Issue: currentInput}}
+	check := func(context.Context, string, dispatch.WorkflowTask, ghrepo.Repository) error { return nil }
+	got, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", source, slot.Key, check, ctx.Err)
+	if err != nil || got.Attempt != nextAttempt || got.TeamRun != run {
+		t.Fatalf("ready replacement returned %+v, %v", got, err)
 	}
 }

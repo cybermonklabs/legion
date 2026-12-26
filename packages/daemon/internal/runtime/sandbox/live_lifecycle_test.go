@@ -367,22 +367,22 @@ func (r *liveRig) checkSuspend() error {
 	if err != nil {
 		return err
 	}
-	if err := r.rt.Suspend(r.ctx, loc); err != nil {
+	if err := r.rt.Stop(r.ctx, loc); err != nil {
 		return err
 	}
 	if recorded, ok := r.rt.recorded(worker.token); ok {
-		return fmt.Errorf("Suspend returned with the claim still in the watch, at %s", recorded.Incarnation)
+		return fmt.Errorf("Stop returned with the claim still in the watch, at %s", recorded.Incarnation)
 	}
 	s, err := r.getSandbox(name)
 	if err != nil {
 		return err
 	}
 	if s.mode() != modeRunning {
-		return fmt.Errorf("Suspend(%s) changed shared Sandbox %s to %s", worker.token, name, s.mode())
+		return fmt.Errorf("Stop(%s) changed shared Sandbox %s to %s", worker.token, name, s.mode())
 	}
 	current, err := r.getPod(name)
 	if err != nil || string(current.UID) != string(pod.UID) {
-		return fmt.Errorf("Suspend(%s) changed its issue pod from %s: %v", worker.token, pod.UID, err)
+		return fmt.Errorf("Stop(%s) changed its issue pod from %s: %v", worker.token, pod.UID, err)
 	}
 	obs, err := r.rt.Probe(r.ctx, loc)
 	if err != nil {
@@ -392,7 +392,7 @@ func (r *liveRig) checkSuspend() error {
 		return fmt.Errorf("Probe(the stopped locator) answered %s for %s: %s", obs.Kind, obs.Locator.Incarnation, obs.Detail)
 	}
 	if rootObs, err := r.rt.Probe(r.ctx, *root.loc); err != nil || rootObs.Kind != runtime.Alive {
-		return fmt.Errorf("the root process after Suspend(%s) is %s: %v", worker.token, rootObs.Kind, err)
+		return fmt.Errorf("the root process after Stop(%s) is %s: %v", worker.token, rootObs.Kind, err)
 	}
 	worker.loc, worker.state = nil, stateSuspended
 	if out, err := r.kubectl("get", "pvc", IssueClaimName(worker.token), "--ignore-not-found", "-o", "name"); err != nil || strings.TrimSpace(out) != "" {
@@ -402,7 +402,7 @@ func (r *liveRig) checkSuspend() error {
 	if err != nil {
 		return err
 	}
-	note("runtime", "Suspend(%s) stopped only its role process; issue Sandbox %s and root process stayed running in pod uid %s", worker.token, name, pod.UID)
+	note("runtime", "Stop(%s) stopped only its role process; issue Sandbox %s and root process stayed running in pod uid %s", worker.token, name, pod.UID)
 	note("operator", "no PVC %s: the issue's Sandbox owns none; its pod's own disk %s (uid %s) is %s, owned by %s; Probe(stopped %s): Gone",
 		IssueClaimName(worker.token), disk.name, short(disk.uid), disk.phase, disk.owner, short(loc.Incarnation))
 	return nil
@@ -896,8 +896,8 @@ func (r *liveRig) checkStaleIncarnation() error {
 		return fmt.Errorf("the gone carried %s, not the old %s", r.killed.gone.Locator.Incarnation, old.Incarnation)
 	}
 	note("runtime", "the gone carried the old incarnation %s", short(old.Incarnation))
-	if err := r.rt.Suspend(r.ctx, old); err != nil {
-		return fmt.Errorf("Suspend(the old locator): %w", err)
+	if err := r.rt.Stop(r.ctx, old); err != nil {
+		return fmt.Errorf("Stop(the old locator): %w", err)
 	}
 	name := SandboxName(worker.token)
 	s, err := r.getSandbox(name)
@@ -913,9 +913,9 @@ func (r *liveRig) checkStaleIncarnation() error {
 		return err
 	}
 	if s.mode() != modeRunning || string(pod.UID) != fresh.Sandbox.PodUID || uid != fresh.Sandbox.PodUID {
-		return fmt.Errorf("Suspend(old) acted: Sandbox %s, pod uid %s (operator: %s), want Running and recorded pod uid %s", s.mode(), pod.UID, uid, fresh.Sandbox.PodUID)
+		return fmt.Errorf("Stop(old) acted: Sandbox %s, pod uid %s (operator: %s), want Running and recorded pod uid %s", s.mode(), pod.UID, uid, fresh.Sandbox.PodUID)
 	}
-	note("runtime", "Suspend(old %s): nil; Sandbox still Running, pod still %s", short(old.Incarnation), short(string(pod.UID)))
+	note("runtime", "Stop(old %s): nil; Sandbox still Running, pod still %s", short(old.Incarnation), short(string(pod.UID)))
 	note("operator", "pod %s uid %s", name, uid)
 	return nil
 }
@@ -1142,6 +1142,94 @@ func (r *liveRig) checkSecondOwner() error {
 		return fmt.Errorf("%s's GET %s.git/info/refs?service=git-receive-pack, with the credential its clone's helper gives for %s, answered %q; want 200 and an %s: a role of one owner's repository writes another owner's", c.name, url, r.env.repo, oneLine(answer), advertisement)
 	}
 	note("operator", "%s's agent: GET %s.git/info/refs?service=git-receive-pack with the credential the clone's helper gives for %s: %s (a read: the advertisement writes nothing)", c.name, url, r.env.repo, answer)
+	return nil
+}
+
+func (r *liveRig) checkOutsideSourceRepository() error {
+	team := r.claim("root2")
+	if err := r.ensureRunning(team); err != nil {
+		return err
+	}
+	teamRepo, sourceRepo := r.env.repo.String(), r.env.repoSecondOwner.String()
+	if strings.EqualFold(teamRepo, sourceRepo) {
+		return fmt.Errorf("the outside repository fixture must name two distinct repositories")
+	}
+	if read, err := r.asAgent(team, "gh api repos/"+teamRepo+" --jq .full_name"); err != nil || !strings.EqualFold(read, teamRepo) {
+		return fmt.Errorf("the live team worker reads %s as %q: %w", teamRepo, read, err)
+	}
+	const slot claim.Agent = claim.Agent(claim.RoleImplementer)
+	token, err := claim.AgentToken(r.env.claimProject, team.issue, slot)
+	if err != nil {
+		return err
+	}
+	worker := &liveClaim{token: token, tree: team.tree, issue: team.issue, name: "outside-source-repository",
+		role: claim.RoleImplementer, repo: r.env.repoSecondOwner, marker: team.marker + "-outside",
+		session: ompSessionsDir + "/" + SandboxName(token) + "-" + string(slot) + ".jsonl"}
+	worker.bootToken, worker.gen = r.reg.mint(token, true)
+	spec := r.spec(worker, "")
+	spec.TaskScope = true
+	spec.TaskPodUID = team.loc.Sandbox.PodUID
+	spec.TaskRepositoryCredential = &runtime.TaskGitHubRole{App: "implement", Profile: "implementer"}
+	since := time.Now()
+	loc, err := r.rt.Spawn(r.ctx, spec)
+	if err != nil {
+		return fmt.Errorf("start %s on the live team for source repository %s: %w", token, sourceRepo, err)
+	}
+	worker.loc, worker.last, worker.state = &loc, &loc, stateRunning
+	defer func() { _ = r.rt.StopTaskScope(r.ctx, loc, worker.gen) }()
+	if loc.Claim != token || loc.Sandbox == nil || loc.Sandbox.Name != team.loc.Sandbox.Name || loc.Sandbox.PodUID != team.loc.Sandbox.PodUID {
+		return fmt.Errorf("outside worker placement = %+v, want its own claim in the live team pod %+v", loc, team.loc)
+	}
+	if _, err := r.awaitRunning(worker, since); err != nil {
+		return err
+	}
+	pid, err := r.agentPid(worker)
+	if err != nil {
+		return err
+	}
+	cwd, err := r.exec(worker, "readlink", "/proc/"+pid+"/cwd")
+	if err != nil {
+		return fmt.Errorf("read the outside worker's actual working directory: %w", err)
+	}
+	env, err := r.agentEnviron(worker)
+	if err != nil || cwd != env["LEGION_WORKSPACE"] {
+		return fmt.Errorf("the outside worker runs in %q, workspace %q, error %v", cwd, env["LEGION_WORKSPACE"], err)
+	}
+	read, err := r.asAgent(worker, `set -eu
+cd "$LEGION_WORKSPACE"
+git remote get-url origin
+GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin HEAD`)
+	lines := strings.Split(read, "\n")
+	if err != nil || len(lines) != 2 || !strings.EqualFold(strings.TrimSuffix(lines[0], ".git"), "https://github.com/"+sourceRepo) || !strings.HasSuffix(lines[1], "\tHEAD") {
+		return fmt.Errorf("the outside worker did not read HEAD from its source checkout %s: %q, %v", sourceRepo, read, err)
+	}
+	if read, err := r.asAgent(worker, "gh api repos/"+sourceRepo+" --jq .full_name"); err != nil || !strings.EqualFold(read, sourceRepo) {
+		return fmt.Errorf("the outside worker reads its source repository %s as %q: %v", sourceRepo, read, err)
+	}
+	installation, err := r.asAgent(worker, `"$LEGION_GH_PATH" api --paginate installation/repositories --jq '.repositories[].full_name'`)
+	if err != nil || !strings.EqualFold(installation, sourceRepo) {
+		return fmt.Errorf("the outside worker's default token reaches %q, want only %s, error %v", installation, sourceRepo, err)
+	}
+	if read, err := r.asAgent(worker, "gh api repos/"+teamRepo+" --jq .full_name"); err == nil || !strings.Contains(read+err.Error(), "404") {
+		return fmt.Errorf("the outside worker reaches the team's private repository %s: %q, %v", teamRepo, read, err)
+	}
+	copied, err := r.asAgent(worker, `set -eu
+cd "$LEGION_WORKSPACE"
+branch=$LEGION_TASK_REPOSITORY_DEFAULT_BRANCH
+GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null
+copy=$(legion working-copy --branch "$branch")
+test "$copy" != "$LEGION_WORKSPACE"
+git -C "$copy" remote get-url origin`)
+	if err != nil || !strings.EqualFold(strings.TrimSuffix(copied, ".git"), "https://github.com/"+sourceRepo) {
+		return fmt.Errorf("the native task working copy has origin %q, want %s: %v", copied, sourceRepo, err)
+	}
+	if observed, err := r.rt.Probe(r.ctx, *team.loc); err != nil || observed.Kind != runtime.Alive {
+		return fmt.Errorf("the executing architect no longer owns its original generation: %v, %v", observed.Kind, err)
+	}
+	starts, err := r.markerLines(worker)
+	if err != nil || !slices.Equal(starts, []string{string(worker.role) + ":" + loc.Incarnation}) {
+		return fmt.Errorf("outside worker start markers = %v, want one for %s, error %v", starts, loc.Incarnation, err)
+	}
 	return nil
 }
 

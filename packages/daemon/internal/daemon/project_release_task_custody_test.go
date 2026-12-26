@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -120,7 +121,7 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}}
 	case "POST " + issuePath + "/tasks/build/release/open":
 		var open dispatch.TaskReleaseOpen
-		wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1}}
+		wantEnded := []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 1, BindingID: f.launch.BindingID}}
 		id := f.closeID.Load()
 		if err := json.NewDecoder(r.Body).Decode(&open); err != nil || id == nil || open.TeamRun != f.launch.TeamRun ||
 			open.ReleaseID != *id || !slices.Equal(open.Ended, wantEnded) {
@@ -174,7 +175,7 @@ func (f *projectReleaseCustodyFixture) process(state supervise.ClaimState, saveL
 	if saveLocator {
 		c.Locator, c.Session = &loc, releaseCustodySession
 	}
-	if err := f.store.PutClaim(ctx, c); err != nil {
+	if _, err := f.store.PutClaim(ctx, c); err != nil {
 		f.t.Fatal(err)
 	}
 	if err := f.store.BindTaskProcess(ctx, f.launch, c.Generation); err != nil {
@@ -239,7 +240,7 @@ func TestProjectReleaseClosesTaskBeforeItsOldLaunchCanReenter(t *testing.T) {
 	resume := sync.OnceFunc(func() { close(unblock) })
 	t.Cleanup(resume)
 	var firstStop sync.Once
-	f.rig.rt.HoldSuspend(func(loc runtime.Locator) {
+	f.rig.rt.HoldStop(func(loc runtime.Locator) {
 		firstStop.Do(func() {
 			entered <- loc
 			<-unblock
@@ -247,7 +248,7 @@ func TestProjectReleaseClosesTaskBeforeItsOldLaunchCanReenter(t *testing.T) {
 	})
 	f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	f.start()
-	loc := testwait.ReceiveWithin(t, 5*time.Second, "the old launch reaching suspend", "the test holds the old process here", entered)
+	loc := testwait.ReceiveWithin(t, 5*time.Second, "the old launch reaching stop", "the test holds the old process here", entered)
 	if loc.Claim != f.launch.Claim {
 		t.Fatalf("first process stopped = %s, want %s", loc.Claim, f.launch.Claim)
 	}
@@ -263,6 +264,27 @@ func TestProjectReleaseClosesTaskBeforeItsOldLaunchCanReenter(t *testing.T) {
 	launches, err := f.store.TaskLaunches(t.Context(), custodyTestIssue, "build")
 	if err != nil || len(launches) != 1 || launches[0].BindingID != f.launch.BindingID || launches[0].EndedAt == nil {
 		t.Fatalf("saved launches after release = %+v, %v, want just the original ended binding", launches, err)
+	}
+}
+
+func TestProjectReleaseRecoversABoundProcessBeforeEndingItsClaim(t *testing.T) {
+	t.Parallel()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	c, process := f.process(supervise.StateLaunching, false)
+	saved, err := f.store.ReadTaskLaunch(t.Context(), f.launch.TaskLaunch, f.launch.TeamRun)
+	if err != nil || saved.ProcessGeneration != c.Generation || saved.ProcessLocator != nil {
+		t.Fatalf("the bound launch should have a generation and no saved locator before release: %+v, %v", saved, err)
+	}
+	f.start()
+	f.result()
+	saved, err = f.store.ReadTaskLaunch(t.Context(), f.launch.TaskLaunch, f.launch.TeamRun)
+	if err != nil || !f.opened.Load() || saved.EndedAt == nil || saved.ProcessLocator == nil ||
+		saved.ProcessLocator.Incarnation != process.Incarnation {
+		t.Fatalf("release must recover and end the exact bound process before opening: %+v, %v, opened %t", saved, err, f.opened.Load())
+	}
+	after, found, err := f.store.ReadClaim(t.Context(), c.Token)
+	if err != nil || !found || after.Generation != c.Generation || !after.ProjectReleased() {
+		t.Fatalf("release must keep the exact claim's queued stop for the next boot: %+v, found %t, %v", after, found, err)
 	}
 }
 
@@ -299,7 +321,7 @@ func TestProjectReleaseLeavesTaskAndPodWhenCustodyIsUnavailable(t *testing.T) {
 	}
 	f.pods.mu.Lock()
 	defer f.pods.mu.Unlock()
-	if len(f.pods.deleted) != 0 || len(f.rig.rt.CallsOf("Suspend")) != 0 || f.closed.Load() || f.opened.Load() {
+	if len(f.pods.deleted) != 0 || len(f.rig.rt.CallsOf("Stop")) != 0 || f.closed.Load() || f.opened.Load() {
 		t.Fatal("release without custody authority changed a process, pod or task grant")
 	}
 }
@@ -342,7 +364,7 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 			f := newProjectReleaseCustodyFixture(t, false, false)
 			f.process(supervise.StateReady, true)
 			ctx := t.Context()
-			run, _, _, err := f.store.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute)
+			run, _, err := f.store.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -363,7 +385,7 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 			if _, err := f.store.EndProjectReleasesAtBoot(ctx, f.rig.project, time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, _, err := f.store.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute); err != nil {
+			if _, _, err := f.store.StartProjectRelease(ctx, "LEGION", time.Now, time.Minute); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := f.store.EndProjectReleasesAtBoot(ctx, f.rig.project, time.Now()); err != nil {
@@ -393,5 +415,17 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 				t.Fatalf("the recorded project operation opened custody = %t, want %t", f.opened.Load(), tc.own)
 			}
 		})
+	}
+}
+
+func TestProjectTaskOpenRefusesConfirmedLaunchWithoutLocalProof(t *testing.T) {
+	t.Parallel()
+	f := newProjectReleaseCustodyFixture(t, false, false)
+	w := &workflowRuntime{bootStore: f.store, outbox: &outbox{supervisor: f.rig.sup}}
+	closed := dispatch.TaskRelease{Task: "build", ReleaseID: custodyTestRelease, ClosedAt: &f.closeAt,
+		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 2}}}
+	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed)
+	if !errors.Is(err, store.ErrTaskCustodyChanged) || f.opened.Load() {
+		t.Fatalf("release without a durable local row returned %v and opened = %t", err, f.opened.Load())
 	}
 }

@@ -71,6 +71,48 @@ func TestTaskTakeKeepsItsSavedDependencyEvidenceAcrossTheWayBack(t *testing.T) {
 	}
 }
 
+func TestOutsideTakeKeepsTheOriginalRequestUntilItsEvidenceChanges(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	team, err := st.ReserveTaskTake(ctx, "LEGION-209", "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const previous = `{"team_issue":"LEGION-209","dependency_inputs":[{"issue":"FOREIGN-11","evidence":"43"}]}`
+	const current = `{"team_issue":"LEGION-209","dependency_inputs":[{"issue":"FOREIGN-11","evidence":"79"}]}`
+	reserve := func(basis string) (SavedTaskTake, error) {
+		return st.ReserveOutsideTaskTake(ctx, team.Issue, team.TeamRun, "SOURCE-12", "work", 7, basis)
+	}
+	first, err := reserve(previous)
+	if err != nil || first.RequestID == "" {
+		t.Fatalf("reserve the original request: %+v, %v", first, err)
+	}
+	if pending, err := reserve(current); err != nil || pending != first {
+		t.Fatalf("the changed evidence replaced an unanswered request: %+v, %v", pending, err)
+	}
+	if err := st.RefuseTaskTake(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	if replay, err := reserve(previous); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("replaying the refused evidence reserved another request: %+v, %v", replay, err)
+	}
+	second, err := reserve(current)
+	if err != nil || second.RequestID == "" || second.RequestID == first.RequestID ||
+		second.TeamRun != first.TeamRun || second.ReadinessRevision != first.ReadinessRevision {
+		t.Fatalf("current evidence needs a fresh request for the same team and local revision: %+v, %v", second, err)
+	}
+	attempt := uuid.NewString()
+	if err := st.RecordTaskTake(ctx, second, attempt); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := reserve(current)
+	if err != nil || answer.Attempt != attempt || answer.RequestID != second.RequestID {
+		t.Fatalf("replaying accepted evidence did not recover the original receipt: %+v, %v", answer, err)
+	}
+}
+
 func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

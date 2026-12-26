@@ -26,6 +26,8 @@ type TaskTake struct {
 	RequestID         string                 `json:"request_id" required:"true"`
 	ReadinessRevision int64                  `json:"readiness_revision" required:"true" minimum:"1"`
 	TeamIssue         string                 `json:"team_issue,omitempty"`
+	ArchitectSession  string                 `json:"architect_session,omitempty"`
+	HeldAttempt       string                 `json:"held_attempt,omitempty"`
 	Capability        *TaskCapability        `json:"capability,omitempty"`
 	DependencyInputs  []TaskDependencyResult `json:"dependency_inputs,omitempty"`
 }
@@ -67,9 +69,10 @@ type TaskRelease struct {
 }
 
 type LaunchEnd struct {
-	Attempt string `json:"attempt" required:"true"`
-	Number  int64  `json:"number" required:"true" minimum:"1"`
-	Result  string `json:"result,omitempty" enum:"checkout_mismatch"`
+	Attempt   string `json:"attempt" required:"true"`
+	Number    int64  `json:"number" required:"true" minimum:"1"`
+	Result    string `json:"result,omitempty" enum:"checkout_mismatch"`
+	BindingID string `json:"binding_id,omitempty"`
 }
 
 func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take TaskTake, authority TaskAuthority, authorizeGrant func() error) (TaskGrant, bool, error) {
@@ -90,6 +93,14 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 			keptTeam != take.TeamRun || keptProject != project || revision != take.ReadinessRevision ||
 			!saved.Authority.matches(authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
 			return TaskGrant{}, false, ErrTaskStale
+		}
+		if saved.TeamIssue != "" && saved.TeamIssue != w.Issue {
+			if !w.OutsideGrantRecoverable(saved) {
+				return TaskGrant{}, false, ErrTaskStale
+			}
+			if err := authorizeGrant(); err != nil {
+				return TaskGrant{}, false, err
+			}
 		}
 		return TaskGrant{Task: slot.Key, Attempt: attempt, TeamRun: keptTeam}, false, nil
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -243,6 +254,18 @@ func (w *TaskWorkflow) replaceReleasedMember(ctx context.Context, tx pgx.Tx, key
 	return nil
 }
 
+// OutsideGrantRecoverable checks the eligibility of an existing grant after
+// the caller and source approval have been checked. A team can retain custody
+// of a selected plan without having started a planner.
+func (w *TaskWorkflow) OutsideGrantRecoverable(a *TaskAttempt) bool {
+	if a != nil && a.TaskKey == PlanningTaskKey && w.Plan != nil && a.LatestLaunch() == nil {
+		slot := w.PlanCustody
+		return w.Open && slot.Attempt == a.ID && slot.ClosedAt == nil && !slot.Cancelled &&
+			a.Current && a.Report == nil && !w.InputsHeld(a.TaskKey, a.ID, a.Inputs)
+	}
+	return w.LaunchAllowed(a)
+}
+
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
 	if a == nil || !a.Current || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
@@ -295,8 +318,12 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		}
 		return true
 	}
+	latest := a.LatestLaunch()
+	// A report does not establish that a confirmed outside launch and its work have ended.
+	if a.TeamIssue != "" && a.TeamIssue != w.Issue && slot.Attempt == a.ID && latest != nil && !latest.Retired {
+		return false
+	}
 	if a.Report == nil {
-		latest := a.LatestLaunch()
 		return (latest == nil || latest.Retired) &&
 			(!sameAttemptInputs(inputs, a.Inputs) || !slices.Equal(w.dependencies[slot.Key].inputs, a.Definition.DependencyInputs))
 	}
@@ -401,7 +428,7 @@ func (w *TaskWorkflow) CloseTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot,
 	return result, true, w.custodyChanged(ctx, tx, slot)
 }
 
-func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string, ended []LaunchEnd) (TaskRelease, bool, error) {
+func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, releaseID string, ended []LaunchEnd, personAttested bool) (TaskRelease, bool, error) {
 	result := TaskRelease{Task: slot.Key, ReleaseID: slot.ReleaseID, Launches: []LaunchEnd{}}
 	if slot.Cancelled || slot.ReleaseID != releaseID {
 		return result, false, ErrTaskStale
@@ -410,11 +437,21 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 		return result, false, nil
 	}
 	actual, recorded := w.taskLaunchEnds(slot.Key)
-	if len(actual) != len(ended) {
+	if ended == nil || len(actual) != len(ended) {
 		return result, false, fmt.Errorf("%w: the end proof must name each confirmed launch of the closed task", ErrTaskStale)
 	}
 	for _, end := range actual {
-		if !slices.Contains(ended, end) {
+		if !personAttested {
+			launch, err := ReadTaskLaunchExecution(ctx, tx, w.Issue, end.Attempt, end.Number)
+			if err != nil {
+				return result, false, err
+			}
+			if launch.BindingID != "" && launch.EndedAt != nil && slices.Contains(ended, end) {
+				continue
+			}
+			end.BindingID = launch.BindingID
+		}
+		if !personAttested && end.BindingID == "" || !slices.Contains(ended, end) {
 			return result, false, fmt.Errorf("%w: a confirmed launch is missing from the end proof", ErrTaskStale)
 		}
 	}

@@ -103,8 +103,14 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
 	}
-	if value, ok := payload.(record.SuperviseRequest); ok && !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
-		return fmt.Sprintf("unknown supervise operation %q", value.Op)
+	if value, ok := payload.(record.SuperviseRequest); ok {
+		op := value.Op
+		if op == "end_session" {
+			op = "suspend"
+		}
+		if !slices.Contains(superviseOpsBeforeOwnerSteps, op) {
+			return fmt.Sprintf("unknown supervise operation %q", value.Op)
+		}
 	}
 	return ""
 }
@@ -139,7 +145,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				Role: claim.RoleTester, Generation: 1, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
 			{name: "a held notice for the controller", payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			{name: "an end of a session", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)

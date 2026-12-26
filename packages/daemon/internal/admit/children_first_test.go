@@ -2,16 +2,20 @@ package admit
 
 import (
 	"context"
+	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -128,6 +132,88 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("the root once both children left = %#v, want it planning", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+}
+
+func TestOpenChildOnlyReleasesAParentSlotUnderPositionalAdmission(t *testing.T) {
+	t.Parallel()
+	bound := &dispatch.WorkflowPlan{ID: "default-parent", Source: "default", Tasks: []dispatch.WorkflowTask{
+		{ID: "independent", Role: "implementer"},
+		{ID: "delegate", Role: "implementer", ChildIssue: cfFirst},
+		{ID: "dependent", Role: "tester", Needs: []string{"delegate"}},
+	}}
+	for _, tc := range []struct {
+		name     string
+		plan     *dispatch.WorkflowPlan
+		children []dispatch.WorkflowChild
+		err      error
+		keeps    bool
+	}{
+		{name: "default plan with a bound open child", plan: bound, keeps: true,
+			children: []dispatch.WorkflowChild{{TaskKey: "default/delegate", WorkflowIssueState: dispatch.WorkflowIssueState{
+				Issue: cfFirst, Status: "in_progress", Open: true,
+			}}}},
+		{name: "default plan with an unbound open child", keeps: true, plan: &dispatch.WorkflowPlan{
+			ID: "default-unbound", Source: "default", Tasks: []dispatch.WorkflowTask{{ID: "independent", Role: "implementer"}},
+		}},
+		{name: "owner plan with an unbound open child", keeps: true, plan: &dispatch.WorkflowPlan{
+			ID: "owner-unbound", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "independent", Role: "implementer"}},
+		}},
+		{name: "positional plan on the supported route", plan: &dispatch.WorkflowPlan{
+			ID: "positional", Source: "owner", Tasks: []dispatch.WorkflowTask{{ID: "work"}},
+		}},
+		{name: "Dispatch without the workflow route", err: &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			seedSlotted(t, pool, cfRoot, "A")
+			approved := 1
+			seedGate(t, pool, record.DesignGate{Issue: cfRoot, ArtifactID: "parent-spec", LatestVersion: 1,
+				ApprovedVersion: &approved, EverOpened: true})
+			seedMirrorChild(t, pool, cfFirst, "in_progress", cfRoot)
+			seedFixtureRank(t, pool, admission)
+
+			var reads []string
+			admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+				reads = append(reads, key)
+				return dispatch.WorkflowSnapshot{
+					Issue: cfRoot, Project: testProject, Revision: 7, Status: "in_progress", Open: true, Labeled: true,
+					Plan: tc.plan, Children: tc.children, Admission: dispatch.WorkflowAdmission{Eligible: true},
+				}, tc.err
+			}, func(string) {})
+			factsPool := testpg.ForProject(pool)
+			ctx := admission.ReadTaskAdmission(t.Context(), []string{cfRoot})
+			if _, err := intake.ApplyFact(ctx, factsPool, "test-child-wait", "parent workflow", intake.ControllerTick{}, admission); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.keeps {
+				assertSlots(t, pool, nil)
+				if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt == nil {
+					t.Fatal("the positional child wait did not record its slot release")
+				}
+				return
+			}
+
+			want := []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}}
+			assertSlots(t, pool, want)
+			ask, ok := admission.TakeRankAsk()
+			if !ok || !slices.Contains(ask.Returned, cfRoot) {
+				t.Fatalf("the independent parent was omitted from rank: present=%t ask=%+v", ok, ask)
+			}
+			answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
+			if _, err := intake.ApplyFact(t.Context(), factsPool, "test-child-wait", "rank without workflow",
+				intake.RankDecisionRead{Ask: ask, Answer: &answer}, admission); err != nil {
+				t.Fatal(err)
+			}
+			assertSlots(t, pool, want)
+			if got := issue(t, pool, cfRoot); got.ReleasedForWaitAt != nil || got.WaitsOnChildren() {
+				t.Fatalf("the open child took the independent parent's work after the rank answer: %+v", got)
+			}
+			if !slices.Equal(reads, []string{cfRoot}) {
+				t.Fatalf("the facts made a further workflow read: %v", reads)
+			}
+		})
+	}
 }
 
 func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -16,46 +18,6 @@ import (
 )
 
 type outsideTaskCapabilityCheck func(context.Context, string, dispatch.WorkflowTask, ghrepo.Repository) error
-
-func (q *taskIssueQueue) authorizeOutsideTeam(ctx context.Context, teamIssue, teamRun string) (store.TaskTeam, error) {
-	local, err := store.ReadTaskTeam(ctx, q.work.pool, q.work.dispatchProject, teamIssue, teamRun)
-	if err != nil {
-		return store.TaskTeam{}, err
-	}
-	if !local.Admitted {
-		return store.TaskTeam{}, store.ErrTaskCustodyChanged
-	}
-	team, err := q.client.WorkflowSnapshot(ctx, teamIssue)
-	if err != nil {
-		return store.TaskTeam{}, err
-	}
-	if team.PlanTask != nil && team.PlanTask.Ready && team.PlanTask.Attempt == "" {
-		saved, err := q.work.bootStore.ReserveTaskTake(ctx, teamIssue, team.PlanTask.Key, team.PlanTask.ReadinessRevision)
-		if err != nil {
-			return store.TaskTeam{}, err
-		}
-		grant, err := q.client.TakeTask(ctx, teamIssue, saved.Task, dispatch.TaskTake{
-			TeamRun: saved.TeamRun, RequestID: saved.RequestID, ReadinessRevision: saved.ReadinessRevision,
-		})
-		if taskCustodyRefusal(err) {
-			return store.TaskTeam{}, errors.Join(store.ErrTaskCustodyChanged, q.work.bootStore.RefuseTaskTake(ctx, saved))
-		}
-		if err != nil {
-			return store.TaskTeam{}, err
-		}
-		if err := q.work.bootStore.RecordTaskTake(ctx, saved, grant.Attempt); err != nil {
-			return store.TaskTeam{}, err
-		}
-		team, err = q.client.WorkflowSnapshot(ctx, teamIssue)
-		if err != nil {
-			return store.TaskTeam{}, err
-		}
-	}
-	if !holdsOwnPlan(team, q.work.dispatchProject, teamRun) {
-		return store.TaskTeam{}, store.ErrTaskCustodyChanged
-	}
-	return local, nil
-}
 
 func outsideTaskSlot(source dispatch.WorkflowSnapshot, key string) (dispatch.WorkflowTaskSlot, dispatch.WorkflowTask, bool) {
 	if key == "@plan" && source.PlanTask != nil {
@@ -85,9 +47,17 @@ func outsideTaskRepository(source dispatch.WorkflowSnapshot, task dispatch.Workf
 	return ghrepo.Parse("the repository of the original task on "+source.Issue, name)
 }
 
-func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun string, source dispatch.WorkflowSnapshot, key string, check outsideTaskCapabilityCheck, authorize func() error) (dispatch.TaskGrant, error) {
+func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun, architectSession string, source dispatch.WorkflowSnapshot, key string, check outsideTaskCapabilityCheck, authorize func() error) (dispatch.TaskGrant, error) {
 	slot, task, found := outsideTaskSlot(source, key)
 	if source.Issue == teamIssue || !source.Open || !found || slot.Cancelled || slot.ClosedAt != nil || slot.Child != nil || task.ChildIssue != "" {
+		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+	}
+
+	local, err := store.ReadTaskTeam(ctx, q.work.pool, q.work.dispatchProject, teamIssue, teamRun)
+	if err != nil {
+		return dispatch.TaskGrant{}, err
+	}
+	if !local.Admitted || architectSession == "" {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
 	if slot.Attempt != "" {
@@ -96,15 +66,24 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 			!outsideAttemptMatches(q.work.dispatchProject, source.Issue, slot, attempt) {
 			return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 		}
-		if _, err := q.authorizeOutsideTeam(ctx, teamIssue, teamRun); err != nil {
+		if err := q.work.bootStore.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{outsideTaskGrantOf(source.Issue, attempt)}); err != nil {
 			return dispatch.TaskGrant{}, err
 		}
-		if err := authorize(); err != nil {
-			return dispatch.TaskGrant{}, err
+		if !slot.Ready {
+			if err := authorize(); err != nil {
+				return dispatch.TaskGrant{}, err
+			}
+			grant, err := q.client.TakeTask(ctx, source.Issue, key, dispatch.TaskTake{
+				TeamIssue: teamIssue, TeamRun: teamRun, ArchitectSession: architectSession, HeldAttempt: attempt.ID,
+				RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+			})
+			if err != nil {
+				return dispatch.TaskGrant{}, err
+			}
+			q.trackOutsideIssue(source.Issue, teamIssue)
+			q.wakeOutsideIssue(source.Issue)
+			return grant, nil
 		}
-		q.trackOutsideIssue(source.Issue, teamIssue)
-		q.wakeOutsideIssue(source.Issue)
-		return dispatch.TaskGrant{Task: key, Attempt: attempt.ID, TeamRun: teamRun}, nil
 	}
 	if !slot.Ready {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
@@ -122,9 +101,6 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}
-	if _, err := q.authorizeOutsideTeam(ctx, teamIssue, teamRun); err != nil {
-		return dispatch.TaskGrant{}, err
-	}
 	if err := authorize(); err != nil {
 		return dispatch.TaskGrant{}, err
 	}
@@ -139,8 +115,10 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if take.TeamIssue != request.TeamIssue || take.Capability == nil || *take.Capability != *request.Capability {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
+	// The actor is authenticated on each call. A retry keeps the original request's inputs.
+	take.ArchitectSession = architectSession
 	take.TeamRun, take.RequestID, take.ReadinessRevision = saved.TeamRun, saved.RequestID, saved.ReadinessRevision
-	local, err := store.ReadTaskTeam(ctx, q.work.pool, q.work.dispatchProject, teamIssue, teamRun)
+	local, err = store.ReadTaskTeam(ctx, q.work.pool, q.work.dispatchProject, teamIssue, teamRun)
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}
@@ -192,12 +170,25 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 			sources = append(sources, source)
 		}
 	}
+	if len(sources) == 0 {
+		return nil
+	}
+	teamRun, err := w.bootStore.TaskTeamRun(ctx, issue)
+	if err != nil || teamRun == "" {
+		return err
+	}
 	for _, source := range sources {
-		snapshot, err := client.WorkflowSnapshot(ctx, source)
+		snapshot, err := readOutsideTaskSnapshot(ctx, client.WorkflowSnapshot, source)
 		if dispatch.Missing(err) && !dispatch.NoRoute(err) {
 			continue
 		}
 		if err != nil {
+			return err
+		}
+		if err := w.bootStore.RememberOutsideTaskGrants(ctx, outsideTaskGrantsIn(w.dispatchProject, snapshot)); err != nil {
+			return err
+		}
+		if err := w.rememberCompletedOutsideReleases(ctx, snapshot, issue, teamRun); err != nil {
 			return err
 		}
 		for _, slot := range taskSlots(snapshot) {
@@ -208,7 +199,7 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 			if !mayClose && slot.ClosedAt == nil {
 				continue
 			}
-			id := taskReleaseID("lifecycle", row.ID, issue, source, slot)
+			id := outsideTeamTaskReleaseID(issue, source, slot)
 			receipt, owned, err := closeOwnedTaskGrant(ctx, client, source, slot, id)
 			if taskCustodyRefusal(err) {
 				continue
@@ -216,11 +207,43 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 			if err != nil {
 				return err
 			}
-			if owned {
-				if err := w.openTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
-					return err
-				}
+			if !owned {
+				continue
 			}
+			if err := w.openTaskGrant(ctx, client, source, attempt.TeamRun, receipt); err != nil {
+				return err
+			}
+			if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) rememberCompletedOutsideReleases(ctx context.Context, snapshot dispatch.WorkflowSnapshot, issue, teamRun string) error {
+	opened := make(map[string]dispatch.WorkflowTaskSlot)
+	for _, slot := range taskSlots(snapshot) {
+		if !slot.Cancelled && slot.ClosedAt == nil && slot.ReleaseID != "" {
+			opened[slot.Key] = slot
+		}
+	}
+	if len(opened) == 0 {
+		return nil
+	}
+	for _, attempt := range snapshot.Attempts {
+		slot, found := opened[attempt.TaskKey]
+		if !found || attempt.ID == "" || attempt.ID == slot.Attempt || attempt.Task != slot.ID ||
+			attempt.TeamProject != w.dispatchProject || attempt.TeamIssue != issue || attempt.TeamRun != teamRun {
+			continue
+		}
+		// Only Open clears the close time while retaining the operation ID.
+		prior := dispatch.WorkflowTaskSlot{Key: slot.Key, Attempt: attempt.ID, TeamRun: teamRun}
+		if outsideTeamTaskReleaseID(issue, snapshot.Issue, prior) != slot.ReleaseID {
+			continue
+		}
+		if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(snapshot.Issue, attempt), slot.ReleaseID); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -275,7 +298,8 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 	for _, action := range taskgraph.Decide(facts) {
 		switch action.Kind {
 		case taskgraph.Release:
-			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun)
+			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
+			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
 		case taskgraph.Launch:
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {
