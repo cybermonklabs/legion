@@ -10,6 +10,7 @@ import {
   type EditorReferences,
   type OfferedReference,
   REFERENCE_TEXT_CLASS,
+  REFERENCE_TITLE_CLASS,
   type ReferenceTarget,
   readsReferences,
   textblockCandidates,
@@ -167,6 +168,13 @@ function titleWidget(
     drawn.addEventListener("mousedown", (event) => event.preventDefault());
     return drawn;
   };
+}
+
+export function updateReferenceTabStops(view: EditorView): void {
+  for (const anchor of view.dom.querySelectorAll(`a.${REFERENCE_TITLE_CLASS}[href]`)) {
+    if (view.editable) anchor.setAttribute("tabindex", "-1");
+    else anchor.removeAttribute("tabindex");
+  }
 }
 
 function drawnDecorations(

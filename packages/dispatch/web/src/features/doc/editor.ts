@@ -12,6 +12,8 @@ import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
+import { needsSpecSlug } from "../refs/reference-target";
+import { parseNodeReference, referenceHref } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
 import { editorAttributes } from "./editor-attributes";
@@ -59,6 +61,10 @@ export const createEditor: CreateEditor = async (root, options) => {
   );
   const construction = await constructProofEditor(root, {
     scrollerLabels: SCROLLER_LABELS,
+    nativeLinkPath: (reference) => {
+      const route = parseNodeReference(reference);
+      return route === undefined || needsSpecSlug(route) ? undefined : referenceHref(route);
+    },
     ...options,
     beforeBuild: (view) => {
       installTypedBlocks(

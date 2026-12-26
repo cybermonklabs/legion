@@ -260,6 +260,8 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         editor.access = access;
       },
       focusComment: () => root.focus({ preventScroll: true }),
+      linkAtCaret: () => null,
+      openLinkAtCaret: () => false,
       view: {
         dispatch() {},
         dom: root,

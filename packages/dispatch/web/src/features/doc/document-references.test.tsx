@@ -26,7 +26,6 @@ import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { fullBatches, PageReadTogether } from "../refs/reference-reads-together";
 import { blockQuery } from "../refs/reference-target";
-import { shortForm } from "../refs/routes";
 import type { EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
@@ -432,9 +431,10 @@ test("the live editor draws a mention of a known session with no title as @ and 
       ]);
     });
 
-    const short = shortForm({ kind: "agent-session", session: SESSION });
     await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references, "mentions")).toEqual({ [address]: `@${short}` })
+      expect(drawnTitles(editors[0]?.references, "mentions")).toEqual({
+        [address]: "@agent/session:01a1058e…",
+      })
     );
     expect(drawnTitles(editors[0]?.references)).toEqual({ [address]: address });
   } finally {

@@ -2,7 +2,7 @@ import { schemaCtx } from "@milkdown/core";
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
 import { $markSchema, $nodeSchema, $remark } from "@milkdown/kit/utils";
-import { linkAttr } from "@milkdown/preset-commonmark";
+import { linkAttr, linkSchema } from "@milkdown/preset-commonmark";
 import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
@@ -41,6 +41,38 @@ export function blockSchemaPlugins(
   return typedBlockSpecs(schema, renderBlock, documentRef).flatMap(([name, spec]) =>
     $nodeSchema(name, () => spec)
   );
+}
+
+export function nativeDispatchLinkSchema(resolve: (reference: string) => string | undefined) {
+  return linkSchema.extendSchema((previous) => (ctx) => {
+    const base = previous(ctx);
+    const draw = base.toDOM;
+    if (draw === undefined) return base;
+    return {
+      ...base,
+      parseDOM: [
+        {
+          tag: "a[data-dispatch-href][href]",
+          getAttrs(dom) {
+            if (!(dom instanceof HTMLElement)) return false;
+            const reference = dom.dataset.dispatchHref;
+            if (!reference || resolve(reference) !== dom.getAttribute("href")) return false;
+            return { href: reference, title: dom.getAttribute("title") };
+          },
+        },
+        ...(base.parseDOM ?? []),
+      ],
+      toDOM(mark, inline) {
+        const output = draw(mark, inline);
+        const reference = dispatchHrefAttribute(mark.attrs.href)["data-dispatch-href"];
+        const path = reference === undefined ? undefined : resolve(reference);
+        if (path === undefined || !Array.isArray(output)) return output;
+        const attrs: unknown = output[1];
+        if (typeof attrs !== "object" || attrs === null) return output;
+        return ["a", { ...attrs, href: path }];
+      },
+    };
+  });
 }
 
 export function configureDispatchLinks(ctx: Ctx): void {

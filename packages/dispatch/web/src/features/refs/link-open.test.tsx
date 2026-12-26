@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { IssueReferenceSummary } from "../../api/types";
@@ -35,33 +36,231 @@ const summary: IssueReferenceSummary = {
   title: "Ship the release",
 };
 
-test("a pinned spec opens an isolated tab before the server answers its slug", async () => {
+const PINNED = "dispatch://CORE-1/spec#b-x@v2";
+const PINNED_PATH = "/issues/CORE-1/artifacts/design?v=2";
+
+function observeReservedTab() {
+  const location = {
+    href: "about:blank",
+    replace: (href: string) => {
+      location.href = href;
+    },
+  };
+  const tab = {
+    closed: false,
+    close: () => {
+      tab.closed = true;
+    },
+    location,
+    opener: window,
+  };
+  const open = spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+  return { open, tab };
+}
+
+test("an independent pinned tab loses its opener and finishes after its source goes away", async () => {
   const response = Promise.withResolvers<IssueReferenceSummary>();
   const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
-  const replace = spyOn(window.location, "replace").mockImplementation(() => {});
-  const tab = { close() {}, location: window.location, opener: window };
-  const open = spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+  const { open, tab } = observeReservedTab();
   const view = renderHook(useLinkOpener, { wrapper: wrapper(new QueryClient()) });
   try {
-    act(() => view.result.current("dispatch://CORE-1/spec#b-x@v2", { newTab: true }));
-    expect(open.mock.calls).toEqual([["about:blank", "_blank"]]);
+    act(() => view.result.current(PINNED, { newTab: true }));
+    expect(open).toHaveBeenCalledTimes(1);
     expect(tab.opener).toBeNull();
-    expect(replace).not.toHaveBeenCalled();
+    expect(tab.location.href).toBe("about:blank");
+    view.unmount();
     response.resolve(summary);
-    await waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
-    const path = new URL(String(replace.mock.calls[0]?.[0]));
-    expect(path.origin).toBe(window.location.origin);
-    expect(`${path.pathname}${path.search}${path.hash}`).toBe(
-      "/issues/CORE-1/artifacts/design?v=2"
-    );
+    await waitFor(() => expect(tab.location.href).toBe(`${window.location.origin}${PINNED_PATH}`));
+    expect(tab.closed).toBe(false);
   } finally {
     response.resolve(summary);
     view.unmount();
     open.mockRestore();
-    replace.mockRestore();
     read.mockRestore();
   }
 });
+
+function openerPage() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Source() {
+    const open = useLinkOpener();
+    return (
+      <>
+        <button type="button" onClick={() => open(PINNED, { newTab: false })}>
+          Slow pinned
+        </button>
+        <button type="button" onClick={() => open(PINNED, { newTab: true })}>
+          Independent tab
+        </button>
+      </>
+    );
+  }
+  function Page() {
+    const open = useLinkOpener();
+    const navigate = useNavigate();
+    const location = useLocation();
+    const [showsSource, setShowsSource] = useState(true);
+    return (
+      <>
+        {showsSource && <Source />}
+        <button type="button" onClick={() => open("dispatch://CORE-2", { newTab: false })}>
+          Immediate link
+        </button>
+        <button
+          type="button"
+          onClick={() => open("dispatch://CORE-2/spec#b-x@v2", { newTab: false })}
+        >
+          Newer pinned
+        </button>
+        <button type="button" onClick={() => navigate("/settings")}>
+          Page navigation
+        </button>
+        <button type="button" onClick={() => setShowsSource(false)}>
+          Unmount source
+        </button>
+        <output data-testid="location">{`${location.pathname}${location.search}${location.hash}`}</output>
+      </>
+    );
+  }
+  return { client, user: userEvent.setup(), view: render(<Page />, { wrapper: wrapper(client) }) };
+}
+
+async function finishRead(client: QueryClient, key: string, answer: () => void): Promise<void> {
+  await act(async () => {
+    answer();
+  });
+  await waitFor(() =>
+    expect(client.getQueryState(["issue-summary", key])?.fetchStatus).toBe("idle")
+  );
+  await act(async () => {});
+}
+
+for (const [next, destination] of [
+  ["Immediate link", "/issues/CORE-2"],
+  ["Page navigation", "/settings"],
+  ["Unmount source", "/"],
+] as const) {
+  test(`a late same-tab answer cannot navigate after ${next}`, async () => {
+    const response = Promise.withResolvers<IssueReferenceSummary>();
+    const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+    const { client, user, view } = openerPage();
+    try {
+      await user.click(view.getByRole("button", { name: "Slow pinned" }));
+      expect(read).toHaveBeenCalledTimes(1);
+      await user.click(view.getByRole("button", { name: next }));
+      expect(view.getByTestId("location").textContent).toBe(destination);
+      await finishRead(client, "CORE-1", () => response.resolve(summary));
+      expect(view.getByTestId("location").textContent).toBe(destination);
+    } finally {
+      response.resolve(summary);
+      view.unmount();
+      read.mockRestore();
+    }
+  });
+}
+
+test("a second opener supersedes an unresolved same-tab link before either read finishes", async () => {
+  const first = Promise.withResolvers<IssueReferenceSummary>();
+  const second = Promise.withResolvers<IssueReferenceSummary>();
+  const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+    key === "CORE-1" ? first.promise : second.promise
+  );
+  const { client, user, view } = openerPage();
+  try {
+    await user.click(view.getByRole("button", { name: "Slow pinned" }));
+    await user.click(view.getByRole("button", { name: "Newer pinned" }));
+    expect(read).toHaveBeenCalledTimes(2);
+    await finishRead(client, "CORE-1", () => first.resolve(summary));
+    expect(view.getByTestId("location").textContent).toBe("/");
+    await finishRead(client, "CORE-2", () => second.resolve({ ...summary, key: "CORE-2" }));
+    expect(view.getByTestId("location").textContent).toBe("/issues/CORE-2/artifacts/design?v=2");
+  } finally {
+    first.resolve(summary);
+    second.resolve(summary);
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("a failed same-tab pin lookup leaves the reader where they are", async () => {
+  const response = Promise.withResolvers<IssueReferenceSummary>();
+  const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+  const { client, user, view } = openerPage();
+  try {
+    await user.click(view.getByRole("button", { name: "Slow pinned" }));
+    expect(read).toHaveBeenCalledTimes(1);
+    await finishRead(client, "CORE-1", () => response.reject(new Error("slug read failed")));
+    expect(view.getByTestId("location").textContent).toBe("/");
+  } finally {
+    response.resolve(summary);
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+for (const [tabLocation, closes] of [
+  ["about:blank", true],
+  ["https://example.test/reader", false],
+] as const) {
+  test(`a failed pinned lookup only closes the tab while it is still blank (${tabLocation})`, async () => {
+    const response = Promise.withResolvers<IssueReferenceSummary>();
+    const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+    const { open, tab } = observeReservedTab();
+    const { client, user, view } = openerPage();
+    try {
+      await user.click(view.getByRole("button", { name: "Independent tab" }));
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(tab.opener).toBeNull();
+      tab.location.href = tabLocation;
+      await finishRead(client, "CORE-1", () => response.reject(new Error("slug read failed")));
+      expect(tab.closed).toBe(closes);
+      expect(tab.location.href).toBe(tabLocation);
+      expect(view.getByTestId("location").textContent).toBe("/");
+    } finally {
+      response.resolve(summary);
+      view.unmount();
+      open.mockRestore();
+      read.mockRestore();
+    }
+  });
+}
+
+for (const [label, destination] of [
+  ["Plan", "/issues/CORE-1/plan"],
+  ["Conversation", "/issues/CORE-1/conversation"],
+] as const) {
+  test(`a rendered ${label} link navigates to its validated destination`, async () => {
+    function Location() {
+      return <output data-testid="location">{useLocation().pathname}</output>;
+    }
+    const view = render(
+      <>
+        <LinkClickHost />
+        <div className="dispatch-markdown">
+          <a href={destination} data-dispatch-ref="dispatch://CORE-1">
+            {label}
+          </a>
+        </div>
+        <Location />
+      </>,
+      { wrapper: wrapper(new QueryClient()) }
+    );
+    try {
+      const link = view.getByRole("link", { name: label });
+      const modified = new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true });
+      act(() => {
+        link.dispatchEvent(modified);
+      });
+      expect(modified.defaultPrevented).toBe(false);
+      expect(link.getAttribute("href")).toBe(destination);
+      expect(view.getByTestId("location").textContent).toBe("/");
+      await userEvent.setup().click(link);
+      expect(view.getByTestId("location").textContent).toBe(destination);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("a rendered blank link refuses Ctrl, Cmd and middle clicks, and a usable link keeps native gestures", () => {
   const view = render(

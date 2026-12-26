@@ -162,6 +162,7 @@ test("k-comment-focus: at 1440x900 each new comment puts the caret in the margin
   );
 });
 
+// SLOW(>=2s): holds animation frames while a real comment lands and the editor restores focus.
 test("k-comment-focus: at 1440x900 a sent comment puts the caret back in the commented word while every frame of the page comes late", async ({
   page,
 }) => {
@@ -180,6 +181,7 @@ test("k-comment-focus: at 1440x900 a sent comment puts the caret back in the com
   await expectCaretInDocument(page, THIRD_WORD, step("a sent comment"));
 });
 
+// SLOW(>=2s): holds animation frames through a real send and the compact review sheet closing.
 test("k-comment-focus: at 1024x768 a sent comment closes the sheet and puts the caret back in the commented word while every frame of the page comes late", async ({
   page,
 }) => {

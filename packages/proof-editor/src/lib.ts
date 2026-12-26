@@ -96,7 +96,12 @@ import {
   dispatchActionBarPlugin,
   setAccess,
 } from "./dispatch-action-bar";
-import { dispatchLinkOpenPlugin, type OpenLink } from "./dispatch-link-open";
+import {
+  dispatchLinkOpenPlugin,
+  linkAtCaret,
+  type OpenLink,
+  openLinkAtCaret,
+} from "./dispatch-link-open";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
 import { dispatchMarkHandler } from "./dispatch-marks";
@@ -147,6 +152,7 @@ import {
   dispatchMarkPlugins,
   frontmatterSchema,
   milkdownRemarkPlugins,
+  nativeDispatchLinkSchema,
   proofMarkPlugins,
   sublistOnMarkerLineSchema,
 } from "./milkdown-plugins";
@@ -174,6 +180,7 @@ import {
 import {
   setReferences as applyReferences,
   referenceDecorationsPlugin,
+  updateReferenceTabStops,
 } from "./reference-decorations";
 import type { EditorReferencePicker, ReferenceInsertion } from "./reference-picker";
 import {
@@ -320,6 +327,8 @@ export interface CreateProofEditorOptions {
   highlightCode?: CodeHighlighter;
   drawLinkPreview?: LinkPreviewDrawer;
   openLink?: OpenLink;
+  caretShortcutInHost?: boolean;
+  nativeLinkPath?: (reference: string) => string | undefined;
   beforeBuild?: (view: EditorView) => void;
   onBatch?: (building: readonly string[]) => (() => void) | undefined;
   betweenBatches?: (batchesDone: number) => Promise<void>;
@@ -350,6 +359,8 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
+  linkAtCaret(): string | null;
+  openLinkAtCaret(): boolean;
   focusComment(anchor: {
     mark_id?: string;
     occurrence?: number;
@@ -538,6 +549,7 @@ async function theConstruction(
     .config(nord)
     .use(linkSchema)
     .use(commonmarkPreset)
+    .use(opts.nativeLinkPath === undefined ? [] : nativeDispatchLinkSchema(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
     .use(gfmPreset)
     .use(
@@ -574,7 +586,8 @@ async function theConstruction(
     .use(agentCursorPlugin)
     .use(suggestionsPlugins);
 
-  if (opts.openLink !== undefined) builder.use(dispatchLinkOpenPlugin(opts.openLink));
+  if (opts.openLink !== undefined)
+    builder.use(dispatchLinkOpenPlugin(opts.openLink, opts.caretShortcutInHost === true));
   const marginMode = Boolean(opts.onMarkClick || opts.onMarkHover);
   if (marginMode) {
     builder.use(
@@ -667,7 +680,9 @@ async function theConstruction(
   const applyAccess = (access: ProofEditorAccess) => {
     currentAccess = access;
     setAccess(view, access);
+    const editable = view.editable;
     view.setProps({ editable: () => access === "edit" });
+    if (view.editable !== editable) updateReferenceTabStops(view);
   };
   applyAccess(currentAccess);
 
@@ -788,6 +803,12 @@ async function theConstruction(
     defineSelection(): boolean {
       if (view.isDestroyed) return false;
       return defineSelection(view);
+    },
+    linkAtCaret() {
+      return view.isDestroyed || !view.editable ? null : (linkAtCaret(view) ?? null);
+    },
+    openLinkAtCaret() {
+      return opts.openLink !== undefined && openLinkAtCaret(view, opts.openLink);
     },
     focusComment({ mark_id: markId, occurrence, placement, quote }) {
       if (view.isDestroyed) return;

@@ -74,7 +74,7 @@ import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
-import { useLinkOpener } from "../refs/link-open";
+import { canOpenLink, useLinkOpener } from "../refs/link-open";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { ReadTogether } from "../refs/reference-reads-together";
@@ -720,6 +720,23 @@ export function ProofDocument({
             run: () => editorRef.current?.commentOnSelection(),
             when: editingSelection,
           },
+          {
+            effect: "moves the reader" as const,
+            id: "open-link",
+            inEditable: true,
+            keys: "Alt+Enter",
+            label: "Open the link at the caret",
+            palette: false,
+            run: (event: KeyboardEvent) => {
+              if (!event.repeat) editorRef.current?.openLinkAtCaret();
+            },
+            when: () => {
+              const editor = editorRef.current;
+              if (editor?.view.hasFocus() !== true) return false;
+              const target = editor.linkAtCaret();
+              return target !== null && canOpenLink(target);
+            },
+          },
         ]
       : []),
     ...(page && definable
@@ -1101,6 +1118,7 @@ export function ProofDocument({
                 heatMapMode: "hidden",
                 onAskBlockHosts: setAskBlockHosts,
                 openLink,
+                caretShortcutInHost: page,
                 onDefine: definable ? define : undefined,
                 onMarkAction: (action) => {
                   switch (action.kind) {

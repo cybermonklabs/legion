@@ -105,6 +105,22 @@ function hidden(view: EditorView): string[] {
   );
 }
 
+test("a visible bare key gains a Tab stop when its live editor becomes read-only", async () => {
+  const host = hostReferences();
+  await withMarksEditor("See CORE-1", ({ handle, view }) => {
+    resolve(handle, host, {
+      "CORE-1": { ...CORE_1, path: "/issues/CORE-1" },
+    });
+    const anchor = () => view.dom.querySelector<HTMLAnchorElement>("a.dispatch-reference");
+    expect(anchor()?.getAttribute("href")).toBe("/issues/CORE-1");
+    expect(anchor()?.tabIndex).toBe(-1);
+    handle.setAccess("read");
+    expect(anchor()?.tabIndex).toBe(0);
+    handle.setAccess("edit");
+    expect(anchor()?.tabIndex).toBe(-1);
+  });
+});
+
 function setFocus(view: EditorView, focused: boolean): void {
   const event = new window.FocusEvent(focused ? "focus" : "blur");
   view.someProp("handleDOMEvents", (handlers) => {
@@ -732,6 +748,7 @@ function seenText(root: Node): string[] {
       endRun();
       const title = element.cloneNode(true) as Element;
       title.removeAttribute("contenteditable");
+      title.removeAttribute("tabindex");
       title.classList.remove("ProseMirror-widget");
       seen.push(`${marks.join(">")}|title ${title.outerHTML}`);
       return;
@@ -764,10 +781,14 @@ test("a text drawn with its titles before its editor is built reads as the edito
     "[dispatch://CORE-1/spec](dispatch://CORE-1/spec) then CORE-1 here.",
   ].join("\n");
   const resolved: Record<string, ReferenceTarget | null> = {
-    "#q2": Q2,
+    "#q2": { ...Q2, path: "/issues/CORE-1/asks/q2-uuid" },
     "CORE-1": CORE_1,
     "CORE-2": null,
-    "dispatch://CORE-1/spec": { href: "dispatch://CORE-1/spec", title: "spec.md" },
+    "dispatch://CORE-1/spec": {
+      href: "dispatch://CORE-1/spec",
+      path: "/issues/CORE-1/spec",
+      title: "spec.md",
+    },
     "dispatch://person/dana": { title: "dana" },
   };
   await withMarksEditor(markdown, ({ handle, view }) => {
@@ -791,9 +812,14 @@ test("a text drawn with its titles before its editor is built reads as the edito
 
     const editor = seenText(view.dom);
     expect(editor.filter((part) => part.includes("|title "))).toHaveLength(7);
-    expect(editor).toContain(
-      `strong|title ${drawReferenceTitle(document, Q2, statusMark).outerHTML}`
-    );
+    for (const rendering of [view.dom, drawn]) {
+      const title = rendering.querySelector(
+        'strong a[data-dispatch-href="dispatch://CORE-1/ask/q2-uuid"]'
+      );
+      expect(title?.textContent).toBe("Which way?");
+      expect(title?.getAttribute("href")).toBe("/issues/CORE-1/asks/q2-uuid");
+      expect(rendering.querySelector("a a")).toBeNull();
+    }
     expect(seenText(drawn)).toEqual(editor);
     expect(
       Array.from(drawn.querySelectorAll(".dispatch-reference-text"), (span) => span.textContent)

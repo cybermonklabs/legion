@@ -11,7 +11,13 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
-import { documentEditor, openSpec, placeCaret, selectEditorText } from "./editor";
+import {
+  documentEditor,
+  installEditorHandles,
+  openSpec,
+  placeCaret,
+  selectEditorText,
+} from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
@@ -1055,3 +1061,111 @@ for (const view of ["the past version", "the reading pane"] as const) {
     await expectInApp(page, seed, `k-link-keys: in ${view}, Enter on the key's title`);
   });
 }
+
+// SLOW(>=2s): seeds a conversation and plan, then opens each link with two browser gestures.
+test("k-link-click: a comment's Plan and Conversation links use their own routes in both tabs @firefox", async ({
+  page,
+}) => {
+  const seed = await seedLinkSpec();
+  await createIssueArtifact(seed.other.key, { content: "# Replay steps\n", name: "plan.md" });
+  const comment = await createComment(seed.issueKey, {
+    body: `[Read the Plan](dispatch://${seed.other.key}/plan) or [Read the Conversation](dispatch://${seed.other.key}/conversation).`,
+  });
+  const source = `/issues/${seed.issueKey}/conversation`;
+  for (const [name, part] of [
+    ["Read the Plan", "plan"],
+    ["Read the Conversation", "conversation"],
+  ] as const) {
+    await page.goto(source);
+    const link = page.locator(`[data-turn="comment:${comment.id}"]`).getByRole("link", { name });
+    const path = `/issues/${seed.other.key}/${part}`;
+    await expect(link).toHaveAttribute("href", path);
+    const original = page.url();
+    expect(
+      await openedAddress(page, () => link.click({ modifiers: ["ControlOrMeta"] }), name)
+    ).toBe(new URL(path, original).href);
+    expect(page.url()).toBe(original);
+    await markDocument(page);
+    await link.click();
+    await expect(page).toHaveURL(new URL(path, original).href);
+    expect(await reloaded(page)).toBe(false);
+  }
+});
+
+// SLOW(>=2s): opens and connects a live editor, then changes access and drives native browser focus.
+test("k-link-keys: an existing editor gives its bare key a Tab stop when it becomes read-only @firefox", async ({
+  page,
+}) => {
+  const seed = await seedLinkSpec();
+  await installEditorHandles(page);
+  const { issue, key, scope } = await openLinkView(page, seed, "the editable spec");
+  const path = `/issues/${seed.other.key}`;
+  await expect(issue).toHaveAttribute("href", path);
+  await expect(key).toHaveAttribute("href", path);
+  await expect(key).toHaveAttribute("tabindex", "-1");
+  await expect
+    .poll(() => scope.evaluate((element) => window.__dispatchEditorHandles?.has(element)))
+    .toBe(true);
+  await scope.evaluate((element) => {
+    const handle = window.__dispatchEditorHandles?.get(element);
+    if (handle === undefined) throw new Error("live editor has no handle");
+    handle.setAccess("read");
+  });
+  await expect(scope).toHaveAttribute("contenteditable", "false");
+  await expect(key).not.toHaveAttribute("tabindex", "-1");
+  await issue.focus();
+  await page.keyboard.press("Tab");
+  await expect(key).toBeFocused();
+  await markDocument(page);
+  await page.keyboard.press("Enter");
+  await expectInApp(page, seed, "Enter on the existing bare key after the access change");
+});
+
+// SLOW(>=2s): connects a live editor and loads a reserved tab after a held server response.
+test("k-link-click: a pinned new tab has no opener and loads its version after a later same-tab choice @firefox", async ({
+  context,
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const other = await createIssue({
+    project: "CORE",
+    title: "Pinned replay",
+    spec: "Older words.",
+  });
+  const host = await createIssue({
+    project: "CORE",
+    title: "Choose a link",
+    spec: `[Read the old replay](dispatch://${other.key}/spec#b-replay@v1)\n\n[Read the current issue](dispatch://${other.key})\n`,
+  });
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  await page.route(`**/api/v1/issues/${other.key}/summary`, async (route) => {
+    held = true;
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    await openSpec(page, host.key, "Read the current issue");
+    const editor = documentEditor(page);
+    const first = editor.getByRole("link", { name: "Read the old replay" });
+    const [tab] = await Promise.all([
+      context.waitForEvent("page", { timeout: expectTimeout }),
+      first.click({ modifiers: ["ControlOrMeta"] }),
+    ]);
+    await expect
+      .poll(() => held, { message: "the pinned tab is waiting for a real slug answer" })
+      .toBe(true);
+    expect(tab.url()).toBe("about:blank");
+    expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+    const destination = new URL(`/issues/${other.key}`, page.url()).href;
+    await editor.getByRole("link", { name: "Read the current issue" }).click();
+    await expect(page).toHaveURL(destination);
+    release.resolve();
+    await expect(tab).toHaveURL(`${destination}/artifacts/spec?v=1`);
+    expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+    await expect(page).toHaveURL(destination);
+    await tab.close();
+  } finally {
+    release.resolve();
+  }
+});

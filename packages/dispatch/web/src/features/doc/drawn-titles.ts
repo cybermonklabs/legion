@@ -60,7 +60,7 @@ export function drawnTarget(
   const drawn = drawnTitle(resolved, name);
   const address = resolved.words.slice(0, resolved.length);
   const reference =
-    resolved.address && address.startsWith("dispatch://") ? address : resolved.reference;
+    resolved.address && /^(?:dispatch|https?):\/\//iu.test(address) ? address : resolved.reference;
   return drawn === undefined
     ? undefined
     : {

@@ -130,6 +130,27 @@ export function linkAtCaret(view: EditorView): string | undefined {
   return referenceAt(state, $head.pos)?.href;
 }
 
+export function openLinkAtCaret(view: EditorView, open: OpenLink): boolean {
+  if (view.isDestroyed || !view.editable || view.composing) return false;
+  const href = linkAtCaret(view);
+  if (href === undefined) return false;
+  open(href, { newTab: false, source: view.dom });
+  return true;
+}
+
+function yieldEnterToKeymap(view: EditorView, event: KeyboardEvent): void {
+  const window = view.dom.ownerDocument.defaultView;
+  if (window === null) return;
+  // ProseMirror skips Enter here so the application's window keymap can handle it first.
+  window.addEventListener(
+    "keydown",
+    (seen) => {
+      if (seen === event) event.preventDefault();
+    },
+    { once: true }
+  );
+}
+
 function preventMiddleButton(view: EditorView, event: MouseEvent): boolean {
   if (event.button !== 1 || linkAt(view, event.target) === undefined) {
     return false;
@@ -168,7 +189,7 @@ function preventUnheardClick(view: EditorView, anchor: Element): void {
   );
 }
 
-export function dispatchLinkOpenPlugin(openLink: OpenLink) {
+export function dispatchLinkOpenPlugin(openLink: OpenLink, caretShortcutInHost: boolean) {
   const open = (link: EditorLink, newTab: boolean) => {
     if (link.target !== "") {
       openLink(link.target, { newTab, source: link.anchor });
@@ -268,10 +289,13 @@ export function dispatchLinkOpenPlugin(openLink: OpenLink) {
               if (!view.editable || !altEnter || event.isComposing || view.composing) {
                 return false;
               }
-              const href = linkAtCaret(view);
-              if (href === undefined) return false;
-              event.preventDefault();
-              if (!event.repeat) openLink(href, { newTab: false, source: view.dom });
+              if (linkAtCaret(view) === undefined) return false;
+              if (caretShortcutInHost) {
+                yieldEnterToKeymap(view, event);
+              } else {
+                event.preventDefault();
+                if (!event.repeat) openLinkAtCaret(view, openLink);
+              }
               return true;
             },
           },
