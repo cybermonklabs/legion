@@ -45,7 +45,6 @@ export interface ClaimCapability {
 
 export const PHASE_OPS = [
   "read_record",
-  "read_release_records",
   "handoff_complete",
   "request_backward_move",
   "ready_for_update",
@@ -74,12 +73,6 @@ const rfc3339String = (op: PhaseOp, field: string, message: string) =>
     (value) => value.trim() === "" || LegionInstant.safeParse(value).success,
     { error: message }
   );
-
-const windowStart = rfc3339String(
-  "read_release_records",
-  "since",
-  "read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
-);
 
 const nextLook = rfc3339String(
   "handoff_complete",
@@ -197,9 +190,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
       issue: z
         .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
         .optional(),
-    }),
-    operation("read_release_records", {
-      since: windowStart,
     }),
     operation("declare_wait", {
       waiting_on: requiredString("declare_wait", "waiting_on"),
@@ -355,17 +345,11 @@ export const PHASE_OP_SENTENCES = {
     "read_record reads your issue unless you specify `issue`. " +
     "For a held issue, `heldFrom` gives the previous phase if known. " +
     "`holdReason: task-stopped` means the owner stopped a task, or Legion stopped it because a role or model is no longer defined. " +
-    "When a person sets a root held for a stopped task to `todo`, the task restarts at its first step. " +
+    "Setting a root held for a stopped task to `todo` can restart the task at its first step. It stays stopped while any task on the issue is in `verifying`. " +
     "If it never started, its gate and prerequisites still apply. A missing role or model keeps the task stopped.\n\n" +
     "Read a failed claim's `failure` for its cause, detail, time and attempt counts. " +
     "Use `submittedReviews` to tell which claim and session posted a review through the review app. " +
     "It lists reviews newest first, with each pull request, review ID, event, head and submission time. `entry` identifies the phase start the claim served.\n\n",
-  readReleaseRecords:
-    "read_release_records reads the deployment's pod releases, resumes and holds from `since` onward. Use an RFC 3339 timestamp. " +
-    "It counts releases that suspended no role, resumes by wake kind and holds by reason. " +
-    "Read `podHoursReleased` and `wokenWithinTenMinutes` for releases that suspended a role. " +
-    "`wakeToFirstTurnSeconds` gives the median, 90th percentile and maximum for resumes that reached a first turn. " +
-    "`heldByPause` counts wakes delayed by a project pause. Those wakes do not enter the wake-to-turn times.\n\n",
   requestBackwardMove:
     "request_backward_move returns a task to an earlier step. Set `to` to its phase and give a `reason`. " +
     "Phase workers can move only their own issue. The owning architect specifies `issue` to move a task from `accepting`. " +
@@ -546,7 +530,6 @@ export interface PhaseOpRuntime {
   readonly branchHead: (step: StepCopy) => Promise<string>;
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
-  readonly now?: () => Date;
 }
 
 export async function mintClaimGrant(
@@ -638,8 +621,6 @@ export async function executePhaseOp(
       const issue = named !== "" ? named : claim.issue;
       return { record: await recordFrom(daemon, claim, issue) };
     }
-    case "read_release_records":
-      return releaseRecords(runtime, args.since);
     case "declare_wait": {
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
@@ -766,102 +747,6 @@ export async function executePhaseOp(
       );
     }
   }
-}
-
-const WOKEN_SOON_MS = 10 * 60 * 1000;
-
-const countedBy = <Row>(
-  rows: readonly Row[],
-  key: (row: Row) => string
-): Readonly<Record<string, number>> => {
-  const counts: Record<string, number> = {};
-  for (const row of rows) counts[key(row)] = (counts[key(row)] ?? 0) + 1;
-  return counts;
-};
-
-const percentile = (sorted: readonly number[], share: number): number | null =>
-  sorted.length === 0 ? null : (sorted[Math.max(Math.ceil(share * sorted.length), 1) - 1] ?? null);
-
-async function releaseRecords(
-  runtime: PhaseOpRuntime,
-  since: string
-): Promise<Readonly<Record<string, unknown>>> {
-  const { claim } = runtime;
-  const records = await runtime.daemon.releaseRecords({
-    claimToken: claim.claimToken,
-    secret: claim.secret,
-    since,
-  });
-  const asOf = runtime.now?.() ?? new Date();
-  const wokenAt = new Map<number, number>();
-  const heldWakes = new Map<string, number[]>();
-  for (const resume of records.resumes) {
-    const at = Date.parse(resume.at);
-    if (resume.pause !== undefined) {
-      const held = heldWakes.get(resume.issue);
-      if (held === undefined) heldWakes.set(resume.issue, [at]);
-      else held.push(at);
-      continue;
-    }
-    if (resume.release === 0) continue;
-    const first = wokenAt.get(resume.release);
-    if (first === undefined || at < first) wokenAt.set(resume.release, at);
-  }
-  let releasedMs = 0;
-  let wokenSoon = 0;
-  let suspendedNoRole = 0;
-  for (const release of records.releases) {
-    if (release.roles.length === 0) {
-      suspendedNoRole += 1;
-      continue;
-    }
-    const from = Date.parse(release.at);
-    let woken = wokenAt.get(release.id);
-    for (const at of heldWakes.get(release.issue) ?? []) {
-      if (at >= from && (woken === undefined || at < woken)) woken = at;
-    }
-    releasedMs += Math.max((woken ?? asOf.getTime()) - from, 0);
-    if (woken !== undefined && woken - from <= WOKEN_SOON_MS) wokenSoon += 1;
-  }
-  const wakeable = records.releases.length - suspendedNoRole;
-  let heldByPause = 0;
-  let withoutFirstTurn = 0;
-  const waits: number[] = [];
-  for (const resume of records.resumes) {
-    if (resume.pause !== undefined) heldByPause += 1;
-    else if (resume.firstTurnAt === undefined) withoutFirstTurn += 1;
-    else waits.push((Date.parse(resume.firstTurnAt) - Date.parse(resume.at)) / 1000);
-  }
-  waits.sort((one, other) => one - other);
-  const whole = (value: number | null) => (value === null ? null : Math.round(value));
-  return {
-    since,
-    asOf: asOf.toISOString(),
-    releases: records.releases,
-    resumes: records.resumes,
-    holds: records.holds,
-    counts: {
-      releases: records.releases.length,
-      releasesSuspendingNoRole: suspendedNoRole,
-      resumes: records.resumes.length,
-      resumesByKind: countedBy(records.resumes, (resume) => resume.kind),
-      holds: records.holds.length,
-      holdsByReason: countedBy(records.holds, (hold) => hold.reason),
-    },
-    podHoursReleased: Math.round((releasedMs / 3_600_000) * 100) / 100,
-    wokenWithinTenMinutes: {
-      releases: wokenSoon,
-      share: wakeable === 0 ? 0 : Math.round((wokenSoon / wakeable) * 1000) / 1000,
-    },
-    wakeToFirstTurnSeconds: {
-      measured: waits.length,
-      withoutFirstTurn,
-      heldByPause,
-      median: whole(percentile(waits, 0.5)),
-      p90: whole(percentile(waits, 0.9)),
-      max: whole(waits.at(-1) ?? null),
-    },
-  };
 }
 
 interface PlanRatingGiven {

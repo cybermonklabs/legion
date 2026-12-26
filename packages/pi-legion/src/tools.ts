@@ -71,14 +71,7 @@ export interface LegionControllerToolSession {
 
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
 
-const AGENT_ACTIONS = [
-  "fresh_session",
-  "compact",
-  "stop",
-  "retry",
-  "suspend",
-  "resume_agent",
-] as const;
+const AGENT_ACTIONS = ["fresh_session", "compact", "stop", "retry"] as const;
 
 type AgentAction = (typeof AGENT_ACTIONS)[number];
 
@@ -103,7 +96,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "rerun_child",
     "assign_review",
     "read_record",
-    "read_release_records",
     "handoff_complete",
     "ready_for_update",
     "declare_wait",
@@ -112,7 +104,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   "phase-worker": [
     "request_backward_move",
     "read_record",
-    "read_release_records",
     "handoff_complete",
     "ready_for_update",
     "declare_wait",
@@ -180,16 +171,15 @@ async function agentAction(
       return jsonSuccess(await client.stopAgent(request));
     case "retry":
       return jsonSuccess(await client.retryAgent(request));
-    case "suspend":
-      return jsonSuccess(await client.suspendAgent(request));
-    case "resume_agent":
-      return jsonSuccess(await client.resumeAgent(request));
   }
 }
 
 const STATE_FILTERS = ["issue", "issues", "phase", "settings"] as const;
 
 type SummaryClaim = NonNullable<LegionIssue["architect"]>;
+
+const claimOver = (state: SummaryClaim["state"], phase: string): boolean =>
+  state === "retired" || (state === "queued" && phase === "done");
 
 const pauseActorWords = (session: string | undefined): string =>
   session === undefined ? "the operator" : `the controller (session ${session})`;
@@ -301,7 +291,7 @@ const SUMMARY_LEGEND =
   "repository the live records name that GitHub's last read did not name or a role App is not " +
   "installed on; issues <count>; then " +
   "<KEY> <phase> <status> for every issue the daemon records, with its slot, hold and gate " +
-  "when present; done and unrecorded issues have detail only while a claim is not retired. " +
+  "when present; done and unrecorded issues have detail only while a claim is not over. " +
   "The gate line is gate <current> <spec step status>, approved version <version|none> (the " +
   "step's status word as the daemon last told it: approved with an approved version below the " +
   "current one is an approval Dispatch reports current for the current version; " +
@@ -376,7 +366,7 @@ function stateSummary(state: LegionState): string {
         (candidate) =>
           candidate?.role !== undefined &&
           candidate.claim !== undefined &&
-          candidate.claim.state !== "retired"
+          !claimOver(candidate.claim.state, issue.phase)
       )
     )
       continue;
@@ -405,7 +395,7 @@ function stateSummary(state: LegionState): string {
         if (
           entry?.role !== undefined &&
           entry.claim !== undefined &&
-          (!inactive || entry.claim.state !== "retired")
+          (!inactive || !claimOver(entry.claim.state, issue.phase))
         ) {
           claims.push([`${entry.role} ${token}`, entry.claim]);
         }
@@ -482,7 +472,6 @@ function toolSchema(pi: PiApi): unknown {
   return z.object({
     op: z.enum([...new Set([...OPERATIONS.architect, ...OPERATIONS.controller])]),
     issue: phaseOp.issue,
-    since: phaseOp.since,
     artifactId: z
       .string()
       .describe(
@@ -813,8 +802,7 @@ export function createLegionTool(deps: {
         "Every role can call `read_build`. Controllers use the Controller operations section. " +
         "Architects and phase workers use the shared operations for their assigned roles. " +
         "Architects use the Architect operations section.\n\n" +
-        PHASE_OP_SENTENCES.readRecord +
-        PHASE_OP_SENTENCES.readReleaseRecords,
+        PHASE_OP_SENTENCES.readRecord,
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
@@ -982,6 +970,7 @@ export function createLegionTool(deps: {
         "- `read_state`: Read the project summary without arguments. It lists admission, wake pacing, pause, capabilities and open intake give-ups. " +
         "It shows GitHub read or App installation failures for repositories Legion has checked. " +
         "It also lists recorded issues, including each active issue's slot, hold, gate, claims and last turn times. " +
+        "For a done or unrecorded issue, the summary shows detail only if it still has a claim to show. It omits retired claims and, for a done issue, queued claims. " +
         "For full records, supply exactly one of `issue`, `issues`, `phase` or `settings: true`.\n" +
         "- `set_status (issue, status, sequence)`: Move an issue in your project to `todo`, `backlog` or `icebox`. " +
         "Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
@@ -994,7 +983,7 @@ export function createLegionTool(deps: {
         "- To restart a root:\n" +
         "  1. Move it to `backlog`.\n" +
         "  2. Call `read_state` with `issue` to check every architect and worker claim on the root.\n" +
-        "  3. Read `last_seq` again. Set `todo` only when all those claims are suspended, failed or retired.\n" +
+        "  3. Read `last_seq` again. Set `todo` only when all those claims are queued or failed to start.\n" +
         "  4. If a claim has not stopped or three `ISSUE_CHANGED` refusals prevent `todo`, comment within 10 minutes of the `backlog` write. " +
         "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
         "\n#### Pods\n\n" +
@@ -1008,13 +997,7 @@ export function createLegionTool(deps: {
         "The round normally keeps the pod if the read fails or finds work that no branch or tag on origin holds. " +
         "If the reasons start with `[breaks the pod]`, an ordinary read can fail or find work and the round can still replace the pod. " +
         "A valid `confirm_pod_release` can also allow replacement when no reader can read the pod. Preserve work rather than relying on a failed read.\n" +
-        "  - If a project pause stopped a role in the pod, replacement needs a clean read of every head on its disk. " +
-        "Neither `[breaks the pod]` nor release confirmation bypasses that check. " +
-        "An unused post-pause pod also needs a read of every head. If that read finds no reader, valid confirmation can permit release if no pause stop covers the pod. " +
-        "If an all-head read keeps the pod and a launch waits for the round, Legion sends `update-stalled` to the issue's architect. " +
-        "The notice says the round ended without replacement.\n" +
-        "  - A suspension or an unready repository cache that the replacement needs can hold the round past its bound. " +
-        "Lift a suspension you can lift, or ask the controller or operator to lift theirs. " +
+        "  - An unready repository cache that the replacement needs can hold the round past its bound. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
         "Legion still checks the cache resources needed for provisioning. " +
         "Legion sends the issue's architect one `update-stalled` notice if an open round remains blocked past its bound. " +
@@ -1024,13 +1007,10 @@ export function createLegionTool(deps: {
         "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry just because the bound passed. " +
         "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means Legion kept the pod. " +
         "A failed read or a record with no current pod UID does not show whether Legion kept the pod.\n" +
-        "  - Wait for resume if the project is paused. On `POD_HELD_BY_PAUSE`, check again at a later wake. " +
-        "After resume, a pod a role still needs can stay held until a role is ready. " +
-        "Legion can run a round without waking roles when no role needs the held pod, including launches waiting only for its replacement. " +
-        "Wait an hour before retrying a failed read. If no reader can read the pod, the `workspace-no-reader` notice tells the issue's architect what to do. " +
-        "Legion can also release an unused held pod after its idle period, with the same workspace check for a pod-owned disk.\n" +
+        "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
+        "No update round opens while paused. If no reader can read the pod, the `workspace-no-reader` notice tells the issue's architect what to do.\n" +
         "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
-        "On `NO_CLAIM`, check the issue's project. For your project, wait for a non-retired claim. " +
+        "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
         "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +
         "If no claim has a process in a pod, wait for one to run. If a pod has no worker that can answer, retry a failed agent or wait for registration. " +
         "On `POD_UPDATE_NOT_RECORDED` or `POD_UPDATE_FAILED`, check the claims' `updateRound` before retrying. The round can still open.\n" +
@@ -1041,54 +1021,41 @@ export function createLegionTool(deps: {
         "Confirm once no role of the issue is in a turn. On `POD_UNREAD`, check again later. " +
         "The result lists the failed reads and confirmations, not whether the pod was deleted. Read the issue's pod UID to check.\n" +
         "  - This records permission to delete a disk no reader can read. It does not stop a role or delete the disk itself.\n" +
-        "  - Idle release, replacement and launch cannot use the confirmation if a project pause stopped a role or still needs to stop it. " +
-        "For that pod, only cleanup after the issue leaves and no retro needs the pod may use it. " +
-        "A recorded pause stop produces a warning while the issue or retro still needs the pod. A pending stop does not produce that warning.\n" +
         "  - A repeat for the same pod returns the original confirmation if the checks still pass and no role has since started or begun a turn. " +
         "After a role start or turn, confirm again only on a person's Done that covers the new work.\n" +
         "\n#### Agents\n\n" +
-        "- For `stop`, `retry`, `suspend`, `resume_agent`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
+        "- For `stop`, `retry`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
         "Do not pass `issue` or `role`. These actions cannot target the controller's own claim. " +
-        "`stop`, `retry`, `suspend` and `resume_agent` return the claim state and any suspension (`suspendedBy`, `suspensionHeld`, `suspensionHeldBy`). " +
+        "`stop` and `retry` return the claim state: queued, starting, running or failed to start. " +
         "`compact` reports whether it compacted the session. `fresh_session` can report a refused or delayed restart in `phaseNotRestarted`.\n" +
-        "- `stop`: Retire the agent and keep its recorded session. An active turn ends immediately without finishing. " +
-        "Use `retry` to restart it with that session or `fresh_session` to discard it. A phase start can also restart it. Suspend a root architect instead.\n" +
-        "- `suspend`: Stop the agent but retain its session and task. Let its current turn end, up to the stop timeout. " +
-        "Until then, the result shows `suspensionHeld`. Use `resume_agent` or the operator's `legion claims resume` to lift the suspension.\n" +
-        "- `resume_agent`: Restart a suspended agent and deliver the task it owes. It uses the recorded session, or a new one if none remains. " +
-        "The result can show `launching`. Check `read_state` for the result of the launch.\n" +
-        "- `retry`: Restart a failed or retired agent with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
-        "A phase worker resumes through its current phase. A queued phase start can still show `failed` or `retired` before it runs. " +
-        "Check `read_state` rather than retrying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
-        "Use `resume_agent` on a suspended agent instead.\n" +
+        "- `stop`: Stop the agent immediately, including in a turn. Its claim becomes queued and keeps its recorded session. " +
+        "Use `retry` to restart it with that session or `fresh_session` to discard it. A phase start can also restart it. " +
+        "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
+        "- `retry`: Restart a queued agent or one that failed to start with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
+        "A phase worker resumes through its current phase. Its claim can remain queued or failed to start until that phase starts. " +
+        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
+        "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
         "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
         "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
-        "On `CLAIM_NOT_RUNNING`, read the claim state. Use `retry` or `resume_agent` to keep a failed, retired or suspended agent's session. " +
-        "Use `fresh_session` if you need a new session or Legion found no live process for a claim marked working.\n" +
+        "On `CLAIM_NOT_RUNNING`, use `retry` to keep the session of a queued agent or one that failed to start. " +
+        "Use `fresh_session` if you need a new session or Legion found no live process for a claim marked `inTurn`.\n" +
         "- `fresh_session`: Replace the session of an agent that needs recovery. The old conversation is lost. " +
-        "Legion can restart a claim marked working with no live process and return the task from its interrupted turn. " +
-        "It also reaches a claim that registered but is not ready.\n" +
+        "Legion can restart a claim marked `inTurn` with no live process and return the task from its interrupted turn. " +
+        "It also reaches a claim that is starting and has not reported ready.\n" +
         "If a phase worker owes no task, Legion tries to start its current phase. Read `read_state` for a launch in progress or queued. " +
         "An empty result means the launch started or was queued, not that the agent is running. " +
-        "If `phaseNotRestarted` names an admission wait, a suspended agent resumes immediately and its phase task waits for a slot. " +
-        "Failed or retired claims stay that way until a slot opens, with the old session gone. " +
-        "For other `phaseNotRestarted` results, read the claim. If an operator suspension holds it, ask the operator to lift it. " +
-        "Otherwise retry `fresh_session` after a refused restart only if the claim is suspended.\n" +
-        "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction, launch or suspension settle. " +
+        "If `phaseNotRestarted` names an admission wait, a claim that failed to start keeps that state until a slot opens. " +
+        "If it reports a refusal after Legion ended the old session, read the resulting claim state in `read_state`.\n" +
+        "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction or launch settle. " +
         "A missing or unreadable process record is not proof that the process is gone.\n\n" +
-        "- Only the operator can lift an operator suspension, including one waiting for a turn to end. Ask the operator on `SUSPENDED_BY_OPERATOR`. " +
-        "This applies to `stop`, `retry`, `suspend`, `resume_agent` and `fresh_session`. `compact` reports its own claim refusal instead. " +
-        "If the operator's suspension takes over before `fresh_session` drops the session, Legion keeps it and refuses the request. " +
-        "If Legion already dropped it, a successful response can still report a refused restart in `phaseNotRestarted`. " +
-        "For a claim already suspended before the call, that refusal names how the operator lifts the hold. " +
-        "If this call stopped the agent, the refusal can instead report its state. Ask the operator to lift the hold in either case.\n" +
         "\n#### Project controls\n\n" +
         "- `pause (reason)`: Pause the project without naming an issue. Legion stops admitting issues and retains agents' conversations and pods. " +
         "Roles other than the controller stop at turn end, or immediately if idle. Their queued tasks, wakes and notices wait for `resume`. " +
-        "Among agent actions, `stop` and `suspend` still work during a pause. `fresh_session`, `compact`, `retry`, `resume_agent` and `replace_pod` are refused. " +
-        "A project release in progress or missing pause configuration can prevent a pause. A second pause does not replace the current one.\n" +
-        "- `resume`: End the project's pause, including one the operator started. Legion starts each role with pending work once, paced only if the operator set a positive wake rate. " +
-        "Other roles wait for a wake. Individually suspended agents still need an authorized resume. " +
+        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused. " +
+        "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
+        "- `resume`: End the project's pause, including one the operator started. " +
+        "Legion starts the roles the pause stopped whose issues are still in the workflow and outside `backlog`. " +
+        "Starts follow the configured wake rate, or happen immediately if none is set. Roles on issues in `backlog` stay stopped. " +
         "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
         "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
@@ -1213,13 +1180,7 @@ export function createLegionTool(deps: {
             };
             const { grantId } = await controllerGrant(active.sessionID);
             try {
-              const { records, warning } = await client.podReleaseConfirmation({
-                grantId,
-                ...request,
-              });
-              return warning === undefined
-                ? jsonSuccess(records)
-                : toolSuccess(`Warning: ${warning}\n\n${JSON.stringify(records)}`, records);
+              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
             } catch (error) {
               if (
                 error instanceof LegionDaemonApiError &&
