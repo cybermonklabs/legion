@@ -131,6 +131,13 @@ func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varyin
 			// Left out: the time each migration was recorded differs between any two databases,
 			// and the text each applied is held to that database's own files.
 			continue
+		case table == "graph_tuples" && column == "seq":
+			selected = append(selected, `case
+				when bool_and(from_kind in ('attribute', 'supertag') and to_kind = 'value' and source_event = 0)
+					over (partition by from_kind, from_id, kind)
+				then row_number() over (partition by from_kind, from_id, kind order by seq)
+				else seq
+			end as seq`)
 		case varying[column]:
 			selected = append(selected, "("+quoted+" is null) as "+quoted)
 		default:
