@@ -54,6 +54,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
+  Router configuration published by `BuildAppContext` is read-only, including retained slices and maps.
+  Referenced services manage their own mutable state.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
@@ -101,8 +103,9 @@ The three share one module, which pins their dependency versions, and one image;
   A delayed push never closes or replaces a newer notification.
   The worker silently re-shows the newer one when the tags match.
 
-- Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
-  Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
+- Where `DISPATCH_CLICKHOUSE_URL` is set on a process whose roles include `worker` (`all` when unset), Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
+  Only `worker` needs the schema login and writes the version row of each migration it applies and, at each boot, each project's visibility, which the public views use to hide private projects' rows.
+  An `api` process reads the store's views with the URL and read login alone, without a schema login; a process without `worker` accepts schema settings but applies no schema, and `envoy-dispatch migrate` validates its role-scoped settings without calling ClickHouse.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
 

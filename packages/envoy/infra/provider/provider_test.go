@@ -482,9 +482,9 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, eventStore.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
 	store := s.Types["envoy-infra:gcp:DispatchEventStore"]
-	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, slices.Collect(maps.Keys(store.Properties)))
-	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required)
-	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true} {
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword", "readUser", "readPassword"}, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required, "the read login is an optional pair")
+	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true, "readUser": false, "readPassword": true} {
 		require.Equal(t, "string", store.Properties[field].Type, field)
 		require.False(t, store.Properties[field].Plain, field)
 		require.Equal(t, secret, store.Properties[field].Secret, field)

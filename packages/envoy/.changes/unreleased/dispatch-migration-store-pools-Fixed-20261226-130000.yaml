@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch migrate` and `migrate wait` use the configured roles and pool sizes,
+  including the conditional test connection budget and idle timeout, through the same
+  store opener as serving. Only serving attaches its predeclared lease callers.
+  Leaving roles unset keeps all roles enabled.
+time: 2026-12-26T13:00:00Z
+custom:
+  Issue: INFRA-7369

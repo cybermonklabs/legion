@@ -397,6 +397,9 @@ A new version is a new row, and a row is updated in three cases alone: the fill'
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
 The fill runs only in a `worker` process and writes both tables from the event log while Dispatch serves, under the renewable hold `search-text-versions-fill`.
+The hold's 15-second expiry uses the database's clock, and it renews every five seconds.
+The holder reserves a two-second loss margin before expiry and cancels fill work when the hold is lost.
+A test's shortened hold may reduce the expiry and renewal interval, not the loss margin.
 Only the holder reads the count of other client backends in a transaction on the same database, in one statement on the lease pool and outside its batches.
 It checks before each batch and each second while paused, at most once a second.
 It pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and continues below it.
@@ -529,9 +532,8 @@ After the migrations, a step-off boot that finds every index valid builds nothin
 Otherwise it reads `pg_total_relation_size('search_items')`.
 At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
-Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
-A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
-Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready: `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready`, and never fails for them, and a step-on process that finds any index missing or not valid once its readiness opens logs `dispatch: the search indexes are missing; this process builds them in the background now that it is ready` and starts that task, whatever the table's size.
+Past it, the boot logs that the indexes will be built in the background and continues; only worker processes run that background task (`api.RunSearchIndexBuild`).
+A read or a build that fails before serving leaves them to that worker task too, logged at ERROR, rather than stop the boot.
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.

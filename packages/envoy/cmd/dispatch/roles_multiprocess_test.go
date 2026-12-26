@@ -4843,14 +4843,17 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		killed := c.signal(t, syscall.SIGKILL)
 		c.WaitExit(t, "SIGKILL")
 		rig.cancelStagedWaiters(gate, "fill-take-c")
-		testwait.WithinPolling(t, keywordFillTakeOverWithin-time.Since(killed), 10*time.Millisecond, "D to take the BM25 phase's search-items-fill lease", func() bool {
+		if !testwait.Holds(keywordFillTakeOverWithin-time.Since(killed), 10*time.Millisecond, func() bool {
 			if !rig.fillHeld(lease, "fill-take-d") {
 				return false
 			}
 			return rig.sqlBool(`select exists (select from pg_stat_activity
 					where datname = current_database() and application_name = 'fill-take-d'
 						and $1 = any(pg_blocking_pids(pid)))`, blocker)
-		})
+		}) {
+			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, where C left (comment, bm25-take-01)",
+				keywordFillTakeOverWithin, readWorkerFillProgress(t, database))
+		}
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}

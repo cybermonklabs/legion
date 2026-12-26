@@ -24,15 +24,20 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
-	opts := []store.OpenOption{store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes), store.WithLeaseCallers(leaseCallers)}
+func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
+	opts := make([]store.OpenOption, 0, 4+len(extra))
+	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
 	if boot.PoolIdle > 0 {
 		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
 	}
-	database, err := store.Open(ctx, boot.DatabaseURL, opts...)
+	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
+}
+
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, store.WithLeaseCallers(leaseCallers))
 	if err != nil {
 		return nil, err
 	}

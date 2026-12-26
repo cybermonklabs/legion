@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The GCP Dispatch component takes the optional event-store read login, `eventStore.readUser`
+  and secret `readPassword`, as a pair. Worker entries receive the URL and schema login; API
+  entries receive the URL and read login only when configured. Combined entries receive both,
+  with the URL once, and an omitted `roles` input keeps the complete environment. An API-only
+  server can start and serve telemetry with the read login alone: only a process whose roles
+  include worker requires a schema user beside the URL. Nonworker processes still accept schema
+  settings, and a user without a URL remains refused. The migrate Job keeps the API entry's
+  environment; `envoy-dispatch migrate` validates it without contacting ClickHouse.
+time: 2026-12-26T12:00:00Z
+custom:
+    Issue: INFRA-7369

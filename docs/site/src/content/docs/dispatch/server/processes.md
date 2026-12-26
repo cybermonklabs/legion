@@ -17,6 +17,8 @@ refused, a process logs at WARN which live process refuses it and waits up to th
 the process logs `msg="dispatch: stopped while waiting for admission to the registry of live server processes"` at INFO and exits 0).
 So a restart after a kill, whose dead process's row still counts as live, starts once that row lapses, while a live process, heartbeating at the [registry's heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), keeps refusing.
 `DISPATCH_TEST_PROCESS_HEARTBEAT` replaces the [default heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for an end-to-end test, the live window staying three beats of it, and a deployment never sets it.
+Only serial tests in `packages/envoy/internal/dispatch/processes` or `cmd/dispatch`'s test-hook setup before readers start may shorten the registry package's interval variables.
+Tests in other packages pass their own windows instead of changing shared variables while another goroutine can read them.
 A process with a minted key therefore refuses beside any live process, and a process refuses beside it;
 processes that share one data directory share its key and start.
 A pod rolled with a changed secret beside pods that hold only the old key refuses the same way, so the roll stalls on the new pod while the old ones keep serving.
@@ -280,6 +282,10 @@ What the two processes share, and what each keeps to itself:
 - The registry of live server processes is shared.
   Each process stamps its `server_processes` row at the [registry heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), on a [registry pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of its own, and counts as live while that heartbeat is within the [live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of the database's `now()`;
   it deletes its row once its HTTP drain has ended, so a draining process counts as live until its last request is answered.
+  Heartbeats need a pool separate from requests: a request queued behind a writer's lock must not make a serving process appear gone.
+  A timed-out heartbeat must also not count as a returned shared-pool connection when shutdown judges whether the database still answers.
+  Registry schema refreshes must acquire the registry connection before the registration mutex, matching renewal's lock order.
+  Reversing that order can deadlock a refresh with a heartbeat that holds the registry advisory lock, delaying other processes' heartbeats.
   A row a process left behind (killed, its node lost) counts as live for the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) after its last heartbeat, so a process refused beside it at boot waits up to the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for it to lapse before it exits 1 (the signing key precondition, above);
   the prune loop deletes such a row 10 minutes after its last heartbeat, under the lease `server-processes`.
   A process whose heartbeat lapsed (frozen, cut from the database) or whose row was pruned checks its keys again, under the registry's lock, before it counts as live once more:
@@ -485,6 +491,10 @@ A server that closes an idle connection first can close it at the instant the ba
 `TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive` fails when the timeout is 600 seconds or less.
 `maxConnAge` does not change: it closes a connection that is 60 seconds old after its next response, and it never closes an idle one.
 
+The default database health probe must finish inside the external probes' deadlines so `/healthz` can report an unreachable database before they give up.
+Its two-second budget is shorter than the three-second limits in `packages/envoy/deploy/compose/dispatch.compose.yml` and `packages/envoy/deploy/scripts/autodeploy.sh`.
+An HTTP request context alone supplies no deadline to a query on a warm connection.
+
 **A stopping process has 30 seconds from its SIGTERM** (`stopGrace`, `cmd/dispatch/shutdown.go`).
 It closes its listener when the signal arrives, so it accepts no new connection after the signal, and it then answers the requests in flight and stops.
 Under `envoy-infra`'s `gcp:Dispatch` the app pod also waits before the signal, and two inputs set that drain:
@@ -496,6 +506,10 @@ Under `envoy-infra`'s `gcp:Dispatch` the app pod also waits before the signal, a
   The kubelet spends the wait and then the process's 30 seconds inside it, so the component refuses one under `preStopSeconds` plus 30, set or defaulted, naming `terminationGracePeriodSeconds`.
 
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it (`packages/envoy/infra/README.md`, "gcp:Dispatch").
+
+At the serving exit deadline, shutdown may stop waiting for a cancelled leased callback without ending its PostgreSQL session or releasing its advisory lock.
+Detaching that connection from the pool's close wait must preserve the lock while the callback still runs.
+The callback's return or process exit ends the detached session; detachment alone must not let another process take its lease.
 
 ### Two builds at once
 
@@ -943,3 +957,13 @@ Other known callers' unpriced or unanswered attempts remain separately unknown a
 An interval whose upper amount exceeds budget while its lower does not is unknown rather than a measured exceedance.
 The reader checks evidence consistency, not the authenticity or completeness of a supplied process census or its approval.
 Run its binary directly to preserve those exits; sampled installation usage is not a caller's charge, and reading-only historical inputs stay unknown.
+
+## Request record constraints
+
+Access records must contain no token, cookie, query string, request body or response body.
+Search records use a non-reversible keyed hash and controlled shape labels, never raw search text.
+The `web_build` field may come from the live socket's named query parameter; no other query text belongs in the record.
+The method, path, caller ID, host, address and user agent are limited to 256 bytes without a partial rune.
+A caller-supplied session name does not prove that the credential owns the session; only a broker token proves that binding.
+Keep `user_agent`, `status`, `elapsed_ms` and `bytes` adjacent and in that order: `packages/dispatch/e2e/acceptance/priorities-production.sh` parses that sequence.
+

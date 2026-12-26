@@ -62,6 +62,10 @@ Expected successful verbose output includes `rollback 6cece6d2631cdcae657df24b08
 
 A keyed handler runs independently of its client's cancellation and is counted in the server's background wait.
 The request-key layer's deadlines, leases and takeover rules are defined in [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go).
+The `KEY_COMMITTED` guarantee requires a keyed handler's writes to use shared-pool transactions so the data and the key's commit marker commit together.
+A bare pool write or another pool's transaction can commit without the marker, allowing a retry after a lost answer to write twice.
+The named `Stops` and `Allowed` exceptions in `internal/lint/keyedwrite/keyedwrite.go` retain their individual reasons.
+Only work handed to the server's detached background tracker is outside the handler's commit-marker lifetime; other goroutines, deferred calls and callbacks remain in scope.
 A repeat is judged by the key's lease and the route's replay or recovery rules rather than assuming nothing was written.
 A repeat while the first still runs is never spooled, so a retried upload is never written to disk while its first attempt runs:
 its body is read off the connection and discarded, hashed on the way, and once it has arrived the key is read again and judged by that digest.

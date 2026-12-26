@@ -101,8 +101,8 @@ RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. With 
 two Deployments remain, the app and the listener, each with its Service, NetworkPolicy and optional budget.
 The app's policy admits the `allowedNamespaces` alone. The Secret
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
-It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`, and
-`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`.
+It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`,
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` with its read login.
 It holds no sign-in client secret because the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
@@ -116,6 +116,9 @@ Set `roles` to run one `envoy-dispatch` Deployment per entry, all using ServiceA
 The Deployment of the entry that runs `api` waits for each other entry's Deployment, so an apply makes the other entries' pods ready before it rolls the `api` entry's pods; under `replaceUnderHold` each entry's Deployment keeps the writer hold's `Recreate` strategy and `pulumi.com/skipAwait: "true"`, so the apply still updates the other entries' Deployments first but waits for no pod to become ready, and the operator's check of the running pods shows the replacement ([The consumer-name mode and the writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 Each entry's pod is the app's pod with the entry's `cpu`, `memory`, `DISPATCH_ROLES` and pool sizes, and each entry's Deployment takes the app Deployment's Create and Update timeouts ([The pods](gcp-dispatch-operations.md#the-pods)).
 With `migrateStep`, the one migrate Job runs the pod of the entry that runs `api`, its `cpu`, `memory`, `DISPATCH_ROLES`, pool sizes and connection budget included, with `envoy-dispatch migrate` as its command; every entry's Deployment depends on the Job, and every entry's `envoy-dispatch` container takes the migrate step's probes and apply wait ([The pods](gcp-dispatch-operations.md#the-pods)).
+With `eventStore`, a worker entry receives the URL and schema login, while an API entry receives the URL and read login only with `eventStore.readUser`; an entry running both receives their union, with the URL once.
+An entry running `api` without `worker` receives no ClickHouse setting when the read login is unset.
+The migrate Job keeps that API environment, validates it and sends ClickHouse no request.
 Set neither top-level `replicas` nor `appPdbMinAvailable` with `roles`.
 `clusterOnly` refuses `roles`.
 

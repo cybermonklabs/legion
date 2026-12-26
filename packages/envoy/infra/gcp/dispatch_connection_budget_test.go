@@ -181,6 +181,10 @@ func TestDispatchPreviewCountsTheMigrateJobAtTheAPIEntrysDemand(t *testing.T) {
 		{"demand above perPod one short", []string{"all"}, roles.All, &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(52)}, true, true},
 		{"demand below perPod fits exactly", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, false},
 		{"demand below perPod one short", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), nil, false, true},
+		{"explicit shared 16 fits exactly", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}, false, false},
+		{"explicit shared 16 one short", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}, false, true},
+		{"explicit shared floor 2 fits exactly", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(2)}, false, false},
+		{"explicit shared floor 2 one short", []string{"rooms", "api"}, roles.Of(roles.API, roles.Rooms), &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(2)}, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var sizes store.PoolSizes
