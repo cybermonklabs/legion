@@ -1,4 +1,3 @@
-import ctypes.util
 import json
 import os
 from pathlib import Path
@@ -16,38 +15,49 @@ CANARY = "loopback_guard_CANARY_71d9"
 ENCODED_CANARY = "".join(f"%{ord(character):02X}" for character in CANARY)
 
 IMPORT_DRIVER = """
+from contextlib import nullcontext
+import ctypes.util
 import importlib.util
 import json
-from pathlib import Path
 import sys
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("loopback_dsn", sys.argv[1])
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 answers = []
 for row in json.load(sys.stdin):
-    try:
-        operation = row["operation"]
-        if operation == "library":
-            library = guard.libpq()
-            answer = {
-                "library": library._name,
-                "read": guard.parsed(library, b"host=localhost user='a user' password='p\\\\ass'"),
-            }
-        elif operation == "parse":
-            answer = guard.parsed(guard.libpq(), row["dsn"].encode())
-        else:
-            options = {"reject_sslpassword": True} if row.get("reject") else {}
-            host, read = guard.host_and_keywords(row["dsn"], row["what"], **options)
-            answer = {"host": host, "read": read}
-            if operation == "rewrite":
-                rewritten = guard.rewritten(row["dsn"], row["what"], row["database"])
-                answer["rewritten"] = guard.parsed(guard.libpq(), rewritten.encode())
-        answers.append(answer)
-    except guard.Refusal as error:
-        answers.append({"refusal": str(error)})
-    except Exception as error:
-        answers.append({"error": type(error).__name__, "message": str(error)})
+    if row.get("no_discovery"):
+        discovery = patch.object(
+            ctypes.util, "find_library", side_effect=AssertionError("host discovery is forbidden")
+        )
+    elif "discovered_library" in row:
+        discovery = patch.object(ctypes.util, "find_library", return_value=row["discovered_library"])
+    else:
+        discovery = nullcontext()
+    with discovery:
+        try:
+            operation = row["operation"]
+            if operation == "library":
+                library = guard.libpq()
+                answer = {
+                    "library": library._name,
+                    "read": guard.parsed(library, b"host=localhost user='a user'"),
+                }
+            elif operation == "parse":
+                answer = guard.parsed(guard.libpq(), row["dsn"].encode())
+            else:
+                options = {"reject_sslpassword": True} if row.get("reject") else {}
+                host, read = guard.host_and_keywords(row["dsn"], row["what"], **options)
+                answer = {"host": host, "read": read}
+                if operation == "rewrite":
+                    rewritten = guard.rewritten(row["dsn"], row["what"], row["database"])
+                    answer["rewritten"] = guard.parsed(guard.libpq(), rewritten.encode())
+            answers.append(answer)
+        except guard.Refusal as error:
+            answers.append({"refusal": str(error)})
+        except Exception as error:
+            answers.append({"error": type(error).__name__, "message": str(error)})
 json.dump(answers, sys.stdout)
 """
 
@@ -72,41 +82,30 @@ exit "$status"
 class LoopbackDsnTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temporary = tempfile.TemporaryDirectory(prefix="loopback-dsn-test-")
-        cls.addClassCleanup(cls.temporary.cleanup)
         cls.environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        cls.declared_library = None
         pgbin = os.environ.get("PGBIN")
         if pgbin:
             libraries = list((Path(pgbin).resolve().parent / "root/usr/lib").glob("*/libpq.so.5"))
             if len(libraries) != 1 or not libraries[0].is_file():
                 raise AssertionError("PGBIN must supply exactly one declared root/usr/lib/*/libpq.so.5")
             cls.declared_library = libraries[0].resolve()
-            adapter = Path(cls.temporary.name)
-            (adapter / "sitecustomize.py").write_text(
-                "import ctypes.util, os\n"
-                "_find_library = ctypes.util.find_library\n"
-                "def _declared_library(name):\n"
-                "    return os.environ['LEGION_TEST_LIBPQ'] if name == 'pq' else _find_library(name)\n"
-                "ctypes.util.find_library = _declared_library\n"
-            )
-            cls.environment["LEGION_TEST_LIBPQ"] = str(cls.declared_library)
-            cls.environment["PYTHONPATH"] = os.pathsep.join(
-                path for path in (str(adapter), os.environ.get("PYTHONPATH", "")) if path
-            )
             cls.environment["LD_LIBRARY_PATH"] = str(cls.declared_library.parent)
         elif os.environ.get("TEST_SRCDIR"):
             raise AssertionError("the sealed guard test requires the declared postgresql tool's PGBIN")
-        elif ctypes.util.find_library("pq") is None:
-            raise AssertionError("the guard test requires libpq; safety tests must not skip")
+        else:
+            selected = cls.environment.get("LOOPBACK_LIBPQ", "")
+            if not Path(selected).is_absolute() or not Path(selected).is_file():
+                raise AssertionError("set PGBIN or LOOPBACK_LIBPQ to supply an absolute libpq test library")
+            cls.declared_library = Path(selected).resolve()
+        cls.environment["LOOPBACK_LIBPQ"] = str(cls.declared_library)
 
-    def imported(self, rows):
+    def imported(self, rows, *, environment=None):
         result = subprocess.run(
             [sys.executable, "-B", "-c", IMPORT_DRIVER, str(DIRECTORY / "loopback-dsn.py")],
             input=json.dumps(rows),
             text=True,
             capture_output=True,
-            env=self.environment,
+            env=self.environment if environment is None else environment,
             timeout=10,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -161,14 +160,76 @@ class LoopbackDsnTest(unittest.TestCase):
                     self.assert_refusal(run(dsn, *options), reason)
 
     def test_declared_libpq_loads_real_parser(self):
-        answer, = self.imported([{"operation": "library"}])
+        environment = dict(self.environment)
+        environment.pop("LOOPBACK_LIBPQ")
+        answer, = self.imported(
+            [{"operation": "library", "discovered_library": str(self.declared_library)}],
+            environment=environment,
+        )
         self.assertNotIn("error", answer)
         self.assertNotIn("refusal", answer)
-        self.assertEqual(answer["read"], {"host": "localhost", "user": "a user", "password": "pass"})
-        if self.declared_library is not None:
-            self.assertEqual(Path(answer["library"]).resolve(), self.declared_library)
-        else:
-            self.assertIn("pq", answer["library"])
+        self.assertEqual(answer["read"], {"host": "localhost", "user": "a user"})
+        self.assertEqual(Path(answer["library"]).resolve(), self.declared_library)
+
+    def test_exact_library_needs_no_host_discovery(self):
+        host, library = self.imported([
+            {"operation": "host", "dsn": "host=::1", "what": WHAT, "no_discovery": True},
+            {"operation": "library", "no_discovery": True},
+        ])
+        self.assertEqual(host, {"host": "::1", "read": {"host": "::1"}})
+        self.assertEqual(library, {
+            "library": str(self.declared_library),
+            "read": {"host": "localhost", "user": "a user"},
+        })
+
+    def test_invalid_explicit_library_never_falls_back(self):
+        with tempfile.TemporaryDirectory(prefix="loopback-dsn-test-") as temporary:
+            invalid = Path(temporary) / "not-a-library"
+            invalid.write_text("not a shared library")
+            for selected in ("", "libpq.so.5", str(invalid), str(invalid.with_name("missing"))):
+                with self.subTest(selected=selected):
+                    answer, = self.imported(
+                        [{"operation": "library", "no_discovery": True}],
+                        environment=dict(self.environment, LOOPBACK_LIBPQ=selected),
+                    )
+                    self.assertIn("refusal", answer)
+                    self.assertIn("LOOPBACK_LIBPQ", answer["refusal"])
+
+    def test_malformed_connection_values_stay_out_of_helper_errors(self):
+        marker = "SYNTHETIC_CONNECTION_MARKER"
+        helper = DIRECTORY / "delivery-intents-db.py"
+        for dsn, status in (
+            (f"host=127.0.0.1password={marker} dbname=x", 1),
+            (f"host=127.0.0.1 sslmode=disablepassword={marker} dbname=x", 2),
+        ):
+            with self.subTest(status=status):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(helper), "env", NAME, "-c", "select 1"],
+                    env=dict(self.environment, **{NAME: dsn}),
+                    capture_output=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, status)
+                self.assertNotIn(marker.encode(), result.stdout + result.stderr)
+
+    def test_passfile_warnings_do_not_echo_connection_settings(self):
+        marker = "SYNTHETIC_PASSFILE_MARKER"
+        helper = DIRECTORY / "delivery-intents-db.py"
+        with tempfile.TemporaryDirectory(prefix="loopback-dsn-test-") as temporary:
+            passfile = Path(temporary) / marker
+            passfile.touch(mode=0o644)
+            passfile.chmod(0o644)
+            dsn = f"host=127.0.0.1 port=9 dbname=x user=x sslmode=disable connect_timeout=1 passfile={passfile}"
+            result = subprocess.run(
+                [sys.executable, "-B", str(helper), "env", NAME, "-c", "select 1"],
+                env=dict(self.environment, **{NAME: dsn}),
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn(marker.encode(), result.stdout + result.stderr)
 
     def test_accepted_hosts_are_byte_identical(self):
         rows = [

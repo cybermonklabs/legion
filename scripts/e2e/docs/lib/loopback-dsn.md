@@ -31,6 +31,10 @@ The call sites are grouped by how they pass the DSN:
   It checks there with `run_database_url_env` that a run's connection string can carry the URL.
   Its `own_dispatch` gives each run's Dispatch the string `run_database_url` rebuilds.
 
+- Through a proof-local wrapper of the Python CLI:
+  [`dispatch-delivery-intents.sh`](../dispatch-delivery-intents.md) calls `loopback-dsn.py --dbname` before it starts its stack.
+  Its [`SQL helper`](delivery-intents-db.md) imports `host_and_keywords` before each create, drop or driver query.
+
 A caller that holds the DSN in a variable calls the guard in one line:
 
 ```sh
@@ -76,7 +80,7 @@ A WHATWG `URL` ends the user name at the last `@` and starts the query at the fi
 Measured with psql 18.6: the first names the port `5432@10.1.2.3`, which psql refuses before it connects anywhere, and the second connects to `localhost (127.0.0.1)`.
 
 `loopback-dsn.py NAME WHAT --dbname DATABASE` prints the connection string that gives a run its own database on the host the DSN names.
-The proofs reach it through `run_database_url` or `run_database_url_env` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh).
+The proofs reach it through `run_database_url` or `run_database_url_env` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh), except for `dispatch-delivery-intents.sh`, whose proof-local wrapper discards DSN-derived refusal text.
 The string is the keywords libpq reads from the DSN, with DATABASE as `dbname`, written as `dbname='…' host='…'`: the keyword/value form libpq and pgx read wherever they read a URL.
 It is rebuilt and not appended to.
 A `?dbname=` or `&dbname=` appended to the DSN's own text takes its separator from a `?` that can be inside the user name, where it starts no query, and it breaks a DSN whose text ends in a `?`.
@@ -98,8 +102,14 @@ That splitter moves only recognized password forms into `PGPASSWORD`; a libpq-ac
 It does not remove an SSL client key's passphrase from the arguments.
 Default calls to `host_and_keywords(dsn, what)` and `rewritten(dsn, what, database)`, and `--dbname` without the option, still preserve valid `sslpassword` values for direct-libpq consumers.
 
-Where `ctypes.util.find_library("pq")` finds no libpq, every DSN is refused and the refusal names libpq.
+With `LOOPBACK_LIBPQ` absent, if `ctypes.util.find_library("pq")` finds no libpq, every DSN is refused and the refusal names libpq.
 There is no second, weaker parser to fall back on.
+
+`LOOPBACK_LIBPQ`, when present, selects the exact absolute library file for both parsing and any importing SQL client.
+The file must exist and load as libpq.
+An explicitly empty, relative, missing or unloadable path refuses without discovery or fallback.
+When the input is absent, `ctypes.util.find_library("pq")` keeps its normal discovery behavior.
+[`dispatch-delivery-intents.sh`](../dispatch-delivery-intents.md) sets this input to its declared library under Bazel and keeps that library's directory in `LD_LIBRARY_PATH` for its dependencies.
 
 # lib/loopback-dsn.sh
 
