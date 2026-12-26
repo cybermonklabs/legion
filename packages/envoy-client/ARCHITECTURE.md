@@ -58,6 +58,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 It has no release of its own: the plugins inline it in their bundles (`README.md`).
 `scripts/build-dispatch-cli.sh` bundles the `dispatch` command for pi-envoy and Envoy's Dispatch builds; claude-envoy bundles it in its own build.
+The two Bazel labels for the `dispatch` command resolve to one bundle, so the daemon's test artifact and Envoy's consumers use the same build.
 Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.
 
 ## Where to start
