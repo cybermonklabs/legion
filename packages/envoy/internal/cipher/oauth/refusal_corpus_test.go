@@ -79,6 +79,8 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidScope, "A result entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeResults, oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidScope, "A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeDeploys, oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
 }
@@ -119,6 +121,9 @@ var policyRefusals = []policyRefusal{
 	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}, githubSource},
+	{"%w: the subject token's repository_id claim is not a canonical positive decimal string", []any{exchange.ErrClaimMissing}, githubSource},
+	{"%w: the subject token's repository_id does not match the deploy entry", []any{exchange.ErrNoEntry}, githubSource},
+	{"%w: the deploy entry of %s requires job_workflow_ref %s", []any{exchange.ErrNoEntry, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository + "/.github/workflows/dispatch-record.yaml@" + corpusRef}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}, githubSource},
 	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googleMachineSource},

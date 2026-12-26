@@ -224,3 +224,21 @@ export function readNativeJson(text: string): unknown {
   };
   return readValue();
 }
+
+export function pageTake(
+  itemBytes: readonly number[],
+  overhead: number,
+  budget: number,
+  maxItems = itemBytes.length
+): number {
+  let used = overhead;
+  let taken = 0;
+  for (const bytes of itemBytes) {
+    if (taken === maxItems) break;
+    const next = used + bytes + (taken === 0 ? 0 : 1);
+    if (next > budget) break;
+    used = next;
+    taken += 1;
+  }
+  return taken;
+}
