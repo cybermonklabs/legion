@@ -301,44 +301,117 @@ func TestLongStop11CapturedRoomTrialsUseBothVariants(t *testing.T) {
 	original := []batchEntry{{key: "checkpoint.0", value: []byte(`{"seq":7,"ends_frontier_at":"held"}`)}}
 	alternate := []batchEntry{{key: "checkpoint.0", value: []byte(`{"seq":7}`)}}
 	manifest := ls11ReplayManifest{Room: 99, Before: ls11ReplayBaseline{Config: []byte(`{"name":"KV_envoy_fanout","max_bytes":1024}`), State: ls11ReplayState{Bytes: 1000}}}
-	for _, outcomes := range []struct{ full, alternate string }{
-		{"maximum-bytes refusal", "admitted"},
-		{"maximum-bytes refusal", "maximum-bytes refusal"},
-		{"maximum-bytes refusal", "wrong revision"},
-		{"admitted", "admitted"},
-		{"admitted", "maximum-bytes refusal"},
-		{"admitted", "wrong revision"},
-		{"unresolved", "maximum-bytes refusal"},
+	full19 := ls11ReplayBoundary{Variant: "captured", RefusedRoom: 18, AdmittedRoom: 19, HasRefused: true, HasAdmitted: true}
+	full37 := ls11ReplayBoundary{Variant: "captured", RefusedRoom: 36, AdmittedRoom: 37, HasRefused: true, HasAdmitted: true}
+	free11 := ls11ReplayBoundary{Variant: "without-only-ends-frontier", RefusedRoom: 10, AdmittedRoom: 11, HasRefused: true, HasAdmitted: true}
+	free29 := ls11ReplayBoundary{Variant: "without-only-ends-frontier", RefusedRoom: 28, AdmittedRoom: 29, HasRefused: true, HasAdmitted: true}
+	for _, row := range []struct {
+		name                       string
+		fullAt, frontierFreeAt     int64
+		failVariant, failPurpose   string
+		failRoom                   int64
+		failOutcome                string
+		wantFull, wantFrontierFree string
+		wantError                  string
+		wantBoundaries             []ls11ReplayBoundary
+	}{
+		{name: "both-snapshot-admitted", fullAt: 19, frontierFreeAt: 11, wantFull: "admitted", wantFrontierFree: "admitted", wantBoundaries: []ls11ReplayBoundary{full19, free11}},
+		{name: "full-snapshot-refused", fullAt: 37, frontierFreeAt: 11, wantFull: "maximum-bytes refusal", wantFrontierFree: "admitted", wantBoundaries: []ls11ReplayBoundary{full37, free11}},
+		{name: "frontier-free-snapshot-refused", fullAt: 19, frontierFreeAt: 29, wantFull: "admitted", wantFrontierFree: "maximum-bytes refusal", wantBoundaries: []ls11ReplayBoundary{full19, free29}},
+		{name: "both-snapshot-refused", fullAt: 37, frontierFreeAt: 29, wantFull: "maximum-bytes refusal", wantFrontierFree: "maximum-bytes refusal", wantBoundaries: []ls11ReplayBoundary{full37, free29}},
+		{name: "full-snapshot-unresolved", fullAt: 19, frontierFreeAt: 11, failVariant: "captured", failPurpose: "captured-free-room", failRoom: 24, failOutcome: "unresolved", wantFull: "unresolved", wantFrontierFree: "admitted", wantError: "full candidate at captured free room 24 returned non-capacity outcome unresolved"},
+		{name: "full-snapshot-wrong-revision", fullAt: 19, frontierFreeAt: 11, failVariant: "captured", failPurpose: "captured-free-room", failRoom: 24, failOutcome: "wrong revision", wantFull: "wrong revision", wantFrontierFree: "admitted", wantError: "full candidate at captured free room 24 returned non-capacity outcome wrong revision"},
+		{name: "frontier-free-snapshot-unresolved", fullAt: 19, frontierFreeAt: 11, failVariant: "without-only-ends-frontier", failPurpose: "captured-free-room", failRoom: 24, failOutcome: "unresolved", wantFull: "admitted", wantFrontierFree: "unresolved", wantError: "frontier-free candidate at captured free room 24 returned non-capacity outcome unresolved"},
+		{name: "frontier-free-snapshot-wrong-revision", fullAt: 19, frontierFreeAt: 11, failVariant: "without-only-ends-frontier", failPurpose: "captured-free-room", failRoom: 24, failOutcome: "wrong revision", wantFull: "admitted", wantFrontierFree: "wrong revision", wantError: "frontier-free candidate at captured free room 24 returned non-capacity outcome wrong revision"},
+		{name: "zero-room-admitted", fullAt: 0, frontierFreeAt: 11, wantFull: "admitted", wantFrontierFree: "admitted", wantError: "zero room admitted the candidate; no maximum-bytes refusal boundary was observed", wantBoundaries: []ls11ReplayBoundary{{Variant: "captured", HasAdmitted: true}}},
+		{name: "zero-room-wrong-revision", fullAt: 19, frontierFreeAt: 11, failVariant: "captured", failPurpose: "adjacent-boundary-search", failRoom: 0, failOutcome: "wrong revision", wantFull: "admitted", wantFrontierFree: "admitted", wantError: "zero-room trial is unresolved; see admission.json"},
+		{name: "expanding-room-unresolved", fullAt: 19, frontierFreeAt: 11, failVariant: "captured", failPurpose: "adjacent-boundary-search", failRoom: 8, failOutcome: "unresolved", wantFull: "admitted", wantFrontierFree: "admitted", wantError: "expanding-room trial is unresolved; see admission.json"},
+		{name: "bisection-wrong-revision", fullAt: 19, frontierFreeAt: 11, failVariant: "captured", failPurpose: "adjacent-boundary-search", failRoom: 20, failOutcome: "wrong revision", wantFull: "admitted", wantFrontierFree: "admitted", wantError: "boundary trial is unresolved; see admission.json"},
+		{name: "frontier-free-bisection-unresolved", fullAt: 19, frontierFreeAt: 11, failVariant: "without-only-ends-frontier", failPurpose: "adjacent-boundary-search", failRoom: 12, failOutcome: "unresolved", wantFull: "admitted", wantFrontierFree: "admitted", wantError: "boundary trial is unresolved; see admission.json", wantBoundaries: []ls11ReplayBoundary{full19}},
 	} {
-		t.Run(outcomes.full+"/"+outcomes.alternate, func(t *testing.T) {
-			report := ls11ReplayReport{}
-			var calls []string
-			err := ls11ReplayAtCapturedRoom(manifest, &report, original, alternate, func(variant, purpose string, room int64, entries []batchEntry) string {
-				calls = append(calls, variant)
-				if purpose != "captured-free-room" || room != 24 {
-					t.Fatalf("captured trial purpose=%s room=%d; want captured-free-room at 24", purpose, room)
+		t.Run(row.name, func(t *testing.T) {
+			report := ls11ReplayReport{Acquisition: "pending"}
+			err := ls11ReplayAdmissionBoundaries(manifest, &report, original, alternate, func(variant, purpose string, room int64, entries []batchEntry) string {
+				threshold, wantValue := row.fullAt, `{"seq":7,"ends_frontier_at":"held"}`
+				switch variant {
+				case "captured":
+				case "without-only-ends-frontier":
+					threshold, wantValue = row.frontierFreeAt, `{"seq":7}`
+				default:
+					t.Fatalf("unknown variant %s", variant)
 				}
-				if variant == "captured" && reflect.DeepEqual(entries, original) {
-					return outcomes.full
+				if !reflect.DeepEqual(entries, []batchEntry{{key: "checkpoint.0", value: []byte(wantValue)}}) {
+					t.Fatalf("wrong candidate bytes for %s: %+v", variant, entries)
 				}
-				if variant == "without-only-ends-frontier" && reflect.DeepEqual(entries, alternate) {
-					return outcomes.alternate
+				if purpose != "captured-free-room" && purpose != "adjacent-boundary-search" {
+					t.Fatalf("unknown trial purpose %s", purpose)
 				}
-				t.Fatalf("wrong variant or candidate bytes: %s %+v", variant, entries)
-				return "unresolved"
+				outcome := "maximum-bytes refusal"
+				if room >= threshold {
+					outcome = "admitted"
+				}
+				if variant == row.failVariant && purpose == row.failPurpose && room == row.failRoom {
+					outcome = row.failOutcome
+				}
+				report.Trials = append(report.Trials, ls11ReplayTrial{Variant: variant, Purpose: purpose, Room: room, MaxBytes: 1000 + room, Outcome: outcome})
+				return outcome
 			})
-			if !reflect.DeepEqual(calls, []string{"captured", "without-only-ends-frontier"}) {
-				t.Fatalf("captured-room variants = %v", calls)
+			if row.wantError == "" {
+				if err != nil {
+					t.Fatalf("admission boundary search: %v", err)
+				}
+			} else if err == nil || err.Error() != row.wantError {
+				t.Fatalf("admission boundary error = %v; want %q", err, row.wantError)
+			}
+			if report.Resolved != (row.wantError == "") || !reflect.DeepEqual(report.Boundaries, row.wantBoundaries) {
+				t.Fatalf("resolved=%t boundaries=%+v; want %+v, error=%q", report.Resolved, report.Boundaries, row.wantBoundaries, row.wantError)
 			}
 			if report.CapturedMaxBytes != 1024 || report.CapturedBytes != 1000 || report.CapturedFreeRoom != 24 || report.SetupRoom != 99 {
 				t.Fatalf("captured baseline association = %+v", report)
 			}
-			if report.CapturedRefusalReproduced != (outcomes.full == "maximum-bytes refusal") {
-				t.Fatalf("captured refusal reproduction=%t for observed full candidate outcome %s", report.CapturedRefusalReproduced, outcomes.full)
+			if report.SnapshotFullOutcome != row.wantFull || report.SnapshotFrontierFreeOutcome != row.wantFrontierFree || report.OriginalRefusalReproduction != "unestablished" || report.CaptureManifest != "capture.json" || report.Acquisition != "pending" {
+				t.Fatalf("snapshot outcome or original-refusal provenance differs: %+v", report)
 			}
-			wantOK := (outcomes.full == "admitted" || outcomes.full == "maximum-bytes refusal") && (outcomes.alternate == "admitted" || outcomes.alternate == "maximum-bytes refusal")
-			if (err == nil) != wantOK {
-				t.Fatalf("captured-room result = %v", err)
+			if len(report.Trials) < 2 {
+				t.Fatalf("missing independently observed snapshot trials: %+v", report.Trials)
+			}
+			for i, variant := range []string{"captured", "without-only-ends-frontier"} {
+				trial := report.Trials[i]
+				if trial.Variant != variant || trial.Purpose != "captured-free-room" || trial.Room != 24 || trial.MaxBytes != 1024 {
+					t.Fatalf("snapshot trial %d = %+v", i, trial)
+				}
+			}
+			if row.failPurpose == "captured-free-room" && len(report.Trials) != 2 {
+				t.Fatalf("snapshot non-capacity outcome reached searches: %+v", report.Trials)
+			}
+			if row.failPurpose == "adjacent-boundary-search" {
+				last := report.Trials[len(report.Trials)-1]
+				if last.Variant != row.failVariant || last.Purpose != row.failPurpose || last.Room != row.failRoom || last.Outcome != row.failOutcome {
+					t.Fatalf("search continued after non-capacity outcome: %+v", report.Trials)
+				}
+			}
+			if row.name == "zero-room-admitted" && (len(report.Trials) != 3 || report.Trials[2].Room != 0 || report.Trials[2].Outcome != "admitted") {
+				t.Fatalf("zero-room admission continued searching: %+v", report.Trials)
+			}
+			for _, boundary := range report.Boundaries {
+				if !boundary.HasRefused || !boundary.HasAdmitted {
+					continue
+				}
+				for _, sample := range []struct {
+					room    int64
+					outcome string
+				}{{0, "maximum-bytes refusal"}, {boundary.RefusedRoom, "maximum-bytes refusal"}, {boundary.AdmittedRoom, "admitted"}} {
+					observed := false
+					for _, trial := range report.Trials[2:] {
+						if trial.Variant == boundary.Variant && trial.Purpose == "adjacent-boundary-search" && trial.Room == sample.room && trial.Outcome == sample.outcome {
+							observed = true
+							break
+						}
+					}
+					if !observed {
+						t.Fatalf("boundary %+v has no observed room=%d outcome=%s: %+v", boundary, sample.room, sample.outcome, report.Trials)
+					}
+				}
 			}
 		})
 	}
@@ -358,12 +431,16 @@ func TestLongStop11CapturedRoomRejectsInvalidLimits(t *testing.T) {
 		{`{"max_bytes":9223372036854775807}`, ^uint64(0)},
 	} {
 		manifest := ls11ReplayManifest{Before: ls11ReplayBaseline{Config: []byte(row.config), State: ls11ReplayState{Bytes: row.bytes}}}
-		err := ls11ReplayAtCapturedRoom(manifest, &ls11ReplayReport{}, nil, nil, func(string, string, int64, []batchEntry) string {
+		report := ls11ReplayReport{}
+		err := ls11ReplayAdmissionBoundaries(manifest, &report, nil, nil, func(string, string, int64, []batchEntry) string {
 			t.Fatal("invalid captured limit reached a trial")
 			return "unresolved"
 		})
 		if err == nil {
 			t.Errorf("accepted max_bytes configuration %s with stored bytes %d", row.config, row.bytes)
+		}
+		if report.Resolved || len(report.Trials) != 0 || len(report.Boundaries) != 0 || report.SnapshotFullOutcome != "unresolved" || report.SnapshotFrontierFreeOutcome != "unresolved" || report.OriginalRefusalReproduction != "unestablished" || report.CaptureManifest != "capture.json" {
+			t.Errorf("invalid-limit provenance = %+v", report)
 		}
 	}
 }
