@@ -78,7 +78,7 @@ export function useVerificationReads(issueKey: string): {
   documentId: string | undefined;
   reads: VerificationReads;
 } {
-  useCoverageTrees();
+  useCoverageTrees(issueKey);
   const coverage = useQuery({ ...useIssueCoverageRead(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { issueCoverageQuery } from "../../api/queries";
@@ -38,15 +39,25 @@ export function IssueCoverageOwner({ children }: { children: ReactNode }): React
  * A reader that draws the check trees. The page's one read carries them while it is drawn, whichever
  * reader of the page mounted first.
  */
-export function useCoverageTrees(): void {
+export function useCoverageTrees(key: string): void {
   const owner = useContext(OwnerContext);
+  const client = useQueryClient();
   const reserve = owner?.reserve;
   const release = owner?.release;
+  const plainAlready = owner?.trees === false;
   useEffect(() => {
     if (reserve === undefined || release === undefined) return;
     reserve();
+    // A reader can be drawn after the page's read has gone out, on a slot the page opens later.
+    // Its answer would then be the plain one, and kept fresh, so the trees would never arrive:
+    // the read is asked again, once, in the shape the page now needs.
+    if (plainAlready && client.getQueryData(["issue", key, "coverage"]) !== undefined) {
+      void client.invalidateQueries({ queryKey: ["issue", key, "coverage"] });
+    }
     return release;
-  }, [release, reserve]);
+    // The page's shape at this reader's mount is what decides; later changes are other readers'.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, release, reserve]);
 }
 
 /** The page's one coverage read, in the shape its owner asks for. */
