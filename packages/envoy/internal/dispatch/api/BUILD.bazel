@@ -677,6 +677,27 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "api_artifact_cursor_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAV2ArtifactListsThatTakeNoCursorAnswerNone",
+            "TestAV2ProjectArtifactListAfterACursorSkipsNoRowADeletionMoves",
+            "TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted",
+        ]),
+    ],
+    deadline = 60,
+    env = _API_ENV,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
     name = "api_norace_counted_test",
     size = "small",
     of = "api_norace_test",

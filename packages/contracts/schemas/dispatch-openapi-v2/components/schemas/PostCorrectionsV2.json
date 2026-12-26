@@ -1,9 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "after": {
-      "type": "string"
-    },
     "deleted_at": {
       "format": "date-time",
       "type": [

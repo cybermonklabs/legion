@@ -29,7 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Query:         projectArtifactsV2Query{},
 		List:          v2ArtifactList,
-		Shape:         routeShape{Status: http.StatusOK, Response: page[artifactV2]{}},
+		Shape:         routeShape{Status: http.StatusOK, Response: artifactPage{}},
 		DocumentOwner: documentOwnerProject,
 		Refusals:      documentRefusals(listRefusals(projectMissingRefusal)...),
 	}

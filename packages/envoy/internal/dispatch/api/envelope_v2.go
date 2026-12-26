@@ -6,11 +6,10 @@ import (
 )
 
 type page[T any] struct {
-	Items  []T    `json:"items"`
-	Total  int    `json:"total"`
-	Limit  int    `json:"limit"`
-	Offset int    `json:"offset"`
-	After  string `json:"after,omitempty"`
+	Items  []T `json:"items"`
+	Total  int `json:"total"`
+	Limit  int `json:"limit"`
+	Offset int `json:"offset"`
 }
 
 type logPage[T any] struct {

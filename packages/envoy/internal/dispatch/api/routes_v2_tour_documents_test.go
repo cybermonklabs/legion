@@ -1094,6 +1094,13 @@ func TestAV2ProjectArtifactListAfterACursorSkipsNoRowADeletionMoves(t *testing.T
 	}
 }
 
+// continuedPage is the project artifact list's answer as a reader decodes it: the rows and the
+// place the server says to carry on from.
+type continuedPage struct {
+	Items []map[string]json.RawMessage `json:"items"`
+	After *string                      `json:"after"`
+}
+
 func TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1108,42 +1115,83 @@ func TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted(t *testing
 		t.Fatalf("store 101 documents written at one time: %v", err)
 	}
 	const list = "/api/v2/projects/CORE/artifacts?issue=none&limit=50"
-	first := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, list, nil, "alice"))
-	if first.After == "" {
+	read := func(target string) continuedPage {
+		t.Helper()
+		answer := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s, want 200", target, answer.Code, answer.Body.String())
+		}
+		return decodeBody[continuedPage](t, answer)
+	}
+	nameOf := func(row map[string]json.RawMessage) string {
+		t.Helper()
+		var name string
+		if err := json.Unmarshal(row["name"], &name); err != nil {
+			t.Fatalf("read a row's name: %v", err)
+		}
+		return name
+	}
+	first := read(list)
+	if first.After == nil || *first.After == "" {
 		t.Fatalf("the first page of 101 names no next place")
 	}
-	cursor := first.After
 	if _, err := database.Pool.Exec(t.Context(), `
 		delete from artifacts where id = '00000000-0000-4000-8000-000000000050'::uuid
 	`); err != nil {
-		t.Fatalf("delete the row the cursor names: %v", err)
+		t.Fatalf("delete the row the first page's cursor names: %v", err)
 	}
-	names := func(target string) []string {
-		t.Helper()
-		listed := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
-		var found []string
-		for _, row := range listed.Items {
-			var name string
-			if err := json.Unmarshal(row["name"], &name); err != nil {
-				t.Fatalf("read a row's name: %v", err)
-			}
-			found = append(found, name)
+	// Page two is read with the cursor page one returned, whose own row is now gone.
+	second := read(list + "&after=" + url.QueryEscape(*first.After))
+	if len(second.Items) != 50 || nameOf(second.Items[0]) != "Note 51" {
+		t.Errorf("after the cursor's own row was deleted page two holds %d rows starting at %v, want 50 from Note 51",
+			len(second.Items), second.Items[:min(1, len(second.Items))])
+	}
+	if second.After == nil || *second.After == "" {
+		t.Fatalf("page two of the 100 rows left names no next place, want the one row past it")
+	}
+	// Page three is read with the cursor page two returned, never one built by the test.
+	third := read(list + "&after=" + url.QueryEscape(*second.After))
+	if len(third.Items) != 1 || nameOf(third.Items[0]) != "Note 101" {
+		t.Errorf("page three, read with page two's cursor, holds %d rows, want Note 101 alone", len(third.Items))
+	}
+	if third.After != nil {
+		t.Errorf("the page holding the list's last row names another place: %q", *third.After)
+	}
+}
+
+// TestAV2ArtifactListsThatTakeNoCursorAnswerNone: only the project list accepts after=, so only it
+// may answer one. An issue's or an agent's artifact list longer than its page answers no after, so
+// no reader is handed a cursor that its own route would refuse.
+func TestAV2ArtifactListsThatTakeNoCursorAnswerNone(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE").Key
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into artifacts (id, project_key, issue_key, slug, name, kind, created_by, created_at)
+		select ('00000000-0000-4000-9000-' || lpad(n::text, 12, '0'))::uuid, 'CORE', $1,
+		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
+		       timestamptz '2026-01-01 00:00:00Z'
+		  from generate_series(1, 3) n
+	`, issue); err != nil {
+		t.Fatalf("store three documents on the issue: %v", err)
+	}
+	for _, target := range []string{
+		"/api/v2/issues/" + issue + "/artifacts?limit=1",
+		"/api/v2/projects/CORE/artifacts?limit=1",
+	} {
+		answer := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s, want 200", target, answer.Code, answer.Body.String())
 		}
-		return found
-	}
-	second := names(list + "&after=" + url.QueryEscape(cursor))
-	if len(second) == 0 || second[0] != "Note 51" {
-		t.Errorf("after the cursor's own row was deleted the page starts at %v, want Note 51", second[:min(1, len(second))])
-	}
-	if got := len(second); got != 50 {
-		t.Errorf("the page after the deleted cursor holds %d rows, want 50", got)
-	}
-	last := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet,
-		list+"&after="+url.QueryEscape("2026-01-01T00:00:00Z,00000000-0000-4000-8000-000000000100"), nil, "alice"))
-	if last.After != "" {
-		t.Errorf("the page holding the list's last row names another place: %q", last.After)
-	}
-	if len(last.Items) != 1 {
-		t.Errorf("the page after row 100 holds %d rows, want the one row left", len(last.Items))
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(answer.Body.Bytes(), &fields); err != nil {
+			t.Fatalf("decode %s: %v", target, err)
+		}
+		_, named := fields["after"]
+		wantNamed := strings.HasPrefix(target, "/api/v2/projects/")
+		if named != wantNamed {
+			t.Errorf("%s answers after=%v, want %v: only a route that accepts after may name one", target, named, wantNamed)
+		}
 	}
 }

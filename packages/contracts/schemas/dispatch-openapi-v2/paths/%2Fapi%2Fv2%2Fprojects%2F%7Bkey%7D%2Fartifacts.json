@@ -113,7 +113,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/PageOfArtifactV2"
+              "$ref": "#/components/schemas/ArtifactPage"
             }
           }
         }

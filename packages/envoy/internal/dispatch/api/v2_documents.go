@@ -327,7 +327,17 @@ func (list *artifactList) live() {
 	list.where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
 }
 
-func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list artifactList, query pageQuery, include []string) {
+// artifactPage is the project artifact list's own answer: the shared page plus the place a
+// reader carries on from. Only a route that accepts after= answers one, so no other list hands
+// a reader a cursor its own route would refuse.
+type artifactPage struct {
+	page[artifactV2]
+	After string `json:"after,omitempty"`
+}
+
+// answerArtifactList answers the shared page. continues names whether this route accepts after=:
+// only such a route is given the next place.
+func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list artifactList, query pageQuery, include []string, continues bool) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	clause := strings.Join(list.conditions, " and ")
 	var total int
@@ -373,8 +383,11 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 		return
 	}
 	answer := newPage(items, total, query)
-	answer.After = after
-	WriteJSON(w, http.StatusOK, answer)
+	if !continues {
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	WriteJSON(w, http.StatusOK, artifactPage{page: answer, After: after})
 }
 
 func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -412,7 +425,7 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	if query.Slug != "" {
 		list.where("slug = " + list.argument(query.Slug))
 	}
-	s.answerArtifactList(w, r, list, query.pageQuery, nil)
+	s.answerArtifactList(w, r, list, query.pageQuery, nil, false)
 }
 
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
@@ -436,7 +449,7 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	if !query.IncludeDeleted {
 		list.live()
 	}
-	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
+	s.answerArtifactList(w, r, list, query.pageQuery, query.Include, false)
 }
 
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
@@ -480,7 +493,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	if !query.IncludeDeleted {
 		list.live()
 	}
-	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
+	s.answerArtifactList(w, r, list, query.pageQuery, query.Include, true)
 }
 
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {

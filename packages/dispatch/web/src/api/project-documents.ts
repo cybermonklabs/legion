@@ -1,4 +1,4 @@
-import type { PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactPage } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, type QueryClient } from "@tanstack/react-query";
 
 import { api } from "./client";
@@ -9,7 +9,7 @@ function readProjectDocuments(
   project: string,
   after: string,
   signal?: AbortSignal
-): Promise<PageOfArtifactV2> {
+): Promise<ArtifactPage> {
   return api.get(
     "/api/v2/projects/{key}/artifacts",
     { key: project },
@@ -36,7 +36,7 @@ export function projectDocumentsQuery(project: string) {
     queryKey: projectDocumentsKey(project),
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) => readProjectDocuments(project, pageParam, signal),
-    getNextPageParam: (last: PageOfArtifactV2) => documentCursorOf(last),
+    getNextPageParam: (last: ArtifactPage) => documentCursorOf(last),
   });
 }
 
