@@ -115,7 +115,7 @@ If the client refuses a count after close, a successful sample with no open over
 Otherwise the reader subtracts taken and queued messages from that connection's received total, reporting only a previously unreported increase as a conservative bound.
 An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
 Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
-A failed sample never advances the interval's start, and its end includes the actual observation time, not just an earlier caller clock sample.
+A failed sample never advances the interval's start, and its end includes the actual observation time.
 Final accounting reads drops both before and after a reader-initiated close.
 Neither a status nor connection-total subtraction establishes a missing terminal PONG.
 
@@ -205,7 +205,7 @@ A route that breaks between two servers of the hub hides each one's events from 
 A frame discarded after subscription closure is not a channel overflow when the saved-count rule above excludes new overflow.
 Each such loss must be inside a written gap, within the accepted seconds at its start, in a minute without counting coverage, or independently read by the current connection.
 The permitted non-counting minutes are those before the first whole reading minute, withheld for an existing failed proof, with zero reads or a real overflow or undecoded drop, or ending after the fixed stop.
-These cases add no reason to suppress a heartbeat, extend a gap or widen either loss limit.
+None of these cases withholds a heartbeat, extends a gap or widens either loss limit.
 An independent close still writes its genuine gap and heartbeat.
 
 ## Test it against a hub

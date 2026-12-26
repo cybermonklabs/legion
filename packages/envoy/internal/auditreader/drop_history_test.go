@@ -277,3 +277,32 @@ func dropSampleIncludesTimeElapsedBeforeItsCountRead(t *testing.T) {
 	}, d.out.heartbeats(t))
 	require.NotContains(t, log.String(), `"minute_end"`)
 }
+
+func dropSampleSavesATimeNoLaterThanItsRead(t *testing.T) {
+	t.Parallel()
+	d, currentPeer, log := fenceDriven(t)
+	l, peer := newFenceLink(t, 1)
+	d.receives(t, currentPeer, "54s", "EARLIER")
+	d.at = at("59s")
+	stall := sync.OnceFunc(func() { d.at = at("61s") })
+	d.now = func() time.Time {
+		before := d.at
+		stall()
+		return before
+	}
+	d.countDrops(l)
+	d.now = func() time.Time { return d.at }
+	peer.send("QUEUED", "OVERFLOW")
+	peer.barrier(t)
+	d.at = at("62s")
+	d.countDrops(l)
+	d.ledger.roll(d.at)
+	d.receives(t, currentPeer, "70s", "LATER")
+	d.at = at("120s")
+	d.ledger.roll(d.at)
+	require.Equal(t, []string{
+		"12:00:00 to 12:01:00 read 1 dropped 1",
+		"12:01:00 to 12:02:00 read 1 dropped 1",
+	}, d.out.heartbeats(t), "the overflow can have happened in either minute since the count was read")
+	require.NotContains(t, log.String(), `"minute_end"`)
+}

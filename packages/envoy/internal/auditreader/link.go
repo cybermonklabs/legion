@@ -57,7 +57,6 @@ type closure struct {
 const (
 	connectTimeout = 5 * time.Second
 	eventBuffer    = 1 << 15
-	statusBuffer   = 10
 	pingsOut       = 2
 	fenceTimeout   = 2 * time.Second
 )
@@ -196,7 +195,7 @@ func (l *link) drainStatus() {
 				l.status = nil
 				return
 			}
-			l.overflowOpen = status == nats.SubscriptionSlowConsumer || drained >= statusBuffer
+			l.overflowOpen = status == nats.SubscriptionSlowConsumer || drained >= cap(l.status)
 			l.uncertain = l.uncertain || l.overflowOpen
 		default:
 			return

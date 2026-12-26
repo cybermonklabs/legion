@@ -269,6 +269,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 	t.Run("a late count marks each undecided minute", dropHistoryMarksEachUndecidedMinuteOfALateRise)
 	t.Run("failed counts preserve the attribution floor", dropHistoryKeepsTheStartOfItsIntervalAcrossAFailedCount)
 	t.Run("a count includes time elapsed since the caller sample", dropSampleIncludesTimeElapsedBeforeItsCountRead)
+	t.Run("a saved sample time is no later than its count", dropSampleSavesATimeNoLaterThanItsRead)
 	t.Run("successful confirmation preserves the first unsampled drop interval", func(t *testing.T) {
 		for _, drop := range []bool{false, true} {
 			t.Run(fmt.Sprint(drop), func(t *testing.T) {

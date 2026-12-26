@@ -48,6 +48,20 @@ func (g *auditSocketGate) parsed(t *testing.T, conn *nats.Conn, received uint64)
 	})
 }
 
+func (g *auditSocketGate) overflowBeforeClose(t *testing.T, target *link, pub *nats.Conn) {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.beforeClose = func() {
+		publishAudit(t, pub, "LATE_W", at("58s"))
+		publishAudit(t, pub, "LATE_OVERFLOW", at("58.5s"))
+		testwait.Until(t, "an overflow after the last live count and before local close", func() (int, bool) {
+			drops, err := target.sub.Dropped()
+			return drops, err == nil && drops == 1
+		})
+	}
+}
+
 func (g *auditSocketGate) Dial(network, address string) (net.Conn, error) {
 	conn, err := net.Dial(network, address)
 	if err != nil {
@@ -160,6 +174,9 @@ func TestAFrameParsedAfterACloseIsNoDrop(t *testing.T) {
 	t.Run("count concurrent with close", dropSampleRacingCloseRetainsKnownOverflow)
 	t.Run("discard samples before and after local close", discardSamplesBeforeAndAfterClose)
 	t.Run("close between status drain and count", closeBetweenStatusDrainAndCount)
+	t.Run("cleanup Close of a discarded connection has its own final drop read", discardReadsDropsAfterItsCleanupClose)
+	t.Run("an independent close counts its own overflow", closeCountsItsOwnOverflow)
+	t.Run("the reader's own subscription sees an episode end", readersOwnSubscriptionSeesAnEpisodeEnd)
 	for _, path := range []string{"pending_discard", "failed_retirement", "current_close", "replacement_close"} {
 		for _, overflow := range []bool{false, true} {
 			for _, before := range []bool{false, true} {
@@ -223,6 +240,11 @@ func TestAFrameParsedAfterACloseIsNoDrop(t *testing.T) {
 						d.next = target
 						d.tend(t.Context())
 					}
+					if overflow {
+						require.Positive(t, target.dropped, "the disposal itself accounts the overflow")
+					} else {
+						require.Zero(t, target.dropped)
+					}
 					if !before {
 						gate.parsed(t, target.conn, received)
 					}
@@ -230,9 +252,7 @@ func TestAFrameParsedAfterACloseIsNoDrop(t *testing.T) {
 					reported := target.dropped
 					d.countDrops(target)
 					require.Equal(t, reported, target.dropped)
-					if overflow {
-						require.Positive(t, target.dropped)
-					} else {
+					if !overflow {
 						require.Zero(t, target.dropped)
 					}
 					var retained, excluded int
@@ -379,15 +399,8 @@ func retirementReadsDropsAfterItsCleanupClose(t *testing.T) {
 	d.current, d.next = target, replacement
 	gate.mu.Lock()
 	gate.holdWrites = true
-	gate.beforeClose = func() {
-		publishAudit(t, pub, "LATE_W", at("58s"))
-		publishAudit(t, pub, "LATE_OVERFLOW", at("58.5s"))
-		testwait.Until(t, "an overflow after the last live count and before local close", func() (int, bool) {
-			drops, err := target.sub.Dropped()
-			return drops, err == nil && drops == 1
-		})
-	}
 	gate.mu.Unlock()
+	gate.overflowBeforeClose(t, target, pub)
 	d.at = at("59s")
 	d.handOver()
 	require.True(t, target.conn.IsClosed())
@@ -500,4 +513,70 @@ func closeBetweenStatusDrainAndCount(t *testing.T) {
 			}
 		})
 	}
+}
+
+func discardReadsDropsAfterItsCleanupClose(t *testing.T) {
+	t.Parallel()
+	d, _, _ := fenceDriven(t)
+	target, _, gate, pub := realCloseLinks(t, d)
+	gate.overflowBeforeClose(t, target, pub)
+	d.pending, d.at = target, at("59s")
+	d.acceptDial(t.Context(), dialled{link: target, err: io.EOF})
+	require.True(t, target.conn.IsClosed())
+	require.Equal(t, 1, target.dropped, "a failed confirmation accounts an overflow between its last live count and its close")
+	d.ledger.roll(at("60s"))
+	require.Equal(t, []string{"12:00:00 to 12:01:00 read 1 dropped 1"}, d.out.heartbeats(t))
+}
+
+func closeCountsItsOwnOverflow(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"current", "replacement"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			d, _, _ := fenceDriven(t)
+			target, other, _, pub := realCloseLinks(t, d)
+			d.current = target
+			if path == "replacement" {
+				d.current, d.next = other, target
+			}
+			publishAudit(t, pub, "W", at("58s"))
+			publishAudit(t, pub, "OVERFLOW", at("58.5s"))
+			require.NoError(t, target.flush())
+			target.close()
+			d.at = at("59s")
+			if path == "replacement" {
+				d.loseNext(closure{at: d.at, err: io.EOF})
+			} else {
+				d.lose(closure{at: d.at, err: io.EOF})
+			}
+			require.Equal(t, 1, target.dropped, "the reader's own handling of the close counts the overflow")
+		})
+	}
+}
+
+func readersOwnSubscriptionSeesAnEpisodeEnd(t *testing.T) {
+	t.Parallel()
+	d, _, _ := fenceDriven(t)
+	url, peer := newFencePeer(t)
+	peer.block()
+	d.config.Servers, d.config.Token, d.buffer = []string{url}, tokenText("synthetic-token"), 1
+	d.config.Timing.Ping = time.Hour
+	d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
+	d.tend(t.Context())
+	d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT before SUB", d.dialled))
+	l := d.pending
+	t.Cleanup(l.close)
+	testwait.Receive(t, "B's pending subscription PONG", peer.subscriptionPing)
+	peer.send("W", "OVERFLOW")
+	peer.barrier(t)
+	d.read(l, testwait.Receive(t, "the event that fills the channel", l.events))
+	peer.send("RECOVERED")
+	peer.barrier(t)
+	d.countDrops(l)
+	require.Equal(t, 1, l.dropped)
+	require.NoError(t, l.sub.Unsubscribe())
+	peer.send("DETACHED")
+	peer.barrier(t)
+	d.countDrops(l)
+	require.Equal(t, 1, l.dropped, "a close after the episode ended adds no drop")
 }
