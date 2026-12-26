@@ -250,6 +250,7 @@ func TestRecipientsParityLatencyScriptRebuildsBeforeCompletedRecovery(t *testing
 			if len(rows) != 6 {
 				t.Fatalf("completed inputs: %q", journal)
 			}
+			var measurements []string
 			for i, ms := range []int64{30, 20, 40, 25, 50, 35} {
 				fields := strings.Split(rows[i], "\t")
 				if len(fields) != 3 || fields[2] != "complete" {
@@ -263,6 +264,9 @@ func TestRecipientsParityLatencyScriptRebuildsBeforeCompletedRecovery(t *testing
 				r.write(filepath.Join(step, "summary.json"), []byte(summary), 0o644)
 				r.write(filepath.Join(step, "meta.json"), []byte(`{"window_start":"2026-12-20T10:00:00Z"}`), 0o644)
 				r.write(filepath.Join(step, "dispatch.log"), []byte(parityRequestLines("POST", "/api/v1/issues", 100, ms)), 0o644)
+				for _, file := range []string{"summary.json", "meta.json", "dispatch.log"} {
+					measurements = append(measurements, filepath.Join(step, file))
+				}
 			}
 			current, err := os.ReadFile(filepath.Join(r.harness, "loadgen"))
 			if err != nil {
@@ -282,12 +286,12 @@ exec "$PARITY_LATENCY_TEST_EXECUTABLE" -test.run '^TestRecipientsParityLatencySc
 				t.Fatal("comparison without retained database records succeeded")
 			}
 			r.write(filepath.Join(r.harness, "loadgen"), current, 0o755)
-			preserved := []string{
+			preserved := append(measurements,
 				filepath.Join(acquisition, "completed-inputs.txt"),
 				filepath.Join(id, "acquisition-1", "parity.json"),
 				filepath.Join(id, "state.json"),
 				filepath.Join(r.root, "parity", "results", "latency-judgment-writes.json"),
-			}
+			)
 			if fault == "build refusal" {
 				for _, path := range []string{filepath.Join(id, "raw-report.txt"), filepath.Join(r.root, "parity", "results", "latency-writes.txt")} {
 					r.write(path, []byte("previous published report\n"), 0o644)
@@ -365,7 +369,13 @@ func TestRecipientsParitySeedProbeRefusesUnknownRule(t *testing.T) {
 			r.write(filepath.Join(r.harness, "probe-status"), []byte(tc.status), 0o644)
 			r.write(filepath.Join(r.harness, "authors-count"), []byte(tc.count+"\n"), 0o644)
 			r.write(filepath.Join(r.harness, "packages/envoy/internal/dispatch/store/migrations/20261221000100_artifact_versions_authors_shape.up.sql"), []byte("select 1;\n"), 0o644)
-			output, _ := r.evidence(nil, "1")
+			output, runErr := r.evidence([]string{
+				"FAKE_PARITY_JSON=" + `{"latency":[{"family":"POST /api/v1/issues","base":null,"head":{"count":100,"p95_ms":20,"p99_ms":30},"verdict":"within"}]}`,
+				"FAKE_EVIDENCE_POLLS=pass",
+			}, "1")
+			if (runErr == nil) != tc.prepare {
+				t.Fatalf("seed preflight error = %v, want replay %v\n%s", runErr, tc.prepare, output)
+			}
 			calls, err := os.ReadFile(filepath.Join(r.harness, "sql-calls"))
 			if err != nil {
 				t.Fatal(err)
