@@ -40,11 +40,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"go/token"
+	"go/types"
 	"io"
 	"maps"
 	"os"
 	"slices"
 	"sort"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -70,8 +74,8 @@ type Engine struct {
 }
 
 // Stats counts the work of a run: the packages of the binary, those of the repository's own
-// modules, the summaries it computed, the summaries it read from the store, the store calls that
-// failed, whether the keys themselves came from the store, and the run's seconds.
+// modules, the packages it parsed or type-checked, the summaries it read from the store, the
+// store calls that failed, whether the keys themselves came from the store, and the run's seconds.
 type Stats struct {
 	Packages      int     `json:"packages"`
 	Own           int     `json:"own"`
@@ -92,13 +96,15 @@ type TestKey struct {
 }
 
 // Result is the keys of one binary's tests and the groups of its tests that share state. Binary
-// names the binary by the hash of its settings and of all its packages' inputs. Graph and
+// names the binary by the hash of its settings and of all its packages' inputs. Analysed names
+// every package the run parsed or type-checked, by the go command's ID for it. Graph and
 // Summaries are what made the keys, when the run computed them rather than read them.
 type Result struct {
 	Tests     []TestKey
 	Groups    []Group
 	Stats     Stats
 	Binary    string
+	Analysed  []string
 	Graph     *Graph
 	Summaries []*summary.Summary
 }
@@ -130,14 +136,38 @@ type run struct {
 	unfollowed string
 	audited    []link
 	repo       []string
+	variant    string
+	analysed   []string
+	mu         sync.Mutex
+	imports    map[string]*types.Package
+	exported   *token.FileSet
 	stats      Stats
 	errs       atomic.Int64
+}
+
+// variantOf names the build settings that choose the files of a package and decide how they
+// type-check. A package of the standard library or of a module is named by its version alone, so
+// without them a build with another tag, or with the race detector, would read its record.
+func variantOf(bin *golist.Binary) string {
+	parts := []string{"race " + strconv.FormatBool(bin.Race)}
+	for name, value := range bin.Env {
+		parts = append(parts, "env "+name+"="+value)
+	}
+	for _, tag := range bin.Tags {
+		parts = append(parts, "tag "+tag)
+	}
+	for _, line := range bin.Workspace {
+		parts = append(parts, "workspace "+line)
+	}
+	sort.Strings(parts)
+	return store.Key(parts...)
 }
 
 // Run computes the keys of bin's tests.
 func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	start := time.Now()
-	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}}
+	r := &run{e: e, bin: bin, own: map[string]bool{}, headers: map[string]string{}, variant: variantOf(bin),
+		imports: map[string]*types.Package{}, exported: token.NewFileSet()}
 	if err := r.read(); err != nil {
 		return nil, err
 	}
@@ -179,11 +209,11 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 }
 
 func (r *run) result(binary string, ks *keysetRecord, g *Graph, sums []*summary.Summary, start time.Time) *Result {
-	r.stats.Packages = len(r.states)
+	r.stats.Packages, r.stats.Analysed = len(r.states), len(r.analysed)
 	r.stats.Own = len(r.own)
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
-	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Graph: g, Summaries: sums}
+	return &Result{Tests: ks.Tests, Groups: ks.Groups, Stats: r.stats, Binary: binary, Analysed: r.analysed, Graph: g, Summaries: sums}
 }
 
 func (r *run) packages() []Package {
@@ -211,6 +241,9 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 	var out []string
 	for name, value := range bin.Env {
 		out = append(out, "env "+name+"="+value)
+	}
+	if bin.Race {
+		out = append(out, "race on")
 	}
 	for _, tag := range bin.Tags {
 		out = append(out, "tag "+tag)

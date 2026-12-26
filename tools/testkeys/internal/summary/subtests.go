@@ -1,0 +1,251 @@
+package summary
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"hash"
+	"strconv"
+
+	"github.com/sjawhar/legion/tools/testkeys/internal/store"
+)
+
+// Item is one registration that a scope makes with its own *testing.T. A scope is the body of a
+// function that takes one *testing.T, or of a closure that registers a subtest.
+//
+// With Sub, the scope calls Run outside every loop with the constant Name and a closure written
+// at the call. Sub is the ID of the node that holds the closure's whole body, and Items and
+// Escaping are those of the closure's own scope. Every other call of Run stays in the scope's
+// self node, and so in the key of each subtest that the scope registers.
+//
+// With Call, the scope hands its *testing.T to the function of that ID, which is a scope too and
+// registers under the same parent.
+type Item struct {
+	Sub      string `json:"sub,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Items    []Item `json:"items,omitempty"`
+	Escaping bool   `json:"escaping,omitempty"`
+	Call     string `json:"call,omitempty"`
+}
+
+type scope struct {
+	fs   *fileScan
+	from token.Pos
+	decl *ast.FuncDecl
+	id   string
+	node ast.Node
+	body *ast.BlockStmt
+	t    types.Object
+}
+
+func (a *analysis) subtests(fs *fileScan, from token.Pos, d *ast.FuncDecl, id string) ([]Item, bool) {
+	if d.Recv != nil || d.Body == nil {
+		return nil, false
+	}
+	return a.scope(scope{fs: fs, from: from, decl: d, id: id, node: d, body: d.Body, t: a.testingT(d.Type)})
+}
+
+func (a *analysis) scope(sc scope) ([]Item, bool) {
+	if sc.t == nil {
+		return nil, false
+	}
+	var items []Item
+	var writers []string
+	cut, callees, escaping := []*ast.BlockStmt{}, map[*ast.Ident]bool{}, false
+	ast.PreorderStack(sc.body, nil, func(n ast.Node, stack []ast.Node) bool {
+		t, ok := n.(*ast.Ident)
+		if !ok || a.p.Info.Uses[t] != sc.t {
+			return true
+		}
+		parent := stack[len(stack)-1]
+		sel, _ := parent.(*ast.SelectorExpr)
+		if sel != nil && sel.Sel.Name != "Run" {
+			return true
+		}
+		if insideFuncLit(stack) {
+			escaping = true
+			return true
+		}
+		if sel != nil {
+			call, _ := stack[len(stack)-2].(*ast.CallExpr)
+			if call == nil || call.Fun != sel {
+				escaping = true
+				return true
+			}
+			name, lit := a.constantRun(call)
+			if lit == nil || insideLoop(stack) {
+				return true
+			}
+			id := sc.id + "#run#" + strconv.Itoa(len(cut))
+			items = append(items, a.sub(sc, id, name, lit))
+			cut = append(cut, lit.Body)
+			if a.writesCaptured(lit) {
+				writers = append(writers, id)
+			}
+			return true
+		}
+		call, _ := parent.(*ast.CallExpr)
+		if callee := a.scopeCallee(call, t); callee != nil {
+			items = append(items, Item{Call: declID(a.p.Info.Uses[callee])})
+			callees[callee] = true
+			return true
+		}
+		escaping = true
+		return true
+	})
+	if len(items) > 0 {
+		a.self(sc, cut, callees, writers)
+	}
+	return items, escaping
+}
+
+func (a *analysis) sub(sc scope, id, name string, lit *ast.FuncLit) Item {
+	m := a.mentions(lit.Body)
+	h := a.start(sc.fs, "sub", sc.from, sc.decl)
+	a.source(sc.fs, h, lit.Body, m)
+	a.add(Decl{ID: id, Kind: "sub", File: sc.fs.Name}, h, m)
+	item := Item{Sub: id, Name: name}
+	sc.id, sc.node, sc.body, sc.t = id, lit, lit.Body, a.testingT(lit.Type)
+	item.Items, item.Escaping = a.scope(sc)
+	return item
+}
+
+// self emits the node that holds a scope without the bodies of the closures it registers. The
+// scope is a part of its declaration, so it does not reference the declaration, which holds those
+// closures: the name of a function declaration is in its own self node's source alone. It does
+// reference each closure that writes a variable of the scope, since the code after it reads what
+// it wrote.
+func (a *analysis) self(sc scope, cut []*ast.BlockStmt, callees map[*ast.Ident]bool, writers []string) {
+	m := a.newMentions()
+	skip := map[ast.Node]bool{}
+	for _, body := range cut {
+		skip[body] = true
+	}
+	a.mention(m, sc.node, skip, callees)
+	if _, declared := sc.node.(*ast.FuncDecl); declared {
+		delete(m.refs, sc.id)
+	}
+	for _, id := range writers {
+		m.refs[id] = true
+	}
+	h := a.start(sc.fs, "self", sc.from, sc.decl)
+	a.sourceWithout(sc.fs, h, sc.node, cut, m)
+	a.add(Decl{ID: sc.id + "#self", Kind: "self", File: sc.fs.Name}, h, m)
+}
+
+func (a *analysis) sourceWithout(fs *fileScan, h hash.Hash, node ast.Node, cut []*ast.BlockStmt, m *mentions) {
+	name := func(offset int) string { return m.names[fs.tf.Pos(offset)] }
+	at := fs.tf.Offset(node.Pos())
+	for _, body := range cut {
+		writeTokens(h, fs.Src, at, fs.tf.Offset(body.Pos()), name)
+		store.WriteParts(h, "subtest")
+		for _, c := range fs.comment {
+			if body.Pos() <= c.Pos() && c.Pos() < body.End() && isLineDirective(c.Text) {
+				store.WriteParts(h, "line", c.Text)
+			}
+		}
+		at = fs.tf.Offset(body.End())
+	}
+	writeTokens(h, fs.Src, at, fs.tf.Offset(node.End()), name)
+}
+
+func (a *analysis) constantRun(call *ast.CallExpr) (string, *ast.FuncLit) {
+	if len(call.Args) != 2 {
+		return "", nil
+	}
+	lit, _ := call.Args[1].(*ast.FuncLit)
+	name := a.p.Info.Types[call.Args[0]].Value
+	if lit == nil || name == nil || name.Kind() != constant.String {
+		return "", nil
+	}
+	return constant.StringVal(name), lit
+}
+
+func (a *analysis) scopeCallee(call *ast.CallExpr, t *ast.Ident) *ast.Ident {
+	if call == nil {
+		return nil
+	}
+	fun := ast.Unparen(call.Fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = f.X
+	case *ast.IndexListExpr:
+		fun = f.X
+	}
+	callee, _ := fun.(*ast.Ident)
+	if sel, ok := fun.(*ast.SelectorExpr); ok {
+		callee = sel.Sel
+	}
+	if callee == nil {
+		return nil
+	}
+	fn, ok := a.p.Info.Uses[callee].(*types.Func)
+	if !ok || fn.Signature().Recv() != nil || declID(fn) == "" || !a.p.Own(fn.Pkg().Path()) {
+		return nil
+	}
+	params, at := fn.Signature().Params(), -1
+	for i := range params.Len() {
+		if isTesting(params.At(i).Type(), "T") {
+			if at >= 0 {
+				return nil
+			}
+			at = i
+		}
+	}
+	if at < 0 || at >= len(call.Args) || call.Args[at] != t {
+		return nil
+	}
+	return callee
+}
+
+func (a *analysis) writesCaptured(lit *ast.FuncLit) bool {
+	found := false
+	ast.PreorderStack(lit.Body, nil, func(n ast.Node, stack []ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		if !ok || found {
+			return !found
+		}
+		v, ok := a.p.Info.Uses[id].(*types.Var)
+		if !ok || v.IsField() || declID(v) != "" || lit.Pos() <= v.Pos() && v.Pos() < lit.End() {
+			return true
+		}
+		written, method := writes(a.p.Info, id, stack, false)
+		found = written || method != nil
+		return true
+	})
+	return found
+}
+
+func insideLoop(stack []ast.Node) bool {
+	for _, n := range stack {
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return true
+		}
+	}
+	return false
+}
+
+func (a *analysis) testingT(f *ast.FuncType) types.Object {
+	var found types.Object
+	for _, field := range f.Params.List {
+		if !isTesting(a.p.Info.TypeOf(field.Type), "T") {
+			continue
+		}
+		if found != nil || len(field.Names) != 1 {
+			return nil
+		}
+		found = a.p.Info.Defs[field.Names[0]]
+	}
+	return found
+}
+
+func isTesting(t types.Type, name string) bool {
+	ptr, ok := types.Unalias(t).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "testing" && named.Obj().Name() == name
+}

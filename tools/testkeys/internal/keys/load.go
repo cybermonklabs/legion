@@ -1,7 +1,9 @@
 package keys
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -13,6 +15,8 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+
+	"golang.org/x/tools/go/gcexportdata"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
@@ -39,7 +43,9 @@ type pkgState struct {
 	shape   string
 	key     string
 	sum     *summary.Summary
+	parsed  bool
 	check   check
+	exports *exportsRecord
 	types   *types.Package
 }
 
@@ -112,47 +118,21 @@ func (r *run) each(keep func(*pkgState) bool, f func(*pkgState)) {
 	wg.Wait()
 }
 
+// summaries gives each of the repository's own packages its summary: from the store where the
+// store holds one made from the package's files and the shapes of its imports, and from its
+// source where it does not. A package the run does not analyse is neither parsed nor type-checked:
+// its shape comes from its record, and the types its importers need come from its export data. So
+// a commit parses or type-checks the packages it changes and those that depend on them, and no
+// others. Reading a file to hash it is not analysis: every package is hashed on every run.
 func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 	fset := token.NewFileSet()
-	r.each(func(*pkgState) bool { return true }, func(st *pkgState) {
-		parts := []string{"shape/v1", r.bin.Env["GOVERSION"], st.pkg.ID, st.pkg.Path, st.pkg.Name, st.pkg.GoVersion, st.pkg.Module}
-		if st.pkg.Own {
-			if st.parse(fset, st.files); st.err != nil {
-				return
-			}
-			parts = append(parts, summary.Shape(fset, st.files))
-		}
-		key := []string{fmt.Sprint("summary/v", summary.Format), r.e.Analyser, r.bin.Env["GOOS"], r.bin.Env["GOARCH"], st.inputs}
-		for _, d := range st.deps {
-			parts = append(parts, d.shape)
-			key = append(key, d.shape)
-		}
-		st.shape, st.key = store.Key(parts...), store.Key(key...)
-		if !st.pkg.Own {
-			return
-		}
-		if b, ok := r.get(ctx, st.key); ok {
-			if rec, err := decodeRecord(b, st.pkg.Path); err == nil {
-				st.sum = rec.Summary
-			}
-		}
-	})
-	for _, st := range slices.Backward(r.states) {
+	r.each(func(*pkgState) bool { return true }, func(st *pkgState) { r.lookUp(ctx, fset, st) })
+	for _, st := range r.states {
 		if st.err != nil {
 			return nil, st.err
 		}
-		if st.pkg.Own && st.sum == nil {
-			st.check = checkBodies
-			r.stats.Analysed++
-		} else if st.pkg.Own {
-			r.stats.FromStore++
-		}
-		if st.check != checkNothing {
-			for _, d := range st.deps {
-				d.check = max(d.check, checkDecls)
-			}
-		}
 	}
+	r.plan(ctx)
 	r.each(func(st *pkgState) bool { return st.check != checkNothing }, func(st *pkgState) { r.typeCheck(ctx, fset, st) })
 	var out []*summary.Summary
 	for _, st := range r.states {
@@ -162,11 +142,92 @@ func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 		if st.pkg.Own {
 			out = append(out, st.sum)
 		}
+		if st.parsed {
+			r.analysed = append(r.analysed, st.pkg.ID)
+		} else if st.pkg.Own {
+			r.stats.FromStore++
+		}
 	}
 	return out, nil
 }
 
+func (r *run) lookUp(ctx context.Context, fset *token.FileSet, st *pkgState) {
+	key := []string{fmt.Sprint("package/v", summary.Format), r.e.Analyser, r.variant, st.inputs}
+	parts := []string{"shape/v2", r.variant, st.pkg.ID, st.pkg.Path, st.pkg.Name, st.pkg.GoVersion, st.pkg.Module}
+	for _, d := range st.deps {
+		key, parts = append(key, d.shape), append(parts, d.shape)
+	}
+	st.key = store.Key(key...)
+	if st.pkg.Own {
+		if b, ok := r.get(ctx, st.key); ok {
+			if rec, err := decodeRecord(b, st.pkg.Path); err == nil {
+				st.shape, st.sum = rec.Shape, rec.Summary
+				return
+			}
+		}
+		if st.parse(fset, st.files); st.err != nil {
+			return
+		}
+		parts = append(parts, summary.Shape(fset, st.files))
+	}
+	st.shape = store.Key(parts...)
+}
+
+// plan marks what the run type-checks: with function bodies, each of the repository's own packages
+// that the store holds no summary of; and without them, each package that one the run type-checks
+// imports and that the store holds no export data of.
+func (r *run) plan(ctx context.Context) {
+	var imports []*pkgState
+	for _, st := range r.states {
+		if st.pkg.Own && st.sum == nil {
+			st.check = checkBodies
+			imports = append(imports, st.deps...)
+		}
+	}
+	asked := map[*pkgState]bool{}
+	for len(imports) > 0 {
+		imports = slices.DeleteFunc(imports, func(st *pkgState) bool {
+			skip := asked[st] || st.check != checkNothing || st.pkg.Path == "unsafe"
+			asked[st] = true
+			return skip
+		})
+		sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+		var wg sync.WaitGroup
+		for _, st := range imports {
+			sem <- struct{}{}
+			wg.Go(func() {
+				defer func() { <-sem }()
+				st.exports = r.storedExports(ctx, st)
+			})
+		}
+		wg.Wait()
+		var next []*pkgState
+		for _, st := range imports {
+			if st.exports == nil {
+				st.check = checkDecls
+				next = append(next, st.deps...)
+			}
+		}
+		imports = next
+	}
+}
+
+func (st *pkgState) exportsKey() string { return store.Key("exports/v1", st.key) }
+
+func (r *run) storedExports(ctx context.Context, st *pkgState) *exportsRecord {
+	b, ok := r.get(ctx, st.exportsKey())
+	if !ok {
+		return nil
+	}
+	var rec exportsRecord
+	if err := decode(b, &rec); err != nil || rec.Format != recordFormat || rec.Path != st.pkg.Path || rec.Failed == "" && len(rec.Data) == 0 {
+		return nil
+	}
+	return &rec
+}
+
 func (st *pkgState) parse(fset *token.FileSet, files []summary.File) {
+	st.parsed = true
 	for i := range files {
 		f, err := parser.ParseFile(fset, files[i].Name, files[i].Src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil && st.err == nil {
@@ -176,12 +237,32 @@ func (st *pkgState) parse(fset *token.FileSet, files []summary.File) {
 	}
 }
 
+// imported gives the types of a package to one that imports it. They come from its export data
+// also when this run type-checked it, so an importer sees the same types whether or not the store
+// held them, and a summary cannot turn on what the store held. All export data is read into one
+// set of packages, one at a time, because reading a package adds to it the packages it mentions.
+func (r *run) imported(st *pkgState) (*types.Package, error) {
+	if st.pkg.Path == "unsafe" {
+		return types.Unsafe, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if st.types != nil {
+		return st.types, nil
+	}
+	if st.exports.Failed != "" {
+		return nil, errors.New(st.exports.Failed)
+	}
+	pkg, err := gcexportdata.Read(bytes.NewReader(st.exports.Data), r.exported, r.imports, st.pkg.Path)
+	if err != nil {
+		return nil, err
+	}
+	st.types, st.exports.Data = pkg, nil
+	return pkg, nil
+}
+
 func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) {
 	p := st.pkg
-	if p.Path == "unsafe" {
-		st.types = types.Unsafe
-		return
-	}
 	files := st.files
 	if !p.Own {
 		for _, name := range p.GoFiles {
@@ -192,25 +273,28 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 			}
 			files = append(files, summary.File{Name: filepath.Base(name), Src: src})
 		}
-		st.parse(fset, files)
+	}
+	if !st.parsed {
+		if st.parse(fset, files); st.err != nil {
+			return
+		}
 	}
 	var asts []*ast.File
 	for _, f := range files {
 		asts = append(asts, f.AST)
 	}
-	byPath := map[string]*types.Package{"unsafe": types.Unsafe}
-	for path, id := range p.Imports {
-		for _, d := range st.deps {
-			if d.pkg.ID == id {
-				byPath[path] = d.types
-			}
-		}
+	byID := map[string]*pkgState{}
+	for _, d := range st.deps {
+		byID[d.pkg.ID] = d
 	}
 	var broken error
 	conf := types.Config{
 		Importer: importer(func(path string) (*types.Package, error) {
-			if dep := byPath[path]; dep != nil {
-				return dep, nil
+			if path == "unsafe" {
+				return types.Unsafe, nil
+			}
+			if d := byID[p.Imports[path]]; d != nil {
+				return r.imported(d)
 			}
 			return nil, fmt.Errorf("%s imports %s, which has no type information", p.Path, path)
 		}),
@@ -226,26 +310,49 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	if p.GoVersion != "" {
 		conf.GoVersion = "go" + p.GoVersion
 	}
+	var info *types.Info
+	if st.check == checkBodies {
+		info = &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+		}
+	}
+	pkg, _ := conf.Check(p.Path, fset, asts, info)
+	st.exports = &exportsRecord{Format: recordFormat, Path: p.Path}
+	if data, err := exportData(fset, pkg); err != nil {
+		st.exports.Failed = err.Error()
+	} else {
+		st.exports.Data = data
+	}
+	if b, err := encode(st.exports); err == nil {
+		r.put(ctx, st.exportsKey(), b)
+	}
 	if st.check == checkDecls {
-		st.types, _ = conf.Check(p.Path, fset, asts, nil)
 		return
 	}
-	info := &types.Info{
-		Types:      map[ast.Expr]types.TypeAndValue{},
-		Defs:       map[*ast.Ident]types.Object{},
-		Uses:       map[*ast.Ident]types.Object{},
-		Selections: map[*ast.SelectorExpr]*types.Selection{},
-	}
-	st.types, _ = conf.Check(p.Path, fset, asts, info)
 	unknown := p.Unknown
 	if unknown == "" && broken != nil {
 		unknown = fmt.Sprintf("%s does not type-check: %v", p.Path, broken)
 	}
 	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Info: info,
 		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Unknown: unknown})
-	if b, err := encode(&record{Format: recordFormat, Summary: st.sum}); err == nil {
+	if b, err := encode(&record{Format: recordFormat, Shape: st.shape, Summary: st.sum}); err == nil {
 		r.put(ctx, st.key, b)
 	}
+}
+
+// exportData recovers because gcexportdata panics on a package it cannot write.
+func exportData(fset *token.FileSet, pkg *types.Package) (data []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("no export data for %s: %v", pkg.Path(), p)
+		}
+	}()
+	var buf bytes.Buffer
+	err = gcexportdata.Write(&buf, fset, pkg)
+	return buf.Bytes(), err
 }
 
 type importer func(string) (*types.Package, error)

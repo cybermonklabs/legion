@@ -143,7 +143,7 @@ func (c *checkout) edit(name, old, replacement string) {
 func (c *checkout) run(e *Engine) *Result {
 	c.t.Helper()
 	ctx := context.Background()
-	bin, err := golist.Load(ctx, c.dir, c.pkg, c.tags)
+	bin, err := golist.Load(ctx, c.dir, c.pkg, golist.Options{Tags: c.tags})
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -223,8 +223,8 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 	c := newCheckout(t)
 	e := engine()
 	first := c.run(e)
-	if want := []string{"TestHello", "TestSum"}; !slices.Equal(slices.Sorted(maps.Keys(byName(first))), want) {
-		t.Fatalf("tests %v, want the top-level tests %v", byName(first), want)
+	if want := []string{"TestHello", "TestHello/english", "TestSum"}; !slices.Equal(slices.Sorted(maps.Keys(byName(first))), want) {
+		t.Fatalf("tests %v, want the top-level tests and the subtest %v", byName(first), want)
 	}
 	for name, key := range byName(first) {
 		if len(key) != 64 {
@@ -248,7 +248,7 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 	if got, want := changes(quiet, greet, "TestHello"), []Change{{"changed", "example.com/fixture/lib.(English).Greet"}}; !slices.Equal(got, want) {
 		t.Fatalf("the change to TestHello is %v, want %v", got, want)
 	}
-	if got, want := changedTests(quiet, greet), []string{"TestHello"}; !slices.Equal(got, want) {
+	if got, want := changedTests(quiet, greet), []string{"TestHello", "TestHello/english"}; !slices.Equal(got, want) {
 		t.Fatalf("an edit to the method Hello calls through an interface changed %v, want %v", got, want)
 	}
 
@@ -257,7 +257,7 @@ func TestAKeyChangesOnlyWithWhatItsTestReaches(t *testing.T) {
 	if got, want := changes(greet, method, "TestHello"), []Change{{"added", "example.com/fixture/lib.(English).Farewell"}}; !slices.Equal(got, want) {
 		t.Fatalf("a new method of a type TestHello uses changed %v, want %v", got, want)
 	}
-	if got, want := changedTests(greet, method), []string{"TestHello"}; !slices.Equal(got, want) {
+	if got, want := changedTests(greet, method), []string{"TestHello", "TestHello/english"}; !slices.Equal(got, want) {
 		t.Fatalf("a new method of a type TestSum never uses changed %v, want %v", got, want)
 	}
 
@@ -514,8 +514,9 @@ func TestBuild(t *testing.T) {}
 func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
 	c := newCheckout(t, constructs)
 	c.pkg = "./more"
-	all := []string{"TestAlias", "TestBuild", "TestCapture", "TestData", "TestEmbedded", "TestFlow", "TestGeneric", "TestHalf", "TestIota", "TestIter", "TestLocal",
-		"TestLoop", "TestMake", "TestMax", "TestMethods", "TestNames", "TestPackageName", "TestPair", "TestParallel", "TestPicked", "TestPlug", "TestTemplate"}
+	all := []string{"TestAlias", "TestBuild", "TestCapture", "TestCapture/compare", "TestData", "TestEmbedded", "TestFlow", "TestFlow/create", "TestFlow/read",
+		"TestGeneric", "TestHalf", "TestIota", "TestIter", "TestLocal", "TestLoop", "TestMake", "TestMax", "TestMethods", "TestNames", "TestPackageName",
+		"TestPair", "TestParallel", "TestParallel/read", "TestParallel/write", "TestPicked", "TestPlug", "TestTemplate"}
 	code := func(old, replacement string) func() { return func() { c.edit("more/more.go", old, replacement) } }
 	tests := func(old, replacement string) func() {
 		return func() { c.edit("more/more_test.go", old, replacement) }
@@ -524,13 +525,13 @@ func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
 		{"a field type of an embedded struct", code("type Base struct{ N int }", "type Base struct{ N int8 }"), []string{"TestEmbedded"}},
 		{"an embedded alias of a basic type", code("type Word = int", "type Word = byte"), []string{"TestAlias"}},
 		{"a literal's kind", code("return 1 / 2", "return 1.0 / 2"), []string{"TestHalf"}},
-		{"a subtest that sets what its sibling reads", tests("id = Twice(1)", "id = Twice(3)"), []string{"TestFlow"}},
-		{"which value a captured variable gets", tests("x, y := 1, 2", "y, x := 1, 2"), []string{"TestCapture"}},
-		{"a serial subtest that runs before a parallel one resumes", tests("{ x = 1 }", "{ x = 2 }"), []string{"TestParallel"}},
+		{"a subtest that sets what its sibling reads", tests("id = Twice(1)", "id = Twice(3)"), []string{"TestFlow", "TestFlow/create", "TestFlow/read"}},
+		{"which value a captured variable gets", tests("x, y := 1, 2", "y, x := 1, 2"), []string{"TestCapture", "TestCapture/compare"}},
+		{"a serial subtest that runs before a parallel one resumes", tests("{ x = 1 }", "{ x = 2 }"), []string{"TestParallel", "TestParallel/read", "TestParallel/write"}},
 		{"a method that a range over a function puts in an interface", code("func (Item) Value() int { return 1 }", "func (Item) Value() int { return 2 }"), []string{"TestIter"}},
 		{"a method that a type argument's constraint calls", code("func (Runner) Run() int { return 1 }", "func (Runner) Run() int { return 2 }"), []string{"TestGeneric"}},
 		{"a local type's name", tests("type widget struct{}\n\tfail(t, reflect.TypeOf(widget{})", "type gadget struct{}\n\tfail(t, reflect.TypeOf(gadget{})"), []string{"TestLocal"}},
-		{"a directive across a blank line", code("func Twice(", "//go:noinline\n\nfunc Twice("), []string{"TestFlow"}},
+		{"a directive across a blank line", code("func Twice(", "//go:noinline\n\nfunc Twice("), []string{"TestFlow", "TestFlow/create", "TestFlow/read"}},
 		{"an embedded file named across a blank line", func() { c.write("more/data.txt", "two\n") }, []string{"TestData", "TestPair"}},
 		{"an embedded file whose patterns a no-break space splits", func() { c.write("more/two", "baz\n") }, []string{"TestData", "TestPair"}},
 		{"a method's receiver from value to pointer", code("func (Closer) Close()", "func (*Closer) Close()"), []string{"TestMethods"}},
@@ -979,7 +980,7 @@ func TestEachSettingOfTheGoCommandIsInEveryKey(t *testing.T) {
 
 func TestADependencyThatCannotBeKeyedLeavesNoKeyInTheBinary(t *testing.T) {
 	c := newCheckout(t)
-	bin, err := golist.Load(context.Background(), c.dir, c.pkg, nil)
+	bin, err := golist.Load(context.Background(), c.dir, c.pkg, golist.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1332,7 +1333,7 @@ func TestBazelsCCodeIsKeyedOnlyFromAnAuditedModuleThatNoFileOfTheRepositoryCanSt
 					t.Fatalf("git %v: %v: %s", args, err, out)
 				}
 			}
-			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, nil)
+			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, golist.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1437,7 +1438,7 @@ func TestNativeAssemblyNeedsAnAuditedModuleAndEveryConditionalIncludeMustPass(t 
 					t.Fatalf("git %v: %v: %s", args, err, out)
 				}
 			}
-			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, nil)
+			bin, err := golist.Load(context.Background(), checkout.dir, checkout.pkg, golist.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}

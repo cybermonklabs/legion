@@ -76,12 +76,14 @@ func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 type common struct {
 	store    string
 	tags     string
+	race     bool
 	settings listFlag
 }
 
 func (c *common) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.store, "store", "", "where summaries and keys are kept: a directory or http://host:port of a bazel-remote cache (default: none)")
 	fs.StringVar(&c.tags, "tags", "", "comma-separated build tags the test binary is built with")
+	fs.BoolVar(&c.race, "race", false, "the test binary is built with the race detector, as a Bazel target with race = \"on\" is")
 	fs.Var(&c.settings, "setting", "a build setting the go command does not see, such as a Bazel x_def; repeatable")
 }
 
@@ -113,6 +115,10 @@ func (c *common) tagList() []string {
 		return nil
 	}
 	return strings.Split(c.tags, ",")
+}
+
+func (c *common) options() golist.Options {
+	return golist.Options{Tags: c.tagList(), Race: c.race}
 }
 
 func repositoryRoot() (string, error) {
@@ -147,8 +153,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	return fmt.Errorf("unknown command %q: name keys, explain, check or ci", args[0])
 }
 
-func compute(ctx context.Context, e *keys.Engine, dir, pkg string, tags []string) (*keys.Result, error) {
-	bin, err := golist.Load(ctx, dir, pkg, tags)
+func compute(ctx context.Context, e *keys.Engine, dir, pkg string, opt golist.Options) (*keys.Result, error) {
+	bin, err := golist.Load(ctx, dir, pkg, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +176,7 @@ func printStats(w io.Writer, s keys.Stats) {
 	if s.KeysFromStore {
 		source = "read from the store"
 	}
-	fmt.Fprintf(w, "testkeys: %d packages, %d of them our own: %d analysed, %d read from the store; keys %s; %.1fs", s.Packages, s.Own, s.Analysed, s.FromStore, source, s.Seconds)
+	fmt.Fprintf(w, "testkeys: %d packages, %d of them our own: %d parsed or type-checked, %d summaries read from the store; keys %s; %.1fs", s.Packages, s.Own, s.Analysed, s.FromStore, source, s.Seconds)
 	if s.StoreErrors > 0 {
 		fmt.Fprintf(w, "; %d store calls failed", s.StoreErrors)
 	}
@@ -183,6 +189,7 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 	c.register(fs)
 	asJSON := fs.Bool("json", false, "print the keys and the run's counts as JSON")
 	decls := fs.Bool("decls", false, "also print the content key of each declaration of the package under test")
+	analysed := fs.String("analysed", "", "write to this file the ID of each package the run parsed or type-checked, one per line")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -198,18 +205,24 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 		return err
 	}
 	e.NeedGraph = *decls
-	res, err := compute(ctx, e, root, fs.Arg(0), c.tagList())
+	res, err := compute(ctx, e, root, fs.Arg(0), c.options())
 	if err != nil {
 		return err
+	}
+	if *analysed != "" {
+		if err := os.WriteFile(*analysed, []byte(strings.Join(append(slices.Clone(res.Analysed), ""), "\n")), 0o644); err != nil {
+			return err
+		}
 	}
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(struct {
-			Tests  []keys.TestKey `json:"tests"`
-			Groups []keys.Group   `json:"groups"`
-			Stats  keys.Stats     `json:"stats"`
-		}{res.Tests, res.Groups, res.Stats})
+			Tests    []keys.TestKey `json:"tests"`
+			Groups   []keys.Group   `json:"groups"`
+			Stats    keys.Stats     `json:"stats"`
+			Analysed []string       `json:"analysed"`
+		}{res.Tests, res.Groups, res.Stats, res.Analysed})
 	}
 	for _, g := range res.Groups {
 		fmt.Fprintf(stdout, "group %s\n", strings.Join(g.Tests, " "))
@@ -279,16 +292,16 @@ func explainCommand(ctx context.Context, root string, args []string, stdout, std
 		return err
 	}
 	e.NeedGraph = true
-	before, err := computeAt(ctx, e, root, *against, pkg, c.tagList())
+	before, err := computeAt(ctx, e, root, *against, pkg, c.options())
 	if err != nil {
 		return fmt.Errorf("at %s: %w", *against, err)
 	}
 	printStats(stderr, before.Stats)
 	var after *keys.Result
 	if *at == "" {
-		after, err = compute(ctx, e, root, pkg, c.tagList())
+		after, err = compute(ctx, e, root, pkg, c.options())
 	} else {
-		after, err = computeAt(ctx, e, root, *at, pkg, c.tagList())
+		after, err = computeAt(ctx, e, root, *at, pkg, c.options())
 	}
 	if err != nil {
 		return err
@@ -342,7 +355,7 @@ func explain(w io.Writer, before, after *keys.Result, only string) error {
 	return nil
 }
 
-func computeAt(ctx context.Context, e *keys.Engine, root, commit, pkg string, tags []string) (*keys.Result, error) {
+func computeAt(ctx context.Context, e *keys.Engine, root, commit, pkg string, opt golist.Options) (*keys.Result, error) {
 	tmp, err := os.MkdirTemp("", "testkeys-")
 	if err != nil {
 		return nil, err
@@ -359,7 +372,7 @@ func computeAt(ctx context.Context, e *keys.Engine, root, commit, pkg string, ta
 		remove.Dir = root
 		_ = remove.Run()
 	}()
-	return compute(ctx, e, tree, pkg, tags)
+	return compute(ctx, e, tree, pkg, opt)
 }
 
 func checkCommand(ctx context.Context, root string, args []string, stdout, stderr io.Writer) error {
@@ -381,14 +394,14 @@ func checkCommand(ctx context.Context, root string, args []string, stdout, stder
 		return err
 	}
 	e.NeedGraph = true
-	stored, err := compute(ctx, e, root, fs.Arg(0), c.tagList())
+	stored, err := compute(ctx, e, root, fs.Arg(0), c.options())
 	if err != nil {
 		return err
 	}
 	printStats(stderr, stored.Stats)
 	fresh := *e
 	fresh.Fresh = true
-	scratch, err := compute(ctx, &fresh, root, fs.Arg(0), c.tagList())
+	scratch, err := compute(ctx, &fresh, root, fs.Arg(0), c.options())
 	if err != nil {
 		return err
 	}

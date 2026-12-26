@@ -18,7 +18,7 @@ go run ./testkeys ci -target //pkg:pkg_test -bep FILE -reports DIR -bazel-query 
 
 Run them from `tools/`, or with `bazel run //tools/testkeys -- …`.
 A package is a directory from the repository's root: `BUILD_WORKSPACE_DIRECTORY` under `bazel run`, and otherwise the top level of the current Git checkout.
-`-tags` names the build tags of the test binary, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
+`-tags` names the build tags of the test binary, `-race` builds it with the race detector, as a Bazel target with `race = "on"` does, and each `-setting` a build setting the go command does not see, such as a Bazel `x_defs` value.
 
 - `keys` prints the key of each test, or why it has none, and the tests that share state (below). A subtest has no key of its own: it runs again with its parent.
 - `explain` computes the keys at `-against` (and at `-at`, by default the working tree) and names what changed for each test whose key changed: a setting, the init order or a declaration it reaches.
@@ -84,7 +84,7 @@ The command:
 
 - `GOFLAGS` holds a flag `testkeys` does not know;
 - in `ci`, Bazel compiles other files into a package than the go command lists, or lists them in another order than by name, or one of our own rules embeds a file that is not in the checkout, such as a generated one;
-- in `ci`, one of our own rules sets an attribute that `testkeys` does not model, such as `race`, `pure`, `goarch`, `gc_goopts` or a library's own `gotags`, or a link-time value from the workspace status;
+- in `ci`, one of our own rules sets an attribute that `testkeys` does not model, such as `pure`, `goarch`, `gc_goopts` or a library's own `gotags`, a link-time value from the workspace status, or a `race` that is neither `on` nor `off` on the test rule;
 - in `ci`, the `bazel test` command holds an option or a Starlark flag that `testkeys` does not know, such as `--platforms`, `--config=race` or `--config=memory`, or the Build Event Protocol file does not list the options.
 
 ## What no key shows
@@ -96,8 +96,12 @@ The command:
 - the list of tests and examples that `testing.M` holds, which a `TestMain` could read only by reflection into private fields;
 - the state that another test left behind (below).
 
-The stored summary of a package is named by the hashes of its files and by the shapes of what it imports: their source without function bodies.
-So an edit to a body analyses its own package again and no other.
+The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
+A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
+For every other package it reads the shape and the summary, and the types its importers need come from the export data the record holds, so an unchanged package is only hashed.
+An importer takes its imports' types from export data also when the same run type-checked them, so that one package is one set of types in a run, whatever the store held.
+A record is named by the build as well: another build tag, or the race detector, reads none of a plain build's records.
+`keys -analysed FILE` writes the ID of every package a run parsed or type-checked, and `keys -json` holds the same list.
 
 Without `LEGION_PLATFORM`, on a developer's machine for one, the keys are local: `keys`, `explain` and `check` work and say so, and `ci` compares no key and writes no pass. A local key is never equal to a CI key, since the platform is part of every key.
 

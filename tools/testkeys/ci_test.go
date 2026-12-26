@@ -282,7 +282,11 @@ func TestAPackageThatBazelBuildsInAWayTheKeysDoNotShowIsNotReusable(t *testing.T
 		{"build tags of a dependency's own", depends, "gotags", []string{"special"}, dep, `//dep:dep with gotags = "special"`},
 		{"an embedded file that a rule generates", library, "embedsrcs", []string{"//pkg/sub:assets/gen.js"}, sub, "Bazel embeds pkg/sub/assets/gen.js"},
 		{"a compiler option of the library the test embeds", library, "gc_goopts", []string{"-N"}, sub, `//pkg/sub:sub with gc_goopts = "-N"`},
-		{"the race detector", test, "race", "on", sub, `//pkg/sub:sub_test_inner with race = "on"`},
+		{"the race detector", test, "race", "on", "", ""},
+		{"no race detector, whatever the command says", test, "race", "off", "", ""},
+		{"a race mode the query does not show", test, "race", nil, sub, `//pkg/sub:sub_test_inner with race = ""`},
+		{"a race mode no Go rule has today", test, "race", "sometimes", sub, `//pkg/sub:sub_test_inner with race = "sometimes"`},
+		{"the race detector on a library", library, "race", "on", sub, `//pkg/sub:sub with race = "on"`},
 		{"another architecture", test, "goarch", "arm64", sub, `with goarch = "arm64"`},
 		{"another directory to run in", test, "rundir", "/tmp", sub, `with rundir = "/tmp"`},
 		{"a value that the query does not show", test, "pure", nil, sub, `with pure = ""`},
@@ -612,5 +616,86 @@ func TestCiGivesNoKeyForTheCCodeOfAModuleThatItsAuditDoesNotList(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the report lacks %q:\n%s", want, out.String())
 		}
+	}
+}
+
+// TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild runs the command over a package whose files
+// the race build tag divides: TestMode reaches them, and TestAlone reaches nothing that differs.
+func TestCiKeysTheRaceBuildOfATargetApartFromItsPlainBuild(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	write := func(name, body string) string {
+		t.Helper()
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for name, value := range map[string]string{
+		"CGO_ENABLED": "0", "GOWORK": "off", "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOENV": "off",
+		"GOCACHE": filepath.Join(cache, "build"), "GOPATH": filepath.Join(cache, "path"), "GOMODCACHE": filepath.Join(cache, "mod"),
+		"LEGION_PLATFORM": "test",
+	} {
+		t.Setenv(name, value)
+	}
+	write("go.mod", "module example.com/ci\n\ngo 1.27\n")
+	write("pkg/sub/plain.go", "//go:build !race\n\npackage sub\n\nfunc Detector() int { return 0 }\n")
+	write("pkg/sub/racing.go", "//go:build race\n\npackage sub\n\nfunc Detector() int { return 1 }\n")
+	write("pkg/sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestAlone(t *testing.T) {}\n\nfunc TestMode(t *testing.T) { _ = Detector() }\n")
+	bep, reports := writeRun(t, shard{number: 1, cases: map[string]string{"TestAlone": "passed", "TestMode": "passed"}})
+	raw, err := os.ReadFile(bep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const flag = "--@@rules_go+//go/config:race=true"
+	flagged := write("flagged.json", string(raw)+commandEvents(nil, []string{flag})[1]+"\n")
+	keysOf := func(set attrs, bep string) map[string]keys.TestKey {
+		t.Helper()
+		test := attrs{"srcs": []string{"//pkg/sub:sub_test.go"}, "embed": []string{"//pkg/sub:sub"}}
+		maps.Copy(test, set)
+		query := write("query.json", strings.Join([]string{
+			queryLine("//pkg/sub:sub", "go_library", attrs{"srcs": []string{"//pkg/sub:plain.go", "//pkg/sub:racing.go"}, "importpath": "example.com/ci/pkg/sub"}),
+			queryLine("//pkg/sub:sub_test_inner", "go_test_binary", test),
+		}, "\n")+"\n")
+		r := &report{target: target}
+		if err := r.run(context.Background(), &common{}, store.NewMemory(), dir, "./pkg/sub", query, bep, reports, "abc"); err != nil {
+			t.Fatalf("%v: %v", set, err)
+		}
+		out := map[string]keys.TestKey{}
+		for _, k := range r.keys.Tests {
+			out[k.Name] = k
+		}
+		return out
+	}
+	on, off, auto := attrs{"race": "on"}, attrs{"race": "off"}, attrs{"race": "auto"}
+	plain, race := keysOf(nil, bep), keysOf(on, bep)
+	for _, name := range []string{"TestAlone", "TestMode"} {
+		if p, r := plain[name], race[name]; p.Key == "" || r.Key == "" || p.Key == r.Key {
+			t.Errorf("%s has the plain key %q (%s) and the race key %q (%s), want two that differ", name, p.Key, p.Unknown, r.Key, r.Unknown)
+		}
+	}
+	for _, set := range []attrs{off, auto} {
+		if got := keysOf(set, bep); !maps.Equal(got, plain) {
+			t.Errorf("%v gives the keys %v, want those of the plain build, %v", set, got, plain)
+		}
+	}
+	for name, k := range keysOf(auto, flagged) {
+		if k.Key != "" || !strings.Contains(k.Unknown, flag) {
+			t.Errorf("%v under %s gives %s the key %q, refused because %q, want no key and the flag named", auto, flag, name, k.Key, k.Unknown)
+		}
+	}
+	write("pkg/sub/plain.go", "//go:build !race\n\npackage sub\n\nfunc Detector() int { return 2 }\n")
+	if got := keysOf(on, bep); !maps.Equal(got, race) {
+		t.Errorf("an edit to the file the race build leaves out gives the race keys %v, want %v", got, race)
+	}
+	if got := keysOf(off, bep)["TestMode"]; got.Key == "" || got.Key == plain["TestMode"].Key {
+		t.Errorf("an edit to the file the plain build compiles gives TestMode the plain key %q (%s), want another than before", got.Key, got.Unknown)
+	}
+	write("pkg/sub/racing.go", "//go:build race\n\npackage sub\n\nfunc Detector() int { return 3 }\n")
+	if got := keysOf(on, bep)["TestMode"]; got.Key == "" || got.Key == race["TestMode"].Key {
+		t.Errorf("an edit to the file the race build compiles gives TestMode the race key %q (%s), want another than before", got.Key, got.Unknown)
 	}
 }

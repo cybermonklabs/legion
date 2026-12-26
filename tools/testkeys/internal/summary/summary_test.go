@@ -277,3 +277,143 @@ func Compare() bool { return ptr == nil }
 		t.Error("set writes through its receiver and get does not, and the summary says otherwise")
 	}
 }
+
+var testingSource = map[string]string{"testing.go": `package testing
+
+type T struct{}
+
+func (*T) Run(name string, f func(*T)) bool { return true }
+
+func (*T) Log(args ...any) {}
+
+func (*T) Cleanup(f func()) {}
+`}
+
+func items(list []Item) string {
+	var out []string
+	for _, it := range list {
+		text := it.Name
+		if it.Call != "" {
+			text = "call " + it.Call
+		}
+		if it.Escaping {
+			text += "!"
+		}
+		if len(it.Items) > 0 {
+			text += "(" + items(it.Items) + ")"
+		}
+		out = append(out, text)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestAScopeHoldsTheSubtestsOfItsConstantNames(t *testing.T) {
+	_, testingPkg := check(t, nil, "testing", testingSource)
+	_, q := check(t, pkgs{"testing": testingPkg}, "q", map[string]string{"q.go": `package q
+
+import "testing"
+
+func Elsewhere(t *testing.T) {
+	t.Run("elsewhere", func(t *testing.T) {})
+}
+`})
+	s, _ := check(t, pkgs{"testing": testingPkg, "q": q}, "p", map[string]string{"p.go": `package p
+
+import (
+	"testing"
+
+	"q"
+)
+
+const First = "first"
+
+const Second = "second"
+
+func Value() int { return 1 }
+
+func Other() int { return 2 }
+
+func runner(t *testing.T) {}
+
+type holder struct{ t *testing.T }
+
+func TestSiblings(t *testing.T) {
+	t.Run(First, func(t *testing.T) { _ = Value() })
+	t.Run("sec"+"ond", func(t *testing.T) { _ = Other() })
+}
+
+func TestNested(t *testing.T) {
+	t.Run("one", func(t *testing.T) {
+		t.Run("two", func(t *testing.T) {})
+	})
+}
+
+func TestUnnamed(t *testing.T) {
+	name := First
+	t.Run(name, func(t *testing.T) {})
+	for range 2 {
+		t.Run("looped", func(t *testing.T) {})
+	}
+	t.Run("value", runner)
+	t.Run("kept", func(t *testing.T) {})
+}
+
+func TestHelpers(t *testing.T) {
+	Local(t)
+	q.Elsewhere(t)
+}
+
+func TestEscapes(t *testing.T) {
+	box := holder{t: t}
+	t.Run("held", func(t *testing.T) { _ = box })
+}
+
+func TestWrites(t *testing.T) {
+	n := 0
+	t.Run("writes", func(t *testing.T) { n++ })
+	t.Run("reads", func(t *testing.T) { _ = n })
+}
+
+func Local(t *testing.T) {
+	t.Run("local", func(t *testing.T) {})
+}
+
+func NoScope(t *testing.T) { t.Log("plain") }
+`})
+	for id, want := range map[string]string{
+		"p.TestSiblings": "first second",
+		"p.TestNested":   "one(two)",
+		"p.TestUnnamed":  "kept",
+		"p.TestHelpers":  "call p.Local call q.Elsewhere",
+		"p.TestEscapes":  "held",
+		"p.TestWrites":   "writes reads",
+		"p.Local":        "local",
+		"p.NoScope":      "",
+	} {
+		if got := items(decl(t, s, id).Items); got != want {
+			t.Errorf("%s registers %q, want %q", id, got, want)
+		}
+	}
+	if !decl(t, s, "p.TestEscapes").Escaping || decl(t, s, "p.TestSiblings").Escaping {
+		t.Error("a scope that puts its *testing.T in a struct escapes and one that only registers does not, and the summary says otherwise")
+	}
+	for _, id := range []string{"p.TestSiblings#self", "p.TestSiblings#run#0", "p.TestSiblings#run#1", "p.TestNested#run#0#self", "p.TestNested#run#0#run#0"} {
+		decl(t, s, id)
+	}
+	if i := slices.IndexFunc(s.Decls, func(d Decl) bool { return strings.HasPrefix(d.ID, "p.NoScope#") }); i >= 0 {
+		t.Errorf("a function that registers nothing has the node %s", s.Decls[i].ID)
+	}
+	for id, want := range map[string][]string{
+		"p.TestSiblings#self":  {"p.First"},
+		"p.TestSiblings#run#0": {"p.Value"},
+		"p.TestSiblings#run#1": {"p.Other"},
+		"p.TestUnnamed#self":   {"p.First", "p.runner"},
+		"p.TestHelpers#self":   nil,
+		"p.TestHelpers":        {"p.Local", "q.Elsewhere"},
+		"p.TestWrites#self":    {"p.TestWrites#run#0"},
+	} {
+		if got := decl(t, s, id).Refs; !slices.Equal(got, want) {
+			t.Errorf("%s mentions %v, want %v", id, got, want)
+		}
+	}
+}

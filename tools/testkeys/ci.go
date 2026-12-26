@@ -100,7 +100,7 @@ func (r *report) run(ctx context.Context, c *common, st store.Store, root, pkg, 
 	if err != nil {
 		return err
 	}
-	bin, err := golist.Load(ctx, root, pkg, append(c.tagList(), view.tags...), "CGO_ENABLED=1")
+	bin, err := golist.Load(ctx, root, pkg, golist.Options{Tags: append(c.tagList(), view.tags...), Race: view.race, Env: []string{"CGO_ENABLED=1"}})
 	if err != nil {
 		return err
 	}

@@ -19,13 +19,18 @@ go_library(
         "//tools/testkeys/internal/golist",
         "//tools/testkeys/internal/store",
         "//tools/testkeys/internal/summary",
+        "@org_golang_x_tools//go/gcexportdata",
     ],
 )
 
 go_test(
     name = "keys_test",
     size = "small",  # keep
-    srcs = ["keys_test.go"],
+    srcs = [
+        "keys_test.go",
+        "stored_test.go",
+        "subtests_test.go",
+    ],
     embed = [":keys"],
     tools = ["go_sdk"],  # keep
     deps = [
