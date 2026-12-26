@@ -151,12 +151,19 @@ func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
 	held := &senderHeldDialer{hold: []byte("merge.writes.last"), started: make(chan struct{}), release: make(chan struct{})}
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(held.release) }) }
-	publish, lastSent, closeNATS, err := jetStreamPublisher(uri, nats.SetCustomDialer(held))
+	connected := make(chan *nats.Conn, 1)
+	publish, lastSent, closeNATS, err := jetStreamPublisher(uri, nats.SetCustomDialer(held), nats.ConnectHandler(func(nc *nats.Conn) { connected <- nc }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer closeNATS()
 	defer release()
+	var publisher *nats.Conn
+	select {
+	case publisher = <-connected:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the publisher connection callback did not finish")
+	}
 	send := func(name string) nats.PubAckFuture {
 		t.Helper()
 		future, err := publish(&nats.Msg{Subject: "merge.writes." + name, Data: []byte(name)})
@@ -173,6 +180,9 @@ func TestTheDriversLastSentIsTheLastAcceptedPublicationsWrite(t *testing.T) {
 			t.Fatal(err)
 		case <-time.After(30 * time.Second):
 			t.Fatal("the stream did not answer the publication")
+		}
+		if _, err := publisher.Buffered(); err != nil {
+			t.Fatal(err)
 		}
 	}
 	await(send("first"))
@@ -377,6 +387,7 @@ func TestThePublisherKeepsEveryServerURLSchemeAndItsCertificateCheck(t *testing.
 			case <-time.After(30 * time.Second):
 				t.Fatalf("the stream did not answer the %s publication", scheme.name)
 			}
+			closePublisher()
 			at := lastSent()
 			if ack.Stream != "TRANSPORT" || at == nil || at.Before(before) || at.After(time.Now()) {
 				t.Errorf("%s: the stream answered %+v and the publication was written at %v, want it stored and written at or after %s",

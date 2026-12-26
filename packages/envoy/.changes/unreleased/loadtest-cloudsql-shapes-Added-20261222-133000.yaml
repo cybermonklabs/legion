@@ -167,6 +167,8 @@ body: |-
   Replay-mix's independent schedule refusals, ordinary lifecycle and scheduled split-layout
   lifecycle run as separate required shell targets, preserving every case and the existing
   60-second bounds.
+  Publication timestamp tests join the client's completed writes before reading their final
+  timestamps; a stream acknowledgement alone does not establish local write completion.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502
