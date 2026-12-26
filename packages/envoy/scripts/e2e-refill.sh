@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2329,SC2119 # cleanup is trap-invoked; start_listener takes extra environment only when given one
 set -euo pipefail
+test_deadline_end="${LEGION_DEADLINE_END:-}"
+if [[ -z "$test_deadline_end" && -n "${TEST_TIMEOUT:-}" ]]; then
+  test_deadline_end=$(($(date +%s) + TEST_TIMEOUT))
+fi
+readonly test_deadline_end
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 usage() {
@@ -53,6 +58,9 @@ Options:
 
 Exit status: 0 every verdict PASS, 1 a FAIL, 4 an INVALID and no FAIL, 2 usage, 3 environment.
 Ports: E2E_REFILL_NATS_PORT (14232), E2E_REFILL_PORT (19030).
+Relay startup waits for its listening announcement until LEGION_DEADLINE_END (epoch
+seconds), else TEST_TIMEOUT seconds from script start. With neither, startup waits
+for the announcement or child failure and can be cancelled.
 EOF
 }
 
@@ -490,11 +498,12 @@ start_readhold() {
   readhold_log="${run_dir}/readhold.jsonl"
   mkdir -p "$readhold_dir"
   : >"$readhold_log"
+  : >"${run_dir}/readhold.out"
   "$rig" readhold -listen "${nats_host}:0" -target "$nats_url" -control "$readhold_dir" \
     -log "$readhold_log" >"${run_dir}/readhold.out" &
   readhold_pid=$!
-  local deadline=$((SECONDS + 30)) address
-  while ((SECONDS < deadline)); do
+  local address
+  while [[ -z "$test_deadline_end" ]] || (($(date +%s) < test_deadline_end)); do
     if ! kill -0 "$readhold_pid" 2>/dev/null; then
       say "ERR: the relay ended before it listened"
       return 1
@@ -506,7 +515,7 @@ start_readhold() {
     fi
     sleep 0.05
   done
-  say "ERR: the relay did not listen within 30 seconds"
+  say "ERR: reread gave up at ${test_deadline_end} (epoch seconds) waiting for the relay's listening announcement"
   return 1
 }
 
