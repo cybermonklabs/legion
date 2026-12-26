@@ -29,6 +29,7 @@ go_test(
     srcs = [
         "close_loss_test.go",
         "drop_history_test.go",
+        "fifth_place_test.go",
         "handover_test.go",
         "ledger_test.go",
         "minute_fence_test.go",

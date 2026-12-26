@@ -177,6 +177,7 @@ func TestAFrameParsedAfterACloseIsNoDrop(t *testing.T) {
 	t.Run("cleanup Close of a discarded connection has its own final drop read", discardReadsDropsAfterItsCleanupClose)
 	t.Run("an independent close counts its own overflow", closeCountsItsOwnOverflow)
 	t.Run("the reader's own subscription sees an episode end", readersOwnSubscriptionSeesAnEpisodeEnd)
+	t.Run("replacement discard keeps an independently accepted current miss", replacementDiscardPreservesAcceptedCurrentMiss)
 	for _, path := range []string{"pending_discard", "failed_retirement", "current_close", "replacement_close"} {
 		for _, overflow := range []bool{false, true} {
 			for _, before := range []bool{false, true} {
@@ -556,27 +557,45 @@ func closeCountsItsOwnOverflow(t *testing.T) {
 
 func readersOwnSubscriptionSeesAnEpisodeEnd(t *testing.T) {
 	t.Parallel()
-	d, _, _ := fenceDriven(t)
-	url, peer := newFencePeer(t)
-	peer.block()
-	d.config.Servers, d.config.Token, d.buffer = []string{url}, tokenText("synthetic-token"), 1
-	d.config.Timing.Ping = time.Hour
-	d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
-	d.tend(t.Context())
-	d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT before SUB", d.dialled))
-	l := d.pending
-	t.Cleanup(l.close)
-	testwait.Receive(t, "B's pending subscription PONG", peer.subscriptionPing)
-	peer.send("W", "OVERFLOW")
-	peer.barrier(t)
-	d.read(l, testwait.Receive(t, "the event that fills the channel", l.events))
-	peer.send("RECOVERED")
-	peer.barrier(t)
-	d.countDrops(l)
-	require.Equal(t, 1, l.dropped)
-	require.NoError(t, l.sub.Unsubscribe())
-	peer.send("DETACHED")
-	peer.barrier(t)
-	d.countDrops(l)
-	require.Equal(t, 1, l.dropped, "a close after the episode ended adds no drop")
+	for _, row := range []struct {
+		name string
+		last string
+		want int
+	}{
+		{"the episode ended before the close", "", 1},
+		{"another episode began before the close", "LATE_OVERFLOW", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d, _, _ := fenceDriven(t)
+			url, peer := newFencePeer(t)
+			peer.block()
+			d.config.Servers, d.config.Token, d.buffer = []string{url}, tokenText("synthetic-token"), 1
+			d.config.Timing.Ping = time.Hour
+			d.at, d.dialNext, d.current.lameDuck = at("55s"), time.Time{}, true
+			d.tend(t.Context())
+			d.acceptDial(t.Context(), testwait.Receive(t, "B's CONNECT before SUB", d.dialled))
+			l := d.pending
+			t.Cleanup(l.close)
+			testwait.Receive(t, "B's pending subscription PONG", peer.subscriptionPing)
+			peer.send("W", "OVERFLOW")
+			peer.barrier(t)
+			d.read(l, testwait.Receive(t, "the event that fills the channel", l.events))
+			peer.send("RECOVERED")
+			peer.barrier(t)
+			d.countDrops(l)
+			require.Equal(t, 1, l.dropped)
+			if row.last != "" {
+				peer.send(row.last)
+				peer.barrier(t)
+			}
+			require.NoError(t, l.sub.Unsubscribe())
+			if row.last == "" {
+				peer.send("DETACHED")
+				peer.barrier(t)
+			}
+			d.countDrops(l)
+			require.Equal(t, row.want, l.dropped)
+		})
+	}
 }
