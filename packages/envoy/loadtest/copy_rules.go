@@ -60,23 +60,6 @@ var copyPayloadEventIDKeys = []string{
 	"request_event_id", "source_seq", "text_changed_event", "version_event_id",
 }
 
-const copyEmbeddingPrivateWhere = `(
-	t.project_key = any($1::text[])
-	or (t.kind = 'issue' and exists (select 1 from issues i where i.key = t.id and i.project_key = any($1::text[])))
-	or (t.kind = 'issue' and exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.id and gn.visibility = 'author'))
-	or exists (
-		select 1 from graph_nodes gn
-		where gn.visibility = 'author' and (
-			(t.kind = 'document_block' and gn.kind = 'artifact' and gn.id = split_part(t.id, '#', 1))
-			or (t.kind = 'document_block' and gn.kind = 'block' and gn.id = t.id)
-			or (t.kind = 'comment_block' and gn.kind = 'comment' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
-			or (t.kind = 'comment_block' and gn.kind = 'comment_block' and gn.id = t.id)
-			or (t.kind = 'ask_part' and gn.kind = 'ask' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
-			or (t.kind = 'message_block' and gn.kind = 'message' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
-		)
-	)
-)`
-
 var copyRules = map[string]copyTableRule{
 	"schema_migrations": {
 		Table: copyRuleGlobal,
@@ -439,10 +422,6 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "leases: live process duty holds",
 	},
-	"duty_lease_generations": {
-		Table: copyRuleGlobal,
-		Why:   "monotone fencing generations, not process leases; duty.AdvanceGeneration raises a name before its holder writes and duty.BeginFenced checks it in each transaction",
-	},
 	"duty_passes": {
 		Table: copyRuleOmit,
 		Why:   "process rows: live process duty passes",
@@ -678,10 +657,6 @@ var copyRules = map[string]copyTableRule{
 	"server_processes": {
 		Table: copyRuleOmit,
 		Why:   "process rows: live server process heartbeats",
-	},
-	"server_process_search_upkeep": {
-		Table: copyRuleOmit,
-		Why:   "process capability rows written by processes.admit and read by processes.Live; removed with server_processes so the copied fleet admits only its own processes",
 	},
 	"text_tree_rebuild": {
 		Table: copyRuleOmit,
@@ -1102,74 +1077,6 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"model", "inputs"},
 		PKCols:       []string{"key"},
 		KeptBy:       "search_coverage_issues_rows",
-	},
-	"embedding_queue": {
-		Table:             copyRuleGlobal,
-		ProjectKeyCol:     "project_key",
-		KeyCols:           []string{"project_key"},
-		IDCols:            []string{"id"},
-		TextCols:          []string{"text_snapshot"},
-		MetaTextCols:      []string{"kind", "content_hash", "covers", "dead_model"},
-		PKCols:            []string{"kind", "id"},
-		PrivateScrubWhere: copyEmbeddingPrivateWhere,
-		Why:               "waiting text, including queue-only windows, with its retry and dead-letter state; saveCopiedSearchUpkeep and restoreCopiedSearchUpkeep preserve the scrubbed source backlog at the multiple without the copy's own queue writes",
-	},
-	"search_upkeep_marks": {
-		Table:        copyRuleGlobal,
-		IDCols:       []string{"key"},
-		UUIDCols:     []string{"version_id"},
-		TextCols:     []string{"title"},
-		MetaTextCols: []string{"source", "kind"},
-		PKCols:       []string{"id"},
-		PrivateScrubWhere: `t.source = 'issue_text' and (
-			not exists (select from issues i where i.key=t.key)
-			or exists (select from issues i where i.key=t.key and i.project_key=any($1::text[]))
-			or exists (select from graph_nodes n where n.kind='issue' and n.id=t.key and n.visibility='author')
-		)`,
-		Why: "committed changes replayed by upkeep.ReadIssueTextStates and sumNumericMarks; the copy pauses marking, preserves source mark identities and retained text, and restores replica marks only for kinds whose source rows replicate",
-	},
-	"search_upkeep_mark_texts": {
-		Table:    copyRuleGlobal,
-		TextCols: []string{"markdown"},
-		PKCols:   []string{"mark_id"},
-		PrivateScrubWhere: `not exists (select from search_upkeep_marks m join issues i on i.key=m.key where m.id=t.mark_id)
-			or exists (select from search_upkeep_marks m join issues i on i.key=m.key
-				where m.id=t.mark_id and (i.project_key=any($1::text[])
-					or exists (select from graph_nodes n where n.kind='issue' and n.id=i.key and n.visibility='author')))`,
-		Why: "historical markdown that search_upkeep_artifact_versions_mark preserves after a source version disappears; scrubbed even when its issue was deleted, and restored with its mark's mapped bigint identity",
-	},
-	"search_upkeep_enqueues": {
-		Table:        copyRuleGlobal,
-		IDCols:       []string{"id"},
-		MetaTextCols: []string{"kind", "content_hash", "outcome"},
-		Why:          "the seven-day enqueue audit written by upkeep.enqueueIssue and expired by runner.batch; kept with remapped item identities, content hashes and shifted write ages at the multiple",
-	},
-	"search_upkeep_counts": {
-		Table: copyRuleGlobal,
-		Why:   "coverage base counts read with unapplied marks by embedqueue.Coverage; restoreCopiedSearchUpkeep counts the copied source rows and subtracts the preserved numeric marks so replay applies each delta once",
-	},
-	"search_upkeep_issues": {
-		Table:        copyRuleGlobal,
-		IssueKeyCol:  "key",
-		KeyCols:      []string{"key"},
-		MetaTextCols: []string{"model"},
-		Why:          "the issue classes and waiting ages used by upkeep.applyIssueClasses and coverage; rebuilt from search_upkeep_issue_classes after the queue and identities are restored",
-	},
-	"search_upkeep_state": {
-		Table:        copyRuleGlobal,
-		UUIDCols:     []string{"holder"},
-		MetaTextCols: []string{"ages_cursor"},
-		Why:          "the singleton fleet gate and age-fill checkpoint read by upkeep.ReadGateInTx; saveSearchUpkeep pauses new marks before scrub, and restoreCopiedSearchUpkeep restores activation with coherent counts and ages but no source process holder or older-process delay",
-	},
-	"search_upkeep_window_ages": {
-		Table:        copyRuleGlobal,
-		IDCols:       []string{"id"},
-		MetaTextCols: []string{"kind", "model"},
-		Why:          "the age index maintained by search_upkeep_embedding_rows and upkeep.RefreshWindowAges; rebuilt after restoring queues so queued windows have no stored-window age",
-	},
-	"search_upkeep_window_slots": {
-		Table: copyRuleGlobal,
-		Why:   "the fixed 65536 lock rows that search_upkeep_touch_slots physically updates to serialize owners; retained once, never emptied or multiplied",
 	},
 	"comment_watermarks": {
 		Table:         copyRuleReplicate,
@@ -1963,15 +1870,30 @@ var copyRules = map[string]copyTableRule{
 		ValueTuplesOf: "priority_nodes",
 	},
 	"embeddings": {
-		Table:             copyRuleReplicate,
-		ProjectKeyCol:     "project_key",
-		KeyCols:           []string{"project_key"},
-		IDCols:            []string{"id"},
-		VectorCols:        []string{"embedding"},
-		TextCols:          []string{"text_snapshot"},
-		MetaTextCols:      []string{"kind", "content_hash", "embedded_hash", "model", "dead_model", "covers"},
-		PKCols:            []string{"kind", "id"},
-		PrivateScrubWhere: copyEmbeddingPrivateWhere,
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		IDCols:        []string{"id"},
+		VectorCols:    []string{"embedding"},
+		TextCols:      []string{"text_snapshot"},
+		MetaTextCols:  []string{"kind", "content_hash", "embedded_hash", "model", "dead_model", "covers"},
+		PKCols:        []string{"kind", "id"},
+		PrivateScrubWhere: `(
+			t.project_key = any($1::text[])
+			or (t.kind = 'issue' and exists (select 1 from issues i where i.key = t.id and i.project_key = any($1::text[])))
+			or (t.kind = 'issue' and exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.id and gn.visibility = 'author'))
+			or exists (
+				select 1 from graph_nodes gn
+				where gn.visibility = 'author' and (
+					(t.kind = 'document_block' and gn.kind = 'artifact' and gn.id = split_part(t.id, '#', 1))
+					or (t.kind = 'document_block' and gn.kind = 'block' and gn.id = t.id)
+					or (t.kind = 'comment_block' and gn.kind = 'comment' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'comment_block' and gn.kind = 'comment_block' and gn.id = t.id)
+					or (t.kind = 'ask_part' and gn.kind = 'ask' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+					or (t.kind = 'message_block' and gn.kind = 'message' and gn.id = split_part(split_part(t.id, '#', 1), '/', 2))
+				)
+			)
+		)`,
 	},
 	"architecture_snapshots": {
 		Table:         copyRuleGlobal,

@@ -6,8 +6,9 @@ body: |-
   replicas. Invalidate input digests only when copy writers change their inputs, preserve NULL
   reconciliation debt, and mark synthetic clone heads with the defined no-input sentinel.
   Keep NULL arrays distinct from empty arrays when renaming copied identifiers.
-  Preserve embedding queue payloads, retries, waiting ages and unapplied search upkeep work
-  across copied replicas, with scrubbed prose, joined mark texts and coherent coverage state.
+  Keep standalone copy rules aligned with the server's migrated schema.
+  Answer the merge window's nullable pull-request edit timestamp in the GitHub fake.
+  Preserve the server's attribution words when scrubbing private identifiers.
   Keep the CI backfill test-hook setting visible to the component settings inventory.
 time: 2026-12-26T08:37:34Z
 custom:
