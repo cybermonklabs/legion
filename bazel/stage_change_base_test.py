@@ -116,6 +116,46 @@ class StageChangeBaseTest(unittest.TestCase):
         with tarfile.open(dest / "plain_files.tar", "r") as archive:
             self.assertEqual(archive.getnames(), ["files/packages/envoy/plain/note.txt", "snapshot.json"])
 
+    def test_revision_bound_archive_preserves_producer_inputs(self):
+        self.write(
+            "MODULE.bazel",
+            b'change_base(name = "contract", archive = True, include_revision = True, exclude_paths = ["packages/envoy/queries/testdata/"], paths = ["packages/envoy/", "scripts/"])\n',
+        )
+        inputs = {
+            "packages/envoy/go.mod": b"module example.com/historical\n\ngo 1.27\n",
+            "packages/envoy/go.sum": b"dependency identities\n",
+            "packages/envoy/queries/read.go": b"package queries\n",
+            "packages/envoy/queries/query.txt": b"select id from entries\n",
+            "packages/envoy/scripts/load.py": b"print('select label from entries')\n",
+            "scripts/load.sh": b"exec psql -f \"$1\"\n",
+        }
+        for name, data in inputs.items():
+            self.write(name, data)
+        self.write("packages/envoy/queries/testdata/fixture.md", b"test-only fixture\n")
+        (self.root / "packages/envoy/queries/testdata/link.md").symlink_to("fixture.md")
+        self.write("packages/envoy/queries/testdata_extra/query.sql", b"select id from entries\n")
+        inputs["packages/envoy/queries/testdata_extra/query.sql"] = b"select id from entries\n"
+        first = self.commit_all("historical producer inputs")
+        first_out = Path(self.temp.name) / "first"
+        self.stage.stage(self.root, first, first_out, False, "contract")
+        self.git("commit", "-q", "--allow-empty", "--no-verify", "-m", "same source, later revision")
+        second = self.git("rev-parse", "HEAD")
+        second_out = Path(self.temp.name) / "second"
+        self.stage.stage(self.root, second, second_out, False, "contract")
+        archives = []
+        for directory, revision in ((first_out, first), (second_out, second)):
+            with tarfile.open(directory / "contract.tar") as archive:
+                self.assertEqual(archive.extractfile("revision").read().decode().strip(), revision)
+                archives.append(archive.extractfile("files.tar").read())
+                with tarfile.open(fileobj=archive.extractfile("files.tar"), mode="r") as source:
+                    actual = {
+                        entry.name.removeprefix("./"): source.extractfile(entry).read()
+                        for entry in source.getmembers()
+                        if entry.isfile()
+                    }
+                    self.assertEqual(actual, inputs)
+        self.assertEqual(archives[0], archives[1])
+
     def test_matching_symlink_fails_closed(self):
         self.write(
             "MODULE.bazel",

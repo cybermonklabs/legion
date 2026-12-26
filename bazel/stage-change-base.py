@@ -30,10 +30,23 @@ def declarations(module):
         name = config.get("name", "")
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", name) or name in repos:
             raise ValueError(f"{module}:{stmt.lineno}: invalid or duplicate change_base name {name!r}")
-        if config.keys() - {"name", "archive", "blobs", "names", "paths", "suffixes"} or not config.get("paths"):
+        if config.keys() - {"name", "archive", "blobs", "exclude_paths", "include_revision", "names", "paths", "suffixes"} or not config.get("paths"):
             raise ValueError(f"{module}:{stmt.lineno}: invalid change_base attributes for {name}")
         if config.get("archive") and config.get("blobs"):
             raise ValueError(f"{module}:{stmt.lineno}: blobs and archive cannot both be True")
+        if "include_revision" in config and not isinstance(config["include_revision"], bool):
+            raise ValueError(f"{module}:{stmt.lineno}: include_revision must be a boolean")
+        if not config.get("include_revision", False):
+            config.pop("include_revision", None)
+        excluded = config.get("exclude_paths", [])
+        if not isinstance(excluded, list) or any(
+            not isinstance(path, str) or not path or path.startswith("/")
+            or "\n" in path or any(part in ("", ".", "..") for part in path.removesuffix("/").split("/"))
+            for path in excluded
+        ):
+            raise ValueError(f"{module}:{stmt.lineno}: exclude_paths must hold relative file or directory paths")
+        if not excluded:
+            config.pop("exclude_paths", None)
         for suffix in config.get("suffixes", []):
             if not suffix or "/" in suffix or "\n" in suffix:
                 raise ValueError(f"{module}:{stmt.lineno}: invalid file-name suffix {suffix!r}")
@@ -97,6 +110,8 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
                 args.extend(["--name", pattern])
             for suffix in config["suffixes"]:
                 args.extend(["--suffix", suffix])
+            for excluded in config.get("exclude_paths", []):
+                args.extend(["--exclude-path", excluded])
             if config["blobs"]:
                 args.append("--oids-only")
             listing = subprocess.check_output([*args, root, commit, payload, *config["paths"]], env=env)
@@ -112,6 +127,8 @@ def stage(root, commit, destination, fetch_missing_blobs, repository):
                 materialize(root, payload / "files", listing, env)
             if config["archive"]:
                 subprocess.run(["bash", HERE / "change-base-archive.sh", payload], check=True)
+            if config.get("include_revision", False):
+                (payload / "revision").write_text(commit + "\n")
             (payload / "snapshot.json").write_text(json.dumps({"commit": commit, **config}) + "\n")
             with tarfile.open(staged / f"{name}.tar", "w", format=tarfile.GNU_FORMAT) as output:
                 for path in sorted(payload.rglob("*"), key=lambda p: os.fsencode(p.relative_to(payload))):

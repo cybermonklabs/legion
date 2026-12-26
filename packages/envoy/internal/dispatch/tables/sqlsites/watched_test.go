@@ -1,6 +1,8 @@
 package sqlsites
 
 import (
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
@@ -67,8 +69,8 @@ func TestEverySQLMethodIsWatched(t *testing.T) {
 					continue
 				}
 				covered++
-				got, ok := watchedMethod(recv, fn.Name(), sig)
-				if !ok || got != (watchedArg{kind: want, index: j}) {
+				got, ok := Execution(fn, recv)
+				if !ok || got != (ExecutionArgument{Kind: want, Index: j}) {
 					t.Errorf("%s.%s.%s parameter %d (%s %s) is not watched as kind %d", id.pkg, id.name, fn.Name(), j, p.Name(), p.Type(), want)
 				}
 			}
@@ -79,17 +81,22 @@ func TestEverySQLMethodIsWatched(t *testing.T) {
 	}
 }
 
-func inventoryKind(id typeName, method string, p *types.Var) (argumentKind, bool) {
+func inventoryKind(id typeName, method string, p *types.Var) (ArgumentKind, bool) {
 	switch qualifiedType(p.Type()) {
 	case typeName{pgxPath, "Identifier"}:
-		return identifierArg, true
+		return IdentifierArgument, true
 	case typeName{pgconnPath, "Batch"}:
-		return batchArg, id.pkg == pgconnPath
+		return BatchArgument, id.pkg == pgconnPath
 	case typeName{pgxPath, "Batch"}:
-		return batchArg, true
+		return BatchArgument, true
+	case typeName{pgconnPath, "StatementDescription"}:
+		return PreparedStatementArgument, method == "ExecStatement" || method == "SendQueryStatement"
 	}
 	if !types.Identical(p.Type(), types.Typ[types.String]) {
 		return 0, false
+	}
+	if id.pkg == pgconnPath && p.Name() == "stmtName" && (method == "ExecPrepared" || method == "SendQueryPrepared") {
+		return PreparedNameArgument, true
 	}
 	switch {
 	case id == (typeName{storePath, "Pool"}) && method == "Dedicated" && p.Name() == "applicationName",
@@ -99,13 +106,72 @@ func inventoryKind(id typeName, method string, p *types.Var) (argumentKind, bool
 		id.pkg == pgconnPath && method == "ParameterStatus" && p.Name() == "key",
 		id.pkg == pgconnPath && method == "Deallocate" && p.Name() == "name",
 		id.pkg == pgconnPath && method == "EscapeString" && p.Name() == "s",
-		id.pkg == pgconnPath && method == "ExecPrepared" && p.Name() == "stmtName",
 		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendPrepare" && p.Name() == "name",
 		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendDeallocate" && p.Name() == "name",
-		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendQueryPrepared" && p.Name() == "stmtName",
 		id == (typeName{storePath, "WriteBatch"}) && p.Name() == "what",
 		id == (typeName{storePath, "WriteBatch"}) && method == "QueueLast" && p.Name() == "key":
 		return 0, false
 	}
-	return statementArg, true
+	return StatementArgument, true
+}
+
+func TestExecutionReceiverIdentity(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "execution.go", `package fixture
+import "context"
+import "github.com/jackc/pgx/v5"
+type alias = pgx.Tx
+type promoted struct { *pgx.Batch }
+type extended interface { pgx.Tx }
+type ordinary struct {}
+func (ordinary) Exec(context.Context, string, ...any) error { return nil }
+func QueueExec(*pgx.Batch, string, string, ...any) {}
+`, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := types.Config{Importer: fixtureImporter(t, fset)}
+	pkg, err := config.Check("github.com/sjawhar/envoy/fixture", fset, []*ast.File{file}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, receiver, method string
+		declared               bool
+		want                   ExecutionArgument
+		watched                bool
+	}{
+		{name: "nil function"},
+		{name: "free Queue helper lookalike", method: "QueueExec"},
+		{name: "declared receiver", receiver: "alias", method: "Prepare", declared: true, want: ExecutionArgument{StatementArgument, 2}, watched: true},
+		{name: "aliased interface receiver", receiver: "alias", method: "Prepare", want: ExecutionArgument{StatementArgument, 2}, watched: true},
+		{name: "promoted concrete receiver", receiver: "promoted", method: "Queue", want: ExecutionArgument{StatementArgument, 0}, watched: true},
+		{name: "embedded interface keeps its identity", receiver: "extended", method: "Prepare"},
+		{name: "concrete Exec lookalike", receiver: "ordinary", method: "Exec"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var fn *types.Func
+			var recv types.Type
+			if test.receiver != "" {
+				recv = pkg.Scope().Lookup(test.receiver).Type()
+				if !types.IsInterface(recv) {
+					recv = types.NewPointer(recv)
+				}
+				method := types.NewMethodSet(recv).Lookup(nil, test.method)
+				if method == nil {
+					t.Fatalf("%s has no method %s", recv, test.method)
+				}
+				fn = method.Obj().(*types.Func)
+				if test.declared {
+					recv = nil
+				}
+			} else if test.method != "" {
+				fn = pkg.Scope().Lookup(test.method).(*types.Func)
+			}
+			got, ok := Execution(fn, recv)
+			if ok != test.watched || ok && got != test.want {
+				t.Fatalf("Execution(%v, %v) = (%+v, %v), want (%+v, %v)", fn, recv, got, ok, test.want, test.watched)
+			}
+		})
+	}
 }

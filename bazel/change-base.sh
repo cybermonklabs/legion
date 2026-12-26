@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: change-base.sh [--local-commit] [--list-blobs] [--oids-only] [--suffix <suffix>]... [--name <pattern>]... <checkout> <commit> <out> <path>..."
+usage="usage: change-base.sh [--local-commit] [--list-blobs] [--oids-only] [--exclude-path <path>]... [--suffix <suffix>]... [--name <pattern>]... <checkout> <commit> <out> <path>..."
 fail() {
   echo "change-base.sh: $*" >&2
   exit 1
@@ -9,6 +9,7 @@ fail() {
 
 patterns=()
 suffixes=()
+excluded_paths=()
 local_commit=false
 list_blobs=false
 oids_only=false
@@ -17,6 +18,14 @@ while [ "$#" -gt 0 ]; do
     --local-commit) local_commit=true; shift ;;
     --list-blobs) list_blobs=true; shift ;;
     --oids-only) oids_only=true; shift ;;
+    --exclude-path)
+      if [ "$#" -lt 2 ]; then
+        echo "change-base.sh: --exclude-path takes a relative file or directory path; $usage" >&2
+        exit 2
+      fi
+      excluded_paths+=("$2")
+      shift 2
+      ;;
     --suffix)
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == */* ]] || [[ $2 == *$'\n'* ]]; then
         echo "change-base.sh: --suffix takes a nonempty file-name suffix with no / or newline; $usage" >&2
@@ -53,7 +62,7 @@ for variable in $local_variables; do
 done
 export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
-for path in "$@"; do
+for path in "$@" "${excluded_paths[@]}"; do
   name=${path%/}
   if [[ -z $name || $name == /* || $name == */ || /$name/ == */../* || /$name/ == */./* || /$name/ == *//* ]]; then
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
@@ -88,6 +97,14 @@ elif ! "${store[@]}" cat-file -e "$commit^{commit}" 2> /dev/null; then
 fi
 
 write_file() {
+  local excluded
+  for excluded in "${excluded_paths[@]}"; do
+    if [[ $excluded == */ ]]; then
+      [[ $1 != "$excluded"* ]] || return 0
+    else
+      [ "$1" != "$excluded" ] || return 0
+    fi
+  done
   if [ "${#suffixes[@]}" -gt 0 ]; then
     local base=${1##*/} matched=false suffix
     for suffix in "${suffixes[@]}"; do

@@ -461,8 +461,20 @@ change_base(
 change_base(
     name = "dispatch_contract_base",
     archive = True,
-    paths = ["packages/envoy/"],
-    suffixes = [".go", ".sql"],
+    exclude_paths = ["packages/envoy/internal/dispatch/architecture/notes/testdata/"],
+    include_revision = True,
+    paths = [
+        ".bazelrc",
+        ".bazelversion",
+        ".dispatch/architecture/",
+        ".github/",
+        "MODULE.bazel",
+        "bazel/",
+        "go.work",
+        "go.work.sum",
+        "packages/envoy/",
+        "scripts/",
+    ],
 )
 
 change_base(

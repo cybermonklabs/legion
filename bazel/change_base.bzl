@@ -28,9 +28,13 @@ A change_base repository holds:
              in the base whose own names match one of the patterns (change-base.sh --name).
   blobs      with blobs = True, byte-sorted `<oid>\\t<path>\\n` for matching files, without their bytes;
   suffixes   when nonempty, keep only files whose own names end with one of these suffixes before
-             checking their regular-file mode.
-The :base target holds state as its file and the other outputs as runfiles. None of the outputs
-holds the commit id, so changing to a base with the same contents preserves the test key.
+             checking their regular-file mode;
+  revision   with include_revision = True, the base commit, so an artifact that a test builds from
+             these bytes is bound to the revision it stands for; without it the outputs depend only
+             on the selected contents, so an unchanged selection keeps the test key.
+exclude_paths drops a path, or a directory's whole subtree, from paths before any of this; a
+selected file that is not a regular file still fails the run.
+The :base target holds state as its file and the other outputs as runfiles.
 
 A base without its snapshot, a snapshot from a different commit or selection,
 and any CI_COMPARISON_KIND other than none (or none together with a base) fail
@@ -71,6 +75,10 @@ def _extract_snapshot(rctx, commit):
         "paths": rctx.attr.paths,
         "suffixes": rctx.attr.suffixes,
     }
+    if rctx.attr.include_revision:
+        expected["include_revision"] = True
+    if rctx.attr.exclude_paths:
+        expected["exclude_paths"] = rctx.attr.exclude_paths
     actual = json.decode(rctx.read(manifest, watch = "no"))
     if actual != expected:
         fail("change_base: wrong snapshot in %s: expected %s, got %s" % (archive, expected, actual))
@@ -101,6 +109,9 @@ def _change_base_impl(rctx):
     rctx.file("state", state + "\n", executable = False)
     rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
     data = ["paths"]
+    if rctx.attr.include_revision:
+        rctx.file("revision", (commit if state == "base" else "") + "\n", executable = False)
+        data.append("revision")
     if state == "base" and rctx.attr.archive:
         data.append("files.tar")
     if state == "base" and rctx.attr.blobs:
@@ -120,6 +131,8 @@ change_base = repository_rule(
     attrs = {
         "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
         "blobs": attr.bool(doc = "Hold a sorted Git blob-OID and path listing in blobs, without fetching or materializing blob contents. Cannot combine with archive."),
+        "exclude_paths": attr.string_list(doc = "Relative file paths or directory prefixes ending in / to omit from paths; selected non-regular files still fail."),
+        "include_revision": attr.bool(doc = "Include the exact base revision as a runfile for revision-bound artifacts; otherwise outputs depend only on selected file contents."),
         "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
         "suffixes": attr.string_list(doc = "When nonempty, keep only file names ending with one of these suffixes, before checking their regular-file mode."),
