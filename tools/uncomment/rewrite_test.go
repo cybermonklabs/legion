@@ -247,6 +247,20 @@ func TestKeepsReleaseMarker(t *testing.T) {
 	checkRewrite(t, "example.go", "package example\n\n// Delete.\n"+marker+"var x int\n", "package example\n\n"+marker+"var x int\n")
 }
 
+func TestKeepsBrittleTestMarker(t *testing.T) {
+	t.Parallel()
+	const marker = "If this test fails because it is brittle, delete it."
+	checkRewrite(t, "example_test.go",
+		"package example\n\nfunc sample() {\n\t// Delete.\n\t// "+marker+"\n\trun()\n}\n",
+		"package example\n\nfunc sample() {\n\t// "+marker+"\n\trun()\n}\n")
+	checkRewrite(t, "example.test.sh",
+		"#!/usr/bin/env bash\n# Delete.\n# "+marker+"\ntrue\n",
+		"#!/usr/bin/env bash\n# "+marker+"\ntrue\n")
+	checkRewrite(t, "BUILD.bazel",
+		"# Delete.\n# "+marker+"\nfilegroup(name = \"x\")\n",
+		"# "+marker+"\nfilegroup(name = \"x\")\n")
+}
+
 func TestRepositoryCommentConsumers(t *testing.T) {
 	t.Parallel()
 	checkRewrite(t, "packages/daemon/internal/api/contract_20261222000000_sample.go", "// Contract fixture.\n", "// Contract fixture.\n")

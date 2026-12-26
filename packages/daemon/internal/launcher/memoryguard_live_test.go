@@ -363,7 +363,7 @@ func (r *controllerLiveRun) prepare() string {
 		return fmt.Sprintf("%s is %q, want grow, mapped, shared, pool, protpool, sharedpool, latepool or band", controllerLiveScenarioEnv, r.scenario)
 	}
 	if pid := os.Getpid(); pid != 1 {
-		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard as a deployed one does (containerInit)", pid)
+		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard as a deployed one does (firstProcess)", pid)
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -460,19 +460,6 @@ func (r *controllerLiveRun) startGeneration() string {
 		r.stopSizes = sync.OnceFunc(r.logSizes())
 		r.t.Cleanup(r.stopSizes)
 	}
-	previous := newMemoryGuard
-	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
-		guard.Observe = r.watch.observe
-		sink := guard.Sink
-		guard.Sink = func(k memoryguard.Kill) {
-			r.watch.sink(k)
-			if sink != nil {
-				sink(k)
-			}
-		}
-		return previous(guard)
-	}
-	r.t.Cleanup(func() { newMemoryGuard = previous })
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(r.t, token)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -483,6 +470,17 @@ func (r *controllerLiveRun) startGeneration() string {
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
+	}
+	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+		guard.Observe = r.watch.observe
+		sink := guard.Sink
+		guard.Sink = func(k memoryguard.Kill) {
+			r.watch.sink(k)
+			if sink != nil {
+				sink(k)
+			}
+		}
+		return memoryguard.New(guard)
 	}
 	go func() {
 		err := Run(ctx, cfg)
@@ -2298,7 +2296,7 @@ func (r *issueLiveRun) prepare() string {
 		return fmt.Sprintf("%s is %q, want warm-up or empty for the original agent-rule scenario", issueLiveScenarioEnv, r.scenario)
 	}
 	if pid := os.Getpid(); pid != 1 {
-		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard and its roles' role-inits as a deployed one does (containerInit)", pid)
+		return fmt.Sprintf("the test binary is pid %d, not the container's first process: exec it as PID 1, so the launcher runs its guard and its roles' role-inits as a deployed one does (firstProcess)", pid)
 	}
 	switch text := os.Getenv(issueLiveAgentKillsEnv); text {
 	case "", "1":
@@ -2425,14 +2423,20 @@ func (r *issueLiveRun) startPod() string {
 	if err := layOutRoles(rolesDir, fixed, tokens); err != nil {
 		return err.Error()
 	}
-	useRoleLayout(r.t, home, homeMounts, fixed)
-	if reason := r.outsideRoleCover(rolesDir, scratch); reason != "" {
+	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
+	cfg := Config{
+		Sandbox: issueLiveSandbox, PodUID: "pod-live", RolesDir: rolesDir, Roles: issueLiveRoles,
+		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
+		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
+		StopGrace: controllerLiveStopGrace,
+	}
+	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot = home, homeMounts, fixed
+	cfg.roleInitLaunch = roleInitByTestBinary(r.t)
+	if reason := r.outsideRoleCover(cfg.cover(), scratch); reason != "" {
 		return reason
 	}
-	r.t.Chdir(scratch)
-	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
-	previous := newMemoryGuard
-	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+	cfg.gitLock.workDir = scratch
+	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
 		if r.scenario == "warm-up" {
 			guard.Observe = r.observe
 		} else {
@@ -2445,19 +2449,12 @@ func (r *issueLiveRun) startPod() string {
 				sink(k)
 			}
 		}
-		return previous(guard)
+		return memoryguard.New(guard)
 	}
-	r.t.Cleanup(func() { newMemoryGuard = previous })
 	listener := listenForLauncher(r.t, slices.Collect(maps.Values(tokens))...)
+	cfg.Connect = "tcp://" + listener.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	cfg := Config{
-		Connect: "tcp://" + listener.Addr().String(), Sandbox: issueLiveSandbox, PodUID: "pod-live",
-		RolesDir: rolesDir, Roles: issueLiveRoles,
-		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
-		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
-		StopGrace: controllerLiveStopGrace,
-	}
 	go func() {
 		err := Run(ctx, cfg)
 		listener.codeReturned(err)
@@ -2506,7 +2503,7 @@ func (r *issueLiveRun) startPod() string {
 	return ""
 }
 
-func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
+func (r *issueLiveRun) outsideRoleCover(cover RoleCover, scratch string) string {
 	var paths []string
 	for _, p := range []string{r.self, scratch} {
 		resolved, err := filepath.EvalSymlinks(p)
@@ -2515,7 +2512,7 @@ func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
 		}
 		paths = append(paths, resolved)
 	}
-	if err := eachReplaced(roleCoverFor(rolesDir, false), func(_ roleReplacement, replaced string) error {
+	if err := eachReplaced(cover, func(_ roleReplacement, replaced string) error {
 		for _, p := range paths {
 			if p == replaced || strings.HasPrefix(p, replaced+"/") {
 				return fmt.Errorf("%s is under %s, which a role's namespace replaces with its own: build the test binary, and run it with TMPDIR, outside it", p, replaced)
@@ -3285,7 +3282,7 @@ func (r *issueLiveRun) runWarmUp() (pass, fail string) {
 			return "", fmt.Sprintf("%s own namespace PID %q differs from the agent's start record %q: %v", name, own, started, err)
 		}
 		commands = append(commands, issueLiveCommand{pid: pid, name: name})
-		if err := controllerLiveWrite(filepath.Join(dir, name+".go"), "hold\n"); err != nil {
+		if err := writeFIFO(filepath.Join(dir, name+".go"), "hold\n"); err != nil {
 			return "", err.Error()
 		}
 		r.out.printf("command start name=%s pid=%d bytes=%d hold=%s", name, pid, issueLiveCommandBytes, issueLiveCommandFor)
@@ -3584,14 +3581,15 @@ func issueLiveWarmUpAgent() error {
 
 func issueLiveWarmUpCommand() error {
 	dir, name := os.Getenv(issueLiveDirEnv), os.Args[1]
+	release, err := heldFIFO(filepath.Join(dir, name+".go"))
+	if err != nil {
+		return err
+	}
 	if err := issueLiveOwnPID(dir, name); err != nil {
 		return err
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, name+".go")); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	if err := awaitFIFO(release); err != nil {
+		return err
 	}
 	held, err := holdAnonymous(issueLiveCommandBytes)
 	if err != nil {
