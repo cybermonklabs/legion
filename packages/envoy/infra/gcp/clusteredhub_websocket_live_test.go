@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -517,8 +519,39 @@ func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 	return listener.Addr().String(), target
 }
 
+type websocketRefusalLog struct {
+	serverErrors
+}
+
+func (l *websocketRefusalLog) Warnf(format string, v ...any) {
+	l.Errorf(format, v...)
+}
+
+type websocketRefusalObservation struct {
+	request   natscallout.Request
+	reconnect bool
+	injected  bool
+	err       error
+	ctxErr    error
+}
+
 func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	t.Parallel()
+	testClusteredNatsHubWebsocketReconnect(t, 0, 0)
+}
+
+func TestClusteredNatsHubWebsocketTemporaryRefusal(t *testing.T) {
+	t.Parallel()
+	t.Run("initial", func(t *testing.T) {
+		testClusteredNatsHubWebsocketReconnect(t, 1, 0)
+	})
+	t.Run("reconnect", func(t *testing.T) {
+		testClusteredNatsHubWebsocketReconnect(t, 0, 2)
+	})
+}
+
+func testClusteredNatsHubWebsocketReconnect(t *testing.T, initialRefusals, reconnectRefusals int) {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	staticSeed, staticKey := testnats.User(t)
 	_, fallbackKey := testnats.User(t)
@@ -562,18 +595,63 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	answer := oauthwire.Introspection{Active: true, Session: "ses_reconnect", Person: "person@example.com",
 		ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
+	temporary := initialRefusals+reconnectRefusals > 0
+	reconnectPhase := &atomic.Bool{}
+	var initialRemaining, reconnectRemaining atomic.Int64
+	initialRemaining.Store(int64(initialRefusals))
+	reconnectRemaining.Store(int64(reconnectRefusals))
+	introspectionFailure := errors.New("test session introspection dependency unavailable")
+	var refusals struct {
+		sync.Mutex
+		items []websocketRefusalObservation
+	}
 	deps := natscallout.Deps{Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
 		if got != token {
 			return oauthwire.Introspection{}, nil
 		}
 		return answer, nil
 	}}
-	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()},
+	decide := natscallout.DecideFunc(natscallout.Decide)
+	if temporary {
+		decide = func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, req natscallout.Request) (natscallout.Decision, error) {
+			phase := reconnectPhase.Load()
+			injected := false
+			dependency := deps.Introspect
+			deps.Introspect = func(ctx context.Context, got string) (oauthwire.Introspection, error) {
+				if got == token && req.Token == token {
+					switch {
+					case !phase && req.ServerID == first.ID():
+						injected = initialRemaining.Add(-1) >= 0
+					case phase && req.ServerID == second.ID():
+						injected = reconnectRemaining.Add(-1) >= 0
+					}
+					if injected {
+						return oauthwire.Introspection{}, introspectionFailure
+					}
+				}
+				return dependency(ctx, got)
+			}
+			decision, err := natscallout.Decide(ctx, deps, services, req)
+			ctxErr := ctx.Err()
+			if injected || err != nil || ctxErr != nil {
+				refusals.Lock()
+				refusals.items = append(refusals.items, websocketRefusalObservation{request: req, reconnect: phase, injected: injected, err: err, ctxErr: ctxErr})
+				refusals.Unlock()
+			}
+			return decision, err
+		}
+	}
+	callout, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
-		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
+		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps, decide)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
 	require.NoError(t, callout.Ready(testwait.Context(t)))
+	firstRefusals, secondRefusals := &websocketRefusalLog{}, &websocketRefusalLog{}
+	if temporary {
+		first.SetLogger(firstRefusals, false, false)
+		second.SetLogger(secondRefusals, false, false)
+	}
 
 	firstURL, err := url.Parse(first.WebsocketURL())
 	require.NoError(t, err)
@@ -582,38 +660,46 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	address, target := websocketTCPRoute(t, firstURL.Host)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	reconnectPhase := &atomic.Bool{}
 	dialer := fixedNameDialer{ctx: ctx, address: address, reconnectPhase: reconnectPhase, attempts: &testwait.Stream[websocketDialAttempt]{}}
 	var retryErrors struct {
 		sync.Mutex
-		errors []error
+		attempts     []error
+		asynchronous []error
 	}
-	recordRetryError := func(err error) {
+	recordRetryError := func(err error, attempt bool) {
 		retryErrors.Lock()
-		retryErrors.errors = append(retryErrors.errors, err)
+		if attempt {
+			retryErrors.attempts = append(retryErrors.attempts, err)
+		} else {
+			retryErrors.asynchronous = append(retryErrors.asynchronous, err)
+		}
 		retryErrors.Unlock()
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
 			retryErrors.Lock()
-			errors := retryErrors.errors
+			attempts, asynchronous := retryErrors.attempts, retryErrors.asynchronous
 			retryErrors.Unlock()
-			t.Logf("WSS asynchronous retry errors: %v", errors)
+			t.Logf("WSS reconnect-attempt errors: %v; asynchronous errors: %v", attempts, asynchronous)
 		}
 	})
 	reconnected := make(chan struct{})
 	reconnect := sync.OnceFunc(func() { close(reconnected) })
-	conn, err := natsgo.Connect("wss://nats.internal.example:443/", natsgo.Secure(tlsConfig),
+	options := []natsgo.Option{natsgo.Secure(tlsConfig),
 		natsgo.SetCustomDialer(dialer), natsgo.SkipHostLookup(), natsgo.IgnoreDiscoveredServers(),
 		natsgo.Timeout(testwait.UntilGiveUp(t)),
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
 		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(-1),
-		natsgo.IgnoreAuthErrorAbort(), natsgo.RetryOnFailedConnect(true),
-		natsgo.ReconnectErrHandler(func(_ *natsgo.Conn, err error) { recordRetryError(err) }),
-		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { recordRetryError(err) }),
-		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnect() }))
+		natsgo.ReconnectErrHandler(func(_ *natsgo.Conn, err error) { recordRetryError(err, true) }),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { recordRetryError(err, false) }),
+		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnect() }),
+	}
+	if temporary {
+		options = append(options, natsgo.IgnoreAuthErrorAbort(), natsgo.RetryOnFailedConnect(true))
+	}
+	conn, err := natsgo.Connect("wss://nats.internal.example:443/", options...)
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		cancel()
@@ -633,4 +719,53 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", testwait.Next(t, "the WSS reconnect dial destination", dialer.attempts, func(attempt websocketDialAttempt) bool { return attempt.reconnect }).address)
 	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)))
+	if temporary {
+		retryErrors.Lock()
+		attempts, asynchronous := retryErrors.attempts, retryErrors.asynchronous
+		retryErrors.Unlock()
+		require.Len(t, attempts, initialRefusals+reconnectRefusals, "only the injected introspection outages may fail a temporary-refusal attempt")
+		require.Len(t, asynchronous, reconnectRefusals, "only reconnect introspection outages produce asynchronous authorization errors")
+		for _, err := range attempts {
+			require.ErrorIs(t, err, natsgo.ErrAuthorization)
+		}
+		for _, err := range asynchronous {
+			require.ErrorIs(t, err, natsgo.ErrAuthorization)
+		}
+		if reconnectRefusals == 2 {
+			require.Equal(t, attempts[0].Error(), attempts[1].Error(), "the two reconnect refusals must produce identical client errors")
+		}
+		refusals.Lock()
+		observations := refusals.items
+		refusals.Unlock()
+		require.Len(t, observations, initialRefusals+reconnectRefusals, "every unexpected request-scoped decision remains a failure")
+		const introspectionRefusal = "broker unreachable: the token's introspection failed"
+		serverRefusal := "Auth callout service returned an error: " + introspectionRefusal
+		index := 0
+		for _, phase := range []struct {
+			log       *websocketRefusalLog
+			serverID  string
+			reconnect bool
+			count     int
+		}{{firstRefusals, first.ID(), false, initialRefusals}, {secondRefusals, second.ID(), true, reconnectRefusals}} {
+			for range phase.count {
+				observation := observations[index]
+				index++
+				require.Equal(t, phase.reconnect, observation.reconnect)
+				require.Equal(t, phase.serverID, observation.request.ServerID)
+				require.NotEmpty(t, observation.request.UserNkey)
+				require.NotEmpty(t, observation.request.Nonce)
+				require.Equal(t, token, observation.request.Token)
+				require.True(t, observation.injected)
+				require.NoError(t, observation.ctxErr, "an ended decision context is not the injected introspection outage")
+				var refused *natscallout.Refusal
+				require.ErrorAs(t, observation.err, &refused)
+				require.Equal(t, "broker_unreachable", refused.Label)
+				require.Equal(t, introspectionRefusal, refused.Reason)
+				require.ErrorIs(t, refused.Cause, introspectionFailure)
+				require.Equal(t, serverRefusal, testwait.Next(t, "the server's signed introspection outage refusal", &phase.log.Stream, func(line string) bool {
+					return strings.HasPrefix(line, "Auth callout service returned an error:")
+				}))
+			}
+		}
+	}
 }
