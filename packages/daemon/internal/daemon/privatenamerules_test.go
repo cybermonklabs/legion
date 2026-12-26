@@ -125,7 +125,7 @@ func TestThePrivateNameRulesAreALaunchSecretWhereTheDeploymentNamesAFile(t *test
 			d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
 
 			root := lastLaunch(t, rt, d.spawn(architect()))
-			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, Prompt: "Wait."}))
+			worker := lastLaunch(t, rt, d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleImplementer, OldPrompt: "Wait."}))
 			for kind, spec := range map[string]runtime.SpawnSpec{"root": root, "worker": worker} {
 				got, carried := spec.Secrets[leakguard.RulesSecret]
 				if carried != (want != "") || got != want {

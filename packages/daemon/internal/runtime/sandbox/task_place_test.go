@@ -43,8 +43,15 @@ func locatedPod(t *testing.T, g *rig, loc runtime.Locator) (*sandbox, *corev1.Po
 
 func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil, withWaitsToTheirSpan())
+	const runningBranch = "legion/LEGION-208.running"
+	store := &replacementTaskStore{fakeStore: newFakeStore(), branches: []string{runningBranch}}
+	g := newRig(t, nil, withWaitsToTheirSpan(), withOptions(func(o *Options) { o.Store = store }))
 	shared := g.spawn(rootSpec(t))
+	_, issuePod := locatedPod(t, g, shared)
+	const restoreBranchesEnv = "LEGION_WORKSPACE_TASK_BRANCHES"
+	if got := envOf(issuePod.Spec.InitContainers[0])[restoreBranchesEnv]; got != runningBranch {
+		t.Fatalf("issue pod's workspace-init restores branches %q, want %q", got, runningBranch)
+	}
 	review := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
 	first := g.spawn(review)
 	same := g.spawn(withTaskPlace(testSpec(t, otherToken, claim.RoleReviewer, testTree), runtime.PlacePod, "review"))
@@ -73,6 +80,9 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 	init := pod.Spec.InitContainers[0].Command
 	if !slices.Contains(init, "--task-branch") || !slices.Contains(init, review.Place.Branch) || !slices.Contains(init, "--task-revision") || !slices.Contains(init, review.Place.At) {
 		t.Errorf("task-pod workspace-init received %v, want its branch and revision", init)
+	}
+	if got := envOf(pod.Spec.InitContainers[0])[restoreBranchesEnv]; got != "" {
+		t.Errorf("task pod's workspace-init restores the issue's running branches %q", got)
 	}
 	env := startEnv(lastStart(t, g, review.Claim))
 	if env[taskCopyBranchEnv] != review.Place.Branch || env[taskCopyRevisionEnv] != review.Place.At {
@@ -224,6 +234,23 @@ func TestPlacedWorktreeStartsInTheIssueSandboxWithATaskCopyRequest(t *testing.T)
 	}
 	if slices.Contains(start.Argv, "--warm-codegraph") {
 		t.Error("the worktree launch still starts codegraph in the issue's working copy")
+	}
+}
+
+func TestColdWorktreeLaunchLeavesItsPinnedCopyToRoleInit(t *testing.T) {
+	t.Parallel()
+	spec := withTaskPlace(workerSpec(t), runtime.PlaceWorktree, "test")
+	const otherBranch = "legion/LEGION-208.other"
+	store := &replacementTaskStore{fakeStore: newFakeStore(), branches: []string{otherBranch, spec.Place.Branch}}
+	g := newRig(t, nil, withWaitsToTheirSpan(), withOptions(func(o *Options) { o.Store = store }))
+	loc := g.spawn(spec)
+	_, pod := locatedPod(t, g, loc)
+	init := slices.IndexFunc(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == "workspace-init" })
+	if init < 0 {
+		t.Fatal("the issue pod has no workspace-init container")
+	}
+	if got := envOf(pod.Spec.InitContainers[init])["LEGION_WORKSPACE_TASK_BRANCHES"]; got != otherBranch {
+		t.Errorf("workspace-init restores %q, want only %q so role init can create %s at its pinned revision", got, otherBranch, spec.Place.Branch)
 	}
 }
 

@@ -43,7 +43,7 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	}
 	cut := all[at].Version
 	applyMigrationsForClaimSeeding(t, st, all, func(version int) bool {
-		return version >= cut
+		return version >= cut && !planColumnMigrations[version]
 	})
 	return st
 }

@@ -86,6 +86,20 @@ func (r podRolesRuntime) PodLacksReviewCommits(_ string, role claim.Role) (strin
 	return r.made.Pod, reason, true
 }
 
+// PodLacksSHA256ReviewHeads reads a pod made below the sha256-review-heads entry, or recording no
+// maker, as one whose role-init cannot prepare a review of a 64-digit head.
+func (r podRolesRuntime) PodLacksSHA256ReviewHeads(string, string) (string, runtime.DriftReason, bool) {
+	made, err := strconv.Atoi(r.made.Recorded)
+	if r.made.Pod == "" || r.made.Present && err == nil && made >= api.DaemonAPISHA256ReviewHeads() {
+		return "", runtime.DriftReason{}, false
+	}
+	return r.made.Pod, runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(r.made.Pod)}, true
+}
+
+func sha256ReviewHeadsFakeReason(pod string) string {
+	return "pod " + pod + " cannot prepare a review of a 64-digit head"
+}
+
 func belowReviewCommits(pod string) sandbox.PodContract {
 	return sandbox.PodContract{Pod: pod, Recorded: strconv.Itoa(api.DaemonAPIWorkspaceMergedHeads()), Present: true}
 }

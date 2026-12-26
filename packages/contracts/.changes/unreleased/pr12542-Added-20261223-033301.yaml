@@ -1,0 +1,5 @@
+kind: Added
+body: Check result requests can carry a pass from an earlier commit, and carried results include their source commit.
+time: 2026-12-23T03:33:01.549885997Z
+custom:
+    Issue: pr12542

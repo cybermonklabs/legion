@@ -68,7 +68,7 @@ func (l *tookLaunches) wantRead(t *testing.T, want runtime.TakenPod, why, read s
 
 func readTaken(claim claim.Token, name, pod string, act runtime.RecordedAct, repo string) runtime.TakenPod {
 	return runtime.TakenPod{Claim: claim, Issue: testTree, Sandbox: name, PodUID: pod, Act: act, Repository: repo,
-		Work: runtime.WorkspaceWork{Head: oneCommitRead.Head, Commits: []string{tookCommit}, Count: 1, PodUID: pod}}
+		Work: runtime.WorkspaceWork{Head: oneCommitRead.Head, Commits: []string{tookCommit}, Count: 1, PodUID: pod, SideHeadsRead: true}}
 }
 
 func noReadSent(t *testing.T, g *rig, tokens ...claim.Token) {

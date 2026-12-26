@@ -134,17 +134,17 @@ func TestTheIssuesMessagesOfATasksCountsNameTheTask(t *testing.T) {
 		}
 		fired := "Legion hook work-back fired at 5 moves back: reviewing to implementing. Prompted: implementer, reviewer. Task: a."
 		if posted := firingMessages(t, pool); !sameStrings(posted, []string{fired}) {
-			t.Fatalf("the hook's messages on %s = %q, want the one message %q, naming task a", root.Key, posted, fired)
+			t.Fatalf("the hook's comments on %s = %q, want the one comment %q, naming task a", root.Key, posted, fired)
 		}
 	})
 	t.Run("the default task", func(t *testing.T) {
 		posted := firingMessages(t, defaultTaskWorkedBack(t))
 		if len(posted) == 0 {
-			t.Fatal("the work-back hook posted no message at the default task's move back, want its firing's message")
+			t.Fatal("the work-back hook posted no comment at the default task's move back, want its firing's comment")
 		}
 		for _, message := range posted {
 			if !strings.HasSuffix(message, " Task: default.") {
-				t.Errorf("the hook's message reads %q, want it to end %q", message, " Task: default.")
+				t.Errorf("the hook's comment reads %q, want it to end %q", message, " Task: default.")
 			}
 		}
 	})
