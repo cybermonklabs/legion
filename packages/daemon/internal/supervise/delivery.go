@@ -1342,6 +1342,11 @@ func (m *Machine) roleCommits(ctx context.Context) (bool, error) {
 }
 
 func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
+	if m.claim.Role == claim.RoleRetro {
+		if held, err := m.taskProcessHeld(ctx); held || err != nil {
+			return false, err
+		}
+	}
 	commits, err := m.roleCommits(ctx)
 	if err != nil {
 		return false, err

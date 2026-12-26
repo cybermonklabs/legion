@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -236,6 +238,15 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	}
 }
 
+type twoMergeRetroSpecs struct {
+	outboxSpecs
+	head string
+}
+
+func (s twoMergeRetroSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{ReviewHead: s.head}, nil
+}
+
 func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -253,6 +264,8 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			ctx := t.Context()
 			const issue, project, task = custodyTestIssue, "LEGION", "generated/retro/1/default/build"
 			const revision, eventID = 10, 12
+			const leftHead = "05aa35784a2d31b8b099ad4b9c2c82509bd7827c"
+			const rightHead = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
@@ -264,6 +277,17 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			rig := newIssueRig(t)
 			onTheClaimsStore(rig.sup, st, true)
 			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			var legacyHeadVisible atomic.Bool
+			rig.sup.deps.Specs = twoMergeRetroSpecs{head: rightHead}
+			rig.sup.deps.RoleCommits = func(_ context.Context, _ string, role claim.Role) (bool, error) {
+				return role != claim.RoleRetro, nil
+			}
+			rig.sup.deps.ReviewHead = func(_ context.Context, _ string, role claim.Role, _ claim.Token) (string, error) {
+				if role == claim.RoleRetro && legacyHeadVisible.Load() {
+					return leftHead, nil
+				}
+				return "", nil
+			}
 			life, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -403,6 +427,17 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			if tc.keeps {
 				if got.State != supervise.StateWorking || got.Session != c.Session || got.Pending == nil || got.Pending.ID != launch.BindingID {
 					t.Fatalf("the held retro lost its bound turn after verified close: state %s, session %s, delivery %+v", got.State, got.Session, got.Pending)
+				}
+				if got.ReviewLaunchHead != rightHead || got.ReviewLaunchGeneration != got.Generation {
+					t.Fatalf("right retro launched at %s/%d, want %s/%d", got.ReviewLaunchHead, got.ReviewLaunchGeneration, rightHead, got.Generation)
+				}
+				if held, err := st.TaskProcessHeld(ctx, got); err != nil || !held {
+					t.Fatalf("the original retro launch must still hold its process after verified close: %t, %v", held, err)
+				}
+				legacyHeadVisible.Store(true)
+				if holds, err := retro.ReviewHeadHolds(ctx); err != nil || !holds {
+					t.Fatalf("the bound right retro compared its exact head %s with the unrelated left head %s after close: holds=%t, error=%v",
+						rightHead, leftHead, holds, err)
 				}
 			} else if got.State != supervise.StateQueued || !got.EndedWork.Turn {
 				t.Fatalf("the stale retro still has its turn after verified close: state %s, ended work %+v", got.State, got.EndedWork)
