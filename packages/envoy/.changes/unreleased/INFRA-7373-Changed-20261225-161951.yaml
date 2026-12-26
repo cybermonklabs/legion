@@ -6,7 +6,12 @@ body: |-
   `priority_members_fields_fill` and `priority_members_order_fill`. Their tables stay for one more
   release, because the release before reads them while a release rolls out. Before you upgrade an
   existing database, check that its fills finished ("Migrations" in Running Dispatch has the query).
-  If not, run `legion-envoy-v45.3.0` on it until they finish, then upgrade.
+  If not, keep a database running `legion-envoy-v45.3.0` or later on its own release until they
+  finish. Upgrade an older database to `legion-envoy-v45.3.0` first and wait for completion before
+  upgrading further. A failed completion query does not confirm that the fills finished.
+  Replay preparation and reset refuse a seed whose retired fills are unfinished or cannot be
+  read. Search rows can be rebuilt through the ordinary queue without resetting a fill marker;
+  the Search guide gives the SQL.
   A search of the present no longer answers `503 SEARCH_ITEMS_NOT_FILLED`, and
   `GET /api/v1/search/coverage` and `GET /api/v2/search-coverage` no longer answer
   `503 SEARCH_COVERAGE_NOT_FILLED`: on a database whose rows were loaded with triggers off, they

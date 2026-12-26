@@ -99,6 +99,8 @@
 ["TestArtifactRemovalReadsOnlyTheAsksThatNameIt"]	1800
 ["TestAskReplyBackfillsMoveOnlyTheRepliesTheyOwn"]	1800
 ["TestAskReplyBackfillsTerminateOnACyclicReplyChain"]	1800
+["TestBM25CountsFillShrinksAfterABatchThatHeldTheLockLong"]	1800
+["TestBM25CountsFillSizesItsBatchesByTheirTime"]	1800
 ["TestBM25IndexBuildUsesTheSharedConfiguration"]	1800
 ["TestBlockRefListedFindsItsTargetByTheNodeIDIndex"]	1800
 ["TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone"]	1800
@@ -362,8 +364,6 @@
 ["TestSearchIndexesAPathologicalBodyInBoundedTime"]	1800
 ["TestSearchMigrationsLockOneTableAtATime"]	1800
 ["TestSearchTableFillCompleteFromTheMigration"]	1800
-["TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong"]	1800
-["TestSearchTableFillSizesItsBatchesByTheirTime"]	1800
 ["TestSearchTableHoldsFixedValuesOnly"]	1800
 ["TestSearchTableKeepsADocumentsWholeVectorBesideItsName"]	1800
 ["TestSearchTableNormalizesNames"]	1800

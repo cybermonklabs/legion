@@ -569,7 +569,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 			return
 		}
 	}
-	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	source := listingSource(len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	var listed *routeRoster
 	var argument []byte

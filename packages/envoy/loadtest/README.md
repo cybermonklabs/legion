@@ -124,7 +124,7 @@ same step before and after its change, and compares the two rows.
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
 | `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
-| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
+| `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call, and the check that a replay seed's one-time fills finished (`retired_fills_finished`), which the replay commands of `stack.sh` and `cluster/cluster.sh` both make (Finishing the seed's one-time fills, below) |
 | `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
 | `*_test.go` | Unit tests, including conditional reads, route-cost reporting, and credential and private-name protection. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | Captured, scrubbed fixtures used by credential and private-name protection checks: Cloud Logging and Cloud Monitoring pages and an artifact answer. Its `README.md` gives the capture commands and what the scrub replaced. |
@@ -970,7 +970,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
-| `stack.sh reset --replay [LOG]` | The same from this build's prepared replay template (The replay, below), refused without one; before Dispatch starts, `loadgen replay-checksum -db dispatch` into `$LOADTEST_ROOT/replay/last-reset.json`. |
+| `stack.sh reset --replay [LOG]` | The same from this build's prepared replay template (The replay, below), refused without one, or while the template's one-time fills are not confirmed finished; before Dispatch starts, `loadgen replay-checksum -db dispatch` into `$LOADTEST_ROOT/replay/last-reset.json`. |
 | `stack.sh restart-dispatch` | Stops Dispatch by the pid in its pidfile (SIGTERM, then SIGKILL after 60 s) and starts it again as the last `reset` started it: the binary and database, the Postgres path (`pg_direct`), the listener path (`envoy_rtt`) and the log (`dispatch_log`) that `stack.json` recorded, the log appended after a `stack.sh: restart-dispatch` line. It uses the same migration and readiness checks as `reset`, and writes the new pid into `stack.json` and the pidfile. The listener's latency proxy keeps running. `loadgen run -restart-at` calls it. |
 | `stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N]` | Prints a replay manifest from `replay-pack`'s JSON, the bundle's `bundle.meta.json` and `replay-seed`'s `seed.meta.json` (`"seed": null` without `--seed-dir`), every part at version N (default 1). |
 | `stack.sh replay-get [--manifest FILE] [--from-dir DIR]` | Gets, verifies and unpacks the manifest's bundle, and restores its seed dump into the template `dispatch_replay_seed` (The replay, below). |
@@ -2471,8 +2471,8 @@ holds the restored replay seed (`stack.sh replay-seed`'s dump), whose
 # One replay step (setup, start, replay-get, replay-prepare, reset --replay, loadgen run, tables).
 # LOADTEST_REPLAY_ISSUE names the issue the bundle's and the seed's parts are file artifacts of:
 LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05
-# The same on Dispatch at production's commit of 2026-10-26, Dispatch on one core:
-LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05-35ef --replay --rate 0.05 --dispatch-commit 35efd326 --gomaxprocs 1
+# The same on Dispatch at another commit, no older than the seed's migration, Dispatch on one core:
+LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05-rev --replay --rate 0.05 --dispatch-commit <rev> --gomaxprocs 1
 # What a run would send, without a stack (counts only; no issue, it downloads nothing):
 packages/envoy/loadtest/stack.sh loadgen replay-plan -replay-inputs "$LOADTEST_ROOT/replay/bundle" -replay-rate 0.05
 ```
@@ -2496,10 +2496,12 @@ specs, 385 block maps and a roster of 452 sessions. No document version lacks a 
 
 **The seed** (`stack.sh replay-seed --bundle DIR`, `loadgen replay-seed`) recreates the bundle's
 state through Dispatch's API with Dispatch at 35efd326, production's commit on 2026-10-26
-(migration 0114). The dump is at a migration no newer than main's, so every later commit migrates
-it forward in `replay-prepare`. Every issue is recreated at its number, and every logged id is
-mapped to its local one in `public.loadtest_replay_ids` as it goes, so a killed seed resumes
-(`--resume`). Each anchor's rule is recorded in `public.loadtest_replay_anchors`. What it writes:
+(migration 0114). That is older than the tables of ten one-time fills that Dispatch no longer runs,
+so `replay-prepare` refuses the dump until those fills finished on it (Finishing the seed's one-time
+fills, below), and then the build under test migrates it forward. Every issue is recreated at its
+number, and every logged id is mapped to its local one in `public.loadtest_replay_ids` as it goes,
+so a killed seed resumes (`--resume`). Each anchor's rule is recorded in
+`public.loadtest_replay_anchors`. What it writes:
 
 - **History at real sizes** (`planHistory`). A document gets production's version count, and
   version n changes as many bytes as production's version n did. Each version before the restore
@@ -2585,7 +2587,8 @@ artifacts of; a `--replay` step without it is refused before anything starts):
 3. `stack.sh replay-get --manifest FILE` (default `replay-2026-10-26.json`), which downloads the
    parts from `LOADTEST_REPLAY_ISSUE`; once done, it only checks the sha256 of the parts and the
    bundle's files.
-4. `stack.sh replay-prepare`: this build's template, made once per build.
+4. `stack.sh replay-prepare`: this build's template, made once per build. It ends the step while the
+   seed's one-time fills are not confirmed finished.
 5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
 6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
    with `--rate`, `--reads`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster` and
@@ -2668,9 +2671,13 @@ first. A null seed restores nothing. The pilot's 11 MB dump restored in 3 s.
 
 **`stack.sh replay-prepare`** keys the template by the first 16 hex of `bin/envoy-dispatch.json`'s
 `dispatch_binary_sha256`. It refuses, before anything starts, a build whose `newest_migration` is
-older than the seed's migration (naming both) and a seed whose check did not pass. A template
-recorded complete for the same seed dump is reused. Otherwise it creates `dispatch_replay_<key>`
-from `dispatch_replay_seed`, restarts NATS on a fresh store and the listener, then uses the
+older than the migration that `dispatch_replay_seed` holds (naming both) and a seed whose check did
+not pass. A template recorded complete for the same seed dump is reused when its one-time fills are
+confirmed finished. When there is no such template to reuse, `replay-prepare` checks the fills of
+`dispatch_replay_seed` and refuses a seed whose fills are not confirmed finished, also before
+anything starts (Finishing the seed's one-time fills, below). Otherwise it creates
+`dispatch_replay_<key>` from `dispatch_replay_seed`, restarts NATS on a fresh store and the
+listener, then uses the
 stack's startup sequence on the copy, directly against Postgres. With a build that supports
 `migrate`, it runs that command first and waits for `/readyz`; otherwise Dispatch migrates at
 boot. Both paths wait for `/healthz` to report `ok` and `nats` (within 1,800 s), then wait for the
@@ -2684,8 +2691,35 @@ recently used templates are kept; older ones are dropped with their records. On 
 (20 seeded issues), the checkout's build (migration 114 to 129) took 152 s, 117 s of it the
 backfill and 31 s the quiet wait; 35efd326 (114 to 114) took 34 s.
 
+**Finishing the seed's one-time fills.** Dispatch no longer runs ten one-time fills of earlier
+releases, so on a seed they never reached, the build under test leaves the seed's rows out of
+searches, issue lists and priorities, and a replay measures reads that find almost nothing. So
+`replay-prepare`, `reset --replay` and `cluster.sh replay` ask the database whether the fills
+finished (`common.sh`, `RETIRED_FILLS_SQL`), and `replay-prepare` asks before it starts the build
+under test. Each fill has its own mark of the end: `session_titles_backfill` and
+`issue_sessions_fill` hold no row, `search_coverage_filled` holds one, and each of the other seven
+tables holds a row whose `done` is true. A missing row in one of those eight counts as unfinished,
+and so does a query that fails, as it does on the 2026-10-26 dump, which has none of the tables.
+
+To finish them:
+
+- On a database that `legion-envoy-v45.3.0` or a later release that still runs the fills has
+  migrated, keep that release running.
+- On an older database, the 2026-10-26 dump among them, run `legion-envoy-v45.3.0`, which migrates it
+  first. On that dump, its migration `20261111210103_projects_default_assignee_not_null` needs the
+  repair that The replay on the copy (below) gives.
+- Stop that release once the query under Migrations in
+  `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0, and only then start the build
+  under test.
+
+On the local stack, do this on `dispatch_replay_seed` itself, then run `replay-prepare` again.
+`cluster.sh replay-prepare` restores the manifest's dump each time, so it needs a dump taken after
+the fills finished (`pg_dump -Fc`) and a manifest whose `seed` describes that dump: `dump_sha256`,
+`bytes`, `compression`, `migration` and `parts`.
+
 **`stack.sh reset --replay`** recreates database `dispatch` from this build's prepared template
-(refused without one: run `replay-prepare`), then, before Dispatch starts, writes
+(refused without one, or while its one-time fills are not confirmed finished: run
+`replay-prepare`), then, before Dispatch starts, writes
 `replay/last-reset.json` {`template`, `key`, `seed_dump_sha256`, `checksum` (`loadgen
 replay-checksum -db dispatch`), `migration`, `prepared` (the template's record), `backfill_empty`
 (the block index owes nothing, or its tables are absent), `reset_at`}. Two resets from one template
@@ -4352,8 +4386,8 @@ job name never share a directory. Browser typing is given none.
 | `soak [--duration 60m]` | The step `10x-hour`. |
 | `db-size CPU MEMORY` | Postgres at the Cloud SQL tier of CPU and MEMORY (for example `4 15Gi`), restarted on the same claim. Postgres's `cpu.max` must then read the new limit. |
 | `redeploy --dispatch-commit SHA` | Dispatch on the image of another commit, then a reset. A before-and-after pair runs on one copy. |
-| `replay-prepare [--manifest FILE] [--from-dir DIR]` | The replay's template `dispatch_replay` (The replay on the copy, below). It refuses, before it touches the copy, a manifest whose seed is null or whose seed check failed. |
-| `replay NAME [--from 0] [--to 39m] [--typing [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]] [--open-docs M]` | One replay step from `dispatch_replay` (refused without it) over the sub-window FROM to TO after 22:55, with the same Postgres data volume guard as a step (below), then the step's after-work and `loadgen codepaths` beside the outage. `--typing` adds browser typing (below). `--open-docs M` runs the open-documents drive at multiple M beside the replay, its issues in the project of the replay bundle's `state.json`, and judges it (Open documents, above). |
+| `replay-prepare [--manifest FILE] [--from-dir DIR]` | The replay's template `dispatch_replay` (The replay on the copy, below). It refuses, before it touches the copy, a manifest whose seed is null or whose seed check failed, and, before it starts Dispatch, a seed whose one-time fills are not confirmed finished. |
+| `replay NAME [--from 0] [--to 39m] [--typing [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]] [--open-docs M]` | One replay step from `dispatch_replay` (refused without it, or while its one-time fills are not confirmed finished) over the sub-window FROM to TO after 22:55, with the same Postgres data volume guard as a step (below), then the step's after-work and `loadgen codepaths` beside the outage. `--typing` adds browser typing (below). `--open-docs M` runs the open-documents drive at multiple M beside the replay, its issues in the project of the replay bundle's `state.json`, and judges it (Open documents, above). |
 | `open-docs NAME --multiple M [--warmup 5m] [--duration 1h] [--updates-per-minute 1]` | The open-documents drive alone, into `steps/NAME` (Open documents, above): the reset, a container snapshot, `loadgen open-docs` in the drive's Job at M × the reading's documents in the project `LGD`, a second snapshot and the crash check, then on this pod `loadgen open-docs-series` and `loadgen open-docs-judge` against the target M × 35. It needs `seed` first. It exits with the judge's status, 0 on a pass and 1 on a miss. It refuses, before it touches the copy, an M that is not a whole number from 1 to 100, a `--warmup` that is not 0 or a whole number of s, m or h, a `--duration` that is not a whole number of them, an `--updates-per-minute` not above 0, a step directory that exists, and a pod whose metadata server names no GCP project. |
 | `collect [--upload-issue KEY]` | The cross-step outputs, with every step in the order the steps ran (`meta.json` `start`): `STORED-ORDER.md` (with each step's typing), `TABLES.md`, `loadgen curves` into `curves/` over every step but the phase `replay`'s, those that ran browser typing and those the open-documents drive ran in (the phase `open-docs`, and each step with an `open-docs.json`), and `loadgen codepaths` in each step directory that holds `summary.json` (a replay step's with the flags `replay` gives it). Then it packs each phase and the phase `results`. A failed command is reported, the rest still runs, and `collect` exits with status 1. |
 | `status` | The lock, the run, its PID namespace when it is not this one, its hold, its heartbeat and sampler, and its pods. It runs from any PID namespace. |
@@ -4415,7 +4449,9 @@ copied from `--from-dir`; the joined bundle parts against `tar_zst_sha256`, unpa
 `loadgen replay-verify-bundle`; the joined seed parts against `dump_sha256`. In the copy: Dispatch
 and the listener to 0; a fresh database `dispatch`; the dump streamed into the Postgres pod (on
 its claim, its sha256 checked there) and `pg_restore --no-owner --no-privileges -j 8` into it,
-which must give the manifest's migration; a seed that holds `loadtest.replay_ids` and no
+which must give the manifest's migration; a stop there while the seed's one-time fills are not
+confirmed finished (Finishing the seed's one-time fills, above), with no Dispatch started and no
+template made; a seed that holds `loadtest.replay_ids` and no
 `public.loadtest_replay_ids` gets its id map and anchors moved into `public` as
 `public.loadtest_replay_ids` and `public.loadtest_replay_anchors`, the names
 `loadgen run -source replay` reads, in one transaction that drops the schema `loadtest` too
@@ -4436,9 +4472,12 @@ backfill tables, those that exist, empty
 (`document_block_versions` with a null version, `block_grammar_owed`; at most 3,600 s); the quiet
 check from the sampler's reads of Dispatch's container (below 0.05 cores over 30 s, at most
 900 s); Dispatch and the listener to 0; `vacuum analyze`; `loadgen replay-checksum` from the
-runner; the rename to the template `dispatch_replay`. A template of the same seed dump is reused.
+runner; the rename to the template `dispatch_replay`. A template of the same seed dump is reused
+when its one-time fills are confirmed finished, and otherwise `replay-prepare` stops and changes
+nothing in the copy.
 
-**`replay NAME`** resets as each step does, but from `dispatch_replay`, and reads
+**`replay NAME`** stops before it makes its step directory while `dispatch_replay`'s one-time fills
+are not confirmed finished. It resets as each step does, but from `dispatch_replay`, and reads
 `loadgen replay-checksum` of the new database before Dispatch starts (`reset.json` `checksum`).
 It copies the bundle into the runner (`/work/bundle`, checked again there), and writes the two
 files `loadgen run` reads for the replay's inputs under the runner's `LOADTEST_ROOT=/work/root`:

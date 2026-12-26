@@ -47,7 +47,6 @@ var issueStatusOutsidePlace = len(model.IssueStatuses) + 1
 
 var issueStatusCase = issueStatusOrderSQL("i.status", false)
 
-// a cut is refused (refuseListingFilterAtCut), so it has no such text, and /api/v2 answers no
 var (
 	listIssuesQueryAtCut     = issueSummaryQuery(false, false, true, listingAtCut)
 	listIssuesPageQueryAtCut = issueSummaryQuery(false, true, true, listingAtCut)
@@ -105,8 +104,8 @@ func (texts listingTexts) selectText(pinned, paged bool, source issueListingSour
 	return texts.walk.pick(pinned, paged)
 }
 
-func (s *server) listingSource(ctx context.Context, namesAdvances bool) issueListingSource {
-	if _, atCut := asof.CutFrom(ctx); atCut || !namesAdvances {
+func listingSource(namesAdvances bool) issueListingSource {
+	if !namesAdvances {
 		return listingWalk
 	}
 	return listingResolved
@@ -409,7 +408,6 @@ const issueAdvancesJoin = `left join advances on advances.issue_key = i.key`
 
 const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 
-// it is bounded by parentDepthCap, which no chain passes (refuseParentTooDeep), so a descendant
 var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'`)
 
@@ -869,7 +867,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, login)
 	}
 	inSQL := page != nil && routeStatus == ""
-	// At a cut the request carries no pinned filter (refuseListingFilterAtCut), and the listing
 	_, atCut := asof.CutFrom(r.Context())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		s.listPriorityPage(w, r, priority, open, page)
@@ -890,7 +887,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	case order == issuelist.SortRank:
 		source := listingAtCut
 		if !atCut {
-			source = s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+			source = listingSource(len(advances) > 0 || noAdvances || anyAdvances)
 		}
 		scope := rankScopeOneProject
 		if project == "" {
@@ -908,7 +905,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	case atCut:
 		listQuery = listIssuesQueryAtCut
 	default:
-		source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+		source := listingSource(len(advances) > 0 || noAdvances || anyAdvances)
 		listQuery = listingTextsV1.selectText(pinned, inSQL, source)
 	}
 	if inSQL {

@@ -31,8 +31,9 @@
 #                           (its log to LOG) and wait for /readyz on those builds, then /healthz.
 #   stack.sh reset --replay [LOG]
 #                           the same from this build's prepared replay template (replay-prepare;
-#                           refused without one), and before Dispatch starts, `loadgen replay-checksum
-#                           -db dispatch` into $LOADTEST_ROOT/replay/last-reset.json.
+#                           refused without one or while its retired fills are not confirmed finished),
+#                           and before Dispatch starts, `loadgen replay-checksum -db dispatch`
+#                           into $LOADTEST_ROOT/replay/last-reset.json.
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same database and listener path, its log appended), with the same
@@ -79,7 +80,9 @@
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
 #                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
 #                           backfill done, quiet, vacuumed (replay/prepared/<key>.json). Reused once
-#                           made; the 3 most recently used are kept.
+#                           made; the 3 most recently used are kept. A seed or cached template whose
+#                           retired fills are not confirmed finished is not used; the refusal says
+#                           how to finish them with an earlier release.
 #
 # A Dispatch built from another commit (build_dispatch_at) is built in a `git archive` export of that
 # commit's packages/envoy under $LOADTEST_ROOT/dispatch-src/<commit>[-<patch sha256, 12 hex>], with

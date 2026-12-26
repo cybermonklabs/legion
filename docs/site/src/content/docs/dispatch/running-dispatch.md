@@ -506,7 +506,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass version-counts-fill` (while this build's receipt is missing), `pass decisions-phase-1`
+  `pass version-counts-fill`, `pass task-run-starts-fill` and `pass decisions-phase-1`
   (while this build's receipt is missing), `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -1383,10 +1383,10 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `artifact_version_counts` fill, the decisions step's first
-   phase, the parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
-   outside the anchor artifact index, zero included. After the release passes, it builds the
+   release passes in this order: the `artifact_version_counts` fill, the readable task-run starts
+   fill, the decisions step's first phase, the parent status repair (with a project in
+   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the dashboard assets'
+   publication and pruning. It logs how many asks are outside the anchor artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1422,20 +1422,23 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
-This version reads what nine one-time fills of earlier releases wrote as complete, and runs none of them.
+This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
 Before you upgrade an existing database, run this query on it.
-If it does not answer `0`, run `legion-envoy-v45.3.0` on the database until it does, then upgrade:
+If it does not answer `0`, keep a database running `legion-envoy-v45.3.0` or later on its own release until it does.
+A database running an older release must first upgrade to `legion-envoy-v45.3.0` and wait for `0` before upgrading further.
+A failed query, including one whose fill tables do not exist yet, does not confirm completion.
 
 ```sql
 select (select count(*) from session_titles_backfill)
      + (select count(*) from issue_sessions_fill)
-     + (select count(*) from document_search_backfill where not done)
-     + (select count(*) from embeddings_project_key_backfill where not done)
-     + (select count(*) from search_items_fill where not done)
-     + (select count(*) from issue_resolved_fill where not done)
-     + (select count(*) from priority_members_fill where not done)
-     + (select count(*) from priority_members_fields_fill where not done)
-     + (select count(*) from priority_members_order_fill where not done) as unfinished;
+     + case when exists (select from document_search_backfill where done) then 0 else 1 end
+     + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
+     + case when exists (select from search_items_fill where done) then 0 else 1 end
+     + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
+     + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
 ```
 
 Otherwise searches, issue lists, priorities and session names leave out or misreport the rows a fill had not reached.
@@ -1451,6 +1454,10 @@ What the release passes leave, and how each one fails:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
+- The readable task-run starts fill records, for each plan task in a stored document version,
+  the first version of its current run in `artifact_version_forms.task_run_starts`.
+  It defers unreadable versions and records a `task-run-starts-fill` receipt in
+  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

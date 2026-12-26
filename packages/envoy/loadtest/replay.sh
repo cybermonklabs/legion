@@ -425,18 +425,21 @@ cmd_replay_prepare() {
   { [ -f "$restored" ] && db_exists "$REPLAY_SEED_DB"; } ||
     die "no restored replay seed (database $REPLAY_SEED_DB and $restored); run stack.sh replay-get first"
   local seed_migration seed_sha
-  seed_migration=$(jq -er .migration "$restored")
+  seed_migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
   seed_sha=$(jq -er .seed_dump_sha256 "$restored")
   ((BUILD_MIGRATION >= seed_migration)) ||
     die "this build (envoy-dispatch from $BUILD_COMMIT) has newest migration $BUILD_MIGRATION, older than the replay seed's $seed_migration; build a newer Dispatch (LOADTEST_DISPATCH_COMMIT=<rev> stack.sh setup)"
   [ "$(jq -r .check_passed "$restored")" = true ] ||
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
-  if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ]; then
+  if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ] &&
+    retired_fills_finished sql "$db"; then
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
   fi
+  retired_fills_finished sql "$REPLAY_SEED_DB" ||
+    die "replay-prepare: $(retired_fills_refusal "$REPLAY_SEED_DB") Run that release on postgres://postgres@127.0.0.1:$(port postgres)/$REPLAY_SEED_DB, stop it once the fills finish, then run stack.sh replay-prepare again: it starts the build under test only on a seed whose fills are confirmed finished"
   local p
   for p in nats listener; do [ -x "$(binary_of "$p")" ] || die "no $(binary_of "$p"); run stack.sh setup first"; done
   local started=$SECONDS log=$LOGS/dispatch-replay-prepare-$BUILD_KEY.log
@@ -513,6 +516,8 @@ cmd_reset_replay() {
   seed_sha=$(jq -r .seed_dump_sha256 "$rec")
   { [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$seed_sha" ]; } ||
     die "prepared template $db was made from seed dump $seed_sha, not the restored one; run stack.sh replay-prepare"
+  retired_fills_finished sql "$db" ||
+    die "the one-time fills that Dispatch no longer runs are not confirmed finished in prepared template $db; run stack.sh replay-prepare, which makes it again from a finished seed or says how to finish the seed"
   local last=$REPLAY_DIR/last-reset.json
   rm -f -- "$last"
   stop_one dispatch

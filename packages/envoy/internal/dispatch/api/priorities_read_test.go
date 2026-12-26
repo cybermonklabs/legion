@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -22,7 +23,124 @@ const (
 	bulkFaultRows    = 60
 )
 
-// If this test fails because it is brittle, delete it.
+var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
+		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
+	), members_seed as (
+		select newest.from_id as key, newest.to_id as priority
+		from (
+			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
+		) newest
+		where newest.asserted
+	), ` + priorityMemberWalk + `, members as materialized (
+		select distinct key, priority from members_spread
+	)`
+
+var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildrenTerm, parentDepthCap)
+
+const (
+	priorityMemberChildrenTerm = "member_children"
+	priorityMemberIssueTerm    = "member_issue"
+	priorityMemberIssueCTE     = "CTE " + priorityMemberIssueTerm
+	priorityNewestEventCTE     = "CTE " + priorityNewestEventTerm
+	priorityBacklogListCTE     = "CTE " + priorityBacklogListTerm
+)
+
+func priorityBacklogTerms(stated string) string {
+	return `backlog_keys as (
+		select distinct s.key
+		from ` + stated + `
+		where i.closed_at is null
+			and i.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
+	), backlog_stated as materialized (
+		select s.key, s.priority
+		from members_seed s
+		where s.key in (select key from backlog_keys)
+	), backlog_above as (
+		select k.key, i.parent_key as above, 1 as depth
+		from backlog_keys k join issues i on i.key = k.key
+		where i.parent_key is not null
+		union all
+		select a.key, p.parent_key, a.depth + 1
+		from backlog_above a join issues p on p.key = a.above
+		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
+	), backlog_carried as (
+		select distinct a.key, up.priority
+		from backlog_above a
+		join members_seed up on up.key = a.above
+	), backlog_origins as (
+		select r.key, r.priority
+		from backlog_stated r
+		left join backlog_carried c on c.key = r.key and c.priority = r.priority
+		where c.key is null
+	)`
+}
+
+var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
+		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
+		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
+		from (select distinct key collate "C" as key from members) m
+		join issues i on i.key = m.key
+		where ` + priorityProjectFilter + `
+	), ` + priorityNewestEventTerms + `, unplaced as (
+		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
+	), ` + priorityReadParts
+
+var priorityNewestEventTerms = priorityNewestEventTerm + ` as materialized (
+		select member_issue.key,
+		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
+		            else (select last_seq_event.created_at
+		                  from events last_seq_event
+		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
+		       end as created_at
+		from member_issue
+		where member_issue.last_seq > 0
+	)`
+
+var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`) + `, in_backlog as (
+		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
+		from member_issue p
+		where p.key in (select key from backlog_origins)
+	), ` + priorityBacklogListTerm + ` as (
+		select p.*, moved.created_at as moved_at, moved.actor as moved_by
+		from in_backlog p
+		` + backlogMoveLateral("p", "") + `
+		order by moved.created_at desc nulls last, p.key collate "C" asc
+		limit ` + strconv.Itoa(priorityFaultRows) + `
+	), subjects as (
+		select key from backlog_listed
+	), ` + issueAdvancesTerms + priorityReadSelect(
+	`(
+			select m.priority, i.status,
+			       count(*) filter (where i.closed_at is null) as open,
+			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
+			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
+			       count(*) filter (where i.closed_at >= now() - interval '`+priorityClosedWindow+`') as closed
+			from members m
+			join member_issue i on i.key = m.key
+			left join (
+				select a.issue_key, count(*) as total
+				from asks a
+				where a.state = 'open' and a.issue_key in (select key from member_issue)
+				group by a.issue_key
+			) open_asks on open_asks.issue_key = i.key
+			group by m.priority, i.status
+		 ) counted`,
+	`
+			select m.priority, max(member_event.created_at) as newest_at
+			from members m
+			join member_event on member_event.key = m.key
+			group by m.priority`,
+	`(
+			           select * from unplaced
+			           order by updated_at desc, key collate "C" asc
+			           limit `+strconv.Itoa(priorityFaultRows)+`
+			         ) i`,
+	`i`,
+	`backlog_listed i`)
+
+var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
+	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
+
 func TestPrioritiesRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -361,8 +479,6 @@ func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byt
 	return readPrioritiesResponse(t, handler, query).Body.Bytes()
 }
 
-// walkedPrioritiesBytes is the body the walking texts give over the present tables. The server
-// sends those texts only at a past time, where the same names read the tables as they stood then.
 func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []string, summary bool) []byte {
 	t.Helper()
 	ctx := context.Background()

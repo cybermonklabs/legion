@@ -75,10 +75,13 @@
 #       cores over 30 s in the sampler's cgroup reads); stops both, runs vacuum analyze and
 #       loadgen replay-checksum, and renames the database to dispatch_replay. Writes
 #       <run>/replay-prepared.json, and keeps the manifest as <run>/replay-manifest.json. A
-#       template of the same seed dump is reused.
+#       template of the same seed dump is reused. Refuses, before it starts Dispatch, a restored seed
+#       whose retired one-time fills are not confirmed finished, and refuses to reuse a template
+#       whose fills are not (README, The replay on the copy).
 #   cluster.sh replay --namespace NS NAME [--from 0] [--to 39m] [--typing [--typing-peers 2]
 #                     [--typing-rate 5] [--typing-docs 20]] [--open-docs M]
-#       The reset from dispatch_replay (refused without it), the bundle into the runner, then
+#       The reset from dispatch_replay (refused without it, or while its retired one-time fills are
+#       not confirmed finished), the bundle into the runner, then
 #       loadgen run -allow-foreign -source replay at rate 1 over the sub-window, then the step's
 #       after-work and loadgen codepaths beside the outage (11.1-13.8 cores, 13.8 GiB, the
 #       residual <run>/replay-residual.md: replay-residual.md's lines, then the seed check's anchors
@@ -3194,12 +3197,18 @@ replay_prepare_move_ids() {
   note "replay-prepare: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
 }
 
+replay_fills_refusal() {
+  printf 'replay-prepare: %s %s\n' "$(retired_fills_refusal "$1")" \
+    "replay-prepare restores the manifest's seed dump into a new database each time, so finish the fills in a database restored from that dump, dump it, and give replay-prepare the manifest of the new dump (--manifest)"
+}
+
 replay_prepare_run() {
   local manifest=$1 from_dir=$2 rdir=$RUN_DIR/replay rec=$RUN_DIR/replay-prepared.json
   local dump_sha t0 total0=$EPOCHREALTIME
   dump_sha=$(jq -er .seed.dump_sha256 "$manifest")
   cp -- "$manifest" "$RUN_DIR/replay-manifest.json"
   if [ -f "$rec" ] && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$dump_sha" ] && db_exists "$REPLAY_TEMPLATE"; then
+    retired_fills_finished psql_at "$REPLAY_TEMPLATE" || die "$(replay_fills_refusal "$REPLAY_TEMPLATE")"
     note "replay-prepare: the template $REPLAY_TEMPLATE of seed dump $dump_sha exists ($rec); reused"
     return 0
   fi
@@ -3242,6 +3251,7 @@ replay_prepare_run() {
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
   [ "$before" = "$want_before" ] || die "the restored seed is at migration $before, the manifest says $want_before"
+  retired_fills_finished psql_at dispatch || die "$(replay_fills_refusal dispatch)"
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
@@ -3325,6 +3335,8 @@ run_replay() {
   local dir=$RUN_DIR/steps/$name rec=$RUN_DIR/replay-prepared.json
   [ ! -e "$dir" ] || die "$dir exists: name another step, or remove it"
   { [ -f "$rec" ] && [ -f "$RUN_DIR/replay/bundle/bundle.meta.json" ]; } || die "no prepared replay ($rec and the bundle): cluster.sh replay-prepare first"
+  retired_fills_finished psql_at "$REPLAY_TEMPLATE" ||
+    die "replay $name: the one-time fills that Dispatch no longer runs are not confirmed finished in template $REPLAY_TEMPLATE; run cluster.sh replay-prepare, which makes the template or says how to finish its seed"
   if [ -n "$OPEN_DOCS" ]; then
     OPEN_DOCS_PROJECT=$(jq -r '.project // empty' "$RUN_DIR/replay/bundle/state.json" 2>/dev/null || true)
     valid project "$OPEN_DOCS_PROJECT" ||

@@ -532,8 +532,8 @@
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
 //   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,
 //     commitEmbeddings).
-//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go):
-//     priorityReadQuery, and priorityReadWalkQuery at a cut.
+//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go),
+//     priorityReadQuery.
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //

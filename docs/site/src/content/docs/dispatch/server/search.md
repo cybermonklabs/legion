@@ -122,6 +122,34 @@ The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/
 A search of the present reads the table for its BM25 keyword half, for its count and for the conditions a question's operators write, through its search indexes (below); a search at a past time reads the keyword table instead (above).
 The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the rows and their writers.
 
+**Rebuilding the search table.**
+
+Keep a Dispatch server running while the queue worker rebuilds the rows.
+Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
+It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
+The worker reads current source rows when it drains each batch; do not truncate `search_items` or reset a retired fill marker.
+
+```sql
+insert into search_items_queue (kind, item_id)
+select 'issue', key from issues
+union
+select 'document', id::text from artifacts where kind = 'doc' and project_key is not null
+union
+select 'comment', id::text from comments
+union
+select 'ask', id::text from asks
+union
+select 'message', id::text from messages where issue_key is not null
+union
+select kind, id from search_items;
+```
+
+The rebuild runs in the worker's ordinary batches while searches remain available.
+Search can omit an item whose row is missing until its batch finishes.
+Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
+On a database receiving writes, new queue entries can arrive during that wait.
+The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
+
 **A search of the present reads around a search index that is not built yet.**
 The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the eleven indexes of `search_items` that a search of the present reads, and says when a boot builds them before it serves, when a background task builds them instead, and how `store.BuildSearchIndexes` builds them.
 While any of the indexes is missing or not valid, a search of the present answers from the ones that are built (`MissingSearchIndexes`, `searchIndexesMissing`, `searchBM25ReadSQL`), with `keywords_only` too:

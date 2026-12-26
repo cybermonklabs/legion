@@ -842,6 +842,30 @@ SEED_COUNTS_SQL="select json_build_object(
   'events', (select count(*) from public.events))"
 export SEED_COUNTS_SQL
 
+RETIRED_FILLS_SQL="select (select count(*) from public.session_titles_backfill)
+  + (select count(*) from public.issue_sessions_fill)
+  + (case when exists (select 1 from public.search_coverage_filled) then 0 else 1 end)
+  + (case when exists (select 1 from public.document_search_backfill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.embeddings_project_key_backfill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.search_items_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.issue_resolved_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.priority_members_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.priority_members_fields_fill where done) then 0 else 1 end)
+  + (case when exists (select 1 from public.priority_members_order_fill where done) then 0 else 1 end) as unfinished"
+
+retired_fills_finished() {
+  local query=$1 db=$2 unfinished
+  unfinished=$("$query" "$db" "$RETIRED_FILLS_SQL") || return 1
+  [ "$unfinished" = 0 ]
+}
+
+retired_fills_refusal() {
+  printf '%s' "the ten one-time fills that Dispatch no longer runs are not confirmed finished in database $1, so a replay on it could leave its older rows out of searches, issue lists and priorities. " \
+    "If the database is on legion-envoy-v45.3.0 or a later release that still runs the fills, keep it on that release until they finish. " \
+    "If it is on an older release, or on none, migrate it with legion-envoy-v45.3.0 and keep that release running until they finish. " \
+    "They are finished when the query under Migrations in docs/site/src/content/docs/dispatch/running-dispatch.md answers 0."
+}
+
 
 replay_download() {
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"

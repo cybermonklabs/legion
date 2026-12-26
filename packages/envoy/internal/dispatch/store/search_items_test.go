@@ -377,7 +377,7 @@ func TestSearchTableWorkerWritesEveryItem(t *testing.T) {
 	}
 }
 
-func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
+func TestBM25CountsFillSizesItsBatchesByTheirTime(t *testing.T) {
 	t.Parallel()
 	slow := BM25CountsFillBatchTarget + time.Millisecond
 	fast := BM25CountsFillBatchTarget/2 - time.Millisecond
@@ -411,28 +411,27 @@ func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 	}
 }
 
-func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
+func TestBM25CountsFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 	t.Parallel()
 	type batch struct {
-		held time.Duration
-		err  error
+		result bm25CountsFillBatchResult
+		err    error
 	}
 	for _, row := range []struct {
 		name    string
 		advance time.Duration
-		check   func(t *testing.T, held time.Duration)
+		check   func(t *testing.T, held time.Duration, next int)
 	}{
 		{
 			"a batch that held the lock past the target shrinks the next",
 			BM25CountsFillBatchTarget + 50*time.Millisecond,
-			func(t *testing.T, held time.Duration) {
+			func(t *testing.T, held time.Duration, next int) {
 				if want := BM25CountsFillBatchTarget + 50*time.Millisecond; held != want {
 					t.Errorf("the batch answers that it held the lock for %s, want %s, the one move the test made of the store's clock", held, want)
 				}
 				if held <= BM25CountsFillBatchTarget {
 					t.Fatalf("the batch answers that it held the lock for %s, after the store's clock moved more than %s under it", held, BM25CountsFillBatchTarget)
 				}
-				next := NextTimedBatch(BM25CountsFillBatch, BM25CountsFillBatch, held, BM25CountsFillBatchTarget, false)
 				budget := BM25CountsFillBatch * BM25CountsFillBatchTarget
 				if time.Duration(next)*held > budget || time.Duration(next+1)*held <= budget {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want the most items that at its time per item hold the lock for %s at most",
@@ -443,11 +442,11 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 		{
 			"a batch whose clock did not move keeps its size",
 			0,
-			func(t *testing.T, held time.Duration) {
+			func(t *testing.T, held time.Duration, next int) {
 				if held != 0 {
 					t.Fatalf("the batch answers that it held the lock for %s, want none: it waited real time under the lock, which the store's clock does not count", held)
 				}
-				if next := NextTimedBatch(BM25CountsFillBatch, BM25CountsFillBatch, held, BM25CountsFillBatchTarget, false); next != BM25CountsFillBatch {
+				if next != BM25CountsFillBatch {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d, the size it had and the most a pass reads",
 						BM25CountsFillBatch, held, next, BM25CountsFillBatch)
 				}
@@ -458,8 +457,9 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			store := openMigratedTestStore(t, latestVersion)
-			seedSearchItems(t, store)
-			drainSearchItems(t, store)
+			seedSearchItemsExec(t, store, "a full batch of long comments", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+				select 'comment', i::text, now(), 'comment', i::text, repeat('orchard ', 600), ''::tsvector from generate_series(1, $1::int) i`, BM25CountsFillBatch)
+			seedSearchItemsExec(t, store, "counts the fill must write", `delete from search_items_bm25_terms`)
 			restartBM25CountsFill(t, store, false)
 			fake := clocktest.New(time.Unix(0, 0).UTC())
 			store.locking.Clock = fake
@@ -477,10 +477,10 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			ran := make(chan batch, 1)
 			go func() {
 				result, err := batching.fillBM25CountsBatch(ctx, BM25CountsFillBatch)
-				ran <- batch{result.held, err}
+				ran <- batch{result, err}
 			}()
 			if early, answered := awaitBlockedBy(t, store, uint32(holderPID), batchPID, ran); answered {
-				t.Fatalf("the fill batch answered (held %s, %v) before it waited on the cursor's row", early.held, early.err)
+				t.Fatalf("the fill batch answered (held %s, %v) before it waited on the cursor's row", early.result.held, early.err)
 			}
 			fake.Advance(row.advance)
 			if err := holder.Commit(ctx); err != nil {
@@ -490,7 +490,10 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 			if got.err != nil {
 				t.Fatalf("the fill batch: %v", got.err)
 			}
-			row.check(t, got.held)
+			if got.result.written != BM25CountsFillBatch || got.result.newKind || got.result.finished {
+				t.Fatalf("the fill batch = %+v, want %d rows written, all of one kind, and the pass unfinished", got.result, BM25CountsFillBatch)
+			}
+			row.check(t, got.result.held, nextBM25CountsFillBatch(BM25CountsFillBatch, got.result))
 		})
 	}
 }

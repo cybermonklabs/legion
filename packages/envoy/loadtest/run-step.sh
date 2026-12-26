@@ -40,7 +40,8 @@
 # refused before anything starts), start, replay-get (the manifest's parts, default
 # replay-2026-10-26.json; nothing to do once done; LOADTEST_REPLAY_ISSUE names the issue they are
 # file artifacts of and is required, refused here before anything starts), replay-prepare (this
-# build's template, once per build) and reset --replay, then `loadgen run -source replay` with the
+# build's template, once per build, refused until the seed's retired fills are confirmed finished)
+# and reset --replay, then `loadgen run -source replay` with the
 # -replay-* flags: --rate, --reads, --read-mix, --uploads, --from, --to, --roster and --keys-file
 # are -replay-rate, -replay-reads, -replay-read-mix, -replay-uploads, -replay-from, -replay-to,
 # -replay-roster and -replay-keys-file. --events, --sessions, --requests and the other flags of

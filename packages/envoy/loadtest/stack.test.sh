@@ -222,6 +222,7 @@ BASH
   build_dirty() { echo false; }
   sql() {
     case "$2" in
+      *search_coverage_filled*) echo 0 ;;
       'select max(version)'*) printf '%s\n' "$fixture_migration" ;;
       'select coalesce(json_agg'*) printf '%s\n' "$fixture_versions" ;;
       'select json_build_object('*) echo '{}' ;;
@@ -276,6 +277,84 @@ BASH
   printf 'PASS: %s: replay-prepare metadata\n' "$1"
 )
 
+case_replay_fills() (
+  rig replay-fills
+  local record=$fixtures/build-record-migrate-step.json dbs=$ROOT/dbs key template prepared migration answer
+  key=$(jq -r '.dispatch_binary_sha256[:16]' "$record")
+  template=dispatch_replay_$key prepared=$REPLAY_DIR/prepared/$key.json
+  migration=$(jq -r .newest_migration "$record")
+  mkdir -p -- "$dbs" "$REPLAY_DIR"
+  cp -- "$record" "$BIN/envoy-dispatch.json"
+  cp -p -- "$BIN/envoy-dispatch" "$BIN/nats-server"
+  cp -p -- "$BIN/envoy-dispatch" "$BIN/envoy-listener"
+  printf '{"migration":114,"seed_dump_sha256":"fake-dump","check_passed":true}\n' >"$REPLAY_DIR/seed-restored.json"
+  db_exists() { [ -f "$dbs/$1" ]; }
+  sql() {
+    local name
+    case "$2" in
+      *search_coverage_filled*)
+        if [ "$(<"$dbs/$1")" = error ]; then
+          printf 'ERROR:  relation "public.session_titles_backfill" does not exist\n' >&2
+          return 1
+        fi
+        cat -- "$dbs/$1"
+        ;;
+      'select max(version)'*) printf '%s\n' "$migration" ;;
+      'select to_regclass'*) echo f ;;
+      'drop database if exists '*) rm -f -- "$dbs/${2##* }" ;;
+      'create database '*' template '*)
+        name=${2#create database }
+        cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
+        ;;
+      'vacuum analyze') : ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  # shellcheck disable=SC2034 # The replay commands read QUIET_SECONDS.
+  wait_quiet() { QUIET_SECONDS=0; }
+  start_listener() { :; }
+  start_nats() { :; }
+
+  for answer in 1 '' error; do
+    printf '%s\n' "$answer" >"$dbs/$REPLAY_SEED_DB"
+    if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail "replay-prepare took a seed whose fills answer '$answer'"; fi
+    { grep -qF "$REPLAY_SEED_DB" "$ROOT/notes" && grep -qF 'legion-envoy-v45.3.0' "$ROOT/notes"; } ||
+      fail "the refusal of a seed whose fills answer '$answer' does not say how to finish them: $(<"$ROOT/notes")"
+    { [ ! -e "$prepared" ] && ! db_exists "$template"; } || fail "replay-prepare left a template of a seed whose fills answer '$answer'"
+    expect_trace ''
+  done
+
+  printf '0\n' >"$dbs/$REPLAY_SEED_DB"
+  cmd_replay_prepare
+  jq -e --argjson v "$migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
+    fail "replay-prepare did not record the finished seed at the migration its database holds: $(<"$prepared")"
+  grep -qx launch "$trace" || fail 'replay-prepare recorded a template without starting the build under test'
+
+  : >"$trace"
+  printf 'error\n' >"$dbs/$REPLAY_SEED_DB"
+  cmd_replay_prepare
+  expect_trace ''
+
+  for answer in 1 '' error; do
+    printf '%s\n' "$answer" >"$dbs/$template"
+    if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail "replay-prepare reused a template whose fills answer '$answer'"; fi
+    expect_trace ''
+    if (cmd_reset_replay) 2>"$ROOT/notes"; then fail "reset --replay took a template whose fills answer '$answer'"; fi
+    grep -qF "$template" "$ROOT/notes" || fail "reset --replay does not name the template it refused: $(<"$ROOT/notes")"
+    ! db_exists dispatch || fail "reset --replay made database dispatch from a template whose fills answer '$answer'"
+  done
+
+  printf '0\n' >"$dbs/$REPLAY_SEED_DB"
+  cmd_replay_prepare
+  grep -qx launch "$trace" || fail 'replay-prepare did not prepare an unfinished template again from a finished seed'
+  [[ $(<"$dbs/$template") == 0 ]] || fail 'the template prepared again is not the finished seed'
+
+  migration=99999999999999
+  if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'replay-prepare took a build older than the seed database'; fi
+  grep -qF "older than the replay seed's 99999999999999" "$ROOT/notes" ||
+    fail "the refusal does not name the migration the seed database holds: $(<"$ROOT/notes")"
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -295,10 +374,10 @@ run_case() {
 
 failed=0
 case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers) ;;
+  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-fills) ;;
   *) fail "unknown case: $1" ;;
 esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers; do
+for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-fills; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)

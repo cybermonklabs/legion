@@ -476,6 +476,13 @@ case $verb in
       *pg_stat_bgwriter*) echo '{"at": "2026-10-28T12:00:00+00:00", "bgwriter": {"buffers_clean": 0, "maxwritten_clean": 0}}' ;;
       *"select version()"*) echo 'PostgreSQL 18.6 (fake)' ;;
       *"show all"*) echo 'max_connections|800|Sets the maximum number of concurrent connections.' ;;
+      *"public.search_coverage_filled"*)
+        if [ "${FAKE_RETIRED_FILLS-0}" = error ]; then
+          echo 'ERROR:  relation "public.session_titles_backfill" does not exist' >&2
+          exit 1
+        fi
+        printf '%s\n' "${FAKE_RETIRED_FILLS-0}"
+        ;;
       *"max(version)"*) echo 121 ;;
       # The seed's counts: every key of common.sh's SEED_COUNTS_SQL (FAKE_DIR/seed-counts.sql) is
       # answered only for exactly that query, so a cluster.sh that counts less than stack.sh does
@@ -1018,7 +1025,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_HOLD FAKE_MINT_TOKEN FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_SAMPLED
+  FAKE_DRIVE_SAMPLED FAKE_RETIRED_FILLS
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -1493,8 +1500,39 @@ grep -qF "step smoke: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaa
 ! grep -qF -- '\copy' "$fake/kubectl.log" || fail "a clean stored-order run exported evidence: $(grep -F -- '\copy' "$fake/kubectl.log")"
 [ ! -e "$run_dir/steps/smoke/stored-order-evidence" ] || fail "a clean stored-order run wrote stored-order-evidence/"
 
+logged_after() { awk -v m="$1" -v p="$2" 'NR > m && index($0, p) { found = 1 } END { exit !found }' "$fake/kubectl.log"; }
+for answer in 1 error; do
+  mark=$(wc -l <"$fake/kubectl.log")
+  FAKE_QUIET=1 FAKE_RETIRED_FILLS=$answer run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+  ((RC != 0)) || fail "replay-prepare took a seed whose fills answer '$answer'"
+  grep -qF 'legion-envoy-v45.3.0' "$tmp/out" || fail "the refusal of a seed whose fills answer '$answer' does not say how to finish them"
+  logged_after "$mark" pg_restore || fail "replay-prepare refused before it restored the seed, so this case never asked the seed for its fills"
+  ! logged_after "$mark" 'scale deployment dispatch --replicas 1' || fail "replay-prepare started the build under test on a seed whose fills answer '$answer'"
+  { [ ! -e "$run_dir/replay-prepared.json" ] && [ ! -e "$fake/replay-template" ]; } ||
+    fail "replay-prepare left a template of a seed whose fills answer '$answer'"
+done
+
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare exited $RC"
+prepared=$(<"$run_dir/replay-prepared.json")
+for answer in 1 error; do
+  FAKE_RETIRED_FILLS=$answer run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+  ((RC != 0)) || fail "replay-prepare reused a template whose fills answer '$answer'"
+  grep -qF 'legion-envoy-v45.3.0' "$tmp/out" || fail "the refusal of a template whose fills answer '$answer' does not say how to finish them"
+  { [ -e "$fake/replay-template" ] && [ "$(<"$run_dir/replay-prepared.json")" = "$prepared" ]; } ||
+    fail "replay-prepare changed the template or its record when the fills answered '$answer'"
+  FAKE_RETIRED_FILLS=$answer run_cluster replay --namespace "$ns" unfinished
+  ((RC != 0)) || fail "replay took a template whose fills answer '$answer'"
+  grep -qF 'cluster.sh replay-prepare' "$tmp/out" || fail "replay's refusal of a template whose fills answer '$answer' does not name replay-prepare"
+  [ ! -e "$run_dir/steps/unfinished" ] || fail "replay made its step directory before it refused a template whose fills answer '$answer'"
+done
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+((RC == 0)) || fail "replay-prepare of a finished template exited $RC"
+{ ! logged_after "$mark" pg_restore && [ "$(<"$run_dir/replay-prepared.json")" = "$prepared" ]; } ||
+  fail "replay-prepare did not reuse a finished template"
+pass "replay-prepare starts no Dispatch on a seed whose retired one-time fills are unfinished or cannot be read, replay-prepare and replay refuse a template in either state and leave it and its record as they are, and a finished template is reused"
+
 FAKE_STORED_ORDER=nosummary run_cluster replay --namespace "$ns" r16
 ((RC == 0)) || fail "replay r16 exited $RC"
 jq -e --argjson k "$checker" '. == $k + {exit: 1, since: "2026-10-28T10:00:00Z", documents: null, clean: null, mismatched: null, refused: null, failed: null, unchecked: null, evidence: []}' \
