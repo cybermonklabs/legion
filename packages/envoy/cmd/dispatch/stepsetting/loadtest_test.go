@@ -100,7 +100,11 @@ func TestDispatchFromTheLoadTestStackAnswersTheStepOff(t *testing.T) {
 			dumpLogs()
 		}
 		if _, err := os.Stat(filepath.Join(loadtestRoot, "stack.json")); err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
+			end := time.Now().Add(testwait.Margin())
+			if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+				end = testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
+			}
+			ctx, cancel := context.WithDeadline(context.Background(), end)
 			defer cancel()
 			if err := run(ctx, "stop"); err != nil {
 				t.Error(err)
