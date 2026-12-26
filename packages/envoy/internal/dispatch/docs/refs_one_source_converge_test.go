@@ -24,6 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// oneSourceMarkdown is a document holding an ask block whose question names CORE-2, a paragraph
+// that writes the key CORE-3 bare in a code span, and a fenced block that writes the address of
+// CORE-4.
 const oneSourceMarkdown = "Context for the decision.\n\n" +
 	":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
 	"Which way for CORE-2?\n" +
@@ -31,8 +34,14 @@ const oneSourceMarkdown = "Context for the decision.\n\n" +
 	"Run `CORE-3` first.\n\n" +
 	"```text\ndispatch://CORE-4\n```\n"
 
+// oneSourceTexts are the ids of the texts the one source rule's convergence tests store: the
+// document of oneSourceMarkdown (notes), the ask its block holds, a comment that writes CORE-3 bare
+// in a code span and the address of CORE-4 in a fenced block, a comment that writes CORE-4 bare in
+// prose and no code at all (plain), and an issue message that writes CORE-3 bare in a code span.
 type oneSourceTexts struct{ notes, ask, comment, plain, message string }
 
+// citingRows is each row, as "<table> <source>", that cites the issue key: the refs rows of every
+// source, and the block edges of a document, a comment, an ask and a message.
 func citingRows(t *testing.T, database *store.Store, key string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -65,6 +74,10 @@ func citingRows(t *testing.T, database *store.Store, key string) []string {
 	return citing
 }
 
+// citingEdges is citingRows of each key the stored texts and the message cite, every row as
+// "<key> <table> <source>", sorted: CORE-2, which the block ask's question names; CORE-3, which
+// every text writes bare in a code span; and CORE-4, whose address a fence holds and which the
+// plain comment writes in prose.
 func citingEdges(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var edges []string
@@ -77,6 +90,14 @@ func citingEdges(t *testing.T, database *store.Store) []string {
 	return edges
 }
 
+// oneSourceEdges is every edge of oneSourceTexts, by the rule that writes it, each as citingEdges
+// writes it. head is what the one source rule writes: the document's edge to CORE-2 and its ask
+// block's, the document's edge to CORE-4 and its fence's, the comment's edge to CORE-4 and its
+// fence's, and the plain comment's edge to CORE-4 and its paragraph's. The others are what the rule
+// before writes beside them: the block ask's own edge to CORE-2 and its question part's (ask), the
+// edge of the key written bare in a code span in the document's paragraph and in the comment, with
+// each one's block edge (code), and the same of the message (message). Sixteen edges in all, of
+// which the one source rule keeps eight.
 type oneSourceEdges struct{ head, ask, code, message []string }
 
 func edgesByRule(texts oneSourceTexts) oneSourceEdges {
@@ -96,6 +117,7 @@ func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 	}
 }
 
+// edgeSet is the sorted union of lists.
 func edgeSet(lists ...[]string) []string {
 	var all []string
 	for _, list := range lists {
@@ -105,10 +127,15 @@ func edgeSet(lists ...[]string) []string {
 	return all
 }
 
+// edgeLines is edges one to a line, for a failure to print.
 func edgeLines(edges []string) string {
 	return "\n  " + strings.Join(edges, "\n  ")
 }
 
+// rebuildRefs runs rebuild-refs as the command does (refs.RebuildAll), which re-reads every
+// source's own edges by this build's rule and owes every document, comment, message and ask a
+// block index, and then the block-index reconciliation until it indexes and owes nothing, as the
+// server's block-index duty runs it after the command.
 func rebuildRefs(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	report, err := refs.RebuildAll(context.Background(), database.Pool, service.origins)
@@ -129,6 +156,8 @@ func rebuildRefs(t *testing.T, database *store.Store, service *Service) {
 	}
 }
 
+// requireQueuesOfTheReleaseBeforeEmpty fails unless each queue the release before's forms duty
+// drains is empty.
 func requireQueuesOfTheReleaseBeforeEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	for _, queue := range []string{
@@ -141,6 +170,21 @@ func requireQueuesOfTheReleaseBeforeEmpty(t *testing.T, database *store.Store, w
 	}
 }
 
+// storeTextsWithEdgesOfTheRuleBefore stores oneSourceTexts, on a database of its own, as they stand
+// once the release before has indexed them and settled every queue it drains, through what both
+// releases have. It writes the texts as that release writes them, indexes them with this build's
+// own rule through rebuild-refs and the block-index reconciliation it owes (rebuildRefs), and
+// settles each forms queue that release drains as that release's settle does: a delete from
+// refs_forms_owed, then from each queue that delete relays into. A build of the one source rule
+// also relays that first delete into a queue of its own, which this file does not name, since the
+// release before has no such queue; that release leaves the relayed row there. It then writes by
+// SQL each edge of the rule before that this build's rule did not: the ask's own edge to CORE-2
+// and its question part's, and the edge to CORE-3, which every text writes bare in a code span,
+// of the document and its paragraph, of the comment and its block, and of the message and its
+// block. Those inserts owe no queue, as nothing owes a text an index for its edges alone. Run
+// against the release before, its own rule wrote each of them already and the inserts add nothing
+// (an edge already stored, whatever its block, is not written twice). Either way the texts start
+// from the same sixteen edges (oneSourceEdges), which it checks.
 func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, oneSourceTexts) {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -223,6 +267,9 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	return database, service, texts
 }
 
+// formsDutyIntervalPass is the boundary of the period the forms duty's last pass of
+// BlockIndexReconcileInterval served, read from its lease's own row of duty_passes (duty.Exclusive's
+// record, migration 0115), and false before its first pass.
 func formsDutyIntervalPass(t *testing.T, database *store.Store) (time.Time, bool) {
 	t.Helper()
 	var boundary time.Time
@@ -238,6 +285,16 @@ func formsDutyIntervalPass(t *testing.T, database *store.Store) (time.Time, bool
 	return boundary, true
 }
 
+// awaitFormsDutyCaughtUp waits until the forms duty has caught up: until it has made a pass a full
+// BlockIndexReconcileInterval after a pass that left no batch of any queue full. The duty waits
+// that interval after a pass only then, and blockIndexStep after one that left a batch full
+// (RunLeasedAfterEachPassTo); its first pass serves a period of that interval. The lease's own row
+// of duty_passes takes the period of that first pass, and a later boundary only from a pass of the
+// same period (duty's recordPass), so it moves past the first pass's boundary only once a pass of
+// that interval follows a pass that left nothing full. The duty of either release records its
+// passes so, whatever they drain, so this is a fact each reaches; it comes one interval, 30 s,
+// after the pass that left nothing full. The wait's one bound is the test binary's deadline
+// (testwait.Until).
 func awaitFormsDutyCaughtUp(t *testing.T, database *store.Store) {
 	t.Helper()
 	first := testwait.Until(t, "the forms duty's first pass (the boundary its lease's row of duty_passes records)", func() (time.Time, bool) {

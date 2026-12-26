@@ -43,6 +43,7 @@ type Snapshot struct {
 	QueueCap                     int
 	Unread                       string
 	GiveWay                      bool
+	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	readAt                       *time.Time
 	Published                    []string
 	Bot                          *BotFacts `json:",omitempty"`
