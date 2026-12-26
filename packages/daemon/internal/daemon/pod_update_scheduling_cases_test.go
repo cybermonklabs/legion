@@ -227,12 +227,12 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 				qEnded = true
 			}
 		}
-		if pEnded && !pAnswered && r.settled(p, pr, "") {
+		if pEnded && settledC[p] && !pAnswered && r.settled(p, pr, "") {
 			pAnswered = true
 			x := r.stored(r.token(p, c))
 			r.require("P-answer-margin", x.UpdateSignalledAt != nil && !x.UpdateSignalledAt.After(pb.Add(-2*time.Minute)) && !x.ActivityAt.After(pb.Add(-2*time.Minute)) && !now.After(pb.Add(-2*time.Minute)), "C must answer and settle at least two minutes before P's effective bound")
 			if x.UpdateSignalledAt != nil {
-				settled := x.ActivityAt
+				settled := x.LastTurnEnd
 				if x.UpdateSignalledAt.After(settled) {
 					settled = *x.UpdateSignalledAt
 				}
@@ -259,7 +259,7 @@ func TestPodUpdateSchedulingLive(t *testing.T) {
 			for _, line := range lines {
 				at, ok := schedulingLineTime(line, "decidedAt")
 				settled, known := pRow["answersSettledAt"].(time.Time)
-				r.require("P-decision-time", ok && known && at.After(settled) && at.Before(pb), "P decision must follow C's answer and settled report and precede its bound")
+				r.require("P-decision-time", ok && known && at.After(settled) && at.Before(pb), "P decision must follow C's accepted answer and same-turn end with settled work, and precede its bound")
 			}
 			at, ok := r.decidedAt(p, pr, po)
 			r.require("decided-before-bound/"+p, ok && at.Before(pb), fmt.Sprintf("P's decision, seen as its decision line or its first runtime replacement call, must come before P's bound %s; first seen %s",

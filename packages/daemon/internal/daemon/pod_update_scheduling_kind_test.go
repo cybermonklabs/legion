@@ -87,7 +87,7 @@ while (true) {
   if (plan.answer && plan.answer !== answered) {
     const outcome = await post(daemon + "/legion/v1/claims/ready-for-update", {...identity,
       generation:registration.generation,round:plan.answer}, true);
-    answered = plan.answer;
+    if (outcome.accepted) answered = plan.answer;
     await post(control + "/answer", {claim:identity.claimToken,session:sessionId,round:plan.answer,...outcome});
   }
   if (plan.turn !== "open" && streaming) {
@@ -99,12 +99,17 @@ while (true) {
 `
 
 func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
-	for _, accepted := range []bool{true, false} {
-		t.Run(strconv.FormatBool(accepted), func(t *testing.T) {
-			answers := make(chan struct {
+	for _, scenario := range []string{"accepted", "refused-then-accepted"} {
+		t.Run(scenario, func(t *testing.T) {
+			type answerOutcome struct {
 				Accepted bool
 				Status   int
-			}, 1)
+			}
+			answers := make(chan answerOutcome, 16)
+			accept := make(chan struct{})
+			if scenario == "accepted" {
+				close(accept)
+			}
 			type activityReport struct {
 				Activity struct {
 					At             time.Time
@@ -113,7 +118,7 @@ func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
 					}
 				}
 			}
-			reports := make(chan activityReport, 8)
+			reports := make(chan activityReport, 16)
 			plans := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("content-type", "application/json")
@@ -121,17 +126,15 @@ func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
 				case "/legion/v1/claims/register":
 					_, _ = w.Write([]byte(`{"claimToken":"synthetic-claim","secret":"synthetic-secret","generation":1}`))
 				case "/legion/v1/claims/ready-for-update":
-					if accepted {
+					select {
+					case <-accept:
 						w.WriteHeader(http.StatusNoContent)
-					} else {
+					default:
 						w.WriteHeader(http.StatusConflict)
 						_, _ = w.Write([]byte(`{"code":"FOREIGN_UPDATE_ROUND"}`))
 					}
 				case "/answer":
-					var answer struct {
-						Accepted bool
-						Status   int
-					}
+					var answer answerOutcome
 					if err := json.NewDecoder(req.Body).Decode(&answer); err != nil {
 						w.WriteHeader(http.StatusBadRequest)
 						return
@@ -191,7 +194,7 @@ func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
 					Type string
 				}
 				if err := decoder.Decode(&frame); err != nil {
-					t.Fatalf("agent must end its explicitly opened turn after accepted=%t answer: %v; stderr=%s", accepted, err, stderr.String())
+					t.Fatalf("agent must end its explicitly opened turn after %s answer: %v; stderr=%s", scenario, err, stderr.String())
 				}
 				started = started || frame.Type == "agent_start"
 				ended = frame.Type == "agent_end"
@@ -202,9 +205,10 @@ func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
 			}
 			select {
 			case answer := <-answers:
-				status := http.StatusNoContent
-				if !accepted {
-					status = http.StatusConflict
+				accepted := scenario == "accepted"
+				status := http.StatusConflict
+				if accepted {
+					status = http.StatusNoContent
 				}
 				if answer.Accepted != accepted || answer.Status != status {
 					t.Fatalf("answer observation=%+v, want accepted=%t status=%d", answer, accepted, status)
@@ -212,7 +216,8 @@ func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
 			default:
 				t.Fatal("agent ended without recording its answer outcome")
 			}
-			for {
+			settled := false
+			for !settled {
 				select {
 				case report := <-reports:
 					if report.Activity.At.Before(endedAt) {
@@ -221,9 +226,34 @@ func TestSchedulingAgentEndsItsTurnAfterAnUpdateAnswer(t *testing.T) {
 					if report.Activity.BackgroundWork.Running {
 						t.Fatal("agent reported running background work after its turn ended")
 					}
-					return
+					settled = true
 				case <-ctx.Done():
 					t.Fatal("agent did not report settled background work after its observed turn end")
+				}
+			}
+			if scenario == "accepted" {
+				select {
+				case answer := <-answers:
+					t.Fatalf("agent repeated its accepted answer: %+v", answer)
+				default:
+					return
+				}
+			}
+			close(accept)
+			for {
+				select {
+				case answer := <-answers:
+					if answer.Accepted {
+						if answer.Status != http.StatusNoContent {
+							t.Fatalf("accepted answer status=%d, want 204", answer.Status)
+						}
+						return
+					}
+					if answer.Status != http.StatusConflict {
+						t.Fatalf("refused answer status=%d, want 409", answer.Status)
+					}
+				case <-ctx.Done():
+					t.Fatalf("agent spent its answer on a refusal and never submitted an accepted answer after its turn and report settled; stderr=%s", stderr.String())
 				}
 			}
 		})

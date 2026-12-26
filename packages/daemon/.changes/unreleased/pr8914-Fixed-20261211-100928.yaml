@@ -70,6 +70,11 @@ body: |-
   accounting releases issued-send capacity. Keyed checkpoints require their raw terminal mark.
   Accepted cuts retain received accounting without reconfirming interrupted tasks, including after
   refused end writes; independently deleted tasks repair invoked claim accounting without returning.
+  Combined write attempts retain their atomic scope through later partial overwrites, and an older
+  retry cannot take back a newer successful delivery. Promotion preserves later genuine silence
+  after ordinary provider accounting has committed. Durable confirmation is interrupted before
+  runtime stop even when live state has already taken it back. Actionable turn ends survive unread
+  recovery with normal bookkeeping, and accepted daemon ends finish their own task retirement.
   Structured enqueue, decision, completed-pass step, replacement-operation and standing-records
   finish logs distinguish the two-minute enqueue and effective-bound decision deadlines from later
   replacement completion; a replacement that ends in a keep, and a probe, log their duration too.

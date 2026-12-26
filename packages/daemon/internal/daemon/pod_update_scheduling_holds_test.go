@@ -544,6 +544,11 @@ func schedulingPauseCase(t *testing.T) {
 		at     time.Time
 	}
 	resumed := make(chan resumeReply, 1)
+	replacement := newSchedulingBarrier()
+	defer replacement.letGo()
+	r.rt.mu.Lock()
+	r.rt.replacements[issue] = replacement
+	r.rt.mu.Unlock()
 	go func() {
 		reply := resumeReply{}
 		defer func() { resumed <- reply }()
@@ -576,8 +581,12 @@ func schedulingPauseCase(t *testing.T) {
 	observedActive := false
 	r.until(deadline, func() bool {
 		observedActive = observeActive("after-resume") || observedActive
-		return len(r.logLines(schedulingDecisionLog, h.round)) > 0
+		if observedActive {
+			replacement.letGo()
+		}
+		return observedActive && len(r.logLines(schedulingDecisionLog, h.round)) > 0
 	})
+	replacement.letGo()
 	h.row["activeTurnObservations"] = activeObservations
 	r.require("pause-overdue-unanswered", lastHeld.After(h.bound) && observedActive,
 		"an independent post-clearance observation must show B's same real unanswered working turn")

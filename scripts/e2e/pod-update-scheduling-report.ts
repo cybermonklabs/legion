@@ -135,6 +135,7 @@ export function pauseProofFailures(row: ObjectValue): string[] {
   );
   const turn = rfc3339Nanos(witness?.lastTurnStart);
   const priorEnd = rfc3339Nanos(witness?.lastTurnEnd);
+  const memberOpened = rfc3339Nanos(witness?.openedAt);
   const matches = (entry: ObjectValue) =>
     witness !== undefined &&
     entry.claim === witness.claim &&
@@ -143,7 +144,7 @@ export function pauseProofFailures(row: ObjectValue): string[] {
     entry.generation === witness.generation &&
     entry.incarnation === witness.incarnation &&
     entry.round === row.round &&
-    rfc3339Nanos(entry.openedAt) === opened &&
+    rfc3339Nanos(entry.openedAt) === memberOpened &&
     rfc3339Nanos(entry.lastTurnStart) === turn &&
     rfc3339Nanos(entry.lastTurnEnd) === priorEnd &&
     entry.state === "working" &&
@@ -155,6 +156,9 @@ export function pauseProofFailures(row: ObjectValue): string[] {
     !text(witness.session) ||
     !text(witness.pod) ||
     !text(witness.incarnation) ||
+    memberOpened === undefined ||
+    opened === undefined ||
+    memberOpened < opened ||
     turn === undefined ||
     turn <= 0n ||
     priorEnd === undefined ||

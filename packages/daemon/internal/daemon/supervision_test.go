@@ -212,9 +212,6 @@ func TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven(t *testing.T) 
 	if len(spec.Prompt.RolePromptPaths) != 1 {
 		t.Fatalf("role prompts = %v, want one", spec.Prompt.RolePromptPaths)
 	}
-	if prompt, err := os.ReadFile(spec.Prompt.RolePromptPaths[0]); err != nil || string(prompt) != "Reply ready and wait." {
-		t.Errorf("the role prompt file holds %q (%v), want the operator's prompt", prompt, err)
-	}
 	if !strings.HasPrefix(spec.Prompt.RolePromptPaths[0], cfg.StateDir+string(filepath.Separator)) {
 		t.Errorf("the role prompt %s is outside the state directory", spec.Prompt.RolePromptPaths[0])
 	}

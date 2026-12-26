@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -94,91 +93,15 @@ func (m *Machine) arrivePromptResult(result StreamPromptResult) promptResultArri
 	return arrival
 }
 
-type promptAccounting struct {
-	promptFailures, promptRetires, providerRun int
-	answeredFailures, sendFailures, retries    int
-	confirmedAt                                time.Time
-	deliveredAt                                time.Time
-	markedBy                                   string
-	prompted                                   bool
-	lastSendFailureAt                          time.Time
-	lastSendError                              string
-	ran                                        bool
-	sessionAgent                               string
-}
-
-type promptResultStages uint16
-
-const (
-	resultSilence promptResultStages = 1 << iota
-	resultProvider
-	resultRetry
-	resultFailure
-	resultAnswer
-	resultConfirmation
-	resultRan
-	resultCheckpoint
-)
-
-const (
-	resultClaimStages    = resultSilence | resultProvider
-	resultDeliveryStages = resultRetry | resultFailure | resultAnswer | resultConfirmation | resultRan
-)
-
 var errResultHistoryFull = errors.New("supervise: unfinished prompt results fill the issued-send history")
-
-type promptResultWrite struct {
-	accounting                          promptAccounting
-	claim, delivery                     promptResultStages
-	claimSuperseded, deliverySuperseded promptResultStages
-	claimPresent, deliveryPresent       bool
-	deliveryCovered                     promptResultStages
-	checkpoint                          bool
-}
-
-type promptResultOrigin struct {
-	receipt            promptResultReceipt
-	order              uint64
-	required           promptResultStages
-	applied            promptResultStages
-	stored             promptResultStages
-	superseded         promptResultStages
-	supersessionStored promptResultStages
-	writes             []promptResultWrite
-	confirmationAt     time.Time
-}
-
-type promptWriteOrigin struct {
-	origin *promptResultOrigin
-	write  promptResultWrite
-}
 
 func (m *Machine) beginNormalResult(result StreamPromptResult, arrival promptResultArrival) *promptResultOrigin {
 	if !arrival.valid || m.replaced == result.DeliveryID {
 		return nil
 	}
 	m.resultSeq++
-	r := &promptResultOrigin{receipt: m.promptResultReceipt(result, arrival), order: m.resultSeq}
-	if result.AgentInvoked {
-		if result.Error == "" {
-			if !m.claim.Pending.Ran {
-				r.required = resultRan
-			}
-			if !m.refusedTurnAfter(result.TurnSequence) {
-				r.required |= resultProvider
-			}
-			if m.claim.Pending.ConfirmedAt.IsZero() {
-				r.required |= resultConfirmation | resultSilence
-			}
-		} else {
-			if result.TurnSequence == 0 || !m.cleanTurnAfter(TurnOutcome{Generation: arrival.id.generation, Sequence: result.TurnSequence}) {
-				r.required = resultProvider
-			}
-			if classifyProviderError(result.HTTPStatus, result.Code).fails == "" {
-				r.required |= resultRetry
-			}
-		}
-	}
+	r := &promptResultOrigin{receipt: m.promptResultReceipt(result, arrival), order: m.resultSeq,
+		basis: resultAccounting(arrival.view.Claim), kind: ordinaryOrigin}
 	r.receipt.origin = r
 	return r
 }
@@ -199,181 +122,6 @@ func (m *Machine) finishNormalResult(r *promptResultOrigin, err error) {
 		return
 	}
 	m.unfinishedResults = append(m.unfinishedResults, r)
-}
-
-func (r *promptResultOrigin) accountingOwed() bool {
-	return r.required&^r.resolved() != 0
-}
-
-func (r *promptResultOrigin) resolved() promptResultStages {
-	return r.stored | r.supersessionStored
-}
-
-func (m *Machine) resultStage(stage promptResultStages) {
-	if r := m.ordinaryResult; r != nil {
-		r.required |= stage
-		r.superseded &^= stage
-		r.applied |= stage
-	}
-}
-
-func (m *Machine) invalidateResultStages(delivery string, stages promptResultStages) {
-	invalidate := func(r *promptResultOrigin) {
-		if r == nil || delivery != "" && r.receipt.delivery != delivery ||
-			m.ordinaryResult != nil && r.order > m.ordinaryResult.order {
-			return
-		}
-		r.superseded |= r.required & stages
-		r.applied &^= stages
-		if stages&resultConfirmation != 0 {
-			r.receipt.confirmed = r.stored&resultConfirmation != 0
-		}
-	}
-	invalidate(m.ordinaryResult)
-	for _, r := range m.unfinishedResults {
-		invalidate(r)
-	}
-	for _, r := range m.resultReceipts {
-		invalidate(r.origin)
-	}
-}
-
-func (m *Machine) promptWrite(c *Claim, d *Delivery, claimStages, deliveryStages promptResultStages) []promptWriteOrigin {
-	var origins []promptWriteOrigin
-	include := func(r *promptResultOrigin) {
-		if r == nil || !r.receipt.holds(m.claim) || slices.ContainsFunc(origins, func(o promptWriteOrigin) bool { return o.origin == r }) {
-			return
-		}
-		w := promptResultWrite{}
-		if c != nil && c.Generation == r.receipt.generation && c.Session == r.receipt.session {
-			w.accounting = resultAccounting(*c)
-			w.claimPresent = true
-			w.claim = r.applied & claimStages
-			w.claimSuperseded = r.superseded & claimStages
-		}
-		if d != nil && d.ID == r.receipt.delivery {
-			a := resultAccounting(Claim{Pending: d})
-			w.deliveryPresent = true
-			w.deliveryCovered = deliveryStages
-			w.accounting.answeredFailures, w.accounting.sendFailures, w.accounting.retries = a.answeredFailures, a.sendFailures, a.retries
-			w.accounting.confirmedAt, w.accounting.ran = a.confirmedAt, a.ran
-			w.accounting.deliveredAt, w.accounting.markedBy, w.accounting.prompted = a.deliveredAt, a.markedBy, a.prompted
-			w.accounting.lastSendFailureAt, w.accounting.lastSendError = a.lastSendFailureAt, a.lastSendError
-			w.delivery = r.applied & deliveryStages
-			w.deliverySuperseded = r.superseded & deliveryStages
-			if a.confirmedAt.IsZero() || !a.confirmedAt.Equal(r.confirmationAt) {
-				w.delivery &^= resultConfirmation
-			}
-		}
-		if c != nil && c.Generation == r.receipt.generation && c.Session == r.receipt.session &&
-			r.applied&resultCheckpoint != 0 && (d != nil && d.ID == r.receipt.delivery || d == nil && r.receipt.deleted) {
-			w.checkpoint = true
-		}
-		if w.claimPresent || w.deliveryPresent {
-			origins = append(origins, promptWriteOrigin{origin: r, write: w})
-		}
-	}
-	for _, r := range m.unfinishedResults {
-		include(r)
-	}
-	for _, r := range m.resultReceipts {
-		if r.phase != resultFinished {
-			include(r.origin)
-		}
-	}
-	include(m.ordinaryResult)
-	return origins
-}
-
-func promptWriteUncertain(err error) bool {
-	return errors.Is(err, pg.ErrCommitOutcomeUnknown) ||
-		err != nil && !errors.Is(err, errWritesWait) && writeFailureOf(err) != WriteRefused
-}
-
-func promptWriteWritten(origins []promptWriteOrigin, err error) {
-	if err != nil && !promptWriteUncertain(err) {
-		return
-	}
-	for _, o := range origins {
-		r, w := o.origin, o.write
-		if err == nil {
-			r.stored |= w.claim | w.delivery
-			r.supersessionStored |= w.claimSuperseded | w.deliverySuperseded
-			if w.checkpoint {
-				r.stored |= resultCheckpoint
-			}
-			for i := range r.writes {
-				old := &r.writes[i]
-				if w.deliveryPresent {
-					old.delivery &^= w.deliveryCovered
-					old.deliverySuperseded &^= w.deliveryCovered
-					old.checkpoint = false
-				}
-				if w.claimPresent {
-					old.claim, old.claimSuperseded, old.claimPresent = 0, 0, false
-					old.checkpoint = false
-				}
-				if w.deliveryPresent && w.deliveryCovered == resultDeliveryStages {
-					old.deliveryPresent = false
-				}
-			}
-		} else if !slices.Contains(r.writes, w) {
-			r.writes = append(r.writes, w)
-		}
-	}
-}
-
-func (r *promptResultOrigin) reconcile(row Claim) {
-	a := resultAccounting(row)
-	for _, w := range r.writes {
-		claim := w.claimPresent && a.sameClaim(w.accounting)
-		delivery := w.deliveryPresent && row.Pending != nil && row.Pending.ID == r.receipt.delivery && a.sameDelivery(w.accounting)
-		if claim {
-			r.stored |= w.claim
-			r.supersessionStored |= w.claimSuperseded
-		}
-		if delivery {
-			r.stored |= w.delivery
-			r.supersessionStored |= w.deliverySuperseded
-		}
-		keyed := r.receipt.send != ""
-		marked := row.Pending != nil && slices.ContainsFunc(row.Pending.IssuedSends, func(s IssuedSend) bool {
-			return s.Request == r.receipt.send && s.Generation == r.receipt.generation && s.ResultApplied
-		})
-		if w.checkpoint && claim && (delivery && (!keyed || marked) || r.receipt.deleted && row.Pending == nil) {
-			r.stored |= resultCheckpoint
-		}
-	}
-	r.writes, r.applied, r.superseded = nil, 0, 0
-	if r.stored&resultProvider == 0 {
-		r.receipt.notice = nil
-	}
-	r.receipt.confirmed = r.stored&resultConfirmation != 0
-}
-
-func (a promptAccounting) sameClaim(b promptAccounting) bool {
-	return a.promptFailures == b.promptFailures && a.promptRetires == b.promptRetires &&
-		a.providerRun == b.providerRun && a.sessionAgent == b.sessionAgent
-}
-
-func (a promptAccounting) sameDelivery(b promptAccounting) bool {
-	return a.answeredFailures == b.answeredFailures && a.sendFailures == b.sendFailures &&
-		a.retries == b.retries && a.confirmedAt.Equal(b.confirmedAt) && a.ran == b.ran &&
-		a.deliveredAt.Equal(b.deliveredAt) && a.markedBy == b.markedBy && a.prompted == b.prompted &&
-		a.lastSendFailureAt.Equal(b.lastSendFailureAt) && a.lastSendError == b.lastSendError
-}
-
-func resultAccounting(c Claim) promptAccounting {
-	a := promptAccounting{sessionAgent: string(c.SessionAgent), promptFailures: c.Budgets.PromptFailures,
-		promptRetires: c.Budgets.PromptRetires, providerRun: c.ProviderErrorRun}
-	if p := c.Pending; p != nil {
-		a.answeredFailures, a.sendFailures, a.retries = p.AnsweredFailures, p.SendFailures, p.ProviderErrorRetries
-		a.confirmedAt, a.ran = p.ConfirmedAt.Truncate(time.Microsecond), p.Ran
-		a.deliveredAt, a.markedBy = p.DeliveredAt.Truncate(time.Microsecond), p.MarkedBy
-		a.prompted = p.Prompted
-		a.lastSendFailureAt, a.lastSendError = p.LastSendFailureAt.Truncate(time.Microsecond), p.LastSendError
-	}
-	return a
 }
 
 func (r *promptResultReceipt) holds(c Claim) bool {
@@ -464,7 +212,8 @@ func (m *Machine) receivePromptResult(result StreamPromptResult, arrival promptR
 		return
 	}
 	m.resultSeq++
-	origin := &promptResultOrigin{receipt: m.promptResultReceipt(result, arrival), order: m.resultSeq}
+	origin := &promptResultOrigin{receipt: m.promptResultReceipt(result, arrival), order: m.resultSeq,
+		basis: resultAccounting(arrival.view.Claim), kind: retainedOrigin}
 	origin.receipt.origin = origin
 	m.resultReceipts = slices.DeleteFunc(m.resultReceipts, func(held *promptResultReceipt) bool {
 		return held.phase == resultFinished && m.resultIdentityAged(held.promptResultIdentity)
@@ -511,12 +260,6 @@ func (m *Machine) resultCheckpointOwed(delivery string) bool {
 		}
 	}
 	return false
-}
-
-func (m *Machine) observePromptWrite(c *Claim, d *Delivery, write func(context.Context) error) func(context.Context) error {
-	origins := m.promptWrite(c, d, resultClaimStages, resultDeliveryStages)
-	observe := func(err error) { promptWriteWritten(origins, err) }
-	return m.withOwedEvents(write, observe)
 }
 
 func (m *Machine) promptResultCheckpointed(c Claim, d *Delivery) {
@@ -568,7 +311,7 @@ func (m *Machine) rebuildPromptResults(row Claim) {
 			continue
 		}
 		r.phase = resultReceived
-		r.confirmed = r.origin.stored&resultConfirmation != 0
+		r.confirmed = (r.origin.stored|r.origin.applied)&resultConfirmation != 0
 		r.busy, r.afterTurn, r.answerFailed, r.answerIssued = false, false, false, false
 		if i := m.resultSendAt(r); i >= 0 {
 			m.issued[i].ResultApplied = false
@@ -654,17 +397,17 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 	defer func() { m.ordinaryResult = previous }()
 	result, p := r.result, m.claim.Pending
 	if p == nil {
-		if r.origin.resolved()&resultSilence == 0 {
+		if r.origin.needsSilenceReset() {
 			m.endSilentRun()
 		}
-		if result.AgentInvoked && r.origin.resolved()&resultProvider == 0 {
+		if result.AgentInvoked && (r.origin.resolved()|r.origin.applied|r.origin.superseded)&resultProvider == 0 {
 			if result.Error == "" && !m.refusedTurnAfter(result.TurnSequence) {
 				m.providerErrorRunOver("supervise: a received clean result ends the provider-error run")
 			} else if result.Error != "" {
-				_, r.notice = m.applyProviderError(providerErrorTurn{
+				r.notice = m.applyProviderError(providerErrorTurn{
 					status: result.HTTPStatus, code: result.Code, model: result.Model,
 					beforeCleanTurn: result.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: r.generation, Sequence: result.TurnSequence}),
-				})
+				}, classifyProviderError(result.HTTPStatus, result.Code))
 			}
 		}
 		m.resultStage(resultCheckpoint)
@@ -676,7 +419,7 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 		m.applyNoTurnResult(ctx, r, memoryOnly)
 	} else {
 		m.noteSendAnswered(taskAnswer{delivery: result.DeliveryID, request: result.SendID}, false)
-		if r.origin.resolved()&resultSilence == 0 {
+		if r.origin.needsSilenceReset() {
 			m.endSilentRun()
 		}
 		m.forgetOutstanding()
@@ -690,27 +433,33 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 				attrs:           []any{"delivery", result.DeliveryID, "retryable", result.Retryable, "provider", result.Provider, "code", result.Code},
 				next:            fmt.Sprintf("the daemon keeps the task and sends it again every %s at most", promptRetryMax),
 			}
-			if (r.origin.resolved()|r.origin.superseded)&resultProvider != 0 {
+			if (r.origin.resolved()|r.origin.superseded|r.origin.applied)&resultProvider != 0 {
 				turn.beforeCleanTurn = true
 			}
-			class, notice := m.applyProviderError(turn)
+			class := classifyProviderError(result.HTTPStatus, result.Code)
+			notice := m.applyProviderError(turn, class)
+			m.requireResultStages(resultTakeback)
 			if notice != nil {
 				r.notice = notice
 			}
 			m.disarm(TimerTurn)
 			m.answeredBusy = ""
-			if r.origin.stored&resultRetry == 0 {
+			if r.origin.stored&resultTakeback == 0 && r.origin.deliveryAuthority() {
 				m.takeBackPendingMemory(taskRead)
 			}
-			if class.fails == "" && r.origin.stored&resultRetry == 0 {
-				m.prepareProviderRetry(class.cause)
+			if class.fails == "" && (r.origin.resolved()|r.origin.applied)&resultRetry == 0 {
+				if r.origin.deliveryAuthority() {
+					m.prepareProviderRetry(class.cause)
+				} else {
+					m.recordProviderRetry()
+				}
 			}
 		} else {
 			m.ranTask = p.ID
 			if m.claim.EndedWork.SentAgain == p.ID {
 				m.claim.EndedWork.SentAgain = ""
 			}
-			if !m.refusedTurnAfter(result.TurnSequence) && (r.origin.resolved()|r.origin.superseded)&resultProvider == 0 {
+			if !m.refusedTurnAfter(result.TurnSequence) && (r.origin.resolved()|r.origin.superseded|r.origin.applied)&resultProvider == 0 {
 				m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over", "delivery", result.DeliveryID)
 			}
 			if p.ConfirmedAt.IsZero() && r.origin.supersessionStored&resultConfirmation == 0 && !r.cut {
@@ -721,6 +470,7 @@ func (m *Machine) applyPromptResult(ctx context.Context, r *promptResultReceipt,
 				m.confirmCarryingMemory(news, r.carried)
 				r.confirmed = true
 			}
+			m.invalidateResultStages(p.ID, resultTakeback)
 			p.Ran = true
 			m.resultStage(resultRan)
 		}
@@ -751,7 +501,7 @@ func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt,
 	result, p := r.result, m.claim.Pending
 	a, repeat := m.answerOf(result.DeliveryID, result.SendID)
 	if repeat {
-		if r.origin.resolved()&resultSilence == 0 {
+		if r.origin.needsSilenceReset() {
 			m.endSilentRun()
 		}
 		r.answerFailed, r.answerIssued = r.outcome != runtime.OutcomeAgentBusy, true
@@ -800,7 +550,7 @@ func (m *Machine) applyNoTurnResult(ctx context.Context, r *promptResultReceipt,
 	if r.origin.resolved()&resultFailure != 0 {
 		a.why = ""
 	}
-	a.silenceStored = r.origin.resolved()&resultSilence != 0
+	a.silenceStored = !r.origin.needsSilenceReset()
 	if r.origin.stored&resultAnswer != 0 {
 		a.issued = false
 	}
@@ -846,11 +596,15 @@ func (m *Machine) writePromptResultCheckpoint(ctx context.Context, firstRead boo
 
 func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultReceipt) error {
 	if r.operator {
+		if m.endRetires != "" {
+			return m.settle(ctx)
+		}
 		return nil
 	}
-	if !r.turnEndedAt.IsZero() && m.claim.State == StateWorking && !m.claim.LastTurnStart.After(r.turnEndedAt) {
-		m.endTurn()
-		m.claim.State, m.claim.LastTurnEnd = StateIdle, r.turnEndedAt
+	if !r.turnEndedAt.IsZero() && m.claim.State == StateWorking && !m.claim.LastTurnStart.After(r.turnEndedAt) &&
+		table[key{m.claim.State, onTurnEnd}].act != nil {
+		m.finishTurn(r.turnEndedAt)
+		m.claim.State = StateIdle
 		m.askFirst, m.busyTurn = false, false
 		if err := m.persist(ctx); err != nil {
 			return err
@@ -888,6 +642,9 @@ func (m *Machine) continuePromptResult(ctx context.Context, r *promptResultRecei
 	}
 	if result.Error != "" {
 		class := classifyProviderError(result.HTTPStatus, result.Code)
+		if !r.origin.deliveryAuthority() {
+			return nil
+		}
 		if class.fails != "" {
 			if r.processReleased && m.claim.State == StateFailed && m.claim.FailureCause == class.fails {
 				return nil
@@ -996,10 +753,16 @@ func (m *Machine) deferPromptResultTimer(ev Event) {
 	m.armAt(timer.Kind, until, timer.DeliveryID)
 }
 
-func (m *Machine) promptResultsTurnEnded() {
+func (m *Machine) promptResultsTurnEnded(view *publishedView, at time.Time) {
+	if view.Locator == nil || table[key{view.State, onTurnEnd}].act == nil ||
+		m.claim.Generation != view.Generation || m.claim.Session != view.Session ||
+		m.claim.Locator == nil || m.claim.Locator.Incarnation != view.Locator.Incarnation ||
+		m.claim.LastTurnStart.After(at) {
+		return
+	}
 	for _, r := range m.resultReceipts {
-		if r.phase != resultFinished && r.holds(m.claim) {
-			r.turnEndedAt, r.busy, r.afterTurn = m.deps.Clock.Now(), false, true
+		if r.phase != resultFinished && r.holds(view.Claim) && r.holds(m.claim) {
+			r.turnEndedAt, r.busy, r.afterTurn = at, false, true
 		}
 	}
 }
@@ -1010,17 +773,13 @@ func (m *Machine) promptResultConfirmationUnwritten(delivery string) bool {
 		if r.delivery != delivery || r.phase == resultFinished {
 			continue
 		}
-		if r.origin.stored&resultConfirmation != 0 || slices.ContainsFunc(r.origin.writes, func(w promptResultWrite) bool {
-			return w.delivery&resultConfirmation != 0
-		}) {
+		if r.origin.confirmationMayBeStored() {
 			return false
 		}
 		unwritten = unwritten || r.phase == resultApplied && r.confirmed
 	}
 	for _, r := range m.unfinishedResults {
-		if r.receipt.delivery == delivery && (r.stored&resultConfirmation != 0 || slices.ContainsFunc(r.writes, func(w promptResultWrite) bool {
-			return w.delivery&resultConfirmation != 0
-		})) {
+		if r.receipt.delivery == delivery && r.confirmationMayBeStored() {
 			return false
 		}
 	}

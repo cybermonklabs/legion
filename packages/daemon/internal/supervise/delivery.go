@@ -1300,6 +1300,8 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 
 func (m *Machine) confirmCarryingMemory(news []byte, carried sentences) {
 	p := m.claim.Pending
+	m.invalidateResultStages(p.ID, resultTakeback)
+	m.invalidateResultStages("", resultSilence)
 	p.ConfirmedAt = m.deps.Clock.Now()
 	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
 		r.receipt.confirmed = true
@@ -1545,7 +1547,7 @@ func (m *Machine) interrupted(ctx context.Context, why string, outOfMemory bool)
 
 func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemory bool) (string, error) {
 	p := m.claim.Pending
-	if p == nil || p.ConfirmedAt.IsZero() {
+	if p == nil || p.ConfirmedAt.IsZero() && !m.promptResultTakebackPending(p.ID) {
 		return "", nil
 	}
 	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
@@ -1574,7 +1576,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	}
 	method := "PutDelivery"
 	var err error
-	if m.promptResultConfirmationUnwritten(p.ID) && m.takesPromptResults(m.Deciding()) {
+	if !m.promptResultTakebackPending(p.ID) && m.promptResultConfirmationUnwritten(p.ID) && m.takesPromptResults(m.Deciding()) {
 		m.carryPending = true
 	} else if untold || handshakeMoved || keptEarlier {
 		method = "PutClaimAndDelivery"
@@ -1845,6 +1847,12 @@ func (m *Machine) takeBackPendingMemory(read bool) (cleared, changed bool) {
 }
 
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
+	if r := m.ordinaryResult; r != nil && r.receipt.delivery == p.ID {
+		if !p.ConfirmedAt.IsZero() && r.takebackAt.IsZero() && !m.promptResultConfirmationUnwritten(p.ID) {
+			r.takebackAt = p.ConfirmedAt
+		}
+		m.resultStage(resultTakeback)
+	}
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)
 	p.ConfirmedAt = time.Time{}

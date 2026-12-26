@@ -863,6 +863,11 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	ev = storetext.Strings(ev)
 	var arrival promptResultArrival
+	var turnEndView *publishedView
+	var turnEndAt time.Time
+	if _, ended := ev.(StreamTurnEnd); ended {
+		turnEndView, turnEndAt = m.view.Load(), m.deps.Clock.Now()
+	}
 	if result, terminal := ev.(StreamPromptResult); terminal {
 		arrival = m.arrivePromptResult(result)
 		if arrival.valid {
@@ -948,18 +953,19 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 	}
 	if m.rereadOwed != "" {
+		if turnEndView != nil {
+			if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+				return err
+			}
+			m.promptResultsTurnEnded(turnEndView, turnEndAt)
+		}
 		return m.awaitRead(ctx, ev)
 	}
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
 	}
-	if _, ended := ev.(StreamTurnEnd); ended {
-		if pass, fenceErr := m.fence(ctx, ev); !pass {
-			return fenceErr
-		}
-		if r := table[key{m.claim.State, onTurnEnd}]; r.act != nil {
-			defer m.promptResultsTurnEnded()
-		}
+	if turnEndView != nil {
+		defer m.promptResultsTurnEnded(turnEndView, turnEndAt)
 	}
 	if timer, ok := ev.(Timer); ok && timer.Kind == TimerWindowEnd {
 		if pass, err := m.fence(ctx, ev); !pass {
@@ -1040,9 +1046,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
-	if _, ended := ev.(StreamTurnEnd); ended {
-		m.promptResultsTurnEnded()
-	}
 	from := m.claim.State
 	if retainedResult {
 		_, err = m.settlePromptResults(ctx, false)
@@ -1057,7 +1060,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		err = act(m, ctx, ev)
 	}
-	if m.refusal == nil && !operator && !m.hasPromptResults() {
+	if m.refusal == nil && (!operator && !m.hasPromptResults() || operator && err == nil && m.endRetires != "") {
 		err = errors.Join(err, m.settle(ctx))
 	}
 	if m.refusal != nil {

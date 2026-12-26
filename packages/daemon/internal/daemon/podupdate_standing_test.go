@@ -321,21 +321,28 @@ func TestADueRoundsPodTakenByALaunchEndsAsTheLaunchsAct(t *testing.T) {
 	rig := standingRig(t, false)
 	ownRecord(viaIssue)(t, rig)
 	launchRecord(runtime.VolumeAct(standingVolume), true)(t, rig)
-	rig.s.runtime = &actReads{Runtime: rig.rt, answers: map[string]actAnswer{standingVolume: readMade}}
+	rig.rt.ScriptIssuePod(podUpdateIssue, "")
+	rig.rt.ScriptPodGone(rig.tokens[claim.RoleImplementer], true)
+	rig.rt.ScriptSandboxGone(standingVolume)
 	rig.clockAt(podUpdateBound.Add(time.Minute))
-	rig.tick()
-	rig.settleAll()
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-		t.Fatalf("the implementer still records round %q, want it ended as the launch's act", c.UpdateRound)
-	}
-	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 1 {
-		t.Fatalf("the architect was told %+v, want the launch's one workspace-taken notice", told)
-	}
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Fatalf("the issue was written %q, want nothing: the launch's notice is the one word of the act", messages)
-	}
-	if calls := rig.rt.CallsOf("ReplacePod"); len(calls) != 0 {
-		t.Fatalf("the round's pod was replaced %+v, want no replacement: the launch's act took it", calls)
+	for range 2 {
+		rig.tick()
+		rig.settleAll()
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+			t.Fatalf("the implementer still records round %q, want it ended as the launch's act", c.UpdateRound)
+		}
+		if records := rig.replacementRecords(); records != 0 {
+			t.Fatalf("%d replacement records stand, want the launch's finish to take its own and the round's", records)
+		}
+		if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 1 {
+			t.Fatalf("the architect was told %+v, want the launch's one workspace-taken notice", told)
+		}
+		if messages := rig.messages(); len(messages) != 0 {
+			t.Fatalf("the issue was written %q, want nothing: the launch's notice is the one word of the act", messages)
+		}
+		if calls := rig.rt.CallsOf("ReplacePod"); len(calls) != 0 {
+			t.Fatalf("the round's pod was replaced %+v, want no replacement: the launch's act took it", calls)
+		}
 	}
 }
 

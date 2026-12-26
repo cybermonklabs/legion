@@ -98,6 +98,9 @@ A confirmed gone pod must end without replacement.
 Unknown bound, hold, clock, readiness, identity or provenance evidence makes the affected case inconclusive, never a pass.
 
 Pause rounds also retain `pauseClearance` with `source: "pause-gate"`, `lastHeldAt` and `firstClearAt`, plus `activeTurnObservations`.
+Each active-turn witness keeps its member's own opening timestamp.
+The post-resume opening must equal that member's pre-pause opening and be no earlier than the round's earliest member opening.
+The decision's `roundOpenedAt` and `effectiveBound` remain pinned to the earliest opening and its bound; different members need not stamp the same opening.
 The clearance bracket comes from direct reads of the atomic pause gate, independently of the scheduler and both ends of the resume request.
 Every decision must be after the bracket's upper endpoint and within two minutes of its lower endpoint, so it meets the bound for every possible clearance instant.
 Missing or ambiguous clearance, a missing independent post-resume active-turn witness, a turn observed ended before the decision, or a decision entry that does not name the witnessed working session fails as `pause-proof`.

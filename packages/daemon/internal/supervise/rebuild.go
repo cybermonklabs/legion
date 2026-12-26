@@ -183,7 +183,8 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 		}
 		return nil
 	}
-	if _, result := ev.(StreamPromptResult); result {
+	switch ev.(type) {
+	case StreamPromptResult, StreamTurnEnd:
 		return nil
 	}
 	_, request := requestName(ev)

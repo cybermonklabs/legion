@@ -388,6 +388,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))
 		return nil
 	}
+	m.invalidateResultStages("", resultSilence)
 	failures := m.claim.Budgets.PromptFailures + 1
 	if failures < m.deps.Limits.PromptFailures {
 		m.claim.Budgets.PromptFailures = failures
@@ -419,6 +420,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 }
 
 func (m *Machine) endSilentRun() bool {
+	m.invalidateResultStages("", resultSilence)
 	m.resultStage(resultSilence)
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {

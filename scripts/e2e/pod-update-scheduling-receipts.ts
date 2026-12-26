@@ -204,6 +204,24 @@ function missedEnqueue(lines: string[], issue: string): boolean {
   return false;
 }
 
+function pauseDecisionRow(lines: string[]) {
+  const rows = lines
+    .filter((line) => line.startsWith("DECISION-TIMES "))
+    .map((line) => {
+      try {
+        return JSON.parse(line.slice("DECISION-TIMES ".length));
+      } catch {
+        return undefined;
+      }
+    });
+  return rows.length === 1 &&
+    rows[0] !== null &&
+    typeof rows[0] === "object" &&
+    !Array.isArray(rows[0])
+    ? (rows[0] as Record<string, unknown>)
+    : undefined;
+}
+
 export function validateCase(
   entry: Pick<ProofCase, "id" | "arm" | "test">,
   status: number,
@@ -229,19 +247,7 @@ export function validateCase(
       );
     }
     if (entry.id === "head-pause") {
-      const rows = lines
-        .filter((line) => line.startsWith("DECISION-TIMES "))
-        .map((line) => {
-          try {
-            return JSON.parse(line.slice("DECISION-TIMES ".length));
-          } catch {
-            return undefined;
-          }
-        });
-      const row =
-        rows.length === 1 && rows[0] !== null && typeof rows[0] === "object"
-          ? (rows[0] as Record<string, unknown>)
-          : undefined;
+      const row = pauseDecisionRow(lines);
       check(
         row !== undefined && pauseProofFailures(row).length === 0,
         "case-pause",
@@ -614,7 +620,19 @@ function verifyGroup(
       );
     const finding = validateCase(definition, entry.exitStatus, artifacts.driverLog)[0];
     if (finding) throw new ReceiptError(file, finding.kind, finding.message);
-    cohorts.push(readCohort(artifacts.cohort, file, entry, definition));
+    const cohort = readCohort(artifacts.cohort, file, entry, definition);
+    if (entry.id === "head-pause") {
+      const row = pauseDecisionRow(
+        artifacts.driverLog.split("\n").map((line) => (line.startsWith("\x16") ? line.slice(1) : line))
+      );
+      if (row === undefined || !isDeepStrictEqual(cohort.rounds, [row]))
+        throw new ReceiptError(
+          file,
+          "cohort-pause",
+          "head-pause cohort must retain exactly the driver's DECISION-TIMES round"
+        );
+    }
+    cohorts.push(cohort);
   }
   if (receipt.group !== "head-main-unanswered") {
     if (receipt.report !== undefined)

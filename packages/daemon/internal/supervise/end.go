@@ -32,7 +32,11 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx, kind, true)
+			results := takeResults
+			if m.compacting == nil {
+				results = cutResults
+			}
+			return m.endNow(ctx, kind, results)
 		}
 		if !m.deadTurn() {
 			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
@@ -41,16 +45,16 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
 		if kind == releaseEnd {
-			return m.endOverADeadProcess(ctx, releaseEnd, true)
+			return m.endOverADeadProcess(ctx, releaseEnd, cutResults)
 		}
-		return m.endOverADeadProcess(ctx, deadEnd, true)
+		return m.endOverADeadProcess(ctx, deadEnd, cutResults)
 	}
 	if m.stoppedAStart() {
 		m.log.Info("supervise: the end stopped the claim's start", "reason", reason)
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil, "projectRelease", request.ProjectRelease)
-	return m.endNow(ctx, kind, true)
+	return m.endNow(ctx, kind, takeResults)
 }
 
 func (m *Machine) pauseEnded(request RequestEnd) bool {
@@ -74,22 +78,26 @@ func (m *Machine) startCutShort() bool {
 	return m.startStopped && m.launchRecordsNoProcess()
 }
 
-func (m *Machine) endNow(ctx context.Context, kind endKind, takesResults bool) error {
-	cutsResult := false
-	if request, ok := m.Deciding().(RequestEnd); ok {
-		cutsResult = m.claim.State == StateWorking && request.CutsTurn && m.compacting == nil
-	}
+type endResultMode uint8
+
+const (
+	leaveResults endResultMode = iota
+	takeResults
+	cutResults
+)
+
+func (m *Machine) endNow(ctx context.Context, kind endKind, results endResultMode) error {
 	if m.claim.Locator == nil {
-		if takesResults {
-			m.acceptPromptResults(ctx, cutsResult)
+		if results != leaveResults {
+			m.acceptPromptResults(ctx, results == cutResults)
 		}
 		return m.ended(ctx, kind, stopOwed)
 	}
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
-	if takesResults {
-		m.acceptPromptResults(ctx, cutsResult)
+	if results != leaveResults {
+		m.acceptPromptResults(ctx, results == cutResults)
 	}
 	return m.ended(ctx, kind, stopMade)
 }
@@ -181,7 +189,7 @@ const (
 	releaseAfter
 )
 
-func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind, takesResults bool) error {
+func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind, results endResultMode) error {
 	cause, at := m.claim.LastDeathCause, m.claim.LastDeathAt
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(m.goneDeath), m.deps.Clock.Now()
 	if method, err := m.takeBackInterrupted(ctx, "the process the task's turn ran on is gone", m.goneDeath.OutOfMemory); err != nil {
@@ -192,8 +200,8 @@ func (m *Machine) endOverADeadProcess(ctx context.Context, kind endKind, takesRe
 		}
 		return err
 	}
-	if takesResults {
-		m.acceptPromptResults(ctx, true)
+	if results != leaveResults {
+		m.acceptPromptResults(ctx, results == cutResults)
 	}
 	m.recordEnd(ctx, endDied(m.goneDeath), m.goneDeath.Cause.Kind, false, false, false)
 	m.awaitRecord(afterRecord{stops: []processStop{{loc: cloneLocator(m.claim.Locator), made: true,
@@ -221,12 +229,12 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		"by", string(request.By), "session", m.claim.Session, "state", string(m.claim.State))
 	switch {
 	case m.claim.State == StateWorking:
-		if err := m.endOverADeadProcess(ctx, deadEnd, false); err != nil {
+		if err := m.endOverADeadProcess(ctx, deadEnd, leaveResults); err != nil {
 			return err
 		}
 	case m.claim.State != StateQueued:
 		m.keepWakePlace()
-		if err := m.endNow(ctx, daemonEnd, false); err != nil {
+		if err := m.endNow(ctx, daemonEnd, leaveResults); err != nil {
 			return err
 		}
 	}

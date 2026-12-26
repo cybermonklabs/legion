@@ -106,6 +106,8 @@ Every referenced artifact must exist and match its SHA-256, and retained status 
 
 A head case requires status zero, its own Go test's `--- PASS: <test> (` at line start with an optional leading `\x16`, and `IMAGE-PROBE-STAND-IN runtime=*sandbox.Runtime`.
 `head-pause` must also retain one `DECISION-TIMES` row that passes the report's clearance-bracket, independent active-turn and scheduler-boundary checks.
+The writer and offline verifier also require its cohort to retain exactly that same round object, including its identity, member observations, clearance and decisions.
+A valid driver row cannot excuse a missing, duplicated or contradictory cohort round, even when its artifact hash is recomputed.
 A control requires a nonzero status, `OBSERVATIONS-COMPLETE`, the same image-probe marker, and every named behavioral failure for its arm.
 Base and partial require Q's bound observation and a missing or late first C enqueue and decision failure; base also requires P's missing or late first C enqueue and pre-bound decision failure.
 Both require `ok setup-margin/SCHED-1` and `ok setup-margin/SCHED-2`.
@@ -156,6 +158,9 @@ Controls require C's later answer and settlement and B's sole unanswered-hold ev
 The test changes C's working observation, turn identity, zero or reversed start/end and report time independently and requires the report controls and receipts to refuse each otherwise valid input.
 Pause refusals change the independent post-resume witness, decision state/session, pre-decision end or clearance bracket while keeping the surrounding successful case.
 The pause report, case validator, receipt writer and verifier reject each such input; an end caused by replacement after the decision remains valid.
+The positive pause fixture uses distinct earliest-member and B-member opening times and retains matching `SCHED-10` claim and round evidence.
+A changed post-resume B opening or a member opening before the round fails the pause proof.
+Separate cohort-only mutations retain a valid driver row while removing, duplicating or contradicting the cohort round; both the writer and verifier refuse them.
 It changes the configured image independently for every report and non-report cohort, recomputes artifact hashes, and requires both verification and the writer to refuse the evidence.
 Its live CLI, writer and offline controls distinguish missing and late first enqueues from timely duplicates, including a timely first row followed by a late second row.
 The report CLI is exercised with the captured synthetic combination, a missing C enqueue, missing readiness and malformed JSON; the expected exit statuses are zero, one, two and one.

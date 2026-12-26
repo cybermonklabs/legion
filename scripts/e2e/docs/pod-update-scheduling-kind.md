@@ -172,9 +172,11 @@ The fixture selects C from its independent ready-session snapshot before inspect
 The head must record C in the round; archived controls must not wait for missing membership, asks or accepted answers.
 On the head, only delivery and B's settled report permit C to answer, end its turn and report settled, at least two minutes before the bound.
 Archived arms end C's independently observed working turn and report as soon as B settles, without waiting for membership, an ask or an accepted answer.
-P's agent attempts its answer independently and records a refusal as a behavioral failure without withholding its end or report.
+P's agent retries a refused answer on later plan polls until one is accepted, without withholding its turn end or settled reports.
+Every refusal remains in the driver failures and the cohort's `answerOutcomes`, even after a later accepted answer.
 The driver verifies that no hold remains from the claims themselves.
-P's decision must come after C's stored answer and settled report, and before its bound.
+P's decision must follow C's accepted answer and the end of its independently observed turn, with background work settled, and precede its bound.
+A later corroborating post-end background report need not precede that decision.
 
 The wrapper holds P's actual replacement call after that decision, without taking the runtime's pod turn.
 Its test barrier ignores the call's one-minute cancellation deadline, but respects the fixture's lifetime.
@@ -268,6 +270,8 @@ The claim must not be failed, passed over, awaiting a pod or already settled.
 Capture its session, pod, turn and round-opening evidence before pause and after resume, and verify that its turn remains active through that observation window.
 The decision's sole unanswered entry must name that session in `working` state.
 An independently observed turn end at or before the decision fails; a valid replacement may end the turn afterward.
+B's witness opening must match B's own pre-pause opening and be no earlier than the round's earliest member opening.
+The scheduler decision retains the earliest member opening and its bound; independently stamped member openings need not be equal.
 The active turn prevents completion before the bound but must no longer hold replacement once the round is correctly overdue.
 
 Isolate post-resume launches before they enter a machine decision, through the scheduler decision or its deadline.
@@ -280,6 +284,10 @@ The decision must be at or after the first clear sample and no later than two mi
 An ambiguous bracket is refused rather than extending the window to the response time.
 Record that decision's origin and effective bound beside the independent active-turn observation.
 A launch-path replacement, runtime call or completion alone cannot satisfy the assertion.
+Before resume, a separate fixture barrier is installed only at the wrapper's actual `ReplacePod` call, after the scheduler's decision.
+It takes no machine mutex, scheduling turn or runtime pod turn and changes no scheduler hold.
+The barrier preserves the old process until an independent post-clearance active observation is captured or the original clearance deadline is reached.
+Release is unconditional on success, assertion failure or an early fixture return, and delegation retains the call's original context.
 Release fixture barriers after observing the decision or deadline, on either outcome.
 
 Keep the original opening and effective bound.

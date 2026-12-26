@@ -403,6 +403,62 @@ func TestPoolLauncherConfigRefusals(t *testing.T) {
 	}
 }
 
+func TestCredentialReplayUsesEachLauncherFormsGitHubDirectory(t *testing.T) {
+	t.Parallel()
+	for _, namespaced := range []bool{false, true} {
+		name := "single role"
+		if namespaced {
+			name = "roles directory"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, unused := t.TempDir(), t.TempDir()
+			cfg := Config{Role: "tester", GHDir: root}
+			if namespaced {
+				roles := t.TempDir()
+				token := filepath.Join(roles, "tester", RoleLauncherDir, LauncherTokenFile)
+				root = filepath.Join(roles, "tester", RoleGHDir)
+				for _, dir := range []string{filepath.Dir(token), root} {
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(token, []byte("tester-launcher"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+				cfg = Config{RolesDir: roles, Roles: []string{"tester"}, GHDir: unused}
+			}
+			managers, err := newManagers(cfg, &pidGuard{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{"acme/config.yml": "config", "acme/hosts.yml": "credential"}
+			frame := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: files}
+			if answer := managers[0].refreshGitHub(frame); !answer.OK || answer.ID != frame.ID || answer.Error != "" {
+				t.Fatalf("credential refresh = %+v, want its acknowledgement", answer)
+			}
+			if got := filesUnder(t, root); !maps.Equal(got, files) {
+				t.Fatalf("the launcher's GitHub directory holds %v, want %v", got, files)
+			}
+			if got := filesUnder(t, unused); len(got) != 0 {
+				t.Fatalf("the unused GitHub directory holds %v, want no files", got)
+			}
+		})
+	}
+}
+
+func TestCredentialReplayRefusesASingleRoleLauncherWithNoGitHubDirectory(t *testing.T) {
+	t.Parallel()
+	managers, err := newManagers(Config{Role: "tester"}, &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := shimwire.LauncherRefreshGitHub{ID: "refresh", GH: map[string]string{"acme/hosts.yml": "credential"}}
+	if answer := managers[0].refreshGitHub(frame); answer.OK || answer.ID != frame.ID || answer.Error == "" {
+		t.Fatalf("credential refresh = %+v, want a refusal of the missing GitHub directory", answer)
+	}
+}
+
 func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -915,7 +915,7 @@ func (r *silentProofRow) notFailed(checkpoint string, p *silentProofPrompt) {
 	if p == nil {
 		return
 	}
-	if held := p.read; claimHeldIn(held, supervise.StateFailed, r.api.stored(r.token)) || held.Failure != nil {
+	if held := p.read; held.State == string(api.ClaimWordOf(supervise.StateFailed)) || held.Failure != nil {
 		r.mismatch(checkpoint, "the claim is %s, want it not failed", silentProofFailure(held))
 	}
 }
