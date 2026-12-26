@@ -691,11 +691,12 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
+	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
 	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", enrolledOnly, nil, StateShimConnected, StateRegistered)
 	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
 	t.row(onHello, "the shim reconnected mid-turn: after a restart, ask whether the turn is still running",
-		reconnectedMidTurn, []ClaimState{StateIdle, StateWorking}, StateWorking)
+		reconnectedMidTurn, turnEnd, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, noProcess, gone...)
 
@@ -722,7 +723,7 @@ func fillTable(t *builder) {
 	t.ignore(onTurnStart, "the agent is not ready, so no delivery is in flight", unready...)
 	t.ignore(onTurnStart, noProcess, gone...)
 
-	t.row(onTurnEnd, "the turn ended", turnEnded, []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
+	t.row(onTurnEnd, "the turn ended", turnEnded, turnEnd, StateWorking)
 	t.row(onTurnEnd, "a turn the daemon never saw begin ended: send the task it holds", blindTurnEnded,
 		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)

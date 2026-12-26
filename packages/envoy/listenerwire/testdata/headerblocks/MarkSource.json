@@ -1,0 +1,159 @@
+{
+  "description": "Raw header blocks of stored mark sources, as a stream message get's hdrs answers them, fed as they stand to listenerwire.CheckStoredHeaderBlock with the mark reader's set, Nats-Msg-Id alone. An empty block is a message with no header. An accepted row gives the header the check answers; a row with no refused field is accepted. A row with allowed feeds that set instead, so a direct-get header that the set names is refused by the direct-get rule alone.",
+  "rows": [
+    {
+      "name": "a mark source's Nats-Msg-Id alone",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "header": { "Nats-Msg-Id": ["5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91"] }
+    },
+    { "name": "a message with no header", "block": "", "header": {} },
+    { "name": "a block with no header line", "block": "NATS/1.0\r\n\r\n", "header": {} },
+    {
+      "name": "a Nats-Request-Info beside the Nats-Msg-Id",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Request-Info: {\"acc\":\"CLIENTS\",\"user\":\"service\",\"name_tag\":\"operator/move\"}\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Stream beside the Nats-Msg-Id",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Stream: ENVOY_NOTIFICATIONS\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Subject beside the Nats-Msg-Id",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Subject: notifications.example\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Sequence beside the Nats-Msg-Id",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Sequence: 7\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Time-Stamp beside the Nats-Msg-Id",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a direct-get header in another case",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nnats-stream: ENVOY_NOTIFICATIONS\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a planted empty line before the four direct-get headers",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\nNats-Stream: ENVOY_NOTIFICATIONS\r\nNats-Subject: notifications.example\r\nNats-Sequence: 7\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "bytes past its first empty line",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\nx",
+      "refused": true
+    },
+    {
+      "name": "no closing empty line",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n",
+      "refused": true
+    },
+    { "name": "an empty line alone", "block": "\r\n\r\n", "refused": true },
+    {
+      "name": "a line with no colon",
+      "block": "NATS/1.0\r\nNats-Msg-Id 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a block that does not open with NATS/1.0",
+      "block": "NATS/1.1\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a status line with a status",
+      "block": "NATS/1.0 503\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a bare-LF status line",
+      "block": "NATS/1.0\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a bare LF inside a line, where nats.go reads a second line",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\nNats-Stream: ENVOY_NOTIFICATIONS\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a bare CR inside a value",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\rx\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "Nats-Msg-Id twice",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Msg-Id: 0f1e2d3c4b5a69788796a5b4c3d2e1f0\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "an empty key, which nats.go skips",
+      "block": "NATS/1.0\r\n: x\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a direct-get header after a leading tab, which nats.go keeps in the key",
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\tNats-Stream: ENVOY_NOTIFICATIONS\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "the Nats-Msg-Id after a leading tab",
+      "block": "NATS/1.0\r\n\tNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a key holding a space",
+      "block": "NATS/1.0\r\nNats-Msg-Id : 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a second space after the colon",
+      "block": "NATS/1.0\r\nNats-Msg-Id:  5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "no space after the colon",
+      "block": "NATS/1.0\r\nNats-Msg-Id:5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Stream that the allowed set names",
+      "allowed": ["Nats-Msg-Id", "Nats-Stream"],
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Stream: KV_envoy_session_ends\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Subject that the allowed set names",
+      "allowed": ["Nats-Msg-Id", "Nats-Subject"],
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Subject: $KV.envoy_session_ends.end.legion.ses_mark_a\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Sequence that the allowed set names",
+      "allowed": ["Nats-Msg-Id", "Nats-Sequence"],
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Sequence: 7\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a Nats-Time-Stamp that the allowed set names",
+      "allowed": ["Nats-Msg-Id", "Nats-Time-Stamp"],
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nNats-Time-Stamp: 2026-12-24T00:00:00.000000001Z\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a nats-stream that the allowed set names",
+      "allowed": ["Nats-Msg-Id", "nats-stream"],
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nnats-stream: KV_envoy_session_ends\r\n\r\n",
+      "refused": true
+    },
+    {
+      "name": "a header outside the direct-get four that the allowed set names",
+      "allowed": ["Nats-Msg-Id", "X-Note"],
+      "block": "NATS/1.0\r\nNats-Msg-Id: 5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91\r\nX-Note: kept\r\n\r\n",
+      "header": {"Nats-Msg-Id": ["5f0c6a2e9b8d4c7a1e3f2b6d8a0c4e91"], "X-Note": ["kept"]}
+    }
+  ]
+}

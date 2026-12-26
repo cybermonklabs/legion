@@ -46,6 +46,9 @@ func (liveTrees) LongClaimIssues(context.Context, string, string, time.Time, int
 func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
 }
+func (liveTrees) RunningTaskBranches(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
 func (liveTrees) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
 	return runtime.GatewayClass{}, nil
 }

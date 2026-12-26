@@ -202,6 +202,13 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/going-requests/{id}/cancellation", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, Body: map[string]string{"reason": "stopped"}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRequestNotFound}},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
 			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: tourBearer(tour.personToken)}
@@ -407,7 +414,7 @@ func miscTourSteps() []tourStep {
 
 func (tour *routeTour) goingRequest(t *testing.T) string {
 	t.Helper()
-	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/going/requests",
+	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v2/going-requests",
 		map[string]any{"words": "Where does the tour end?"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask a question: %d %s", created.Code, created.Body.String())

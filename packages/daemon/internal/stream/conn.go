@@ -333,12 +333,12 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
 		}
 		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
 	case shimwire.Response:
 		if !answer.Success {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
+			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())

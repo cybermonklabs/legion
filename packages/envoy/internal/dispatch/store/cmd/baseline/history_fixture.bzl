@@ -26,7 +26,7 @@ def _baseline_history_impl(ctx):
         ),
         outputs = [fixture],
         env = {"PATH": "/usr/bin:/bin"},
-        execution_requirements = {"requires-network": "1"},
+        execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
         mnemonic = "BaselineHistory",
         progress_message = "Fetching the pinned Git history and Go modules for %{label}",
     )

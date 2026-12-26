@@ -11,13 +11,13 @@ diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/inte
  	}
  	if _, split := groupPod(live); split {
  		return replacementReading{wait: waitsForPodInFlight}
-@@ -732,8 +732,8 @@
- 		if len(working) > 0 {
- 			return fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
- 		}
--		if background.holds() {
-+		if len(background.unreported) != 0 {
- 			return fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
- 		}
- 		return s.holdRoundMembers(ctx, round, operation, told)
+@@ -803,8 +803,8 @@
+ 	if len(working) > 0 {
+ 		return replacementEligibility{}, fmt.Errorf("%w: the turn of %s runs now", errReplacementNotDue, strings.Join(working, ", "))
  	}
+-	if background.holds() {
++	if len(background.unreported) != 0 {
+ 		return replacementEligibility{}, fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
+ 	}
+ 	current := replacementEligibility{members: told, ended: readRoundEnd(told, round, clock)}
+ 	if !liveEnd.past {

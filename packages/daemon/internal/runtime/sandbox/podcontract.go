@@ -10,13 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-var _ runtime.IssuePodReviewCommits = (*Runtime)(nil)
+var (
+	_ runtime.IssuePodReviewCommits     = (*Runtime)(nil)
+	_ runtime.IssuePodSHA256ReviewHeads = (*Runtime)(nil)
+)
 
 const contractAnnotation = "legion.dev/daemon-api-version"
 
 type Contracts struct {
 	Daemon, Floor, FirstFloor, ResumeInCWD, ReviewRoles int
 	GitHubNarrowed, GitHubInstallationWide              int
+	SHA256ReviewHeads                                   int
 }
 
 type PodContract struct {
@@ -82,16 +86,29 @@ func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.Dri
 	if role == claim.RoleReviewer || !c.belowCapability(pod, c.ReviewRoles) {
 		return runtime.DriftReason{}, false
 	}
-	var made string
-	if !pod.Present {
-		made = fmt.Sprintf("(no record, read as the first floor %d)", c.FirstFloor)
-	} else if number, err := strconv.Atoi(pod.Recorded); err != nil {
-		made = fmt.Sprintf("%q (cannot be read)", pod.Recorded)
-	} else {
-		made = strconv.Itoa(number)
-	}
 	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("review role %s needs a pod whose role-init prepares its recorded review commits (contract %d), and its pod was made at contract %s",
-		role, c.ReviewRoles, made)}, true
+		role, c.ReviewRoles, c.madeAt(pod))}, true
+}
+
+// SHA256ReviewHeadsGap says whether a pod's role-init refuses a review of a SHA-256 repository's
+// 64-digit head: a pod made below the sha256-review-heads entry runs a role-init that takes a
+// 40-digit head alone, for every review role, the built-in reviewer included.
+func (c Contracts) SHA256ReviewHeadsGap(pod PodContract) (runtime.DriftReason, bool) {
+	if !c.belowCapability(pod, c.SHA256ReviewHeads) {
+		return runtime.DriftReason{}, false
+	}
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("a review of a SHA-256 repository's 64-digit head needs a pod whose role-init prepares such a head (contract %d), and its pod was made at contract %s",
+		c.SHA256ReviewHeads, c.madeAt(pod))}, true
+}
+
+func (c Contracts) madeAt(pod PodContract) string {
+	if !pod.Present {
+		return fmt.Sprintf("(no record, read as the first floor %d)", c.FirstFloor)
+	}
+	if number, err := strconv.Atoi(pod.Recorded); err == nil {
+		return strconv.Itoa(number)
+	}
+	return fmt.Sprintf("%q (cannot be read)", pod.Recorded)
 }
 
 func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
@@ -122,6 +139,23 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 		return "", runtime.DriftReason{}, false
 	}
 	reason, lacks := r.contracts.ReviewRolesGap(pod, role)
+	if !lacks {
+		return "", runtime.DriftReason{}, false
+	}
+	return pod.Pod, reason, true
+}
+
+// PodLacksSHA256ReviewHeads names the issue's live pod where it was made below the
+// sha256-review-heads entry, so its role-init refuses a review launch at a 64-digit head.
+func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.DriftReason, bool) {
+	if r.contracts.SHA256ReviewHeads <= 0 {
+		return "", runtime.DriftReason{}, false
+	}
+	pod, live := r.IssuePodContract(issue)
+	if !live {
+		return "", runtime.DriftReason{}, false
+	}
+	reason, lacks := r.contracts.SHA256ReviewHeadsGap(pod)
 	if !lacks {
 		return "", runtime.DriftReason{}, false
 	}

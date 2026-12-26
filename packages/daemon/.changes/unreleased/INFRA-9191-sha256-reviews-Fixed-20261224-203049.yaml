@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A reviewer of an issue in a SHA-256 repository can be assigned, launched and heard. Review
+  assignment (`POST /legion/v1/reviews/assign`) and review submission take a pull request head of
+  64 lower-case hex digits beside a SHA-1 repository's 40, from contract entry 20261224203006
+  (sha256-review-heads) on. Migration `20261224171038_review_heads_sha256` widens the head checks of
+  review_assignments and submitted_reviews; it carries no way back, so a rollback keeps the widened
+  checks and every assignment and submitted review of either width. The review reader (`legion review-read`,
+  role-init's preparation of the recorded review commits) reads, verifies and fetches commits in
+  the repository's own object format, which the width of the head names, where it held every
+  object to SHA-1, and it refuses ids of another format than the shared clone stores before it
+  fetches anything into it. A review launch at a 64-digit head into a pod made below the
+  sha256-review-heads entry, whose role-init takes a 40-digit head alone, waits for the pod's
+  update round, which that wait opens, and starts in the replacement; a review at a 40-digit head
+  still starts in such a pod. `legion tree-waits` reads a selected pull request whose head is
+  64 digits, where it called the pull request unverified. Any other length
+  and upper case are still refused.
+time: 2026-12-24T20:30:49Z
+custom:
+  Issue: INFRA-9191

@@ -516,10 +516,14 @@ The daemon publishes on its own NATS connection, the one its intake uses, throug
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
 NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
 `notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. Each message stays in an in-memory buffer
-until the stream acknowledges it. Each pass first reads ClickHouse's durable
-`clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a filter
-covers `notifications.envoy.github_rate.>`, it buffers each minute's message, then publishes the
+receives the stream's acknowledgements on `_INBOX.>`. A message takes at most 65,536 bytes in the
+stream, its subject, headers and checksum included: a minute whose one message would take more
+goes as parts, each a message of its own under the next `seq`, the first with the windows, then
+whole callers, then whole holds, every part with the minute's `read_at` and `leaving`. Each message
+stays in an in-memory buffer until the stream acknowledges it. Each pass first reads ClickHouse's
+durable `clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a
+filter covers `notifications.envoy.github_rate.>`, it buffers each minute's messages, then
+publishes the
 buffered messages in order with their original read times and sequence numbers when the durable
 reads the lane. A message the stream does not take stays buffered with every message after it, and
 the next pass sends it again under the same message id, so the stream keeps one copy even where it
@@ -1513,7 +1517,8 @@ What each part is for:
   ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
-  phase that issue stands in, so raising it to quiet the controller slows that repair with it.
+  phase that issue stands in, except a status of an issue in `verifying` that the daemon took as
+  it is, so raising it to quiet the controller slows that repair with it.
 
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
   waits for its roles; decimals are allowed.

@@ -125,7 +125,6 @@
 ["TestProvisionExcludesTheCodegraphDirectoryFromEveryWorkspaceOfTheClone"]	300
 ["TestProvisionFailsWhenTheCheckoutOutlivesItsBound"]	300
 ["TestProvisionFinishesACheckoutThatNeverRan"]	300
-["TestProvisionForgetsRegisteredMissingWorkspace"]	300
 ["TestProvisionHoldsACheckoutPlaceAroundTheCheckoutAlone"]	300
 ["TestProvisionHoldsTheStoreLockForEverythingButTheCheckout"]	300
 ["TestProvisionKeepsTheFilesOfAWorkspaceItDidNotCheckOut"]	300
@@ -352,7 +351,6 @@
 ["TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli"]	300
 ["TestWarmCodegraphIndexJudgesAnEmptyLockByItsAge"]	300
 ["TestWarmCodegraphIndexLogsOneSuccessLine"]	300
-["TestWarmCodegraphIndexNeverFailsWhenTheCliIsMissing"]	300
 ["TestWarmCodegraphIndexNowRepairsOnceForEachDaemon"]	300
 ["TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing"]	300
 ["TestWarmCodegraphIndexReadsAnUnreadableRecordAsNone"]	300

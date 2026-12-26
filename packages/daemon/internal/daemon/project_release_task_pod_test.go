@@ -62,7 +62,7 @@ func TestProjectReleaseDeletesTheTaskPodItReportsDeleted(t *testing.T) {
 
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue,
-		Issue: issue, Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateFailed}, ""); err != nil {
+		Issue: issue, Role: claim.RoleImplementer, Session: "ses_implementer", State: supervise.StateFailed}); err != nil {
 		t.Fatal(err)
 	}
 	records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),

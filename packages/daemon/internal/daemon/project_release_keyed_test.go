@@ -41,7 +41,7 @@ func TestTheReleaseWaitsForEachAgentOfOneRole(t *testing.T) {
 			if spec.token == busy {
 				c.ActivityBackground, c.ActivityKinds = true, []string{"subagent"}
 			}
-			m, _, err := createPinnedForTest(t, sup, ctx, c, "")
+			m, _, err := createPinnedForTest(t, sup, ctx, c)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -297,7 +297,7 @@ func TestAReviewStepsNewsOnlyTaskEndsWithTheCommitItsRowHolds(t *testing.T) {
 
 			machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: reconcileRoot,
 				Issue: reconcileRoot, Role: reviewStepRole, State: supervise.StateIdle, Generation: 1,
-				Session: "ses-q", SessionFile: "/sessions/agent.jsonl", GivenEntry: 1}, "")
+				Session: "ses-q", SessionFile: "/sessions/agent.jsonl", GivenEntry: 1})
 			if err != nil {
 				t.Fatalf("create the critic's named claim: %v", err)
 			}
