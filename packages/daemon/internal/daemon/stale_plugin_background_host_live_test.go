@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func (r *staleBackgroundLive) paneEnvironment(h *staleWorker, row staleRow) ([]string, string) {
@@ -205,6 +206,27 @@ func (r *staleBackgroundLive) requireNormalReader(value any, accepted bool) {
 	}
 }
 
+func staleClaimRefusalObserved(answer map[string]any, expected string) bool {
+	return answer["status"] == float64(http.StatusConflict) && answer["error"] == expected
+}
+
+func staleTaskReaderRefusalObserved(value any, expected string) bool {
+	result, ok := value.(map[string]any)
+	return ok && result["completed"] == true && result["accepted"] == false &&
+		result["apiError"] == true && result["name"] == "LegionDaemonApiError" &&
+		result["status"] == float64(http.StatusConflict) && result["refusalShape"] == true && result["detail"] == expected
+}
+
+func staleOwedPrerequisiteObserved(answer map[string]any, expected string) bool {
+	provenance, ok := answer["prerequisiteInjection"].(map[string]any)
+	if !ok || answer["status"] != float64(http.StatusOK) ||
+		provenance["originalStatus"] != float64(http.StatusConflict) || provenance["originalError"] != expected {
+		return false
+	}
+	body, ok := provenance["body"].(map[string]any)
+	return ok && body["owes"] == false && body["work"] == ""
+}
+
 func (r *staleBackgroundLive) hostReaderControls() {
 	answer := r.host.call(r, map[string]any{"op": "reader-controls"})
 	for _, route := range []string{"register", "ready", "activity"} {
@@ -231,8 +253,12 @@ func (r *staleBackgroundLive) hostTaskRefused() {
 	if pending == nil || pending.ConfirmedAt != nil || !strings.Contains(pending.Task, marker) {
 		r.fail("H has no unconfirmed waiting task: %+v", pending)
 	}
+	expected := claim.StalePluginContract(r.oldContract, r.fixedContract).Message
 	direct := r.host.call(r, map[string]any{"op": "task-read"})
 	r.requireNormalReader(direct["normalReader"], false)
+	if !staleTaskReaderRefusalObserved(direct["normalReader"], expected) {
+		r.fail("old normal claims/task reader got %v, want completed API-error rejection with native stale detail %q", direct["normalReader"], expected)
+	}
 	for _, answer := range []map[string]any{direct, r.host.call(r, map[string]any{"op": "reminder-task"})} {
 		requests, ok := answer["requests"].([]any)
 		if !ok {
@@ -242,8 +268,8 @@ func (r *staleBackgroundLive) hostTaskRefused() {
 		for _, request := range requests {
 			wire, ok := request.(map[string]any)
 			if ok && wire["route"] == "/legion/v1/claims/task" {
-				if statusOf(wire, "") != http.StatusConflict || wire["code"] != staleRefusalCode {
-					r.fail("old claims/task reader got %v, want 409 %s", wire, staleRefusalCode)
+				if !staleClaimRefusalObserved(wire, expected) {
+					r.fail("old claims/task reader got %v, want 409 error %q", wire, expected)
 				}
 				refused = true
 			}
@@ -259,7 +285,7 @@ func (r *staleBackgroundLive) hostTaskRefused() {
 			owedRefused := false
 			for _, request := range uninjectedReqs {
 				wire, ok := request.(map[string]any)
-				if ok && wire["route"] == "/legion/v1/claims/owed" && statusOf(wire, "") == http.StatusConflict && wire["code"] == staleRefusalCode {
+				if ok && wire["route"] == "/legion/v1/claims/owed" && staleClaimRefusalObserved(wire, expected) {
 					owedRefused = true
 				}
 				if ok && wire["route"] == "/legion/v1/claims/task" {
@@ -284,12 +310,8 @@ func (r *staleBackgroundLive) hostTaskRefused() {
 				if !ok || wire["route"] != "/legion/v1/claims/owed" {
 					continue
 				}
-				provenance, ok := wire["prerequisiteInjection"].(map[string]any)
-				if ok && statusOf(wire, "") == http.StatusOK {
-					original, _ := provenance["originalStatus"].(float64)
-					body, valid := provenance["body"].(map[string]any)
-					injected = int(original) == http.StatusConflict && provenance["originalCode"] == staleRefusalCode &&
-						valid && body["owes"] == false && body["work"] == ""
+				if staleOwedPrerequisiteObserved(wire, expected) {
+					injected = true
 				}
 			}
 			if !injected {

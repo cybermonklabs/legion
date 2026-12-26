@@ -140,7 +140,7 @@ This precision rule applies only to the driver's command and marker bounds, not 
 | `host-fences` | reports with a wrong secret, another session and a malformed body | 403, 403 and 400, and H's row unchanged |
 | `host-read-record` | the bundle's `legion` tool `read_record` | 200 with H's issue record |
 | `host-grant-refused` | the bundle's `legion` tool `request_backward_move` to `planning` | `POST /legion/v1/grants` answered 409 `STALE_PLUGIN_CONTRACT` in the host's request log, and no backward-move request |
-| `host-task-refused` | actual old reminder, first with real owed refusal and then an explicitly injected empty owed prerequisite | real stale task refusal; completed consumer; no task execution or delivery; same generation, session, process identities and owed task; host and children survive |
+| `host-task-refused` | actual old reminder, first with real owed refusal and then an explicitly injected empty owed prerequisite, plus a separate normal task reader | native error-only stale task refusal; separate reader's completed API-error rejection and running reminder callback completion; no task execution or delivery; same generation, session, process identities and owed task; host and children survive |
 | `host-refresh-once` | H1's flag, then H2's once the turn H1's result started in H's pane has ended, then the host's settled report | the pane's own report from that turn, made with its replaced secret, changing nothing, and one relaunch of H bound to both markers |
 | `host-old-generation` | a task delivered to H's new process whose bash call starts child H3, then one turn the host emits | the old bundle's zero-work turn-end report, made with the old generation's secret, answered 403, and the new generation's row still reading running with its report time unchanged; H's row is read after any answer, and a fail at another answer names the answer and that row as `row-after-old-report answered=<status> current=<generation> generation=<generation> state=<state> running=<bool> reportAt=<time> kinds=<kinds>` |
 | `no-refusal` | the fixed daemon's whole log | no stale refusal of `claims/ready` or `claims/activity` for W, R, D or H |
@@ -179,12 +179,22 @@ It records the consumed status, headers and body digest.
 While background work runs, it also makes a fresh authenticated activity exchange through the same reader.
 These separate invocations qualify decoding, not the running bundle's caught activity promise.
 The malformed-response control sends protocol-valid HTTP 200 with `{}` through that reader and requires its contract-decoder rejection.
+The task reader must complete by rejecting with an instance of the actual `LegionDaemonApiError` constructor exported by the loaded old module, that error name, HTTP 409, `refusalShape: true` and the exact native stale-contract `detail`.
+The driver compares `detail`, not the error's decorated `message`, with `claim.StalePluginContract(oldContract,fixedContract).Message`.
+A different protocol-valid 409 has another detail and does not qualify.
+A malformed 409 also rejects as `LegionDaemonApiError`, but has `refusalShape: false` and does not qualify.
 
 For the running old bundle's task consumer, `reminder-task` first observes the real stale `claims/owed` refusal.
 A one-pass harness-only `owes:false,work:""` response then lets the unchanged reminder reach `claims/task`.
 The task request, old contract header and real stale refusal are unchanged.
-The proof records the injected prerequisite separately and observes both message-send boundaries, the surviving host and children, and the unchanged owed task.
-It requires no task delivery or execution under the old contract.
+Both `claims/task` and `claims/owed` return the native `claim.Refusal` body, with `error` and no `code`.
+The host retains the parsed response's actual error text and literal optional code without inferring either from the status or message.
+The driver requires HTTP 409 and the exact native stale-contract error for the task read, the uninjected owed read and the original owed response behind the injected prerequisite.
+The separate grants check still requires its native `STALE_PLUGIN_CONTRACT` code.
+The proof records the injected prerequisite's original status, code and error separately from its injected 200 response.
+It awaits the running reminder callback and its requests independently of the separate normal task reader.
+It observes both message-send boundaries, the surviving host and children, and the unchanged owed task.
+The final custody checks retain the original generation, session, plugin contract, pane and Oh My Pi identities, both protected children and the same unconfirmed, undelivered task, with no task-bearing model request.
 
 ### Held-refresh output check
 
@@ -316,8 +326,8 @@ The run empties its subdirectory first so that no file of an earlier run, a chil
 The script removes the run's own directory when it exits, whatever the outcome, so of the directories it makes only this evidence directory stays; the history it fetched stays in the checkout's Git, and what the build writes stays in a tree that `--old-tree` or `--fixed-tree` names.
 Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read, from a child's flag until the replacement it binds is seen), `rows.jsonl` (each row a check read that differs from that claim's last one), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
 `checks.txt` holds the run's `check <name>:` lines, and `old-daemon.log` and `fixed-daemon.log` are the two daemons' JSON logs.
-`host-requests.jsonl` records routes, status, code and request provenance without claim secrets; the owed-prerequisite entry includes the original refusal body and the injected empty owed response.
-`host-results.jsonl` holds awaited reader outcomes and response digests.
+`host-requests.jsonl` records routes, status, actual error text, literal optional code and request provenance without claim secrets; the owed-prerequisite entry includes the original refusal body and the injected empty owed response.
+`host-results.jsonl` holds awaited reader outcomes and response digests, including the actual old API-error instance check, refusal shape and detail for the separate normal task read, and the original error behind the injected owed response.
 `host.log` is the host's stderr, and `dispatch-pane-requests.log` holds the Dispatch calls the panes made.
 For an unexpected generation at R's final wake, or of a claim with a child at the boot, `child-observations.jsonl` keeps the explicit final observation of the pinned child, including read errors.
 `interrupted-work.jsonl` exists only when that observation proves the original child ended without its marker, and is written before the named failure starts teardown.

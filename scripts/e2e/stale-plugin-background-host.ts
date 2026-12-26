@@ -52,9 +52,11 @@ type Extension = typeof ENVOY | typeof LEGION;
 interface Answer {
   readonly status: number;
   readonly code: string | null;
+  readonly error?: string | null;
   readonly prerequisiteInjection?: {
     readonly originalStatus: number;
     readonly originalCode: string | null;
+    readonly originalError: string | null;
     readonly body: { readonly owes: false; readonly work: "" };
   };
 }
@@ -86,6 +88,7 @@ interface NormalReader {
 }
 
 interface NormalReaderModule {
+  readonly LegionDaemonApiError: new (...args: never[]) => Error;
   createLegionDaemonClient(
     base: string,
     options: { pluginContract: number; fetch: typeof fetch }
@@ -98,6 +101,9 @@ interface ReaderOutcome {
   readonly name?: string;
   readonly status?: number;
   readonly code?: string;
+  readonly apiError?: boolean;
+  readonly refusalShape?: boolean;
+  readonly detail?: string;
   readonly provenance?: string;
   readonly route?: string;
   readonly responseBytes?: number;
@@ -134,13 +140,22 @@ async function readerOutcome(work: () => Promise<unknown>): Promise<ReaderOutcom
     await work();
     return { completed: true, accepted: true };
   } catch (error) {
-    const fields = error as { name?: string; status?: number; code?: string };
+    const apiError = oldReader !== undefined && error instanceof oldReader.LegionDaemonApiError;
+    const fields = error as {
+      status?: number;
+      code?: string;
+      refusalShape?: boolean;
+      detail?: string;
+    };
     return {
       completed: true,
       accepted: false,
       name: error instanceof Error ? error.name : "unknown",
+      apiError,
       ...(typeof fields.status === "number" ? { status: fields.status } : {}),
       ...(typeof fields.code === "string" ? { code: fields.code } : {}),
+      ...(typeof fields.refusalShape === "boolean" ? { refusalShape: fields.refusalShape } : {}),
+      ...(typeof fields.detail === "string" ? { detail: fields.detail } : {}),
     };
   }
 }
@@ -235,9 +250,13 @@ function parsed(body: string): unknown {
   }
 }
 
-function answerCode(text: string): string | null {
+function responseAnswer(status: number, text: string): Answer {
   const body = parsed(text);
-  return isObject(body) && typeof body.code === "string" ? body.code : null;
+  return {
+    status,
+    code: isObject(body) && typeof body.code === "string" ? body.code : null,
+    error: isObject(body) && typeof body.error === "string" ? body.error : null,
+  };
 }
 
 function daemonRoute(url: string): string | undefined {
@@ -292,11 +311,8 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
     settle({ status: 0, code: TRANSPORT_FAILURE });
     throw error;
   }
-  const code = await response
-    .clone()
-    .text()
-    .then(answerCode, () => null);
   const responseBody = await response.clone().text();
+  const answer = responseAnswer(response.status, responseBody);
   if (qualifyNextOwed && path === route("/legion/v1/claims/owed")) {
     qualifyNextOwed = false;
     const injected = { owes: false, work: "" } as const;
@@ -316,9 +332,11 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
     settle({
       status: 200,
       code: null,
+      error: null,
       prerequisiteInjection: {
         originalStatus: response.status,
-        originalCode: code,
+        originalCode: answer.code,
+        originalError: answer.error ?? null,
         body: injected,
       },
     });
@@ -337,7 +355,7 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
       });
     }
   }
-  settle({ status: response.status, code });
+  settle(answer);
   return response;
 }) as typeof fetch;
 
@@ -345,9 +363,7 @@ function bundleRequest(from: number, path: string): DaemonRequest | undefined {
   return daemonRequests.slice(from).find((request) => !request.own && request.route === path);
 }
 
-async function bundleRequestsSince(
-  from: number
-): Promise<{ readonly route: string; readonly status: number; readonly code: string | null }[]> {
+async function bundleRequestsSince(from: number): Promise<(Answer & { readonly route: string })[]> {
   const made = daemonRequests.slice(from).filter((request) => !request.own);
   const answers = await Promise.all(made.map((request) => request.answered));
   return made.map((request, index) => ({ route: request.route, ...answers[index] }));

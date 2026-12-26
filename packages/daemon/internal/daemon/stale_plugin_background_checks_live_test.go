@@ -27,8 +27,8 @@ func (r *staleBackgroundLive) bootHold() {
 		}
 		return missing
 	}
-	deadline := time.Now().Add(staleSweepWithin)
-	for {
+	var missing []string
+	if !testwait.Holds(staleSweepWithin, 50*time.Millisecond, func() bool {
 		for _, name := range []string{"B", "L", "W", "R", "D", "H", "M"} {
 			w := r.byName[name]
 			was := r.before[w.token].Generation
@@ -44,14 +44,10 @@ func (r *staleBackgroundLive) bootHold() {
 				r.fail("no hold line with trigger=boot for %v; child %s ended before its marker", unheld(), w.child.name)
 			}
 		}
-		missing := unheld()
-		if len(missing) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			r.fail("no hold line with trigger=boot for %v within %s of the fixed daemon's boot", missing, staleSweepWithin)
-		}
-		time.Sleep(50 * time.Millisecond)
+		missing = unheld()
+		return len(missing) == 0
+	}) {
+		r.fail("no hold line with trigger=boot for %v within %s of the fixed daemon's boot", missing, staleSweepWithin)
 	}
 	for _, name := range names {
 		if wake, waiting := r.wakeOf(r.byName[name].token, ""); waiting {
