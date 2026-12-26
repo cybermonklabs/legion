@@ -22,6 +22,37 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
     restore=1
   fi
 fi
+
+checkpoint_leases=${CLICKHOUSE_CHECKPOINT_LEASES:-}
+if [[ -n $checkpoint_leases ]]; then
+  [[ "$runtime" == "$dir" && -n ${CLICKHOUSE_BACKUP_ROOT:-} && -z $LEGION_REPLICA ]]
+  generation_file="$dir/.lease-generation"
+  stopped_file="$dir/.lease-stopped"
+  checkpoint="$dir/pristine"
+  generation=0
+  if [[ -z $restore ]]; then
+    generation=$(<"$generation_file")
+    [[ $generation =~ ^(0|[1-9][0-9]*)$ && $(<"$stopped_file") == "$generation" ]]
+    state=(data access keeper)
+    # The active paths stay fixed because ClickHouse metadata can refer to them.
+    if [[ $generation == 0 ]]; then
+      mkdir "$checkpoint"
+      for entry in "${state[@]}"; do
+        cp -a --reflink=auto -- "$runtime/$entry" "$checkpoint/"
+      done
+    else
+      for entry in "${state[@]}"; do
+        rm -rf -- "$runtime/$entry"
+        cp -a --reflink=auto -- "$checkpoint/$entry" "$runtime/"
+      done
+    fi
+    generation=$((generation + 1))
+    printf 'TASK42_CHECKPOINT restored private runtime generation=%s\n' "$generation"
+  fi
+  rm -f -- "$stopped_file"
+  printf '%s\n' "$generation" > "$generation_file"
+fi
+
 cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
 cp "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
 cp "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
@@ -80,7 +111,7 @@ else
 XML
 fi
 cd "$dir"
-if [[ -z $restore ]]; then
+if [[ -z $restore && -z $checkpoint_leases ]]; then
   exec "$runfiles/$CLICKHOUSE" server --config-file=config.xml
 fi
 "$runfiles/$CLICKHOUSE" server --config-file=config.xml &
@@ -94,15 +125,31 @@ stop() {
   kill "$server" 2>/dev/null || true
   wait "$server" || true
 }
-trap 'stop; exit 143' TERM
+stop_lease() {
+  if [[ -n $restorer || ! -f "$restored" ]]; then
+    stop
+    exit 143
+  fi
+  kill -TERM "$server" 2>/dev/null || true
+  wait "$server" || exit 1
+  printf '%s\n' "$generation" > "$stopped_file"
+  exit 0
+}
+if [[ -n $checkpoint_leases ]]; then
+  trap stop_lease TERM
+else
+  trap 'stop; exit 143' TERM
+fi
 trap 'stop; exit 130' INT
-"$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
-restorer=$!
-status=0
-wait "$restorer" || status=$?
-restorer=
-if ((status != 0)) || ! touch "$restored"; then
-  stop
-  exit 1
+if [[ -n $restore ]]; then
+  "$runfiles/$CLICKHOUSE_STATE_TOOL" -restore "$CLICKHOUSE_BACKUP_ROOT" -url "http://127.0.0.1:$CLICKHOUSE_HTTP_PORT" &
+  restorer=$!
+  status=0
+  wait "$restorer" || status=$?
+  restorer=
+  if ((status != 0)) || ! touch "$restored"; then
+    stop
+    exit 1
+  fi
 fi
 wait "$server"

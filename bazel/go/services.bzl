@@ -128,6 +128,16 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_migrated_checkpoint": struct(
+        label = "//bazel/clickhouse:server_migrated_checkpoint",
+        env = {
+            "TELEMETRY_CLICKHOUSE_CHECKPOINT": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_checkpoint.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_checkpoint.http}",
+        },
+        data = [],
+    ),
     "clickhouse_volume_migrated": struct(
         label = "//bazel/clickhouse:server_volume_migrated",
         env = {
