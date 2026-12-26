@@ -652,11 +652,17 @@ func ghAgentEnv(l launch) []corev1.EnvVar {
 }
 
 func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox) error {
-	branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
-	if err != nil {
-		return err
+	if place := l.spec.Place; place.Kind != runtime.PlacePod {
+		branches, err := r.store.RunningTaskBranches(ctx, r.project, l.spec.Issue)
+		if err != nil {
+			return err
+		}
+		if place.Kind == runtime.PlaceWorktree && place.At != "" {
+			// Role init applies the launch revision. Workspace init restores the branch tip.
+			branches = slices.DeleteFunc(slices.Clone(branches), func(branch string) bool { return branch == place.Branch })
+		}
+		l.taskBranches = branches
 	}
-	l.taskBranches = branches
 	minting, cancel := call(ctx)
 	token, err := r.tokens.Token(minting, l.spec.Repository)
 	cancel()
