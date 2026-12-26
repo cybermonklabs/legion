@@ -235,9 +235,12 @@
 // literal zero using > or !=, with swapped operands and equivalent negations
 // supported. Reversed, arithmetic and unrelated predicates prove no default.
 // A policy receiver's method may substitute its actual production-default
-// argument in that same rule. Calls and fields
-// of an unknown receiver, locally shadowed functions/constants, unrelated
-// caller statements and alternative receivers supply no provenance.
+// argument in that same rule. A directly passed identifier declared as
+// time.Duration is a scalar copy, not a mutation of the caller's value.
+// Address exposure and captured or conditional writes still invalidate
+// resolution; a last unconditional assignment still replaces an entry binding.
+// Calls and fields of an unknown receiver, locally shadowed functions/constants,
+// unrelated caller statements and alternative receivers supply no provenance.
 // Policy-valued first results join every explicit and bare return path:
 // a bare return reads the first named result at that return's position.
 // The target operation field, its client's fallback end and an empty policy

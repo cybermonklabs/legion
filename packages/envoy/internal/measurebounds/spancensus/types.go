@@ -312,6 +312,7 @@ func (s sourceExpr) local(id *ast.Ident) (sourceExpr, bool) {
 	if s.encl == nil {
 		return entry, bound
 	}
+	copyValue := s.durationCopy(id)
 	var value ast.Expr
 	found, conditional := false, false
 	var unknown, written token.Pos
@@ -332,7 +333,7 @@ func (s sourceExpr) local(id *ast.Ident) (sourceExpr, bool) {
 			return false
 		}
 		if literal, ok := n.(*ast.FuncLit); ok {
-			escaped = escaped || sourceWrites(literal.Body, id)
+			escaped = escaped || sourceWrites(literal.Body, id, copyValue)
 			return false
 		}
 		if assign, ok := n.(*ast.AssignStmt); ok && (assign.End() >= id.Pos() || bound && assign == id.Obj.Decl) {
@@ -346,7 +347,7 @@ func (s sourceExpr) local(id *ast.Ident) (sourceExpr, bool) {
 		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
 			switch n.(type) {
 			case *ast.ForStmt, *ast.RangeStmt:
-				escaped = escaped || n.End() >= id.Pos() && sourceWrites(n, id)
+				escaped = escaped || n.End() >= id.Pos() && sourceWrites(n, id, copyValue)
 			}
 			branch = true
 			nested++
@@ -356,7 +357,7 @@ func (s sourceExpr) local(id *ast.Ident) (sourceExpr, bool) {
 			for _, arg := range call.Args {
 				switch a := arg.(type) {
 				case *ast.Ident:
-					if a.Obj == id.Obj {
+					if a.Obj == id.Obj && !copyValue {
 						unknown = max(unknown, call.End())
 					}
 				case *ast.UnaryExpr:
@@ -432,7 +433,19 @@ func (s sourceExpr) local(id *ast.Ident) (sourceExpr, bool) {
 	return s.with(value), true
 }
 
-func sourceWrites(node ast.Node, id *ast.Ident) bool {
+func (s sourceExpr) durationCopy(id *ast.Ident) bool {
+	var typ ast.Expr
+	switch decl := id.Obj.Decl.(type) {
+	case *ast.Field:
+		typ = decl.Type
+	case *ast.ValueSpec:
+		typ = decl.Type
+	}
+	r, ok := ref(s.f, typ)
+	return ok && r == (funcRef{"time", "Duration"})
+}
+
+func sourceWrites(node ast.Node, id *ast.Ident, copyValue bool) bool {
 	written := false
 	matches := func(e ast.Expr) bool {
 		for {
@@ -471,6 +484,8 @@ func sourceWrites(node ast.Node, id *ast.Ident) bool {
 			for _, arg := range n.Args {
 				if address, ok := arg.(*ast.UnaryExpr); ok {
 					arg = address.X
+				} else if _, direct := arg.(*ast.Ident); direct && copyValue {
+					continue
 				}
 				written = written || matches(arg)
 			}
