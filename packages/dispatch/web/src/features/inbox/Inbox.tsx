@@ -71,6 +71,7 @@ import {
   loadWholePage,
   useAddressNavigate,
   useNavigationState,
+  usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -187,7 +188,7 @@ import {
 } from "./dismissed-window";
 import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { inboxEntryState } from "./entry-state";
+import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
@@ -203,7 +204,7 @@ import {
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { useInboxOpenTiming } from "./inbox-open-timing";
-import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
+import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import { changeEndAfterKeep } from "./keep-start";
@@ -243,6 +244,7 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
+import { type InboxNarrowing, useRememberedView, withRemembered } from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
@@ -1449,10 +1451,45 @@ function InboxBody({
   readonly onCompose: () => void;
 }): ReactNode {
   const [addressRoute, goToRoute] = useInboxRoute();
+  const { pathname, search } = usePageAddress();
   const entryState = useNavigationState();
   const navigate = useAddressNavigate();
   const queryClient = useQueryClient();
-  const filter = filterOverride ?? addressRoute;
+  const whoAmI = useQuery(whoAmIQuery());
+  const viewer = whoAmI.data?.login;
+  const [rememberedView, rememberView] = useRememberedView();
+  const savedEntry = inboxEntryState(entryState);
+  const savedBy = savedEntry.inboxRememberedFor;
+  const oldView =
+    pathname === "/" &&
+    viewer !== undefined &&
+    ((savedBy !== undefined && savedBy !== viewer) ||
+      (savedEntry.inboxDefaultPickFor !== undefined && savedEntry.inboxDefaultPickFor !== viewer));
+  const explicitSearch = oldView ? inboxSignInAddress(pathname, search, entryState).slice(1) : search;
+  const route = oldView ? parseInboxSearch(explicitSearch) : addressRoute;
+  const addressWithView =
+    pathname === "/" ? withRemembered(route, rememberedView, explicitSearch) : route;
+  const filter = filterOverride ?? addressWithView;
+  const restoredPath =
+    filterOverride === undefined && (oldView || addressWithView !== route)
+      ? buildInboxPath(addressWithView)
+      : undefined;
+  const restoredFor = addressWithView !== route ? viewer : undefined;
+  useEffect(() => {
+    if (restoredPath === undefined) return;
+    const state = inboxEntryState(entryState);
+    delete state.inboxRememberedFor;
+    delete state.inboxRememberedFields;
+    if (oldView) {
+      delete state.inboxDefaultPick;
+      delete state.inboxDefaultPickFor;
+    }
+    if (restoredFor !== undefined) {
+      state.inboxRememberedFor = restoredFor;
+      state.inboxRememberedFields = changedInboxViewFields(explicitSearch, restoredPath.slice(1));
+    }
+    navigate(restoredPath, { state });
+  }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
   // The reading column stands beside the list from 1280 px, on the page alone (`columns`).
   // Below that width the page draws the same short rows, and a row the reader opens is read in
   // place of the list; the drawer is the list of cards at every width.
@@ -1497,7 +1534,6 @@ function InboxBody({
   // One inbox query, which only this page and its drawer read; the list below is a client-side
   // partition of it, so an answered row leaves every list of it at once.
   const inbox = useQuery(inboxQuery());
-  const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -1560,10 +1596,7 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
-  const viewer = whoAmI.data?.login;
-  // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
-  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
-  // behind their back.
+  // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
@@ -1588,7 +1621,7 @@ function InboxBody({
   // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
   const [peopleWanted, setPeopleWanted] = useState(false);
   const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
-  const changeFilter = (next: InboxRoute) => {
+  const changeFilter = (next: InboxRoute, remembered = false) => {
     if (onFilterChange) {
       onFilterChange(next);
     } else {
@@ -1597,8 +1630,26 @@ function InboxBody({
       // rule every address-backed filter here holds to (`lib/page-address.ts`). A rewrite that
       // keeps the row the address names keeps what its history entry says of it too: who picked
       // the row, and whether opening it pushed over the list (`pane-selection.ts`).
-      goToRoute(next, next.item === filter.item ? entryState : undefined);
+      const current = next.item === filter.item ? entryState : undefined;
+      const owner = remembered ? viewer : savedBy;
+      const fields = owner === savedBy ? (savedEntry.inboxRememberedFields ?? []) : [];
+      const changed = remembered
+        ? changedInboxViewFields(buildInboxPath(filter).slice(1), buildInboxPath(next).slice(1))
+        : [];
+      const state =
+        owner === undefined
+          ? current
+          : {
+              ...inboxEntryState(current),
+              inboxRememberedFor: owner,
+              inboxRememberedFields: [...new Set([...fields, ...changed])],
+            };
+      goToRoute(next, state);
     }
+  };
+  const changeView = (next: InboxRoute, saved: InboxNarrowing) => {
+    rememberView(saved);
+    changeFilter(next, true);
   };
   /** The Done control's press: into Done, or back to the Inbox from it. The row the address
    *  names is the other view's, so it goes, and so does a section switch Done draws none of,
@@ -2261,9 +2312,10 @@ function InboxBody({
           (row.kind === "thread"
             ? threadReplyWritten(queryClient, row.thread)
             : askReplyWritten(row.answered.id)))),
-    rowsReady: !threadRowsPending,
+    rowsReady: restoredPath === undefined && !threadRowsPending,
     snoozeRefused,
     snoozing,
+    viewer,
   });
   const ownSend = useInboxOwnSend({
     inInbox,
@@ -4060,10 +4112,12 @@ function InboxBody({
     else {
       navigate(buildInboxPath(next), {
         replace: false,
-        state:
-          inboxEntryState(entryState).inboxDefaultPick === true
-            ? { inboxDefaultPick: true }
-            : undefined,
+        state: {
+          inboxDefaultPick: savedEntry.inboxDefaultPick,
+          inboxDefaultPickFor: savedEntry.inboxDefaultPickFor,
+          inboxRememberedFor: next.assignees === undefined ? undefined : savedBy,
+          inboxRememberedFields: savedEntry.inboxRememberedFields,
+        },
       });
     }
   };
@@ -4084,13 +4138,19 @@ function InboxBody({
         };
 
   const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
-    const next: InboxFilters = { ...filters };
-    if (chosen.length === 0) delete next[field];
-    else next[field] = chosen;
-    changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
+    const filtersFor = (source: InboxFilters | undefined): InboxFilters | undefined => {
+      const next = { ...source };
+      if (chosen.length === 0) delete next[field];
+      else next[field] = chosen;
+      return Object.keys(next).length === 0 ? undefined : next;
+    };
+    changeView(
+      { ...filter, filters: filtersFor(filters) },
+      { filters: filtersFor(rememberedView.filters) }
+    );
   };
-  const chooseAssignees = (next: readonly string[] | undefined) =>
-    changeFilter({ ...filter, assignees: next });
+  const chooseAssignees = (assignees: readonly string[] | undefined) =>
+    changeView({ ...filter, assignees }, { assignees });
   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
   const chooseAnsweredBy = (next: readonly string[]) => {
     const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
@@ -4298,13 +4358,16 @@ function InboxBody({
     chips.length === 0
       ? undefined
       : () =>
-          changeFilter({
-            ...filter,
-            agent: undefined,
-            answeredBy: undefined,
-            assignees: undefined,
-            filters: undefined,
-          });
+          changeView(
+            {
+              ...filter,
+              agent: undefined,
+              answeredBy: undefined,
+              assignees: undefined,
+              filters: undefined,
+            },
+            { assignees: undefined, filters: undefined }
+          );
 
   // The switch's Blocked on you: the asks waiting on the reader plus the credential requests they
   // may decide, with the oldest one's age in its accessible name and its tooltip. Choosing it
@@ -4337,7 +4400,15 @@ function InboxBody({
                     q: undefined,
                     section: "needs-you",
                   }
-                : { ...filter, section: undefined }
+                : {
+                    ...filter,
+                    assignees: filter.assignees ?? rememberedView.assignees,
+                    filters: filter.filters ?? rememberedView.filters,
+                    section: undefined,
+                  },
+              !chosen &&
+                ((filter.assignees === undefined && rememberedView.assignees !== undefined) ||
+                  (filter.filters === undefined && rememberedView.filters !== undefined))
             );
           },
           parts: [
@@ -4387,7 +4458,7 @@ function InboxBody({
         label: "Sort by",
         onChange: (next) => {
           const picked = pick(INBOX_SORTS, next);
-          if (picked !== undefined) changeFilter({ ...filter, sort: picked });
+          if (picked !== undefined) changeView({ ...filter, sort: picked }, { sort: picked });
         },
         options: menuOptions(INBOX_SORTS, SORT_LABELS),
         value: sort,
@@ -4397,7 +4468,7 @@ function InboxBody({
         label: "Group by",
         onChange: (next) => {
           const picked = pick(INBOX_GROUP_BYS, next);
-          if (picked !== undefined) changeFilter({ ...filter, group: picked });
+          if (picked !== undefined) changeView({ ...filter, group: picked }, { group: picked });
         },
         options: menuOptions(INBOX_GROUP_BYS, GROUP_LABELS),
         value: groupBy,

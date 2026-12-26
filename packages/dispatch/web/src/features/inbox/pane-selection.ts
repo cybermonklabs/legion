@@ -84,6 +84,7 @@ export interface PaneSelectionOptions {
   rowsReady: boolean;
   snoozeRefused: (id: string) => boolean;
   snoozing: ReadonlySet<string>;
+  viewer: string | undefined;
 }
 
 export interface PaneSelection {
@@ -131,6 +132,7 @@ export function usePaneSelection({
   rowsReady,
   snoozeRefused,
   snoozing,
+  viewer,
 }: PaneSelectionOptions): PaneSelection {
   const go = useAddressNavigate();
   const historyEntry = useHistoryEntry();
@@ -181,14 +183,20 @@ export function usePaneSelection({
           ? {}
           : inboxEntryState({
               inboxDefaultPick: mode === "column-default",
+              inboxDefaultPickFor: viewer,
               inboxOverList: entry.inboxOverList,
             });
     if (
       id === filter.item &&
       written.inboxDefaultPick === entry.inboxDefaultPick &&
+      written.inboxDefaultPickFor === entry.inboxDefaultPickFor &&
       written.inboxOverList === entry.inboxOverList
     ) {
       return;
+    }
+    if (entry.inboxRememberedFor !== undefined) written.inboxRememberedFor = entry.inboxRememberedFor;
+    if (entry.inboxRememberedFields !== undefined) {
+      written.inboxRememberedFields = entry.inboxRememberedFields;
     }
     go(buildInboxPath({ ...filter, item: id }), {
       replace: mode !== "push",
