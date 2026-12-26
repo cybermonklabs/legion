@@ -15,10 +15,18 @@ import (
 
 func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
 	store := seedTimelineVolume(t)
+	light, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), refreshPeakBound)
+	if err != nil {
+		t.Fatalf("the refresh's SELECT of the first batch before the load fixture: %v", err)
+	}
 	fillTimelineVolume(t, store.Client(telemetrytest.Admin), timelineRefreshLoad...)
-	_, firstPeak := measureTimelineVolumeRefreshes(t, store)
-	if firstPeak < refreshPeakBound/2 {
-		t.Errorf("the full batch used only %d bytes at its peak, want at least %d: the fixture no longer loads the refresh", firstPeak, refreshPeakBound/2)
+	defer logMemoryAtFailure(t, store)
+	firstPeak := firstTimelineVolumeRefresh(t, store)
+	if firstPeak > refreshPeakBound {
+		t.Errorf("the first refresh used %d bytes at its peak, want at most %d", firstPeak, refreshPeakBound)
+	}
+	if firstPeak*2 < light*3 {
+		t.Errorf("control: the full batch used %d bytes at its peak and the refresh's SELECT of it before the load fixture %d, want half as much again: the fixture no longer loads the refresh", firstPeak, light)
 	}
 }
 
@@ -74,7 +82,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 			}
 		}
 	})
-	fill, _ := measureTimelineVolumeRefreshes(t, store)
+	fill := measureTimelineVolumeRefreshes(t, store)
 
 	quietBound := func() int {
 		t.Helper()
@@ -247,15 +255,14 @@ FROM numbers(33)`); err != nil {
 
 const refreshPeakBound = 687_194_767
 
-func measureTimelineVolumeRefreshes(t *testing.T, store *telemetrytest.Store) (readRows, firstPeak int) {
+const volumeStoredRows = "SELECT count() FROM events.issue_timeline_rows FINAL"
+
+func firstTimelineVolumeRefresh(t *testing.T, store *telemetrytest.Store) (peak int) {
 	t.Helper()
-	const batchSize = 2000
-	const changedIssues = batchSize + 1
-	if got := count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes"); got != changedIssues {
-		t.Fatalf("the fill changed %d distinct issues, want %d to cross the %d-issue refresh boundary", got, changedIssues, batchSize)
+	if got := count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes"); got != volumeChangedIssues {
+		t.Fatalf("the fill changed %d distinct issues, want %d", got, volumeChangedIssues)
 	}
-	const storedRows = "SELECT count() FROM events.issue_timeline_rows FINAL"
-	if got := count(t, store, storedRows); got != 0 {
+	if got := count(t, store, volumeStoredRows); got != 0 {
 		t.Fatalf("the store holds %d timeline rows before the first refresh, want none", got)
 	}
 	testwait.Until(t, "the newest change past the refresh's 10-second margin", func() (string, bool) {
@@ -263,44 +270,47 @@ func measureTimelineVolumeRefreshes(t *testing.T, store *telemetrytest.Store) (r
 		return got, got == "1"
 	})
 	t.Logf("the server's memory before the fill's refreshes: %s", storeMemory(t, store))
-	defer func() {
-		if t.Failed() {
-			t.Logf("the server's memory at the failure: %s; the refreshes' peak since the last read: %d bytes", storeMemory(t, store), refreshPeak(t, store))
-		}
-	}()
 	refreshReads(t, store)
+	refreshTimeline(t, store)
+	stored := count(t, store, volumeStoredRows)
+	if stale := staleIssues(t, store); stored == 0 || stale == 0 || stored+stale != volumeChangedIssues {
+		t.Fatalf("the first refresh stored %d distinct issues and left %d stale, want a batch stored and the rest of the %d stale", stored, stale, volumeChangedIssues)
+	}
+	peak = refreshPeak(t, store)
+	t.Logf("the first refresh's batch of %d issues peaked at %d bytes", stored, peak)
+	return peak
+}
+
+func measureTimelineVolumeRefreshes(t *testing.T, store *telemetrytest.Store) (readRows int) {
+	t.Helper()
+	defer logMemoryAtFailure(t, store)
+	firstTimelineVolumeRefresh(t, store)
 	refreshStarted := time.Now()
-	refreshTimeline(t, store)
-	if got := count(t, store, storedRows); got != batchSize {
-		t.Fatalf("the first refresh stored %d distinct issues, want %d", got, batchSize)
-	}
-	if got := staleIssues(t, store); got != 1 {
-		t.Fatalf("the first refresh left %d stale issues, want one", got)
-	}
-	firstPeak = refreshPeak(t, store)
-	t.Logf("the first refresh's 2,000-issue batch peaked at %d bytes", firstPeak)
-	refreshTimeline(t, store)
+	refreshes := 1 + refreshUntilStored(t, store)
 	refreshElapsed := time.Since(refreshStarted)
-	if got := count(t, store, storedRows); got != changedIssues {
-		t.Fatalf("two refreshes stored %d distinct issues, want all %d", got, changedIssues)
-	}
-	if got := staleIssues(t, store); got != 0 {
-		t.Fatalf("two refreshes left %d stale issues, want none", got)
+	if got := count(t, store, volumeStoredRows); got != volumeChangedIssues {
+		t.Fatalf("%d refreshes stored %d distinct issues, want all %d", refreshes, got, volumeChangedIssues)
 	}
 	if got := count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes "+
 		"WHERE (project, issue_key) NOT IN (SELECT project, issue_key FROM events.issue_timeline_rows FINAL)"); got != 0 {
-		t.Fatalf("two refreshes left %d changed issues without a stored row", got)
+		t.Fatalf("%d refreshes left %d changed issues without a stored row", refreshes, got)
 	}
 	peak := refreshPeak(t, store)
-	if got := count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark); got != 2 || peak <= 0 {
-		t.Fatalf("the query log holds %d refresh inserts with a peak of %d bytes, want two and a measured peak", got, peak)
+	if got := count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark); got != refreshes || peak <= 0 {
+		t.Fatalf("the query log holds %d refresh inserts with a peak of %d bytes, want %d and a measured peak", got, peak, refreshes)
 	}
 	fill := refreshReads(t, store)
-	t.Logf("the stored rows filled in two refreshes in %s, which read %d rows; a refresh's peak memory was %d bytes", refreshElapsed, fill, peak)
+	t.Logf("the stored rows filled in %d refreshes, the %d after the first in %s; they read %d rows and a refresh's peak memory was %d bytes", refreshes, refreshes-1, refreshElapsed, fill, peak)
 	if peak > refreshPeakBound {
 		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d", peak, refreshPeakBound)
 	}
-	return fill, firstPeak
+	return fill
+}
+
+func logMemoryAtFailure(t *testing.T, store *telemetrytest.Store) {
+	if t.Failed() {
+		t.Logf("the server's memory at the failure: %s; the refreshes' peak since the last read: %d bytes", storeMemory(t, store), refreshPeak(t, store))
+	}
 }
 
 const volumeFixtureLogComment = "timeline-volume-fixture"
@@ -392,6 +402,7 @@ const (
 	volumeLongIssueEvents  = 4000
 	volumeP1ZNComments     = (volumeRootIssues + volumeZNCommentIssues) * volumeCommentsPerIssue
 	volumeTLComments       = volumeTLCommentIssues * volumeCommentsPerIssue
+	volumeChangedIssues    = 2001
 	// Issue-less Dispatch rows make the whole-input control read past its
 	// bound without adding work to the refresh's 2,001 changed issues.
 	volumeProjectEvents = 16_384

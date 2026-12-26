@@ -3,48 +3,33 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "serve.sh: $*" >&2; exit 1; }
 session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
-title=${PREVIEW_TITLE:-Dispatch preview with copied issues}
+title=${PREVIEW_TITLE:-Dispatch preview}
+hostname=${PREVIEW_HOSTNAME:-dispatch-preview}
 if [ "${1:-}" != copy ]; then
   : "${KUBECONFIG:?set KUBECONFIG to a kubeconfig whose current context is the MultiKueue manager}"
   manager=$(kubectl config current-context)
 fi
 
 render() {
-  local template=$1 text pair slot key marker="[']@[A-Z][A-Z0-9_]*@[']"
+  local template=$1 text pair marker key pattern="'@([A-Z][A-Z0-9_]*)@'"
   local -A values=()
   text=$(< "$here/$template")
   shift
-  for pair; do
-    values["${pair%%=*}"]=$(jq -nc --arg value "${pair#*=}" '$value')
-  done
-  while [[ $text =~ $marker ]]; do
-    slot=${BASH_REMATCH[0]}
-    key=${slot:2:-2}
-    [[ ${values[$key]+set} ]] || die "$template has no value for $key"
-    printf '%s%s' "${text%%"$slot"*}" "${values[$key]}"
-    text=${text#*"$slot"}
+  for pair; do values[${pair%%=*}]=${pair#*=}; done
+  while [[ $text =~ $pattern ]]; do
+    marker=${BASH_REMATCH[0]}
+    key=${BASH_REMATCH[1]}
+    [[ ${values[$key]+set} ]] || die "$template keeps $marker unfilled"
+    printf '%s' "${text%%"$marker"*}"
+    jq -nj --arg value "${values[$key]}" '$value | @json'
+    text=${text#*"$marker"}
   done
   printf '%s\n' "$text"
 }
 
-require_archive_bucket() {
-  [[ ${PREVIEW_ARCHIVE_BUCKET:-} =~ ^[a-z0-9][a-z0-9._-]*[a-z0-9]$ ]] ||
-    die "set PREVIEW_ARCHIVE_BUCKET to the bucket name without gs:// or a path"
-}
-
-read_receipt() {
-  local fields
-  fields=$(jq -ers '
-    select(length == 1) | .[0]
-    | select(.commit | strings | test("^[0-9a-f]{40}\\z"))
-    | select(.object | strings | test("^gs://[a-z0-9._-]+/[A-Za-z0-9._/-]+\\z"))
-    | select(.generation | strings | test("^[1-9][0-9]*\\z"))
-    | select(.sha256 | strings | test("^[0-9a-f]{64}\\z"))
-    | [.commit, .object, .generation, .sha256] | @tsv
-  ' "$1") || die "invalid build receipt: $1"
-  IFS=$'\t' read -r commit archive_object generation sha256 <<< "$fields"
-  [[ $archive_object == "gs://$PREVIEW_ARCHIVE_BUCKET/"?* ]] ||
-    die "the receipt's object is not in PREVIEW_ARCHIVE_BUCKET"
+require_bucket() {
+  [[ ${PREVIEW_BUCKET:-} =~ ^[a-z0-9][a-z0-9._-]+[a-z0-9]$ ]] ||
+    die "set PREVIEW_BUCKET to a Google Cloud Storage bucket name"
 }
 
 create() {
@@ -101,11 +86,12 @@ case "${1:-}" in
     receipt=${3:?usage: serve.sh build <commit> <receipt file>}
     [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "the commit must be 40 hex characters"
     [ -n "$session" ] || die "set OMP_SESSION_ID to the session that owns the Job"
-    require_archive_bucket
+    require_bucket
+    : "${PREVIEW_ARCHIVE_PREFIX:?set PREVIEW_ARCHIVE_PREFIX to the object prefix in PREVIEW_BUCKET}"
+    archive_prefix="$PREVIEW_ARCHIVE_PREFIX/$commit/$(date -u +%Y%m%dT%H%M%SZ)"
     manifest=$(mktemp --suffix=.yaml)
-    render build-job.yaml COMMIT="$commit" SESSION="$session" TITLE="$title" \
-      ARCHIVE_BUCKET="$PREVIEW_ARCHIVE_BUCKET" \
-      ARCHIVE_PREFIX="out/infra/dispatch-preview/$commit/$(date -u +%Y%m%dT%H%M%SZ)" > "$manifest"
+    render build-job.yaml COMMIT="$commit" SESSION="$session" TITLE="$title" PREVIEW_BUCKET="$PREVIEW_BUCKET" \
+      ARCHIVE_PREFIX="${archive_prefix//\$/\$\$}" > "$manifest"
     job=$(create "$manifest")
     echo "PREVIEW-CREATED job=$job" >&2
     line=$(follow "$job" 'PREVIEW-BUILT ')
@@ -115,27 +101,30 @@ case "${1:-}" in
     ;;
   serve)
     receipt=${2:?usage: serve.sh serve <receipt file>}
-    require_archive_bucket
-    : "${PREVIEW_HOSTNAME:?set PREVIEW_HOSTNAME to the Tailscale node name for this preview}" \
-      "${PREVIEW_SERVICE_ACCOUNT:?set PREVIEW_SERVICE_ACCOUNT to the admitted Kubernetes ServiceAccount name}" \
-      "${PREVIEW_TAILSCALE_AUDIENCE:?set PREVIEW_TAILSCALE_AUDIENCE to the configured token audience}"
-    for var in PREVIEW_DISPATCH_ISSUER PREVIEW_CENTRAL_ISSUER; do
-      [[ ${!var:-} == https://?* ]] || die "set $var to the exact issuer URL configured for its worker's identity"
-    done
-    [[ $PREVIEW_DISPATCH_ISSUER != "$PREVIEW_CENTRAL_ISSUER" ]] || die "the two worker issuer URLs must differ"
-    for var in PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL; do
-      [[ ${!var:-} =~ ^[A-Za-z0-9_-]+$ ]] || die "set $var to the client ID configured for its worker's identity"
-    done
+    require_bucket
+    archive=$(jq -ces 'select(length == 1) | .[0] | objects' "$receipt") || die "expected one JSON object in the receipt"
+    bucket_uri="gs://$PREVIEW_BUCKET/"
+    object=$(jq -er '.object | strings | select(test("[\u0000\r\n]") | not)' <<< "$archive") ||
+      die "the receipt has no valid archive object"
+    [[ $object == "$bucket_uri"?* ]] || die "the archive object must be in PREVIEW_BUCKET ($PREVIEW_BUCKET)"
+    commit=$(jq -er '.commit | strings | select(test("\\A[0-9a-f]{40}\\z"))' <<< "$archive") ||
+      die "the receipt commit must be 40 hex characters"
+    generation=$(jq -er '.generation | strings | select(test("\\A[1-9][0-9]*\\z"))' <<< "$archive") ||
+      die "the receipt archive generation must be a positive integer"
+    sha256=$(jq -er '.sha256 | strings | select(test("\\A[0-9a-fA-F]{64}\\z"))' <<< "$archive") ||
+      die "the receipt SHA-256 checksum must be 64 hex characters"
+    # shellcheck source=packages/dispatch/e2e/preview/tailnet-join.sh
+    . "$here/tailnet-join.sh"
+    clients=$(preview_tailscale_clients 2> /dev/null) ||
+      die "set PREVIEW_TAILSCALE_CLIENT_IDS to a JSON map of issuers to client IDs"
+    : "${PREVIEW_SERVICE_ACCOUNT:?set PREVIEW_SERVICE_ACCOUNT to the Kubernetes service account for the serving Job}"
+    : "${PREVIEW_TAILNET_TOKEN_AUDIENCE:?set PREVIEW_TAILNET_TOKEN_AUDIENCE to the audience trusted by the Tailscale workload identity}"
     [ -n "$session" ] || die "set OMP_SESSION_ID to the session that owns the Job"
-    read_receipt "$receipt"
     manifest=$(mktemp --suffix=.yaml)
-    render serve-job.yaml SESSION="$session" TITLE="$title" HOSTNAME="$PREVIEW_HOSTNAME" \
-      ARCHIVE_BUCKET="$PREVIEW_ARCHIVE_BUCKET" \
-      COMMIT="$commit" ARCHIVE_OBJECT="$archive_object" ARCHIVE_GENERATION="$generation" ARCHIVE_SHA256="$sha256" \
-      SERVICE_ACCOUNT="$PREVIEW_SERVICE_ACCOUNT" AUDIENCE="$PREVIEW_TAILSCALE_AUDIENCE" \
-      DISPATCH_ISSUER="$PREVIEW_DISPATCH_ISSUER" CENTRAL_ISSUER="$PREVIEW_CENTRAL_ISSUER" \
-      CLIENT_ID_DISPATCH="$PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH" \
-      CLIENT_ID_CENTRAL="$PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL" > "$manifest"
+    render serve-job.yaml SESSION="$session" TITLE="$title" HOSTNAME="$hostname" \
+      COMMIT="$commit" PREVIEW_BUCKET="$PREVIEW_BUCKET" ARCHIVE_OBJECT="${object//\$/\$\$}" \
+      ARCHIVE_GENERATION="$generation" ARCHIVE_SHA256="$sha256" PREVIEW_TAILSCALE_CLIENT_IDS="${clients//\$/\$\$}" \
+      PREVIEW_SERVICE_ACCOUNT="$PREVIEW_SERVICE_ACCOUNT" PREVIEW_TAILNET_TOKEN_AUDIENCE="$PREVIEW_TAILNET_TOKEN_AUDIENCE" > "$manifest"
     job=$(create "$manifest")
     rm -f "$manifest"
     echo "PREVIEW-CREATED job=$job" >&2
@@ -143,13 +132,15 @@ case "${1:-}" in
     echo "PREVIEW-READY job=$job ${line#PREVIEW-OPEN }"
     ;;
   copy)
-    address=${2:?usage: serve.sh copy <address>}
-    exec bun "$here/preview-copy.ts" --scope "$here/scope.json" --preview "$address"
+    address=${2:?usage: serve.sh copy <address> <scope file>}
+    scope=${3:?usage: serve.sh copy <address> <scope file>}
+    [ -f "$scope" ] && [ -r "$scope" ] || die "cannot read copy scope: $scope"
+    exec bun "$here/preview-copy.ts" --scope "$scope" --preview "$address"
     ;;
   finish)
     job=${2:?usage: serve.sh finish <job>}
     [[ $job == dispatch-preview-* ]] || die "$job is no preview Job"
     kubectl -n builds delete job "$job"
     ;;
-  *) die "usage: serve.sh build <commit> <receipt file> | serve <receipt file> | copy <address> | finish <job>" ;;
+  *) die "usage: serve.sh build <commit> <receipt file> | serve <receipt file> | copy <address> <scope file> | finish <job>" ;;
 esac

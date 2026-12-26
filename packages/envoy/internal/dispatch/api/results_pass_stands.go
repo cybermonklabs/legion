@@ -68,7 +68,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 	var roles passRoles
 	unknown, conflict := false, false
 	for _, result := range check.Results {
-		if result.Verdict != "pass" {
+		if result.Verdict != "pass" || result.CIAbsent {
 			continue
 		}
 		switch standingCommit(result) {
@@ -96,7 +96,7 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
 	reason := ""
 	for head, ci := range compared.ci {
-		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
+		if head.commit == basis.Commit && ci != nil && ci.State == model.CIStateUnread {
 			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
 				break
 			}
@@ -105,7 +105,40 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	if reason != "" {
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: reason}
 	}
-	subject := subjectState(check, basis, conflicted, check.CI)
+	var subjects []headSubject
+	for head, ci := range compared.ci {
+		if head.commit == basis.Commit && ci == nil && (basis.Repo == "" || strings.EqualFold(head.repo, basis.Repo)) {
+			for candidate := range compared.ci {
+				if candidate.commit == basis.Commit && (basis.Repo == "" || strings.EqualFold(candidate.repo, basis.Repo)) {
+					subjects = append(subjects, headSubject{basis: basis, repo: candidate.repo})
+				}
+			}
+			break
+		}
+	}
+	if len(subjects) != 0 {
+		slices.SortFunc(subjects, func(a, b headSubject) int { return strings.Compare(a.repo, b.repo) })
+		compared.subjects = subjects
+		stands := eachSubjectStands(check, compared, conflicted)
+		for _, subject := range stands.Subjects {
+			if subject.Answer == stands.Answer {
+				if stands.Reason == "" {
+					stands.Reason = subject.Reason
+				}
+				for _, id := range subject.Results {
+					if !slices.Contains(stands.Results, id) {
+						stands.Results = append(stands.Results, id)
+					}
+				}
+			}
+		}
+		if len(stands.Results) > 0 {
+			stands.Commit = basis.Commit
+		}
+		stands.Subjects = nil
+		return stands
+	}
+	subject := subjectState(check, basis, basis.Repo, false, conflicted, check.CI)
 	stands := displaymodel.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles, NoRole: subject.NoRole, Results: subject.Results}
 	if len(stands.Results) > 0 {
 		stands.Commit = basis.Commit
@@ -133,7 +166,8 @@ func unreadReason(ci *model.CheckCI) string {
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
-		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)])
+		ci, read := compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)]
+		subject := subjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci)
 		stands.Subjects = append(stands.Subjects, subject)
 		switch {
 		case subject.Answer == model.PassStandsNo:
@@ -148,7 +182,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 		stands.Reason = model.PassStandsReasonPassAndFail
 	}
 	placedNowhere := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown
+		return !result.CIAbsent && result.Verdict == "pass" && standingCommit(result) == model.CommitUnknown
 	})
 	switch {
 	case compared.unread != "" && stands.Reason != model.PassStandsReasonPassAndFail:
@@ -172,14 +206,27 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 	return stands
 }
 
-func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, conflicted map[string]bool, ci *model.CheckCI) model.PassStandsSubject {
+func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, repo string, allowFallback bool, conflicted map[string]bool, ci *model.CheckCI) model.PassStandsSubject {
 	state := model.PassStandsSubject{Basis: basis, Answer: model.PassStandsNo, Reason: model.PassSubjectReasonNoResult, CI: ci}
-	if conflicted[basis.Commit] {
-		state.Answer, state.Reason = model.PassStandsUnknown, model.PassStandsReasonPassAndFail
+	if ci != nil && ci.Result == "" {
+		switch ci.State {
+		case model.CIStateFail:
+			state.Reason = model.PassSubjectReasonFail
+			return state
+		case model.CIStatePass:
+			state.Answer, state.Reason = model.PassStandsYes, ""
+			state.Roles = []string{"ci"}
+			return state
+		}
+	}
+	atCommit := func(result *displaymodel.CheckResult) bool {
+		return result.CommitSHA == basis.Commit && (!result.CIAbsent || allowFallback && fallbackAt(result, repo, basis.Commit))
+	}
+	if conflicted[basis.Commit] || (allowFallback && hasCIAbsenceAt(&check, repo, basis.Commit)) {
 		var pass, fail *displaymodel.CheckResult
 		for index := range check.Results {
 			result := &check.Results[index]
-			if result.CommitSHA != basis.Commit || standingCommit(*result) == "" {
+			if !atCommit(result) || standingCommit(*result) == "" {
 				continue
 			}
 			newest := &fail
@@ -190,8 +237,11 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, conflic
 				*newest = result
 			}
 		}
-		state.Results = []string{pass.ID, fail.ID}
-		return state
+		if pass != nil && fail != nil {
+			state.Answer, state.Reason = model.PassStandsUnknown, model.PassStandsReasonPassAndFail
+			state.Results = []string{pass.ID, fail.ID}
+			return state
+		}
 	}
 	if ci != nil && ci.State == model.CIStateUnread {
 		state.Answer, state.Reason = model.PassStandsUnknown, unreadReason(ci)
@@ -199,8 +249,9 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, conflic
 	}
 	newestFail := ""
 	var roles passRoles
-	for _, result := range check.Results {
-		if result.CommitSHA != basis.Commit || standingCommit(result) != model.CommitAtBasis || derivedAtAnotherHead(result, ci) {
+	for i := range check.Results {
+		result := &check.Results[i]
+		if !atCommit(result) || standingCommit(*result) != model.CommitAtBasis || derivedAtAnotherHead(*result, ci) {
 			continue
 		}
 		switch {
@@ -234,7 +285,7 @@ func passAndFailCommits(check displaymodel.CheckBlock) map[string]bool {
 	}
 	verdicts := map[string][2]bool{}
 	for _, result := range check.Results {
-		if standingCommit(result) == "" {
+		if result.CIAbsent || standingCommit(result) == "" {
 			continue
 		}
 		seen := verdicts[result.CommitSHA]
