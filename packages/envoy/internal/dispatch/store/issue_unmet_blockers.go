@@ -36,10 +36,12 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // which are no task of the plan, mark nothing. A task that merges nothing owes no delivery, and a
 // started task whose pull request is not open yet still owes the merge its plan holds.
 //
-// close_disposition is what Dispatch recorded of the issue's close at its current close sequence,
-// the newest issue.closed event at or before its last_seq: verified, ordinary or cancelled, as
-// the close read answers it, and no disposition for a close from before Dispatch recorded one.
-// issue_unmet_blockers holds what each of them means for a waiter.
+// close_disposition is the mark Dispatch recorded of a done issue's close at its current close
+// sequence, the newest issue.closed event of the issue at or before its last_seq: verified,
+// ordinary or cancelled, raw, so a close that carries no mark — one from before Dispatch recorded
+// one — is told from a close it recorded ordinary. The mark of an issue that is not done belongs
+// to a close a reopen undid, and this answers none. issue_unmet_blockers holds what each means
+// for a waiter.
 func IssueBlockerDeliveryJoin(target string) string {
 	return ` left join lateral (
 			select count(*) filter (where not delivery_pull.intermediate) as integrations,
@@ -50,7 +52,7 @@ func IssueBlockerDeliveryJoin(target string) string {
 			                - count(*) filter (where delivery_pull.qualified), 0) as owed,
 			       (select delivery_close.payload #>> '{close,disposition}'
 			          from events delivery_close
-			         where delivery_close.issue_key = ` + target + `.key
+			         where ` + target + `.status = 'done' and delivery_close.issue_key = ` + target + `.key
 			           and delivery_close.type = 'issue.closed'
 			           and delivery_close.seq <= ` + target + `.last_seq
 			         order by delivery_close.seq desc limit 1) as close_disposition

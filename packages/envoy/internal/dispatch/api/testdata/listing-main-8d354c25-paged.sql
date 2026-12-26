@@ -202,7 +202,7 @@ with recursive advances_relations as (
 			                - count(*) filter (where delivery_pull.qualified), 0) as owed,
 			       (select delivery_close.payload #>> '{close,disposition}'
 			          from events delivery_close
-			         where delivery_close.issue_key = unmet_target.key
+			         where unmet_target.status = 'done' and delivery_close.issue_key = unmet_target.key
 			           and delivery_close.type = 'issue.closed'
 			           and delivery_close.seq <= unmet_target.last_seq
 			         order by delivery_close.seq desc limit 1) as close_disposition

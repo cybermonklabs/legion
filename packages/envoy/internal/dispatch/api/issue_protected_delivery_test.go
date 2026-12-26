@@ -53,7 +53,7 @@ func setDeliveryHeadState(t *testing.T, database *store.Store, number int, baseR
 // the fact reads it at the issue's current close sequence. Dispatch's close writes that mark
 // itself — verified for a close whose checks it ran, cancelled for a reasoned close short of
 // delivery, and ordinary for a status change that no close request made — and this tree closes an
-// issue without it, so the test writes the mark the close would leave.
+// issue without it, so the test writes the mark the close leaves.
 func recordCloseDisposition(t *testing.T, database *store.Store, issue, disposition string) {
 	t.Helper()
 	seedExec(t, database, "the close of "+issue+" recorded "+disposition, `
@@ -63,8 +63,7 @@ func recordCloseDisposition(t *testing.T, database *store.Store, issue, disposit
 		issue, disposition)
 }
 
-// closeTestIssue closes the issue through the status write every caller uses, and answers nothing
-// but the failure of a close that Dispatch refused.
+// closeTestIssue closes the issue through the status write every caller uses.
 func closeTestIssue(t *testing.T, handler http.Handler, issue string) {
 	t.Helper()
 	closed := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, "alice")
@@ -258,8 +257,8 @@ func TestADelegatedResultWaitsForTheChildClose(t *testing.T) {
 // merges nothing only at verified close. A blocker with no pull request at all closes to done
 // through Dispatch's own close, which runs no Verification check where there is no merged pull
 // request ("An issue with no merged pull request or no Verification document closes as before",
-// api/close_checks.go:29), so nothing of that close is verified and its waiter must stay
-// ineligible.
+// api/close_checks.go:29) and records that close ordinary, so nothing of it is verified and its
+// waiter must stay ineligible.
 func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -275,14 +274,11 @@ func TestABlockerDoneWithNoMergeAndNoVerifiedCloseStillBlocks(t *testing.T) {
 	t.Logf("with no pull request and a close that checked nothing: %s reads integrations=%d qualified=%d owed=%d",
 		blocker, integrations, qualified, owed)
 	requireListedEligibility(t, handler, "with "+blocker+" done by a close that verified nothing", dependent, false, []string{blocker})
-
-	recordCloseDisposition(t, database, blocker, "cancelled")
-	requireListedEligibility(t, handler, "with the close of "+blocker+" recorded cancelled", dependent, false, []string{blocker})
 }
 
-// R40 ends a wait on an issue that merges nothing at its verified close, and the close that
-// counts is the one at the issue's current close sequence: a reopen leaves the verified close
-// behind it, and the close that ends the next wait is the next one Dispatch records.
+// R40 ends a wait on an issue that merges nothing at its verified close, and the close that counts
+// is the one at the issue's current close sequence: a reopen puts the issue back to work and no
+// earlier close ends the next wait, which the next close Dispatch records does.
 func TestAVerifiedCloseMeetsAWaiterUntilTheIssueReopens(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -305,6 +301,21 @@ func TestAVerifiedCloseMeetsAWaiterUntilTheIssueReopens(t *testing.T) {
 	closeTestIssue(t, handler, blocker)
 	recordCloseDisposition(t, database, blocker, "ordinary")
 	requireListedEligibility(t, handler, "with the second close of "+blocker+" recorded ordinary", dependent, false, []string{blocker})
+}
+
+// R22: cancellation creates neither delivery nor a pass, so a blocker whose close Dispatch
+// recorded cancelled meets no waiter, however its issue reads.
+func TestACloseRecordedCancelledMeetsNoWaiter(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	keys := createListedIssues(t, handler, "CORE", 2)
+	blocker, dependent := keys[0], keys[1]
+	setBlockerLinks(t, handler, dependent, blocker)
+	writeMergeWindowRepository(t, database, "main")
+
+	closeTestIssue(t, handler, blocker)
+	recordCloseDisposition(t, database, blocker, "cancelled")
+	requireListedEligibility(t, handler, "with the close of "+blocker+" recorded cancelled", dependent, false, []string{blocker})
 }
 
 // R40 ends a whole-issue wait only after **all** planned merges reach their protected bases. A

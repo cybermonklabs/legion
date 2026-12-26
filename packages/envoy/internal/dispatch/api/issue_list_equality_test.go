@@ -89,7 +89,8 @@ const mainIssueSummaryHead = `
 	       issue_unmet_blockers((select jsonb_object_agg(l.target_key, jsonb_build_object(
 	                 'status', t.status,
 	                 'close', (select e.payload #>> '{close,disposition}' from events e
-	                            where e.issue_key = t.key and e.type = 'issue.closed' and e.seq <= t.last_seq
+	                            where t.status = 'done' and e.issue_key = t.key and e.type = 'issue.closed'
+	                              and e.seq <= t.last_seq
 	                            order by e.seq desc limit 1),
 	                 'delegated', t.parent_key = i.key,
 	                 'integrations', (select count(*) from pull_request_heads h
