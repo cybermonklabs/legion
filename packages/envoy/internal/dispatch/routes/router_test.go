@@ -2592,6 +2592,16 @@ func TestCookieAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		if response.Code != http.StatusForbidden {
 			t.Fatalf("opaque-origin logout status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusForbidden)
 		}
+
+		// The exact same synthetic credential reaches the handler from the approved origin.
+		control := httptest.NewRequest(http.MethodPost, "https://dispatch.example/auth/logout", nil)
+		control.AddCookie(cookie)
+		control.Header.Set("Origin", "https://dispatch.example")
+		allowed := httptest.NewRecorder()
+		handler.ServeHTTP(allowed, control)
+		if allowed.Code != http.StatusOK {
+			t.Fatalf("same credential from same origin status = %d body=%s, want %d", allowed.Code, allowed.Body.String(), http.StatusOK)
+		}
 	})
 
 	t.Run("same origin is permitted", func(t *testing.T) {

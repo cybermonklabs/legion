@@ -1,15 +1,22 @@
 import { createServer } from "node:http";
 
+export interface RecordedRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly time: number;
+}
+
 /** A loopback-only site serving a synthetic library and recording the requested paths. */
 export async function startRecordingServer(): Promise<{
   origin: string;
   paths(): readonly string[];
+  requests(): readonly RecordedRequest[];
   stop(): Promise<void>;
 }> {
-  const seen: string[] = [];
+  const seen: RecordedRequest[] = [];
   const server = createServer((request, response) => {
     const path = request.url ?? "/";
-    seen.push(path);
+    seen.push({ method: request.method ?? "", path, time: Date.now() });
     response.setHeader("Access-Control-Allow-Origin", "*");
     if (path === "/lib.js") {
       response.writeHead(200, { "Content-Type": "text/javascript" });
@@ -31,7 +38,8 @@ export async function startRecordingServer(): Promise<{
   }
   return {
     origin: `http://127.0.0.1:${address.port}`,
-    paths: () => seen,
+    paths: () => seen.map((entry) => entry.path),
+    requests: () => seen,
     stop: () => {
       const stopped = Promise.withResolvers<void>();
       server.close((error) => (error === undefined ? stopped.resolve() : stopped.reject(error)));

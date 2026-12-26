@@ -111,11 +111,41 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       const downloads: string[] = [];
       page.context().on("page", (created) => opened.push(created));
       page.on("download", (download) => downloads.push(download.suggestedFilename()));
+      await frame.getByRole("button", { name: "Submit form" }).click();
       await frame.getByRole("link", { name: "Open link" }).click({ noWaitAfter: true });
       await frame.getByRole("button", { name: "Export CSV" }).click();
       await sleep(2_000);
       expect(opened).toEqual([]);
       expect(downloads).toEqual([]);
+      expect(recorder.requests().filter((request) => request.path === "/form")).toEqual([]);
+
+      // An identical synthetic POST from a parent-page form reaches the recorder.
+      await page.evaluate((origin) => {
+        const target = document.createElement("iframe");
+        target.name = "synthetic-form-control";
+        target.hidden = true;
+        document.body.append(target);
+        const form = document.createElement("form");
+        form.action = `${origin}/form-control`;
+        form.method = "post";
+        form.target = target.name;
+        const input = document.createElement("input");
+        input.name = "marker";
+        input.value = "synthetic";
+        form.append(input);
+        const submit = document.createElement("button");
+        submit.type = "submit";
+        submit.textContent = "Submit form control";
+        form.append(submit);
+        document.body.append(form);
+      }, recorder.origin);
+      await page.getByRole("button", { name: "Submit form control" }).click();
+      await expect
+        .poll(() => recorder.requests().filter((request) => request.path === "/form-control").length)
+        .toBe(1);
+      expect(recorder.requests()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ method: "POST", path: "/form-control" })])
+      );
 
       // A user click on the same kind of link in the parent must emit the event.
       await page.evaluate(() => {
