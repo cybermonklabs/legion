@@ -509,7 +509,13 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      # R1 asks the retried step for a limit of its own, apart from the job's. Measured over the
+      # 31 successful release worker_image jobs that stage notices: the Docker build itself took
+      # at most 773 s and everything else in the job at most 417 s. The build's measured maximum
+      # plus a full set of the ladder's waits is 923 s, and the job's 1800 s cap leaves 1383 s for
+      # this step, so 20 minutes sits above what a recovering build needs and below the cap.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        timeout-minutes: 20
         env:
           DOCKER_BUILD_SUMMARY: 'false'
         with:

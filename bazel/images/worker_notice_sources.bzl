@@ -24,6 +24,19 @@ def _github_pin(pin):
 # repository cache answers from disk and reaches none of this.
 _WAITS = [10, 20, 40, 80]
 
+# ctx.download reports only success or failure, so an answer no retry changes cannot be told from
+# a transient one by its return. A failed attempt is classified by one HEAD of the same URL: a 401,
+# 403, 404 or 410 is the host refusing the file, and a 200 means the URL serves bytes that are not
+# the digest this rule pins. Both end the ladder at the attempt that got them, as R1 requires. Any
+# other answer, and a probe that cannot run, are read as transient and retried on the 10/20/40/80
+# waits the Dockerfiles' retry() uses, so the fifth attempt starts 150 s after the first. A warm
+# repository cache answers from disk and reaches none of this.
+_PERMANENT = ["401", "403", "404", "410", "200"]
+
+def _permanent(ctx, url):
+    probe = ctx.execute(["curl", "-sS", "-I", "-o", "/dev/null", "-w", "%{http_code}", url], timeout = 30)
+    return probe.return_code == 0 and probe.stdout.strip() in _PERMANENT
+
 def _download(ctx, url, output, sha256):
     for attempt in range(len(_WAITS) + 1):
         if ctx.download(
@@ -35,6 +48,8 @@ def _download(ctx, url, output, sha256):
             allow_fail = True,
         ).success:
             return
+        if _permanent(ctx, url):
+            fail("worker notice source gave an answer no retry changes, on attempt %d: %s" % (attempt + 1, url))
         if attempt < len(_WAITS):
             ctx.execute(["sleep", str(_WAITS[attempt])], timeout = _WAITS[attempt] + 10)
     fail("worker notice source did not download after %d attempts: %s" % (len(_WAITS) + 1, url))
