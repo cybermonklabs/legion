@@ -1,3 +1,4 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/bun:defs.bzl", "bun_build", "bun_output", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -157,9 +158,22 @@ _CODEX_SHARED_TESTS = [
 
 _CODEX_NO_PROC_TEST = "tests/codex-no-proc.test.ts"
 
+_CODEX_WORKING_COPY_TEST = "tests/codex-working-copy-git-boundary.test.ts"
+
+_CODEX_RELAY_TEST = "tests/codex-native-relay-recovery.test.ts"
+
+_CODEX_ROLE_TEST = "tests/codex-role-server.test.ts"
+
+_CODEX_RELAY_ADMISSION_CASE = "managed Codex worker lifecycle boundary: (no-wait |lost add |committed Dispatch |definitely unsent |pinned native |restart )"
+
+_CODEX_ROLE_START_CASE = "(the |an |Codex (queued outcome |attachment deadline |phase notices |lifecycle confirms |joint phase ordering resets ))"
+
 _SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
     _BUILD_INPUTS_TEST,
     _CODEX_NO_PROC_TEST,
+    _CODEX_WORKING_COPY_TEST,
+    _CODEX_RELAY_TEST,
+    _CODEX_ROLE_TEST,
     "tests/codex-shared-real.test.ts",
     "tests/envoy-channel-stall.test.ts",
 ]
@@ -242,6 +256,68 @@ bun_test(
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
     tools = ["codex"],
+)
+
+# Bun shards by file. Each of these files needs two complementary case filters to fit the target deadline.
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [test_file],
+        bun_args = [
+            test_file,
+            "--test-name-pattern",
+            shell.quote(pattern),
+        ],
+        data = _TEST_DATA,
+        script = "test:main",
+        tags = ["cpu:4"],
+        tmpdir_left_empty = True,
+        tools = ["codex"],
+    )
+    for name, test_file, pattern in [
+        (
+            "bun_test_codex_native_relay",
+            _CODEX_RELAY_TEST,
+            "^(?!" + _CODEX_RELAY_ADMISSION_CASE + ")",
+        ),
+        (
+            "bun_test_codex_native_relay_admission",
+            _CODEX_RELAY_TEST,
+            "^" + _CODEX_RELAY_ADMISSION_CASE,
+        ),
+        (
+            "bun_test_codex_role_server",
+            _CODEX_ROLE_TEST,
+            "^" + _CODEX_ROLE_START_CASE,
+        ),
+        (
+            "bun_test_codex_role_waits",
+            _CODEX_ROLE_TEST,
+            "^(?!" + _CODEX_ROLE_START_CASE + ")",
+        ),
+    ]
+]
+
+bun_test(
+    name = "bun_test_codex_working_copy",
+    size = "small",
+    srcs = [_CODEX_WORKING_COPY_TEST],
+    data = _TEST_DATA + ["//packages/daemon/cmd/legion"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_WORKING_COPY_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion)",
+    },
+    script = "test:main",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "codex",
+        "git",
+        "jj",
+    ],
 )
 
 bun_test(

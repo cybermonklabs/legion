@@ -95,6 +95,7 @@ test("Codex prepares only the active parent claim’s assigned working copy", as
     `#!/bin/sh
 [ "$PWD" = "$LEGION_WORKSPACE" ] || exit 2
 [ -z "$LEGION_BOOT_TOKEN_FILE" ] && [ -z "$LEGION_CODEX_CLAIM_FILE" ] || exit 2
+[ "$LEGION_CODEX_WORKING_COPY_REPOSITORY" = "acme/widgets" ] || exit 2
 printf '%s\n' "$@" > "$HOME/argv.log"
 cat "$HOME/working-copy"
 `,
@@ -115,6 +116,7 @@ cat "$HOME/working-copy"
     LEGION_CODEX_CLAIM_FILE: join(privateDir, "claim.json"),
     LEGION_CODEX_THREAD_FILE: marker,
     LEGION_CODEX_LEGION_BINARY: legion,
+    LEGION_CODEX_REPOSITORY: "acme/widgets",
   }
   const client = new Client({ name: "codex-app-server-fixture", version: "0" })
   const call = (extra: Record<string, unknown> = {}, threadId: string | null = parent) =>
