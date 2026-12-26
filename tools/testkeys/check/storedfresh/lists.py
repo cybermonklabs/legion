@@ -96,27 +96,49 @@ def program_of(files):
     return "./" + dirs.most_common(1)[0][0]
 
 
+_files = {}
+
+
+def test_files(repo, commit, package):
+    """The text of each `_test.go` file of a package at the commit, read once a package with one
+    `git cat-file --batch`. None where the tree cannot be read whole. The answer is taken apart in
+    bytes: `--batch` gives each size in bytes, and these files hold characters of more than one."""
+    if (commit, package) in _files:
+        return _files[commit, package]
+    texts = None
+    listing = subprocess.run(["git", "-C", repo, "ls-tree", "--name-only", "%s:%s" % (commit, package)],
+                             capture_output=True, text=True)
+    if listing.returncode == 0:
+        names = [name for name in listing.stdout.splitlines() if name.endswith("_test.go")]
+        batch = subprocess.run(["git", "-C", repo, "cat-file", "--batch"], capture_output=True,
+                               input="".join("%s:%s/%s\n" % (commit, package, name)
+                                             for name in names).encode())
+        texts, rest = [], batch.stdout
+        for _ in names:
+            header, _, rest = rest.partition(b"\n")
+            parts = header.split()
+            if batch.returncode != 0 or len(parts) != 3 or parts[1] != b"blob":
+                texts = None
+                break
+            size = int(parts[2])
+            texts.append(rest[:size].decode("utf-8", "replace"))
+            rest = rest[size + 1:]
+    _files[commit, package] = texts
+    return texts
+
+
 def tagged_names(repo, commit, package, tag):
     """The tests of the package's `_test.go` files that `//go:build <tag>` alone constrains, which
     is what //tools/tagged-tests names when the test runs. None where the tree cannot be read."""
-    listing = subprocess.run(["git", "-C", repo, "ls-tree", "--name-only", "%s:%s" % (commit, package)],
-                             capture_output=True, text=True)
-    if listing.returncode != 0:
+    texts = test_files(repo, commit, package)
+    if texts is None:
         return None
-    names = []
-    for name in listing.stdout.split():
-        if not name.endswith("_test.go"):
-            continue
-        shown = subprocess.run(["git", "-C", repo, "show", "%s:%s/%s" % (commit, package, name)],
-                               capture_output=True)
-        if shown.returncode != 0:
-            return None
-        text = shown.stdout.decode("utf-8", "replace")
+    names = set()
+    for text in texts:
         constraint = BUILD_TAG.search(text)
-        if not constraint or constraint.group(1).strip() != tag:
-            continue
-        names.extend(found for found in TEST_FUNC.findall(text) if found != "TestMain")
-    return sorted(set(names))
+        if constraint and constraint.group(1).strip() == tag:
+            names.update(found for found in TEST_FUNC.findall(text) if found != "TestMain")
+    return sorted(names)
 
 
 def named_test(graph, label):

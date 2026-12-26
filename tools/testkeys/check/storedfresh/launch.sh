@@ -9,11 +9,12 @@
 #   launch.sh gotest <run ref> <workdir> <commit>...
 #
 # The run ref is the head of the tool with this harness on it. `controls` runs first. `rules` takes
-# the rule graph of each commit (rulegraph.sh), which labels.py reads for the label and filter
+# the rule graph of each commit (rulegraph.sh), which lists.py reads for the label and filter
 # lists; it makes no result the controls guard, so it may run beside them. `arms` makes one Job per
 # shard; started again with the same ref and shards, it takes back each program that an earlier Job
 # stored and runs the rest. `reference` runs each commit's own test targets at that commit
-# (bazelref.sh), from <labels dir>/<commit>.labels.tsv, the targets that exist there.
+# (reference.sh), from <labels dir>/<commit>.labels.tsv, the targets that exist there, and reads
+# what they reported through tools/inventory; it needs SF_INVENTORY and SF_RULES.
 #
 # This runs on the box that reaches the build service, not inside a Job.
 set -uo pipefail
@@ -64,7 +65,7 @@ arms)
 		"$runner" "${common[@]}" --ref "$ref" --cpus 8 --mem 24Gi --work-disk 64Gi \
 			--deadline 43200 --expect-secs 28800 --store-key "storedfresh-${ref:0:12}-$shard-of-$shards" \
 			--out "$logs/arms-${ref:0:12}-$shard.log" --tail 60 \
-			--script tools/testkeys/check/storedfresh/run.sh "$shard" "$shards" bazel &
+			--script tools/testkeys/check/storedfresh/run.sh "$shard" "$shards" &
 		pids+=($!)
 	done
 	wait_all "${pids[@]}"
@@ -72,7 +73,7 @@ arms)
 collect)
 	# Every program each arms Job stored, unpacked into one workdir, which is what compare.py
 	# reads. The arms Jobs and the reference Jobs write into the same tree: the arms give each
-	# program its keys, traces and package lists, bazelref.sh gives it its executed reference.
+	# program its keys, traces and package lists, reference.sh gives it its executed reference.
 	ref=${1:?$usage}
 	shards=${2:?$usage}
 	work=${3:?$usage}
@@ -114,6 +115,7 @@ reference)
 	shift 2
 	(($#)) || { echo "FATAL: no commit given" >&2; exit 64; }
 	# gen-lists.sh writes one file per commit, named <commit>.labels.tsv, holding the targets that
+	# lists.py writes one file per commit, named <commit>.labels.tsv, holding the targets that
 	# exist AT that commit. Every one is checked before any Job starts, so a missing list stops the
 	# call rather than leaving one commit's reference silently unmade.
 	for commit in "$@"; do
@@ -121,7 +123,7 @@ reference)
 			{ echo "FATAL: no $labels/$commit.labels.tsv" >&2; exit 70; }
 	done
 	for commit in "$@"; do
-		"$here/bazelref.sh" "$commit" "$labels/$commit.labels.tsv" "$work" &
+		"$here/reference.sh" "$commit" "$labels/$commit.labels.tsv" "$work" &
 		pids+=($!)
 	done
 	wait_all "${pids[@]}"
