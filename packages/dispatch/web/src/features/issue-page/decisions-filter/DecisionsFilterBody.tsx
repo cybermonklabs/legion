@@ -335,7 +335,7 @@ export function DecisionsFilterBody({
     const again = footReached.current !== undefined && footReached.current !== footDrawing;
     footReached.current = footDrawing;
     // The foot asks for the placing only where it is the control the page would open on.
-    if (again && !claimFoot("foot")) return;
+    if (again && claimFoot("foot") === null) return;
     if (!placeFoot()) return;
     footAgain.current = requestAnimationFrame(() => {
       footAgain.current = undefined;

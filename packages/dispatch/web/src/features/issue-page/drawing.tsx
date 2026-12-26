@@ -31,37 +31,25 @@ export type Placing = "address" | "foot" | "stage";
 interface Drawing {
   /** Counts the drawings the page could not give a control back for, so a destination places. */
   readonly count: number;
-  /** Takes this drawing's one placing, for callers whose placing it is. */
-  readonly claim: (placing: Placing) => boolean;
+  /** Takes this drawing's one placing for a caller whose placing it is, answering the signal that
+   *  ends it when the reader acts; null where the placing is not the caller's. */
+  readonly claim: (placing: Placing) => AbortSignal | null;
+  /** An addressed destination says whether its item is still loading, drawn, or confirmed gone. */
+  readonly report: (destination: symbol, state: AddressState | undefined) => void;
 }
 
-const Drawings = createContext<Drawing>({ count: 0, claim: () => false });
+/** What an addressed destination knows of its item. */
+export type AddressState = "pending" | "ready" | "missing";
 
-/** The row an address names, where the page draws it: a block address names its node by suffix,
- *  a comment or an ask names it outright. */
-function addressedRow(page: HTMLElement, at: { hash: string; search: string }): boolean {
-  const block = /^#([bc]-.+)$/.exec(at.hash)?.[1];
-  if (block !== undefined) {
-    return page.querySelector(`[data-node-row][data-node-id$="#${block}"]`) !== null;
-  }
-  const named =
-    new URLSearchParams(at.search).get("comment") ?? new URLSearchParams(at.search).get("ask");
-  if (named === null || named === "") return false;
-  return page.querySelector(`[data-node-row][data-node-id="${CSS.escape(named)}"]`) !== null;
-}
+const Drawings = createContext<Drawing>({ claim: () => null, count: 0, report: () => {} });
 
-/** Whose placing this drawing is. An address takes its named row where the page draws it; a page
- *  that draws no row leaves it to a foot that asks for it; otherwise the stage owns it. */
-function placingOf(page: HTMLElement | null, at: { hash: string; search: string }): Placing {
+/** Whose placing a drawing is when no address owns it: a page that draws no row leaves it to a foot
+ *  it renders; otherwise the stage owns it. */
+function fallbackOf(page: HTMLElement | null): Placing {
   if (page === null) return "stage";
-  if (addressedRow(page, at)) return "address";
-  if (
-    page.querySelector("[data-node-row]") === null &&
-    page.querySelector("[data-decisions-foot] button") !== null
-  ) {
-    return "foot";
-  }
-  return "stage";
+  const drawsRow = page.querySelector("[data-node-row]") !== null;
+  const drawsFoot = page.querySelector("[data-decisions-foot] button") !== null;
+  return !drawsRow && drawsFoot ? "foot" : "stage";
 }
 
 export function PageDrawings({
@@ -75,46 +63,93 @@ export function PageDrawings({
   const held = useRef<HTMLElement | null>(null);
   const spent = useRef(true);
   const drawnBefore = useRef(false);
+  const ends = useRef<AbortController | undefined>(undefined);
+  const hiding = useRef(false);
+  const abandoned = useRef(false);
+  const askedFallback = useRef(false);
+  const addresses = useRef(new Map<symbol, AddressState>());
   useEffect(() => {
     const main = page.current;
     if (main === null) return;
     const note = (event: FocusEvent): void => {
       const taken = event.target;
-      if (taken instanceof HTMLElement && taken !== main) held.current = taken;
+      if (!(taken instanceof HTMLElement) || taken === main) return;
+      held.current = taken;
+      abandoned.current = false;
+    };
+    // A blur the reader makes to nowhere, from a control the page still draws, is a choice to
+    // hold no place: no later drawing may put them anywhere. The focus a hidden page sheds is not
+    // that choice, and neither is a control the page takes away.
+    const left = (event: FocusEvent): void => {
+      if (hiding.current || event.relatedTarget !== null) return;
+      if ((event.target as Node | null)?.isConnected !== true) return;
+      held.current = null;
+      abandoned.current = true;
     };
     main.addEventListener("focusin", note);
-    return () => main.removeEventListener("focusin", note);
+    main.addEventListener("focusout", left);
+    return () => {
+      main.removeEventListener("focusin", note);
+      main.removeEventListener("focusout", left);
+    };
   }, [page]);
+  const take = useCallback((): AbortSignal | null => {
+    if (spent.current) return null;
+    spent.current = true;
+    return ends.current?.signal ?? null;
+  }, []);
   const claim = useCallback(
-    (placing: Placing) => {
-      if (spent.current) return false;
-      // Read the address from the committed navigation state, not from a render of a caller's.
-      if (placingOf(page.current, window.location) !== placing) return false;
-      spent.current = true;
-      return true;
+    (placing: Placing): AbortSignal | null => {
+      if (spent.current) return null;
+      const states = [...addresses.current.values()];
+      if (placing === "address") return states.includes("ready") ? take() : null;
+      // An address still loading, or drawn, owns this drawing; only a confirmed absence lets go.
+      if (states.some((state) => state !== "missing")) return null;
+      return fallbackOf(page.current) === placing ? take() : null;
     },
-    [page]
+    [page, take]
   );
+  const report = useCallback((destination: symbol, state: AddressState | undefined) => {
+    if (state === undefined) addresses.current.delete(destination);
+    else addresses.current.set(destination, state);
+    // The fallback asked while the address was loading and was refused; once every address is
+    // confirmed gone, it is asked again.
+    const states = [...addresses.current.values()];
+    if (askedFallback.current && !spent.current && states.every((each) => each === "missing")) {
+      setCount((drawn) => drawn + 1);
+    }
+  }, []);
   useLayoutEffect(() => {
+    // The layout effects go when the shell hides the page, so their cleanup marks the hide.
+    const hidden = (): void => {
+      hiding.current = true;
+    };
     if (!drawnBefore.current) {
       drawnBefore.current = true;
-      return;
+      return hidden;
     }
+    hiding.current = false;
+    if (abandoned.current) return hidden;
     const left = held.current;
     spent.current = false;
-    const ends = new AbortController();
+    askedFallback.current = false;
+    const watch = new AbortController();
+    ends.current = watch;
     const end = (): void => {
       spent.current = true;
-      ends.abort();
+      watch.abort();
     };
     const acted = (event: Event): void => {
-      // A move the reader made to another control, or a blur of their own, ends this drawing's
-      // placing. The focus the page gives back is not the reader acting, so it is let through.
+      // The focus the page gives back is not the reader acting, so it is let through.
       if (event.type === "focusin" && event.target === left) return;
+      // An element the page took away sheds its focus: that is a removal, not a blur.
+      if (event.type === "focusout" && (event.target as Node | null)?.isConnected !== true) return;
+      // A reader who left the page's controls keeps no place in it for a later drawing.
+      if (event.type === "focusout") held.current = null;
       end();
     };
     for (const act of ["focusin", "focusout", ...READER_ACTS]) {
-      window.addEventListener(act, acted, { capture: true, signal: ends.signal });
+      window.addEventListener(act, acted, { capture: true, signal: watch.signal });
     }
     const frame = requestAnimationFrame(() => {
       if (spent.current) return;
@@ -123,18 +158,19 @@ export function PageDrawings({
         end();
         return;
       }
-      // The watch stays armed: a reader who acts between this frame and the placing it asks for
-      // still ends that placing, through the claim.
+      // The watch stays armed through the placing it asks for, which carries its signal.
+      askedFallback.current = true;
       setCount((drawn) => drawn + 1);
     });
     // A drawing after this one supersedes it: its frame and its watch go with it.
     return () => {
       cancelAnimationFrame(frame);
-      ends.abort();
+      watch.abort();
       spent.current = true;
+      hiding.current = true;
     };
   }, []);
-  const drawing = useMemo(() => ({ claim, count }), [claim, count]);
+  const drawing = useMemo(() => ({ claim, count, report }), [claim, count, report]);
   return <Drawings.Provider value={drawing}>{children}</Drawings.Provider>;
 }
 
@@ -145,6 +181,19 @@ export function useDrawing(): number {
 
 /** Answers true once for the drawing a destination is placing for: it is read as the placing
  *  runs, since the reader may have acted since the drawing was counted. */
-export function useDrawingClaim(): (placing: Placing) => boolean {
+export function useDrawingClaim(): (placing: Placing) => AbortSignal | null {
   return useContext(Drawings).claim;
+}
+
+/** Reports an addressed destination's item to the page for as long as the caller is drawn. */
+export function useAddressReport(state: AddressState | undefined): void {
+  const { report } = useContext(Drawings);
+  const destination = useRef(Symbol("address"));
+  useLayoutEffect(() => {
+    report(destination.current, state);
+  }, [report, state]);
+  useLayoutEffect(() => {
+    const own = destination.current;
+    return () => report(own, undefined);
+  }, [report]);
 }

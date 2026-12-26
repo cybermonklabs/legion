@@ -18,7 +18,7 @@ import { EVENT_FRESH } from "../../refs/reference-target";
 import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
-import { useDrawing, useDrawingClaim } from "../drawing";
+import { useAddressReport, useDrawing, useDrawingClaim } from "../drawing";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
@@ -100,6 +100,8 @@ export function OpenedRecord({
   const [open, setOpen] = useState<OpenBox>();
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
+  // The record's addressed message is drawn with the record, so it owns the page's placing.
+  useAddressReport(addressActs === undefined ? undefined : "ready");
   // Only where the reader has placed no focus since that drawing (`../drawing.tsx`).
   const drawing = useDrawing();
   const claimDrawing = useDrawingClaim();
@@ -108,7 +110,7 @@ export function OpenedRecord({
     const again = drawnFor.current !== drawing;
     drawnFor.current = drawing;
     if (addressActs?.current?.signal.aborted === true) return;
-    if (again && !claimDrawing("address")) return;
+    if (again && claimDrawing("address") === null) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });
     focused.current?.focus();
   }, [addressActs, claimDrawing, drawing]);

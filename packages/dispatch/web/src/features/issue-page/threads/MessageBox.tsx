@@ -124,7 +124,7 @@ export function MessageBox({
     if (!autoFocus) return;
     const again = drawnFor.current !== drawing;
     drawnFor.current = drawing;
-    if (again && !claimDrawing("stage")) return;
+    if (again && claimDrawing("stage") === null) return;
     field.current?.focus();
   }, [autoFocus, claimDrawing, drawing]);
   const placeQuote = useQuotePlacement(field, body);

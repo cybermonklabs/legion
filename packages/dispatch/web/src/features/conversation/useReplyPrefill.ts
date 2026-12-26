@@ -52,7 +52,8 @@ export function useReplyPrefill({
     const drawnAgain = drawnFor.current !== drawing && previousReplyRef.current === replyTo.id;
     drawnFor.current = drawing;
     if (drawnAgain) {
-      if (!standing && !replyKept && claimDrawing("stage")) field.current?.textarea()?.focus();
+      if (!standing && !replyKept && claimDrawing("stage") !== null)
+        field.current?.textarea()?.focus();
       return;
     }
     if (previousReplyRef.current === replyTo.id) return;

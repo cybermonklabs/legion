@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 
-import { useDrawing, useDrawingClaim } from "./drawing";
+import { useAddressReport, useDrawing, useDrawingClaim } from "./drawing";
 import { landOnRow } from "./IssueTree";
 import { actsFollowing, useFollowing } from "./slots/following";
 
@@ -15,6 +15,7 @@ export function useLandingLifecycle({
   find,
   id,
   place,
+  settled = true,
 }: {
   acts: RefObject<AbortController | undefined> | undefined;
   /** One word for each row drawn now, so that a row arriving later is landed on as it arrives. */
@@ -22,27 +23,31 @@ export function useLandingLifecycle({
   find: (id: string) => HTMLElement | null;
   id: string | undefined;
   place: (row: HTMLElement) => void;
+  /** Whether the view has said if the item is there: until then a missing row is still loading. */
+  settled?: boolean;
 }): void {
   const following = useFollowing();
   const drawing = useDrawing();
   const claimDrawing = useDrawingClaim();
   const drawnFor = useRef(drawing);
   const taken = useRef<string | undefined>(undefined);
+  const present = id === undefined ? undefined : drawn !== "" && find(id) !== null;
+  // The address owns the page's placing while its item loads and once it is drawn; a missing row
+  // gives it up only once the view has said the item is not there.
+  useAddressReport(
+    id === undefined ? undefined : present === true ? "ready" : settled ? "missing" : "pending"
+  );
   useEffect(() => {
     if (id === undefined) return;
     const landingKey = `${drawing}:${following}:${id}`;
     if (taken.current === landingKey) return;
     const row = find(id);
+    if (row === null) return;
     const again = drawnFor.current !== drawing;
-    if (row === null) {
-      // The page draws no row for this address, so the drawing is not this landing's to take.
-      if (again) drawnFor.current = drawing;
-      return;
-    }
+    if (again && claimDrawing("address") === null) return;
     drawnFor.current = drawing;
     taken.current = landingKey;
     if (acts?.current?.signal.aborted === true) return;
-    if (again && !claimDrawing("address")) return;
     place(row);
   }, [acts, claimDrawing, drawing, drawn, find, following, id, place]);
 }

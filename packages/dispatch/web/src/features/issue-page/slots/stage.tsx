@@ -290,7 +290,7 @@ export function ViewStage({
   useEffect(() => {
     const again = drawnFor.current !== drawing;
     drawnFor.current = drawing;
-    if (again && !claimDrawing("stage")) return;
+    if (again && claimDrawing("stage") === null) return;
     const stage = box.current;
     if (stage === null) return;
     let bring = false;
