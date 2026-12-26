@@ -56,7 +56,10 @@ type FakeSecretManager struct {
 	Deadlines               []time.Duration
 	RefuseAccess            codes.Code
 	Accesses                int
-	Withheld                []string
+	// StaleLatest is how many versions behind the newest the latest alias answers with, which is
+	// what Secret Manager may do: a read by number is strongly consistent and the alias is not.
+	StaleLatest int
+	Withheld    []string
 }
 
 func (f *FakeSecretManager) raceOnce(entry *FakeSecret) {
@@ -292,19 +295,32 @@ func (f *FakeSecretManager) AccessSecretVersion(_ context.Context, req *secretma
 		return nil, status.Error(f.RefuseAccess, "the fake refuses access to "+req.GetName())
 	}
 	parent, latest := strings.CutSuffix(req.GetName(), "/versions/latest")
+	if !latest {
+		parent = req.GetName()[:max(strings.LastIndex(req.GetName(), "/versions/"), 0)]
+	}
 	entry, ok := f.Secrets[parent]
-	if !latest || !ok || len(entry.Versions) == 0 {
+	if !ok || len(entry.Versions) == 0 {
 		return nil, status.Errorf(codes.NotFound, "Secret Version [%s] not found", req.GetName())
 	}
-	newest := len(entry.Versions) - 1
-	if state := entry.Versions[newest].GetState(); state != secretmanagerpb.SecretVersion_ENABLED || entry.KeyUnusable {
+	// Secret Manager answers a version read by its number from the write it acknowledged, and may
+	// answer the latest alias with an older version. StaleLatest makes the alias answer that way,
+	// so a caller that would pin whatever the alias returned can be caught.
+	index := len(entry.Versions) - 1
+	if latest {
+		index = max(index-f.StaleLatest, 0)
+	} else if index = slices.IndexFunc(entry.Versions, func(v *secretmanagerpb.SecretVersion) bool {
+		return v.GetName() == req.GetName()
+	}); index < 0 {
+		return nil, status.Errorf(codes.NotFound, "Secret Version [%s] not found", req.GetName())
+	}
+	if state := entry.Versions[index].GetState(); state != secretmanagerpb.SecretVersion_ENABLED || entry.KeyUnusable {
 		return nil, status.Errorf(codes.FailedPrecondition, "Secret Version [%s] is in %s state", req.GetName(), state)
 	}
 	var data []byte
-	if newest < len(entry.Payloads) {
-		data = entry.Payloads[newest]
+	if index < len(entry.Payloads) {
+		data = entry.Payloads[index]
 	}
-	return &secretmanagerpb.AccessSecretVersionResponse{Name: entry.Versions[newest].GetName(), Payload: &secretmanagerpb.SecretPayload{Data: data}}, nil
+	return &secretmanagerpb.AccessSecretVersionResponse{Name: entry.Versions[index].GetName(), Payload: &secretmanagerpb.SecretPayload{Data: data}}, nil
 }
 
 func (f *FakeSecretManager) GetSecretVersion(_ context.Context, req *secretmanagerpb.GetSecretVersionRequest) (*secretmanagerpb.SecretVersion, error) {
