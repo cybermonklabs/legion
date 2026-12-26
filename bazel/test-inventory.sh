@@ -109,7 +109,8 @@ from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E40
 
 sys.path.insert(0, "bazel/go")
 from go_name_lists import (  # noqa: E402
-    field as name_list_field, logged as name_list_log, verdict as name_list_verdict)
+    field as name_list_field, logged as name_list_log, read_manifest as name_list_manifest,
+    verdict as name_list_verdict)
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -199,12 +200,33 @@ def held_by(paths, universe, what):
 
 
 def workspace_inputs():
-    root = json.loads(Path("package.json").read_text())
+    """The inputs every installing Bun test target must hold, or None where the root package.json
+    cannot be read.
+
+    The root package.json is one of those inputs and names the workspaces, so a root this check
+    cannot read leaves the whole list unknown: that is the one UNKNOWN here, and it names the
+    file. A workspace's own package.json is one workspace's input, so one this check cannot read
+    is a refusal naming that workspace, and every other workspace still reports: its manifest
+    stays in the inputs, and only the file: dependencies it would have named are missing."""
+    root, trouble, warnings = name_list_manifest("package.json")
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    if root is None:
+        problems.append(f"Bun lock inputs: {trouble}, so which inputs every Bun test target must hold is UNKNOWN")
+        return None
     inputs = ["bun.lock", "package.json"]
     for workspace in root.get("workspaces") or []:
         manifest = f"{workspace}/package.json"
         inputs.append(manifest)
-        data = json.loads(Path(manifest).read_text()) if Path(manifest).is_file() else {}
+        data = {}
+        if Path(manifest).exists() or Path(manifest).is_symlink():
+            data, trouble, warnings = name_list_manifest(manifest)
+            for warning in warnings:
+                print(warning, file=sys.stderr)
+            if data is None:
+                problems.append(f"Bun lock inputs: {trouble}, so the inputs {workspace} names are unread, and the "
+                                "other workspaces' inputs stand")
+                data = {}
         for field in ("dependencies", "devDependencies", "optionalDependencies"):
             for spec in (data.get(field) or {}).values():
                 if isinstance(spec, str) and spec.startswith("file:"):
@@ -224,7 +246,9 @@ else:
             problems.append(f"{name}: a {graph.rules[name].kind} carries the tag {BUN_TAG}, which belongs on "
                             f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
-    held_by(workspace_inputs(), installing, "every Bun test target that installs")
+    lock_inputs = workspace_inputs()
+    if lock_inputs is not None:
+        held_by(lock_inputs, installing, "every Bun test target that installs")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
 result = check_test_sizes(

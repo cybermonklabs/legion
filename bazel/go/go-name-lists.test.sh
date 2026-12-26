@@ -544,6 +544,44 @@ INNER
 check "the findings stand after a close failure, with one warning and no refusal or UNKNOWN" \
   "$(is "$status:$out" '0:True|1|True|False')"
 
+echo "case: a package.json this check cannot read or parse is a reason naming it, never a raise"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/manifests" <<'INNER'
+import os
+import sys
+from pathlib import Path
+
+import go_name_lists as g
+
+root = Path(sys.argv[1]); root.mkdir(parents=True, exist_ok=True)
+good = root / 'good'; good.write_text('{"workspaces": ["a"]}')
+good_reads = g.read_manifest(good) == ({'workspaces': ['a']}, None, [])
+shapes = {}
+malformed = root / 'malformed'; malformed.write_text('{not json'); shapes['no JSON'] = malformed
+nonutf8 = root / 'nonutf8'; nonutf8.write_bytes(b'{"a": "\xff"}'); shapes['no UTF-8'] = nonutf8
+denied = root / 'denied'; denied.write_text('{}'); denied.chmod(0); shapes['a permission denies'] = denied
+folder = root / 'folder'; folder.mkdir(exist_ok=True); shapes['a directory'] = folder
+dangling = root / 'dangling'
+if not dangling.is_symlink():
+    os.symlink('nowhere', dangling)
+shapes['a dangling symlink'] = dangling
+missing = root / 'missing'; shapes['a missing file'] = missing
+reasons = named = raised = 0
+for shape, path in shapes.items():
+    try:
+        value, trouble, warnings = g.read_manifest(path)
+    except BaseException:
+        raised += 1
+        continue
+    reasons += value is None and trouble is not None
+    named += trouble is not None and trouble.startswith(str(path) + ':')
+denied.chmod(0o644)
+print(good_reads, len(shapes), reasons, named, raised, sep='|')
+INNER
+) || status=$?
+check "every unreadable or unparsable package.json is a reason naming it, none raises, and a good one reads" \
+  "$(is "$status:$out" '0:True|6|6|6|0')"
+
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
 other=packages/daemon/internal/other

@@ -185,6 +185,26 @@ def read_spool(path) -> tuple:
     return (framed(raw, path), warnings)
 
 
+def read_manifest(path) -> tuple:
+    """(what the JSON file at `path` holds, why this check cannot read it or None, the warnings of
+    reading it).
+
+    A manifest goes through the one opener (file_bytes), so a path this check cannot open or read,
+    bytes that are no UTF-8 text and JSON it cannot parse each give no value and a reason naming
+    the path, where json.loads(Path(path).read_text()) raised and ended the run. A close that
+    fails once every byte is read loses none of them, so it is a warning."""
+    raw, trouble = file_bytes(Path(path))
+    if raw is None:
+        return (None, f"{path}: this check cannot read it ({trouble})", [])
+    warnings = [] if trouble is None else [f"{path}: it is read whole, and {trouble}"]
+    try:
+        return (json.loads(raw.decode()), None, warnings)
+    except UnicodeDecodeError as error:
+        return (None, f"{path}: its bytes are no UTF-8 text ({error.reason})", warnings)
+    except json.JSONDecodeError as error:
+        return (None, f"{path}: it is no JSON this check can read ({error.msg}, line {error.lineno})", warnings)
+
+
 def logged(path) -> tuple:
     """(the bytes a run of this program wrote to `path` as its standard error, the problems of
     reading them, the warnings of reading them).
