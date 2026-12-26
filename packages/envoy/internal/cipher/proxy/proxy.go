@@ -67,8 +67,7 @@ const (
 // beside the shortest grant the broker issues. A call that ends within the interval reads nothing
 // more. While any call of a grant runs longer, the grant costs one connection read per interval,
 // the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
-// a read of the policy version, which is a pointer: the values a pod holds are read again only
-// once that version has moved.
+// a read of the policy version and the clock to see whether the cached values need refreshing.
 const watchInterval = 13 * time.Second
 
 // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
@@ -235,10 +234,10 @@ type Options struct {
 	// header. Nil, or an entry with no URL, is no destination: every other bound host's request
 	// goes to that host's own address.
 	PrivateUpstreams []PrivateUpstream
-	// KeepValues keeps a grant's values across the reread of one of its names and past the
-	// five-minute margin of a minted token's expiry, so a run can show what the airlock does
-	// when neither happens. BROKER_AIRLOCK_TEST_KEEP_VALUES is it, the negative control of
-	// the check that both halves belong to.
+	// KeepValues keeps a grant's values across the reread of one of its names, past the
+	// five-minute margin of a minted token's expiry and past the ten minutes a stored value is
+	// held (storedRecheck), so a run can show what the airlock does when none of them happens.
+	// BROKER_AIRLOCK_TEST_KEEP_VALUES is it, the negative control of the check they belong to.
 	KeepValues bool
 	// NoKind turns off the exchange of a command's token request and the AWS signing, so a
 	// binding whose way is exchange or sign takes the plain header swap instead, and a request
@@ -280,8 +279,8 @@ type Server struct {
 	dpopKey *ecdsa.PrivateKey
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
 	// take from the moment its handler starts, those of one check of a carried call from the
-	// check's start, and each of the two reads that come after a request's body or an upstream
-	// call from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
+	// check's start, and each of the reads that come after a request's body or an upstream call
+	// from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
 	// the proxy reads is the release that route bounds, and which grantReads reads for zero, so a
 	// Server built without New does not end every read at once. A test sets a shorter one.
 	grantReadBound time.Duration

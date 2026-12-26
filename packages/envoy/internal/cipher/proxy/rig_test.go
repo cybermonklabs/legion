@@ -952,6 +952,19 @@ func (r *rig) get(client *http.Client, target string, headers ...string) (*http.
 	return r.do(client, http.MethodGet, target, "", headers...)
 }
 
+// getWatchEnded waits until the proxy finishes watching a completed request, so moving
+// the fake clock does not wake a watcher and add a read that the test did not request.
+func (r *rig) getWatchEnded(t *testing.T, client *http.Client, target string, headers ...string) {
+	t.Helper()
+	if answer, body := r.get(client, target, headers...); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the call to %s answered %d %q; want 200, a call the proxy forwarded and watched", target, answer.StatusCode, body)
+	}
+	testwait.Until(t, "the watches of the call to "+target+" to stop", func() (int, bool) {
+		watches := len(watchedGrantIDs(r.proxy))
+		return watches, watches == 0
+	})
+}
+
 // do is one request through the proxy. target is a whole URL; a body is sent when one is given.
 // The request carries the shared wait's context (testwait.Context), so an answer that never comes
 // fails the row at the shared give-up, naming the request.

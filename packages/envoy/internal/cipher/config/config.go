@@ -483,11 +483,11 @@ type Config struct {
 	AirlockTestResolve map[string]netip.Addr
 	ProxyTestDialPorts map[netip.Addr]uint16
 	// BROKER_AIRLOCK_TEST_KEEP_VALUES: with it true, the airlock proxy keeps a grant's values
-	// across the reread of one of its names and past the five-minute margin before a minted
-	// token's expiry, rather than reading and minting again. It is the negative control of the
-	// check that both halves belong to. For the broker's local stack alone: a production
-	// start, one whose store (BROKER_SECRETS_STORE) is no development store, is refused naming
-	// it.
+	// across the reread of one of its names, past the five-minute margin before a minted
+	// token's expiry and past the ten minutes it holds a stored value, rather than reading and
+	// minting again. It is the negative control of the check those belong to. For the broker's
+	// local stack alone: a production start, one whose store (BROKER_SECRETS_STORE) is no
+	// development store, is refused naming it.
 	AirlockTestKeepValues bool
 	// BROKER_AIRLOCK_TEST_NO_KIND: with it true, the airlock proxy reads every rules entry as
 	// having no kind, so an azure entry's exchange and an aws entry's signing are off and each

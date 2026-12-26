@@ -1,0 +1,19 @@
+# proxy-held-post-old-channels: a Limited post whose body was held is checked against the channels
+# the call started with, not those the read after its body lists, so a channel the project's owner
+# took off while the body was held still gets the post.
+# must fail: TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -673,7 +673,8 @@
+ 			}
+ 			// The channels the owner allows now: a channel taken off while the body was held
+ 			// stops this post, as it stops the next one.
+-			if why := slackChannelRefused(again.Channels, channel); again.Limited && why != "" {
++			// MUTANT: the post is held to the channels the call started with.
++			if why := slackChannelRefused(secret.Channels, channel); again.Limited && why != "" {
+ 				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
+ 				return
+ 			}

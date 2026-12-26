@@ -1085,8 +1085,11 @@ func (m *Machine) airlockProjectRule(ctx context.Context, grantID string, enr en
 // slots, when the broker must read or mint it again, the policy type that says what the slots
 // are, and for an azure-login name the application and tenant its document names.
 type AirlockSecret struct {
-	Slots   map[string]string // slot -> the real value that slot's placeholder stands for
-	Expires time.Time         // zero for a stored value, which no clock ends
+	Slots map[string]string // slot -> the real value that slot's placeholder stands for
+	// Expires is when the broker must read or mint the value again, and zero for a value with no
+	// expiry of its own, such as a stored value: the proxy holds such a value ten minutes from
+	// its read, and a minted capability's until its grant ends.
+	Expires time.Time
 	Type    string
 	// GitHubValue is the profile's github.value, or empty for a name without a GitHub block.
 	// The proxy uses it to hold an App's JSON Web Token to the GitHub API's /app routes.

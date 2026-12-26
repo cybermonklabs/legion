@@ -17,6 +17,9 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -1246,6 +1249,297 @@ func TestAMintedValueIsMintedAgainBeforeItExpires(t *testing.T) {
 	}
 }
 
+// TestAStoredValueIsReadAgainWithinTenMinutes: a stored value, such as a person's gh or GitLab
+// token, carries no expiry of its own, and the full release checks can come to refuse its grant
+// while its connection still reads as live: its person leaves a Google group the secret's
+// requesters tag names, which moves no policy version and rereads no name, and which only the
+// release checks read. So the proxy holds such a value for ten minutes from the read that took it
+// at most. A grant still live is read again then and its calls keep their value; a grant the
+// release checks refuse is refused at the first call ten minutes after the read, the service is
+// sent nothing, and the pod no longer holds the value. A minted capability's value ends with its
+// grant, whose end every request's connection read checks, so it is held to that end and minted
+// no second time.
+//
+// The rows move the clock by a literal ten minutes, not by the constant the proxy holds, so a
+// longer hold fails them. The named reverts: proxy-stored-value-held-past-ten-minutes, which holds
+// a stored value one second longer, and proxy-stored-hold-from-first-read, which measures the hold
+// from the first read alone.
+func TestAStoredValueIsReadAgainWithinTenMinutes(t *testing.T) {
+	const tenMinutes = 10 * time.Minute
+	carried := func(t *testing.T, r *rig, path string) {
+		t.Helper()
+		r.getWatchEnded(t, r.client(workerPlaceholder), "https://"+boundHost+path, "Authorization", "Bearer "+workerPlaceholder)
+		seen := r.requests()
+		if got, want := seen[len(seen)-1].Header.Get("Authorization"), "Bearer "+workerValue; got != want {
+			t.Fatalf("the service saw Authorization %q on %s; want %q", got, path, want)
+		}
+	}
+
+	t.Run("a grant still live is read again and keeps its value", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRig(t, Options{Clock: fake})
+		read := fake.Now()
+		carried(t, r, "/v1/first")
+		fake.Set(read.Add(time.Minute))
+		carried(t, r, "/v1/second")
+		if reads := r.grants.valueReads(testGrantID); reads != 1 {
+			t.Fatalf("AirlockValues ran %d times a minute after the read; want once: a held value serves the calls between reads", reads)
+		}
+		fake.Set(read.Add(tenMinutes))
+		carried(t, r, "/v1/third")
+		if reads := r.grants.valueReads(testGrantID); reads != 2 {
+			t.Fatalf("AirlockValues ran %d times ten minutes after the read; want twice: a stored value is read again within ten minutes", reads)
+		}
+		// The ten minutes run from the last read, not the first: the read at ten minutes holds
+		// the value until twenty.
+		fake.Set(read.Add(tenMinutes + time.Minute))
+		carried(t, r, "/v1/fourth")
+		if reads := r.grants.valueReads(testGrantID); reads != 2 {
+			t.Fatalf("AirlockValues ran %d times eleven minutes after the first read; want twice: the read at ten minutes holds the value for ten more", reads)
+		}
+	})
+
+	t.Run("a grant the release checks refuse carries nothing from ten minutes after the read", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRig(t, Options{Clock: fake})
+		read := fake.Now()
+		carried(t, r, "/v1/first")
+		r.grants.refuseValues(requests.ErrGrantNotLive)
+		fake.Set(read.Add(tenMinutes))
+		sent := len(r.requests())
+		answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/second", "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusProxyAuthRequired || answer.Header.Get(codeHeader) != codeGrantNotLive {
+			t.Fatalf("the call ten minutes after the read of a grant the release checks now refuse = %d, %s %q (%s); want 407 %s", answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), body, codeGrantNotLive)
+		}
+		if got := r.requests()[sent:]; len(got) != 0 {
+			t.Fatalf("the service was sent %+v; want nothing once the release checks refuse the grant", got)
+		}
+		if names := cachedNames(r.proxy, testGrantID); len(names) != 0 {
+			t.Errorf("the pod still holds %v of a grant the release checks refused; want none of its values", names)
+		}
+	})
+
+	t.Run("a minted capability's value is held to its grant's end", func(t *testing.T) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake := fakeClock()
+		r := newRuledRig(t, dpopRules(), Options{DPoPKey: key, Clock: fake})
+		r.grants.setConnection(mintedPlaceholder, mintedConnection())
+		r.grants.setValues(mintedGrantID, storedValues(mintedName, mintedToken))
+		read := fake.Now()
+		for _, at := range []time.Time{read, read.Add(tenMinutes)} {
+			fake.Set(at)
+			if answer, body := r.postMinted("Authorization", "DPoP "+mintedPlaceholder); answer.StatusCode != http.StatusOK {
+				t.Fatalf("the minted grant's call %s after the read = %d %s; want 200", at.Sub(read), answer.StatusCode, body)
+			}
+		}
+		if reads := r.grants.valueReads(mintedGrantID); reads != 1 {
+			t.Fatalf("AirlockValues ran %d times for the minted grant; want once: its value ends with its grant, not ten minutes after the read", reads)
+		}
+	})
+}
+
+// TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves: the proxy reads a call's values
+// when the call starts, and the AWS sign path and a Limited Slack post then read the whole body
+// before anything leaves, for as long as the command holds the body open. So once the body has
+// come, the values are read again before the signed call or the swapped token leaves. An AWS key
+// or a Slack token whose grant the release checks refused while the body was held is refused
+// there, and the service is sent nothing: an IAM query call carries its action in the body, so the
+// command would otherwise choose the action after the refusal. A grant whose own end passes while
+// the body is held is refused there too, though its values are still within their hold. A Limited
+// post is held to the channels that second read lists, so a channel the project's owner took off
+// while the body was held is refused. A key whose grant is still live is read again and its call
+// leaves signed. The rows move the clock by a literal ten minutes while the body is held; the
+// grant-end row moves it to the grant's end, five minutes in.
+//
+// The named reverts: proxy-held-body-not-read-again, which signs and swaps with the values the
+// call started with, proxy-held-body-past-grant-end, which reads no end of the grant after the
+// body, and proxy-held-post-old-channels, which holds a post to the channels the call started
+// with.
+func TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves(t *testing.T) {
+	const (
+		tenMinutes = 10 * time.Minute
+		iamHead    = "Action="
+		iamBody    = iamHead + "CreateAccessKey&UserName=someone&Version=2010-05-08"
+	)
+	awsHeld := func(t *testing.T, r *rig) (func(), <-chan heldBodyAnswer) {
+		t.Helper()
+		request := awsRequest(t, http.MethodPost, "https://"+boundHost+"/", iamBody, "iam", false, "Content-Type", slackForm)
+		return sendHeldOpen(t, r.client(awsKeyPlaceholder), request, iamHead, iamBody[len(iamHead):])
+	}
+	slackHeld := func(t *testing.T, r *rig, channel string) (func(), <-chan heldBodyAnswer) {
+		t.Helper()
+		post := postTo(channel)
+		request, err := http.NewRequest(http.MethodPost, "https://"+boundHost+slackPostPath, strings.NewReader(post))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+limitedPlaceholder)
+		request.Header.Set("Content-Type", slackJSON)
+		head := `{"channel":"`
+		return sendHeldOpen(t, r.client(limitedPlaceholder), request, head, post[len(head):])
+	}
+	limitedTo := func(expires time.Time, channels ...string) requests.AirlockSecret {
+		return requests.AirlockSecret{Slots: map[string]string{requests.SlotValue: slackValue}, Limited: true, Channels: channels, Expires: expires}
+	}
+	refusedAndUnsent := func(t *testing.T, r *rig, got heldBodyAnswer) {
+		t.Helper()
+		if got.err != nil || got.status != http.StatusProxyAuthRequired || got.code != codeGrantNotLive {
+			t.Fatalf("the call whose body came after its grant was refused = %d, %s %q (%s, %v); want 407 %s", got.status, codeHeader, got.code, got.body, got.err, codeGrantNotLive)
+		}
+		if seen := r.requests(); len(seen) != 0 {
+			t.Fatalf("the service was sent %+v; want nothing once the release checks refuse the grant", seen)
+		}
+	}
+
+	t.Run("an AWS call signed with a stored key whose grant is refused", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRuledRig(t, awsRules(), Options{Clock: fake})
+		awsGrant(r, false)
+		verifyingStandIn(r, false)
+		read := fake.Now()
+		finish, done := awsHeld(t, r)
+		awaitValueReads(t, r, testGrantID, 1)
+		r.grants.refuseValues(requests.ErrGrantNotLive)
+		fake.Set(read.Add(tenMinutes))
+		finish()
+		refusedAndUnsent(t, r, testwait.Receive(t, "the held AWS call to be answered", done))
+	})
+
+	t.Run("a Limited Slack post whose grant is refused", func(t *testing.T) {
+		const grantID = "grant-slack-limited"
+		fake := fakeClock()
+		r := newRuledRig(t, slackRules(), Options{Clock: fake})
+		read := fake.Now()
+		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA))
+		finish, done := slackHeld(t, r, channelA)
+		awaitValueReads(t, r, grantID, 1)
+		r.grants.refuseValues(requests.ErrGrantNotLive)
+		fake.Set(read.Add(tenMinutes))
+		finish()
+		refusedAndUnsent(t, r, testwait.Receive(t, "the held Slack post to be answered", done))
+	})
+
+	t.Run("a Limited Slack post to a channel its owner took off while the body was held", func(t *testing.T) {
+		const grantID = "grant-slack-limited"
+		fake := fakeClock()
+		r := newRuledRig(t, slackRules(), Options{Clock: fake})
+		read := fake.Now()
+		grantSlack(r, limitedPlaceholder, grantID, limitedTo(read.Add(tenMinutes), channelA, channelB))
+		finish, done := slackHeld(t, r, channelB)
+		awaitValueReads(t, r, grantID, 1)
+		r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: limitedTo(read.Add(2*tenMinutes), channelA)})
+		fake.Set(read.Add(tenMinutes))
+		finish()
+		got := testwait.Receive(t, "the held Slack post to be answered", done)
+		if got.err != nil || got.status != http.StatusForbidden || got.code != codeChannelNotAllowed {
+			t.Fatalf("the post to %s, which the owner took off while its body was held = %d, %s %q (%s, %v); want 403 %s", channelB, got.status, codeHeader, got.code, got.body, got.err, codeChannelNotAllowed)
+		}
+		if seen := r.requests(); len(seen) != 0 {
+			t.Fatalf("the service was sent %+v; want nothing for a channel the owner took off", seen)
+		}
+		if reads := r.grants.valueReads(grantID); reads != 2 {
+			t.Fatalf("AirlockValues ran %d times; want twice: once as the post started and once after its body came", reads)
+		}
+	})
+
+	t.Run("an AWS call whose grant ends while the body is held", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRuledRig(t, awsRules(), Options{Clock: fake})
+		awsGrant(r, false)
+		verifyingStandIn(r, false)
+		read := fake.Now()
+		// The grant ends five minutes in, well inside the ten minutes its stored key is held, so
+		// no read of the values would see the end.
+		ends := read.Add(5 * time.Minute)
+		connection := r.grants.connections[awsKeyPlaceholder]
+		connection.Expires = &ends
+		r.grants.setConnection(awsKeyPlaceholder, connection)
+		finish, done := awsHeld(t, r)
+		awaitValueReads(t, r, testGrantID, 1)
+		fake.Set(ends)
+		finish()
+		refusedAndUnsent(t, r, testwait.Receive(t, "the held AWS call to be answered", done))
+		if reads := r.grants.valueReads(testGrantID); reads != 1 {
+			t.Fatalf("AirlockValues ran %d times; want once: the grant's own end refuses the call, with no read", reads)
+		}
+	})
+
+	t.Run("an AWS call signed with a stored key whose grant is still live", func(t *testing.T) {
+		fake := fakeClock()
+		r := newRuledRig(t, awsRules(), Options{Clock: fake})
+		awsGrant(r, false)
+		verifyingStandIn(r, false)
+		read := fake.Now()
+		finish, done := awsHeld(t, r)
+		awaitValueReads(t, r, testGrantID, 1)
+		fake.Set(read.Add(tenMinutes))
+		finish()
+		got := testwait.Receive(t, "the held AWS call to be answered", done)
+		if got.err != nil || got.status != http.StatusOK || got.body != awsStandInAnswer {
+			t.Fatalf("the held call of a live grant = %d %q (%v); want 200 %q", got.status, got.body, got.err, awsStandInAnswer)
+		}
+		if seen := r.requests(); len(seen) != 1 || seen[0].Body != iamBody {
+			t.Fatalf("the service was sent %+v; want the one call with its whole body", seen)
+		}
+		if reads := r.grants.valueReads(testGrantID); reads != 2 {
+			t.Fatalf("AirlockValues ran %d times; want twice: once as the call started and once after its body came ten minutes on", reads)
+		}
+	})
+}
+
+// heldBodyAnswer is what a call sendHeldOpen sent was answered.
+type heldBodyAnswer struct {
+	status     int
+	code, body string
+	err        error
+}
+
+// sendHeldOpen sends request through client with a body that stops after head until the row
+// calls finish, which sends rest and ends the body, and answers the call on done. request is built
+// with the whole body, so a signature over it covers what is sent; its body is replaced here.
+func sendHeldOpen(t *testing.T, client *http.Client, request *http.Request, head, rest string) (finish func(), done <-chan heldBodyAnswer) {
+	t.Helper()
+	body, feed := io.Pipe()
+	t.Cleanup(func() { _ = feed.Close() })
+	request = request.WithContext(testwait.Context(t))
+	request.Body, request.GetBody, request.ContentLength = body, nil, int64(len(head)+len(rest))
+	answered := make(chan heldBodyAnswer, 1)
+	go func() {
+		answer, err := client.Do(request)
+		if err != nil {
+			answered <- heldBodyAnswer{err: err}
+			return
+		}
+		defer answer.Body.Close()
+		read, err := io.ReadAll(answer.Body)
+		answered <- heldBodyAnswer{status: answer.StatusCode, code: answer.Header.Get(codeHeader), body: string(read), err: err}
+	}()
+	headSent := make(chan struct{})
+	go func() {
+		_, _ = feed.Write([]byte(head))
+		close(headSent)
+	}()
+	return func() {
+		go func() {
+			<-headSent
+			_, _ = feed.Write([]byte(rest))
+			_ = feed.Close()
+		}()
+	}, answered
+}
+
+// awaitValueReads waits until the values of grantID have been read at least n times.
+func awaitValueReads(t *testing.T, r *rig, grantID string, n int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the values of grant %s to be read %d times", grantID, n), func() (int, bool) {
+		reads := r.grants.valueReads(grantID)
+		return reads, reads >= n
+	})
+}
+
 // TestAnEndedStoredGrantsValuesAreDropped: a grant released from a stored secret ends at the end
 // its connection carries, as a minted capability's does, and nothing extends it, so the value
 // cache's expiry index takes the grant's entry out at that end on the proxy's own clock, with no
@@ -1280,10 +1574,7 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	}
 	call := func(g storedGrant) {
 		t.Helper()
-		answer, body := r.get(r.client(g.placeholder), "https://"+boundHost+"/v1/call", "Authorization", "Bearer "+g.placeholder)
-		if answer.StatusCode != http.StatusOK {
-			t.Fatalf("the call of grant %s = %d %s, want 200", g.id, answer.StatusCode, body)
-		}
+		r.getWatchEnded(t, r.client(g.placeholder), "https://"+boundHost+"/v1/call", "Authorization", "Bearer "+g.placeholder)
 	}
 	holds := func(g storedGrant) bool { return slices.Contains(heldGrants(r.proxy), g.id) }
 	first, second, third, endless := grants[0], grants[1], grants[2], grants[3]

@@ -1,0 +1,20 @@
+# proxy-held-body-not-read-again: the AWS sign path and a Limited Slack post send the values the
+# call started with, with no read after the body they read in whole, so a command that holds the
+# body open past the release checks' refusal still has its call signed or its token swapped.
+# must fail: TestACallWhoseBodyIsHeldOpenReadsItsGrantAgainBeforeItLeaves
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1055,6 +1055,10 @@
+ 		s.refuse(w, r, info.callFor(chosen), http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
+ 		return requests.AirlockSecret{}, false
+ 	}
++	// MUTANT: the values the request started with are sent, with no read after its body.
++	if true {
++		return requests.AirlockSecret{}, true
++	}
+ 	reads, endReads := s.grantReads(r.Context())
+ 	defer endReads()
+ 	values, err := s.valuesFor(reads, info.grant)

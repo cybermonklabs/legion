@@ -53,6 +53,15 @@ func nearExpiry(expires, now time.Time) bool {
 	return !expires.IsZero() && expires.Sub(now) < mintAgainBefore
 }
 
+// storedRecheck is how long the proxy holds a stored value - one with no expiry of its own, such
+// as a person's gh or GitLab token - from the read that took it before it reads the grant again.
+// The full release checks can come to refuse a grant whose connection still reads as live: its
+// person leaves a Google group the secret's requesters tag names, which moves no policy version,
+// rereads no name and is no part of the connection read. Ten minutes is how long a stored
+// credential may outlive the broker's refusal of its person on a new call; a call the proxy
+// carries ends at its watcher's first check after that, at most watchInterval later.
+const storedRecheck = 10 * time.Minute
+
 // proxyOnlyHeaders are the headers that belong to this connection and not to the service: removed
 // from the forwarded request and from the leftover scan alike. A header taken off one list alone
 // would go upstream (or be scanned) while the other did not see it.
@@ -496,6 +505,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// budget it is held against is given back when the round trip below has ended and
 		// not when the signature was made.
 		defer release()
+		if _, ok := s.valuesAfterBody(w, r, info, chosen); !ok {
+			return
+		}
 		header, rawQuery = signed, signedQuery
 	} else {
 		// The swap first, and the decision only to explain a refusal. Decide and Rewrite take
@@ -525,12 +537,22 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// (requests.AirlockSecret.Limited): the swap allowed the request, and
 			// slackPostAllowed decides whether it is a post this grant may make. What it read is
 			// what goes upstream, byte for byte, so the post Slack reads is the one checked.
-			body, why := slackPostAllowed(r, secret.Channels)
+			body, channel, why := slackPostAllowed(r, secret.Channels)
 			if why != "" {
 				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
 				return
 			}
 			r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+			again, ok := s.valuesAfterBody(w, r, info, chosen)
+			if !ok {
+				return
+			}
+			// The channels the owner allows now: a channel taken off while the body was held
+			// stops this post, as it stops the next one.
+			if why := slackChannelRefused(again.Channels, channel); again.Limited && why != "" {
+				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeChannelNotAllowed, channelNotAllowed+": "+why)
+				return
+			}
 		}
 	}
 	// Headers of the proxy itself, which belong to this connection and not to the service. The
@@ -956,6 +978,39 @@ var dpopDroppedHeaders = []string{"X-Real-IP", "Via"}
 // httputil.ReverseProxy themselves read one.
 func upgrading(r *http.Request) bool {
 	return httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade") && r.Header.Get("Upgrade") != ""
+}
+
+// valuesAfterBody reads the values of the grant a request is handled for again once the proxy has
+// read the request's body and before anything of the request leaves, and refuses the request when
+// the grant's own end has passed, when that read refuses, or when it no longer releases its
+// name's slot, in the answers a new request of the grant gets. The AWS sign path, for a call that
+// carries no payload-hash header, and a Limited post read the whole body before they send, for
+// as long as the command holds it open, and no watcher runs until they have: so the grant can have
+// ended, and the values the request started with can have passed their hold (storedRecheck,
+// mintAgainBefore), by then, and a grant the release checks refused meanwhile would otherwise sign
+// an action the command chose after the refusal. The end is the connection's Expires, read off the
+// clock as carryRefusal reads it, since values held within their hold read nothing that would see
+// it. A read whose values are still held reads nothing. It answers the name's value as this read
+// holds it, which a Limited post's channel is held to, and whether the request may go on.
+func (s *Server) valuesAfterBody(w http.ResponseWriter, r *http.Request, info connInfo, chosen pair) (requests.AirlockSecret, bool) {
+	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
+		s.refuse(w, r, info.callFor(chosen), http.StatusProxyAuthRequired, codeGrantNotLive, requests.ErrGrantNotLive.Error())
+		return requests.AirlockSecret{}, false
+	}
+	reads, endReads := s.grantReads(r.Context())
+	defer endReads()
+	values, err := s.valuesFor(reads, info.grant)
+	if err != nil {
+		status, code, why := s.grantRefusal(reads, "values", err)
+		s.refuse(w, r, info.callFor(chosen), status, code, why)
+		return requests.AirlockSecret{}, false
+	}
+	secret, ok := values[chosen.name]
+	if !ok || !slotReleased(secret, chosen.slot) {
+		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, noSlotValue(chosen))
+		return requests.AirlockSecret{}, false
+	}
+	return secret, true
 }
 
 // joinMessage is the message of the line the close of a joined connection logs. The call itself

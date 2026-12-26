@@ -2899,8 +2899,8 @@ profile's `proxy` block wrote a `judge` before it became the source's tag, so mo
 from the file to the tag, with the same seconds, ends none. The fingerprint a grant is held to is
 its approval's, the entry and the kind the approval was given under, and every release compares
 it: a grant approved after an edit ends when the file rolls back to what the request was made
-under. The proxy keeps the values it read for a grant until
-the policy moves, a minted value nears its expiry, or a reread finds a new value of the stored
+under. The proxy keeps the values it read for a grant until the policy moves, a minted value nears
+its expiry, a stored value has been held ten minutes, or a reread finds a new value of the stored
 secret it is served from: a reread of a source, or of any profile of it, rereads the one stored
 value they are all served from, so the proxy reads each of their grants' values again and a
 source's new value reaches every profile's requests. A stored value has no version the broker
@@ -2910,6 +2910,23 @@ the tokens it minted from it. A pod holds a grant's values only while the grant 
 something uses them: they leave the pod at the grant's end, one hour after a request last used
 them, and as soon as a read of the grant's connection finds it revoked, expired or of an ended
 enrollment ([The airlock's value cache](/legion/broker/operate/#the-airlocks-value-cache)).
+
+A stored value, such as a person's GitHub CLI or GitLab token, has no expiry of its own. On use
+after ten minutes the proxy reads its grant again and runs the release checks. Those checks see
+some refusals that a connection check does not, such as a person leaving a Google group in the
+secret's `requesters` tag. If the release checks refuse the grant, the proxy drops its values and
+refuses the request. A call the proxy already carries ends when its next watch check reads the
+refusal. The watch interval is 13 seconds.
+
+The proxy checks the grant's expiry and its cached values again after reading the entire body
+of an AWS request without a payload hash or a Limited Slack post. It refuses the request if
+the grant has expired, a refresh refuses the grant, or the refreshed channel list no longer
+allows the Slack post. AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
+stream and are checked by the watch.
+
+Minted values without an expiry get the same ten-minute check, except for minted capabilities,
+which expire with their grants. A refresh reads the whole grant, so a grant that holds both
+stored and minted values may mint new tokens every ten minutes during use.
 
 A session's release of a name behind the airlock mints nothing. It takes the slots of the value,
 and the placeholders it hands over, from the name's type and from what the broker reads without a

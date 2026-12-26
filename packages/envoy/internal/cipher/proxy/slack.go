@@ -49,55 +49,65 @@ var slackPostKeys = map[string]bool{"channel": true, "thread_ts": true, "text": 
 //     is refused.
 //
 // The body answered is the bytes read, which the caller serves upstream in place of r's own, so
-// the post Slack receives is the post this read.
-func slackPostAllowed(r *http.Request, channels []string) (body []byte, why string) {
+// the post Slack receives is the post this read, and the channel answered is the one rule 6 read,
+// which the caller holds against the channels a later read of the grant lists
+// (slackChannelRefused).
+func slackPostAllowed(r *http.Request, channels []string) (body []byte, channel, why string) {
 	switch {
 	case r.Method != http.MethodPost:
-		return nil, "the method is not POST"
+		return nil, "", "the method is not POST"
 	case r.URL.Path != slackPostPath || r.URL.RawPath != "":
-		return nil, "the path is not " + slackPostPath
+		return nil, "", "the path is not " + slackPostPath
 	case r.URL.RawQuery != "" || r.URL.ForceQuery:
-		return nil, "the request carries a query"
+		return nil, "", "the request carries a query"
 	}
 	types := r.Header.Values("Content-Type")
 	if len(types) != 1 {
-		return nil, "the request carries no Content-Type, or more than one"
+		return nil, "", "the request carries no Content-Type, or more than one"
 	}
 	mediaType, params, err := mime.ParseMediaType(types[0])
 	if err != nil {
-		return nil, "the Content-Type cannot be read"
+		return nil, "", "the Content-Type cannot be read"
 	}
 	for name, value := range params {
 		if name != "charset" || !strings.EqualFold(value, "utf-8") {
-			return nil, "the Content-Type carries a parameter other than charset=utf-8"
+			return nil, "", "the Content-Type carries a parameter other than charset=utf-8"
 		}
 	}
 	if mediaType != "application/json" && mediaType != "application/x-www-form-urlencoded" {
-		return nil, "the Content-Type is neither application/json nor application/x-www-form-urlencoded"
+		return nil, "", "the Content-Type is neither application/json nor application/x-www-form-urlencoded"
 	}
 	if len(r.Header.Values("Content-Encoding")) != 0 {
-		return nil, "the body carries a Content-Encoding"
+		return nil, "", "the body carries a Content-Encoding"
 	}
 	body, err = io.ReadAll(io.LimitReader(r.Body, maxSlackPostBody+1))
 	switch {
 	case err != nil:
-		return nil, "the body could not be read"
+		return nil, "", "the body could not be read"
 	case len(body) > maxSlackPostBody:
-		return nil, "the body is larger than 1 MiB"
+		return nil, "", "the body is larger than 1 MiB"
 	}
-	var channel string
 	if mediaType == "application/json" {
 		channel, why = jsonPostChannel(body)
 	} else {
 		channel, why = formPostChannel(body)
 	}
-	switch {
-	case why != "":
-		return nil, why
-	case !slices.Contains(channels, channel):
-		return nil, "the channel is not one its project's owner named"
+	if why == "" {
+		why = slackChannelRefused(channels, channel)
 	}
-	return body, ""
+	if why != "" {
+		return nil, "", why
+	}
+	return body, channel, ""
+}
+
+// slackChannelRefused is rule 6: why channel is not one of channels byte for byte, or "" when it
+// is one.
+func slackChannelRefused(channels []string, channel string) string {
+	if !slices.Contains(channels, channel) {
+		return "the channel is not one its project's owner named"
+	}
+	return ""
 }
 
 // jsonPostChannel is the channel of a JSON post as rule 4 reads it, or why the body is not one.
