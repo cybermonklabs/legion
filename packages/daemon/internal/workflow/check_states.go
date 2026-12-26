@@ -123,7 +123,7 @@ func (e *Engine) markCheckFailureDelivery(ctx context.Context, tx pgx.Tx, key st
 }
 
 func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullRequest) (map[string]map[int64]bool, error) {
-	if len(pr.Failing) == 0 || pr.CheckedHead != pr.HeadSHA {
+	if !hasFailedCheck(pr) || pr.CheckedHead != pr.HeadSHA {
 		return nil, nil
 	}
 	prefix := checkFailureHead(pr)
@@ -149,9 +149,25 @@ func deliveredCheckFailures(ctx context.Context, tx pgx.Tx, pr record.PullReques
 	return delivered, nil
 }
 
-func withoutDeliveredCheckFailures(pr record.PullRequest, told map[int64]bool) record.PullRequest {
+func hasFailedCheck(pr record.PullRequest) bool {
+	if len(pr.Failing) > 0 {
+		return true
+	}
+	if report := pr.CurrentReport(); report != nil {
+		return slices.ContainsFunc(report.Details, func(run record.CheckRunDetail) bool {
+			return run.Disposition == record.DispositionCurrent && run.Group == record.GroupFailed
+		})
+	}
+	return false
+}
+
+func deliveredFailureRun(run record.CheckRunDetail, told map[int64]bool) bool {
+	return told[run.ID] && run.Disposition == record.DispositionCurrent && run.Group == record.GroupFailed
+}
+
+func withoutDeliveredCheckFailures(pr record.PullRequest, told map[int64]bool) (record.PullRequest, bool) {
 	if len(told) == 0 {
-		return pr
+		return pr, false
 	}
 	var reported []string
 	pr.CheckRuns = slices.DeleteFunc(slices.Clone(pr.CheckRuns), func(run record.AttemptRun) bool {
@@ -165,6 +181,13 @@ func withoutDeliveredCheckFailures(pr record.PullRequest, told map[int64]bool) r
 		}
 		return false
 	})
+	beforeFailing := len(pr.Failing)
 	pr.Failing = slices.DeleteFunc(slices.Clone(pr.Failing), func(name string) bool { return slices.Contains(reported, name) })
-	return pr
+	omitted := len(pr.Failing) != beforeFailing
+	if report := pr.CurrentReport(); report != nil {
+		omitted = omitted || slices.ContainsFunc(report.Details, func(run record.CheckRunDetail) bool {
+			return deliveredFailureRun(run, told)
+		})
+	}
+	return pr, omitted
 }

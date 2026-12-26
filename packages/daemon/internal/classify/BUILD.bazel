@@ -34,6 +34,7 @@ go_test(
         "move_fuzz_test.go",
         "repeat_test.go",
         "run_fuzz_test.go",
+        "run_report_test.go",
         "run_test.go",
         "sender_fuzz_test.go",
         "sender_test.go",

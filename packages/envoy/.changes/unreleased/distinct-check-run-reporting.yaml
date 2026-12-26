@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Check settlements retain distinct current same-named runs, report run-level
+  counts and failed-run links, and wait for hidden running jobs and incomplete
+  newest attempts. Workflow replacement requires complete groups and strictly
+  later recorded starts; copied partial-rerun jobs remain visible. Legacy
+  name-level fields and required-check decisions keep their existing policy.
+  An incomplete run census left by an earlier writer withholds settlement until
+  an existing full listing restores it. Webhook-owned heads request that read
+  through the held-head backoff, including after publication and when an unmarked
+  case alias is incomplete. Completeness-only recovery rearms publication without
+  changing canonical hashes or unchanged legacy verification.

@@ -1,0 +1,121 @@
+{
+  "about": "Two workflows post check runs named test on one head, one failing and one succeeding. check_runs and the legacy groups retain the highest-id run of each name. check_run_details, run_counts and failing_checks expose the separate current results.",
+  "verdictAppId": "271000",
+  "checkRuns": [
+    {
+      "id": 101,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "failure",
+      "started_at": "2026-11-19T15:40:00Z",
+      "completed_at": "2026-11-19T15:45:00Z",
+      "html_url": "https://example-host/runs/101",
+      "app": { "id": 15368 },
+      "check_suite": { "id": 501 }
+    },
+    {
+      "id": 102,
+      "name": "test",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-11-19T15:40:00Z",
+      "completed_at": "2026-11-19T15:46:00Z",
+      "html_url": "https://example-host/runs/102",
+      "app": { "id": 15368 },
+      "check_suite": { "id": 502 }
+    }
+  ],
+  "workflowRuns": [
+    {
+      "id": 701,
+      "name": "experiment-tests",
+      "check_suite_id": 501,
+      "event": "pull_request",
+      "path": ".github/workflows/experiment-tests.yaml",
+      "run_attempt": 1,
+      "run_started_at": "2026-11-19T15:39:00Z"
+    },
+    {
+      "id": 702,
+      "name": "grade-tests",
+      "check_suite_id": 502,
+      "event": "pull_request",
+      "path": ".github/workflows/grade-tests.yaml",
+      "run_attempt": 1,
+      "run_started_at": "2026-11-19T15:39:00Z"
+    }
+  ],
+  "checkSuites": [
+    {
+      "id": 501,
+      "status": "completed",
+      "conclusion": "success",
+      "latest_check_runs_count": 1,
+      "updated_at": "2026-11-19T15:50:00Z",
+      "app": { "id": 15368 }
+    },
+    {
+      "id": 502,
+      "status": "completed",
+      "conclusion": "success",
+      "latest_check_runs_count": 1,
+      "updated_at": "2026-11-19T15:50:00Z",
+      "app": { "id": 15368 }
+    }
+  ],
+  "settlement": {
+    "check_runs": [
+      { "name": "test", "id": 102, "conclusion": "success", "app_id": 15368 }
+    ],
+    "failed": { "count": 0, "checks": [] },
+    "running": { "count": 0, "checks": [] },
+    "passed": { "count": 1, "checks": ["test"] },
+    "queued": { "count": 0, "checks": [] },
+    "cancelled": { "count": 0, "checks": [] },
+    "skipped": { "count": 0, "checks": [] },
+    "failing_checks": [{ "name": "test", "url": "https://example-host/runs/101" }],
+    "check_run_details": [
+      {
+        "name": "test",
+        "id": 101,
+        "status": "completed",
+        "conclusion": "failure",
+        "group": "failed",
+        "disposition": "current",
+        "app_id": 15368,
+        "check_suite_id": "501",
+        "url": "https://example-host/runs/101",
+        "workflow": "experiment-tests",
+        "workflow_path": ".github/workflows/experiment-tests.yaml",
+        "workflow_run_id": "701",
+        "workflow_event": "pull_request",
+        "run_attempt": 1
+      },
+      {
+        "name": "test",
+        "id": 102,
+        "status": "completed",
+        "conclusion": "success",
+        "group": "passed",
+        "disposition": "current",
+        "app_id": 15368,
+        "check_suite_id": "502",
+        "url": "https://example-host/runs/102",
+        "workflow": "grade-tests",
+        "workflow_path": ".github/workflows/grade-tests.yaml",
+        "workflow_run_id": "702",
+        "workflow_event": "pull_request",
+        "run_attempt": 1
+      }
+    ],
+    "run_counts": {
+      "passed": 1,
+      "failed": 1,
+      "cancelled": 0,
+      "skipped": 0,
+      "running": 0,
+      "queued": 0,
+      "unresolved": 0
+    }
+  }
+}

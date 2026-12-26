@@ -23,7 +23,7 @@ import (
 const maxPages = 100
 
 type Writer interface {
-	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
+	RecordHeadRuns(context.Context, contracts.CIHead, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 	CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error)
@@ -227,15 +227,20 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
-		if !mapped || !r.recordVerdict(observation, head) {
+		if !mapped || observation.SHA != head.sha {
+			r.Logger.Warn("ci reconcile did not record an incomplete check-run listing",
+				"check_run", items[i].GetID(), "run_sha", items[i].GetHeadSHA(),
+				"repository", head.repository(), "pr", head.number, "sha", head.sha)
+			return false, false
+		}
+		if !r.recordVerdict(observation, head) {
 			continue
 		}
 		runs = append(runs, observation)
 	}
-	if len(runs) == 0 {
-		return false, true
-	}
-	changed, err := writer.RecordRuns(ctx, runs)
+	changed, err := writer.RecordHeadRuns(ctx, contracts.CIHead{
+		Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+	}, runs)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not record the check runs of a head",
 			"runs", len(runs), "repository", head.repository(),

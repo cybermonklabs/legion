@@ -1279,7 +1279,17 @@ post_github workflow_run "${fixture_dir}/e2e-workflow-run-other-branch-dispatch.
 post_github check_run "${fixture_dir}/check-run-actions-job-without-pr.json"
 post_github check_run "${fixture_dir}/check-run-actions-job-merge-queue.json"
 post_github push "${fixture_dir}/push.json"
-wait_for_consumer_frame_count 24
+post_github pull_request "${fixture_dir}/e2e-same-name-pull-request-opened.json"
+post_github check_run "${fixture_dir}/e2e-same-name-experiment-check-queued.json"
+post_github check_run "${fixture_dir}/e2e-same-name-grade-check-queued.json"
+post_github workflow_run "${fixture_dir}/e2e-same-name-experiment-workflow-completed.json"
+post_github workflow_run "${fixture_dir}/e2e-same-name-grade-workflow-completed.json"
+post_github check_run "${fixture_dir}/e2e-same-name-experiment-check-failed.json"
+post_github check_run "${fixture_dir}/e2e-same-name-grade-check-passed.json"
+post_github check_suite "${fixture_dir}/e2e-same-name-experiment-suite-completed.json"
+post_github check_suite "${fixture_dir}/e2e-same-name-grade-suite-completed.json"
+wait_for_topic_count "notifications.github.example-org.example-repo.pr.43.checks" 1
+wait_for_consumer_frame_count 26
 
 if grep -q 'Unkept role delivery.' "$session_frames_file"; then
   printf 'ERR: a message published with keep false reached the role claimant; nothing should have been kept.\n' >&2
@@ -1303,7 +1313,7 @@ jq -es --arg session_id "$session_id" --arg role_topic "notifications.role.${rol
   and (map(select(.topic == $role_topic)) | length) == 2
   and (map(select(.topic == $lapsed_role_topic)) | length) == 1
   and (map(select(.topic == $unkept_role_topic)) | length) == 0
-  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 18
+  and (map(select(.topic | startswith("notifications.github.example-org.example-repo."))) | length) == 20
 ' "$session_frames_file" >/dev/null || {
   printf 'ERR: the session did not take its GitHub deliveries, its three direct messages carrying one expects_reply vocabulary, its two reviewer-role forwards and the one copy kept for the lapsed role from its consumer, with nothing for the unkept one.\n' >&2
   exit 1
@@ -1347,17 +1357,69 @@ printf 'consumer offers: the transport offered %s frames to %s, %s of them a sec
 (
   cd "$repo_root/packages/envoy-client"
   E2E_ENVELOPES_FILE="$envelopes_file" E2E_RENDERED_TS_FILE="$rendered_ts_file" \
-    E2E_SESSION_ID="$session_id" bun -e '
+    E2E_SESSION_FRAMES_FILE="$session_frames_file" E2E_SESSION_ID="$session_id" bun -e '
+      import assert from "node:assert/strict";
       import { readFileSync, writeFileSync } from "node:fs";
       import { renderInbound } from "@legion/envoy-client/delivery";
+      import { decode } from "@toon-format/toon";
 
       const envelopesFile = process.env.E2E_ENVELOPES_FILE;
       const renderedTSFile = process.env.E2E_RENDERED_TS_FILE;
+      const sessionFramesFile = process.env.E2E_SESSION_FRAMES_FILE;
       const sessionID = process.env.E2E_SESSION_ID;
-      if ([envelopesFile, renderedTSFile, sessionID].some((value) => value === undefined)) {
+      if ([envelopesFile, renderedTSFile, sessionFramesFile, sessionID].some((value) => value === undefined)) {
         throw new Error("renderer configuration is invalid");
       }
       const envelopes = readFileSync(envelopesFile, "utf8").trim().split("\n").filter(Boolean);
+      const sameNameTopic = "notifications.github.example-org.example-repo.pr.43.checks";
+      const published = envelopes.filter((raw) => JSON.parse(raw).topic === sameNameTopic);
+      assert.equal(published.length, 1, "same-named checks must publish one complete settlement");
+      const event = JSON.parse(published[0]);
+      const data = JSON.parse(event.payload);
+      assert.equal(data.sha, "3333333333333333333333333333333333333333");
+      assert.deepEqual(data.check_run_details, [
+        {
+          name: "test", id: 101, status: "completed", conclusion: "failure", group: "failed",
+          disposition: "current", app_id: 15368, check_suite_id: "501",
+          workflow: "experiment-tests", workflow_path: ".github/workflows/experiment-tests.yaml",
+          workflow_event: "pull_request", workflow_run_id: "701", run_attempt: 1,
+          url: "https://example.invalid/example-org/example-repo/runs/101",
+        },
+        {
+          name: "test", id: 102, status: "completed", conclusion: "success", group: "passed",
+          disposition: "current", app_id: 15368, check_suite_id: "502",
+          workflow: "grade-tests", workflow_path: ".github/workflows/grade-tests.yaml",
+          workflow_event: "pull_request", workflow_run_id: "702", run_attempt: 1,
+          url: "https://example.invalid/example-org/example-repo/runs/102",
+        },
+      ], "published details must retain both same-named workflow results");
+      assert.deepEqual(data.run_counts, {
+        passed: 1, failed: 1, cancelled: 0, skipped: 0, running: 0, queued: 0, unresolved: 0,
+      });
+      assert.deepEqual(data.failing_checks, [
+        { name: "test", url: "https://example.invalid/example-org/example-repo/runs/101" },
+      ], "failing_checks must link the failed run, not the higher-ID success");
+      assert.equal(Number(/(\d+) passed\b/.exec(event.payload_summary)?.[1]), 1);
+      assert.equal(Number(/(\d+) failed\b/.exec(event.payload_summary)?.[1]), 1);
+      assert.deepEqual(data.check_runs, [
+        { name: "test", id: 102, conclusion: "success", app_id: 15368 },
+      ], "legacy check_runs must keep one sorted entry per name");
+      assert.deepEqual(data.passed, { count: 1, checks: ["test"] });
+      assert.deepEqual(data.failed, { count: 0, checks: [] });
+
+      const frames = readFileSync(sessionFramesFile, "utf8").trim().split("\n").filter(Boolean);
+      const consumed = frames.filter((raw) => JSON.parse(raw).topic === sameNameTopic);
+      assert.equal(consumed.length, 1, "the session must consume the same-name settlement once");
+      assert.equal(consumed[0], published[0], "the session must consume the exact published envelope");
+      const sessionCard = renderInbound(consumed[0], sessionID);
+      assert.equal(sessionCard.skip, false);
+      assert.equal(sessionCard.payloadShownAsText, undefined);
+      const shown = decode(sessionCard.content).envoy.message;
+      assert.deepEqual(shown.check_run_details, data.check_run_details,
+        "generic TOON rendering must retain both run identities and outcomes");
+      assert.deepEqual(shown.run_counts, data.run_counts);
+      assert.deepEqual(shown.failing_checks, data.failing_checks);
+      console.log("PASS: same-named checks retain failed 101/experiment-tests/701 and passed 102/grade-tests/702 through signed webhooks, publication, the session consumer and TOON rendering");
       const rendered = envelopes.map((raw) => renderInbound(raw, sessionID).content);
       writeFileSync(renderedTSFile, `${rendered.join("\n\n")}\n`);
     '

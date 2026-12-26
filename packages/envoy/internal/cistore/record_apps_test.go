@@ -103,9 +103,16 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 
 			recordAll(t, s, appsRun(90, appsActions, "completed", "failure", at+"2:00Z"))
 			archived, archiveRevision := recordRunsStored(t, s)
-			if archiveRevision <= written || archived.Hash() != st.Hash() || archived.Generation != st.Generation ||
-				archived.LastEventAt != st.LastEventAt || !slices.Equal(settledRunsByApp(t, archived), wantByApp) {
-				t.Fatalf("archiving App %s's older run changed its published evidence: before %+v, after %+v", appsActions, st, archived)
+			if archiveRevision <= written || archived.Hash() == st.Hash() || archived.Generation <= st.Generation ||
+				!slices.Equal(settledRunsByApp(t, archived), wantByApp) || !slices.Equal(SummaryOf(archived).CheckRuns, wantRuns) {
+				t.Fatalf("the ambiguous Actions run did not change reporting while preserving the App and name fences: before %+v, after %+v", st, archived)
+			}
+			report := SummaryOf(archived)
+			if report.RunCounts == nil || report.RunCounts.Unresolved != 2 ||
+				!slices.ContainsFunc(report.CheckRunDetails, func(run CheckRunDetail) bool {
+					return run.ID == 90 && run.Conclusion == "failure" && run.Disposition == dispositionUnresolved
+				}) {
+				t.Fatalf("the Actions run without attempt facts was hidden instead of unresolved: %+v", report.CheckRunDetails)
 			}
 			recordAll(t, s, row.then)
 			if _, again := recordRunsStored(t, s); again != archiveRevision {

@@ -1106,7 +1106,7 @@ func samePullRequest(got, want PullRequest) bool {
 		got.Base == want.Base && got.BaseMoved == want.BaseMoved &&
 		got.CheckedHead == want.CheckedHead && reflect.DeepEqual(got.Failing, want.Failing) &&
 		reflect.DeepEqual(append([]string{}, got.Cancelled...), append([]string{}, want.Cancelled...)) &&
-		reflect.DeepEqual(got.CheckRuns, want.CheckRuns) &&
+		reflect.DeepEqual(got.CheckRuns, want.CheckRuns) && got.Report.Equal(want.Report) &&
 		got.Generation == want.Generation && got.Snapshot == want.Snapshot &&
 		reflect.DeepEqual(got.Statuses, want.Statuses) &&
 		reflect.DeepEqual(got.Pushes, want.Pushes) && reflect.DeepEqual(got.Moves, want.Moves) &&

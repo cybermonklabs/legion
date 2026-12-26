@@ -94,10 +94,17 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
+		if len(told) != 1 {
+			t.Fatalf("review-stuck notices %+v, want one notice of the approved draft head", told)
 		}
+		text := told[0].Reason
+		assertUnknownReport(t, text)
+		for _, observation := range []string{headOne, "sjawhar/legion#42", "draft", `"unit tests" succeeded`, "commit statuses", `"ci" failure`, `"deploy" success`, "legacy"} {
+			if !strings.Contains(text, observation) {
+				t.Errorf("review-stuck notice = %q, want the current head and check/status observation %q", text, observation)
+			}
+		}
+		assertPhase(t, pool, phase.Reviewing)
 	})
 	t.Run("a new head whose settlement names none", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -115,10 +122,16 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("draft", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
 			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, headOne)
+		if len(told) != 1 {
+			t.Fatalf("review-stuck notices %+v, want one notice of the approved draft head", told)
 		}
+		text := told[0].Reason
+		assertUnknownReport(t, text)
+		if !strings.Contains(text, headTwo) || !strings.Contains(text, `"unit tests" succeeded`) ||
+			!strings.Contains(text, "draft") || !strings.Contains(text, "legacy") || strings.Contains(text, "commit statuses") || strings.Contains(text, `"ci"`) {
+			t.Fatalf("review-stuck notice = %q, want current-head legacy checks with unknown run evidence and no status of %s", text, headOne)
+		}
+		assertPhase(t, pool, phase.Reviewing)
 	})
 	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -132,10 +145,16 @@ func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
 			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 		told := reviewStuckNotices(t, pool)
-		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
-		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
-			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, earlier)
+		if len(told) != 1 {
+			t.Fatalf("review-stuck notices %+v, want one notice of the approved draft head", told)
 		}
+		text := told[0].Reason
+		assertUnknownReport(t, text)
+		if !strings.Contains(text, headOne) || !strings.Contains(text, `"unit tests" succeeded`) ||
+			!strings.Contains(text, "draft") || !strings.Contains(text, "legacy") || strings.Contains(text, "commit statuses") || strings.Contains(text, `"ci"`) {
+			t.Fatalf("review-stuck notice = %q, want current-head legacy checks with unknown run evidence and no status of %s", text, earlier)
+		}
+		assertPhase(t, pool, phase.Reviewing)
 	})
 }
 

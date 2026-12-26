@@ -67,6 +67,7 @@ func stored(t *testing.T, pr record.PullRequest) record.PullRequest {
 	t.Helper()
 	pr.Failing, pr.Cancelled = append([]string{}, pr.Failing...), append([]string{}, pr.Cancelled...)
 	pr.Statuses = readEach(pr.Statuses, readStatus)
+	pr.Report = readReport(pr.Report)
 	pr.Pushes = append([]record.ClassifiedPush{}, pr.Pushes...)
 	pr.Moves = readEach(pr.Moves, readMove)
 	pr.SettledHeads = storedSettled(pr.SettledHeads)
@@ -86,6 +87,7 @@ func storedSettled(settled []record.Settlement) []record.Settlement {
 	for i, entry := range settled {
 		entry.CheckRuns, entry.Failing, entry.Cancelled = clone(entry.CheckRuns), clone(entry.Failing), clone(entry.Cancelled)
 		entry.Statuses = readListed(entry.Statuses, readStatus)
+		entry.Report = readReport(entry.Report)
 		read[i] = entry
 	}
 	return read
@@ -141,9 +143,19 @@ func readNamed(n record.Named) record.Named {
 	return n
 }
 
+func readReport(report *record.CheckRunReport) *record.CheckRunReport {
+	if report == nil {
+		return nil
+	}
+	read := *report
+	read.Details = readOmitted(read.Details, itself[record.CheckRunDetail])
+	return &read
+}
+
 func readSettlement(s record.Settlement) record.Settlement {
 	s.CheckRuns, s.Failing, s.Cancelled = readListed(s.CheckRuns, itself[record.AttemptRun]), readListed(s.Failing, itself[string]), readListed(s.Cancelled, itself[string])
 	s.Concluded, s.Statuses = readOmitted(s.Concluded, itself[record.AttemptRun]), readOmitted(s.Statuses, readStatus)
+	s.Report = readReport(s.Report)
 	return s
 }
 
@@ -159,6 +171,7 @@ func readStep(s record.RunStep) record.RunStep {
 func readJudgement(j record.Judgement) record.Judgement {
 	j.Failing, j.Cancelled, j.CheckRuns = readListed(j.Failing, itself[string]), readListed(j.Cancelled, itself[string]), readListed(j.CheckRuns, itself[record.AttemptRun])
 	j.Statuses, j.Moves = readOmitted(j.Statuses, readStatus), readOmitted(j.Moves, readMove)
+	j.Report = readReport(j.Report)
 	if j.ReviewsRequested != nil {
 		requested := *j.ReviewsRequested
 		j.ReviewsRequested = &requested

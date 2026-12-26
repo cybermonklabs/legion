@@ -86,14 +86,14 @@ const TOPIC_GUIDE =
   "dequeued carries reason, GitHub's word for why the PR left the merge queue, and auto_merge_enabled " +
   "and auto_merge_disabled carry GitHub's reason too), " +
   "pr.<n>.comment, pr.<n>.review, pr.<n>.mention, pr.<n>.checks (one settlement event per commit whose checks settle, the head or not, naming its sha: " +
-  "passed/failed/cancelled/skipped check runs with failing names and URLs, check_runs, each check's latest run as " +
-  "{name, id, conclusion, app_id} with conclusion GitHub's own word for that run where one is recorded (for example " +
-  "success, skipped, neutral or timed_out; a skipped check ran nothing on that commit) and app_id the id of the " +
-  "GitHub App that posted it where one is recorded, and statuses, each commit status as " +
-  "{context, state, created_at} with state success, failure or error and created_at the time GitHub created it, " +
-  "left out when none is recorded; for each context keep the entry with the later created_at, and keep a context " +
-  'that a settlement leaves out as it was; re-fires with superseded_settlement: "true" ' +
-  "when new runs appear, or a commit status is new or changes state, for the same commit), pr.<n>.merge_state (the head conflicts with its base: " +
+  "check_run_details lists distinct current or unresolved runs, including same-named runs, with name, id, status, conclusion, group, disposition, " +
+  "app_id, check_suite_id, url and recorded workflow name/path/run id/event/attempt; run_counts counts current outcomes and unresolved membership. " +
+  "Derive counts from complete readable nonempty details; absent, empty or unreadable details mean unknown, even beside green legacy fields. " +
+  "Unreadable run_counts does not discard readable details. Only successful current entries in a complete readable nonempty list support all passed. " +
+  "failing_checks links current failed runs. check_runs and the status groups remain name-level compatibility data, not proof that every run passed. " +
+  "check_runs names each check's latest run as {name, id, conclusion, app_id}; conclusion is GitHub's own word, including skipped and neutral, neither a pass. " +
+  "statuses lists commit statuses separately as {context, state, created_at}, with state success, failure or error; absent contexts stay as recorded, " +
+  'and later created_at wins per context. Re-fires with superseded_settlement: "true" when current results, membership or statuses change), pr.<n>.merge_state (the head conflicts with its base: ' +
   "one copy on your own inbox for each conflicting head, payload kind merge_state with repo, number, url, head_sha, base_ref, mergeable " +
   "and confirmed_at). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +

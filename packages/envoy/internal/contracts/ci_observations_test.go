@@ -402,3 +402,37 @@ func TestAStatusIsCappedAtTheEnvelopeTextCap(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowNamesSurviveWebhookAndReadNormalization(t *testing.T) {
+	t.Parallel()
+	run := map[string]any{
+		"id": 701, "name": "run fallback", "head_sha": "abcdef1234567890",
+		"check_suite_id": 501, "event": "pull_request", "path": ".github/workflows/experiment-tests.yaml",
+		"run_attempt": 1,
+	}
+	for _, tc := range []struct {
+		name     string
+		workflow map[string]any
+		want     string
+	}{
+		{"workflow name wins", map[string]any{"name": "experiment-tests"}, "experiment-tests"},
+		{"run name fallback", nil, "run fallback"},
+		{"empty workflow fallback", map[string]any{"name": ""}, "run fallback"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := GithubSuiteEventObservations("workflow_run", map[string]any{"workflow_run": run, "workflow": tc.workflow})
+			if len(got) != 1 || got[0].Name != tc.want || got[0].RunID != "701" {
+				t.Fatalf("workflow delivery = %+v, want %q and run 701", got, tc.want)
+			}
+		})
+	}
+	got, ok := GithubWorkflowRunObservation("example-org", "example-repo", run)
+	if !ok || got.Name != "run fallback" || got.RunID != "701" {
+		t.Fatalf("workflow read = %+v, %t", got, ok)
+	}
+	delete(run, "name")
+	got, ok = GithubWorkflowRunObservation("example-org", "example-repo", run)
+	if !ok || got.Name != "" {
+		t.Fatalf("unnamed workflow read invented a name: %+v, %t", got, ok)
+	}
+}

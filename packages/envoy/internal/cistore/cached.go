@@ -26,11 +26,15 @@ type cachedRecord struct {
 	ready            bool
 	waiting          bool
 	stopped          bool
+	webhook          bool
+	runsWhole        bool
+	owesCensus       bool
 	snapshot         [sha256.Size]byte
 }
 
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
-	snapshot := st.snapshot()
+	runs := currentRuns(st)
+	snapshot := st.snapshotOf(runs)
 	return cachedRecord{
 		CIHead:           st.head(),
 		Revision:         revision,
@@ -45,9 +49,12 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldRev:    st.VerifyHeldRev,
 		VerifyHeldStream: st.VerifyHeldStream,
 		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            settlementReady(st, verdictApp),
-		waiting:          waitsOnAnEnd(st) && st.Webhook,
+		ready:            st.RunsWhole && readyWithRuns(st, runs) && suitesWhole(st, verdictApp),
+		waiting:          waitsWithRuns(st, runs) && st.Webhook,
 		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		webhook:          st.Webhook,
+		runsWhole:        st.RunsWhole,
+		owesCensus:       st.Webhook && !st.RunsWhole && !st.Overflowed,
 		snapshot:         snapshot,
 	}
 }
@@ -69,14 +76,15 @@ func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, e
 }
 
 func waitsOnAnEnd(st State) bool {
+	return waitsWithRuns(st, currentRuns(st))
+}
+
+func waitsWithRuns(st State, runs []projectedRun) bool {
 	if st.Overflowed {
 		return false
 	}
-	for _, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			return true
-		}
+	if waitsOnRun(runs) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {
