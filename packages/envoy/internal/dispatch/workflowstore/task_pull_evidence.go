@@ -36,8 +36,10 @@ const taskPullRepositoryJoins = `
 // TaskPullHead holds the current recorded head and whether its repository was verified at that revision.
 type TaskPullHead struct {
 	Repository, Head, Branch, Issue, Author string
+	State                                   string
 	EventAt, FactsAt                        *time.Time
 	InRepository                            *bool
+	AttributionComplete, Ambiguous          bool
 }
 
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
@@ -47,11 +49,15 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
 		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
 		         where lower(d.repo) = lower(h.repo) and d.number = h.number
-		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), '')
+		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
+		       h.state, h.attribution_complete,
+		       exists (select from pull_request_heads other
+		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo)
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
-		repository, number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue, &current.EventAt, &current.FactsAt, &current.InRepository, &current.Author)
+		strings.ToLower(repository), number).Scan(&current.Repository, &current.Head, &current.Branch, &current.Issue,
+		&current.EventAt, &current.FactsAt, &current.InRepository, &current.Author, &current.State, &current.AttributionComplete, &current.Ambiguous)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -221,10 +227,11 @@ const taskPullEvidenceQuery = `
 	               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha)),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null and c.landed_sha = h.merge_commit_sha)
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and not c.joined_withdrawn and c.landed_sha = h.merge_commit_sha)
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p where lower(p.repo) = s.repo and p.number = s.number
 		order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1
