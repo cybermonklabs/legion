@@ -69,3 +69,12 @@
     outline-offset: 2px;
   }
 }
+
+/* An app's touch floor can give every button a minimum size. A checkbox drawn as a button keeps
+   its own box, as a native checkbox does, where its label is the target: Checkbox's label carries
+   the 44 px target. The rule is unlayered and more specific than a `button` floor, so it takes the
+   floor's minimum back wherever the floor is; outside such a label the button keeps the floor. */
+label:has(input[type="checkbox"]) button[role="checkbox"] {
+  min-width: revert-layer;
+  min-height: revert-layer;
+}

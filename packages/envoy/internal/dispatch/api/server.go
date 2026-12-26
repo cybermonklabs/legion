@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -526,12 +527,15 @@ const defaultStreamHeartbeat = 15 * time.Second
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
 // which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it.
+// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
+// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
+// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
+// either figure.
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
 // document socket's project, may take before the socket closes for a reopen (whileCallerResolves,
-// boundedCheck). It bounds how long a sign-in's or a personal token's sockets outlive its
+// startBoundedCheck). It bounds how long a sign-in's or a personal token's sockets outlive its
 // revocation on another process. No answer read after the revocation admits the credential, and
 // an answer read before it serves no check once identity.IdentityCacheTTL, five seconds, has
 // passed since its read began, kept or joined: identity.Cache.join reads again for a caller whose
@@ -545,7 +549,10 @@ const defaultCredentialCheck = time.Second
 // refresh's own bound (identity.Membership.Confirm). Such a check closes the socket for a reopen
 // rather than keep it open on a membership not yet judged again. The reopened upgrade waits for
 // the same refresh, which Membership.Confirm shares per person, under its own request's time: no
-// check of a socket starts before its upgrade has resolved its caller (whileCallerResolves).
+// check of a socket starts before its upgrade has resolved its caller (whileCallerResolves). Each
+// runs from that resolution on, beside the reads the upgrade's gate makes after it: the live
+// socket's viewer read (liveSocketViewer) and the document socket's viewer and room reads
+// (documentSocketViewer, seenDocumentSocket), so the gate's wait adds nothing to the nine seconds.
 const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
@@ -1868,25 +1875,70 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 //
 // The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
 // which resolves on a copy of the request taken outside it, adds to it, and is observed when the
-// upgrade's resolution returns (serveLiveSocket), since the upgraded request runs for the socket's
-// whole life (timeAuth).
+// upgrade's resolution returns (liveSocketViewer), since the upgraded request runs for the
+// socket's whole life (timeAuth).
 //
 // A broker-issued token's socket carries the end of the verifier's kept answer on its context
-// (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), seeded once
-// the upgrade is verified (seedBrokerSocketKept), which bounds each check's wait for the broker.
-// Every live socket's first check waits for the upgrade's own resolution of its caller
-// (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
+// (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), set by the
+// upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker. That
+// verification asks the broker again for an answer that ended while it spent the proof or
+// recorded the session (ciphertoken.Verifier.VerifyHeld, Recheck), so the end it keeps is still to
+// come as it returns; an end that passes later is held to that end plus one check by the socket's
+// checks, as any open socket's is. Every live socket's first check waits for the upgrade's own
+// resolution of its caller, which the sight gate makes before it reads the caller's viewer
+// (awaitLiveUpgrade, liveSocketViewer), so no check joins and cancels the read that resolution
+// waits on. The checks then run beside the gate's viewer read, and a
+// check that closes the socket while that read waits cancels it on purpose and refuses the upgrade
+// with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
-			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
+	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{},
+		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
+			s.refuseUnstorableParameters(liveSocketPattern, serve))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
-// liveUpgradeResolvedKey carries, on a live socket's request, the channel serveLiveSocket closes
-// once the upgrade's own resolution of its caller has returned (liveUpgradeResolved).
-// whileCallerResolves arms the socket's first check only once it has closed.
+// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). It
+// resolves the caller first, with a store or without one, and there observes the upgrade's time on
+// authentication, since nothing behind it resolves the caller again. It then signals the
+// resolution (liveUpgradeResolved), whatever the resolution answered, so the socket's checks
+// start, and reads the viewer (liveSocketViewerOf), which reads the resolution the request carries.
+//
+// A check that closes the socket while that read waits cancels the read with the socket's context
+// (whileCallerResolves). The upgrade then answers what the check found (socketCheckRefusal), not
+// the read it cut. With no check's end held, as when the client went away, the read's own error
+// stands.
+func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
+		r = s.withResolvedCaller(r)
+	}
+	authTimeOf(r.Context()).observe()
+	liveUpgradeResolved(r)
+	r, viewer, resolved, err := s.liveSocketViewerOf(r)
+	if err != nil && r.Context().Err() != nil {
+		if ended := socketCheckEndOf(r); ended != nil {
+			return r, viewer, resolved, socketCheckRefusal(ended)
+		}
+	}
+	return r, viewer, resolved, err
+}
+
+// socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
+// the upgrade was admitted: what a request with the same credential is answered where the check
+// judged it, and a fault of the server's where it had no answer in time. A check past its bound
+// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
+// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
+// same cause to reconnect instead (whileCallerResolves).
+func socketCheckRefusal(ended error) error {
+	if refusal, refused := brokerTokenRefusal(ended); refused {
+		return refusal
+	}
+	return ended
+}
+
+// liveUpgradeResolvedKey carries, on a live socket's request, the channel the sight gate's viewer
+// read closes once the upgrade's own resolution of its caller has returned (liveSocketViewer,
+// liveUpgradeResolved). whileCallerResolves arms the socket's first check only once it has closed.
 type liveUpgradeResolvedKey struct{}
 
 // awaitLiveUpgrade puts a fresh liveUpgradeResolvedKey channel on each live socket's request,
@@ -1898,6 +1950,7 @@ func awaitLiveUpgrade(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // liveUpgradeResolved closes the liveUpgradeResolvedKey channel r carries, where it carries one.
+// It runs once for each upgrade (liveSocketViewer): a second close would panic.
 func liveUpgradeResolved(r *http.Request) {
 	if resolved, ok := r.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
 		close(resolved)
@@ -1966,10 +2019,13 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // fifteen seconds, so a check each second (defaultCredentialCheck) costs the page no frame. It
 // reads the process's identity cache and a broker token's kept answer, so it costs no statement
 // and no introspection while the entry it reads stands. The document socket's read of its
-// credential's project (readsRoom), which is statements, runs once each roomReadInterval
-// (roomReadDue), on a goroutine of its own, at most one at a time: the checks of the credential
-// go on each second while it runs, and the wake at a broker token's kept answer's end too, and its
-// answer closes the socket as a check's refusal would.
+// credential's project (readsRoom), which is statements, runs on a timer of its own, once each
+// roomReadInterval from the admission's hand-off (seenDocumentSocket, roomReadsFrom), after the
+// upgrade's own read of the project, on a goroutine of its own and at most one at a time. The
+// checks go on each second while it runs, and the wake at a broker token's kept answer's end too,
+// and a check that is held delays neither its start nor its answer, which closes the socket as a
+// check's refusal would. One check runs at a time: while a check's answer is pending the loop takes
+// no check tick.
 //
 // A check, and a project read, that has not answered within socketCheckBound on the real clock
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
@@ -2003,30 +2059,53 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // no close frame, which its peer reads as 1006. This includes an expired assertion that IAP's keys
 // no longer verify (a key IAP withdrew) or whose person is no longer admitted.
 //
-// A broker-issued token's check that has no answer from the broker by its deadline answers
-// identity.ErrCredentialExpired too (brokerTokenStillLive), so its socket closes for a reopen in
-// the same way, and the reopened upgrade asks the broker afresh. Such a socket's first check is
-// armed only once the upgrade's own verification has returned (brokerSocketKept.verified), at the
-// end of the kept answer that verification left or CredentialCheck after it returned, whichever
-// is first. A check armed before would join the introspection the upgrade waits on and, at its
-// deadline, cancel this context, the parent of the upgrade's own, so a slow broker would refuse
-// the upgrade the check was there to keep. The upgrade, a reopened one included, is admitted or
-// refused by its own verification alone, which waits for the broker as long as the
-// introspection's own bound allows (ciphertoken's introspectTimeout).
+// A broker-issued token's check that reaches its own deadline or cannot reach the broker closes
+// its socket for a reopen in the same way; the reopened upgrade asks the broker afresh.
 //
-// For the same reason a live socket's first check, whatever its credential, is armed only once
-// the upgrade's own resolution of its caller has returned (liveUpgradeResolvedKey), CredentialCheck
-// after it: a check armed at the request's arrival would join the identity read the upgrade waits
-// on, a sign-in's membership renewal or a wait for the pool, and past socketCheckBound cancel the
-// upgrade it was there to keep. The document socket's checks start inside its credential rule,
-// once its caller is resolved.
+// No check of a socket is armed before its upgrade has resolved its caller, a broker-issued
+// token's verification included: a check armed at the request's arrival would join the read the
+// upgrade waits on - an identity read, a sign-in's membership renewal, a wait for the pool, the
+// broker's introspection - and, past socketCheckBound or at a broker check's deadline, cancel
+// this context, the parent of the upgrade's own, so it would refuse the upgrade it was there to
+// keep. That verification waits for the broker as long as the introspection's own bound allows
+// (ciphertoken's introspectTimeout). A live socket's first check is armed CredentialCheck after
+// that resolution has returned (liveUpgradeResolvedKey). The resolution is the sight gate's
+// (liveSocketViewer), which returns before the gate reads the caller's viewer, so the checks run
+// beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
+// A document socket's checks start once decideDocumentSocketCaller has resolved its caller and
+// decided what admits it, before the gate reads its viewer (documentSocketViewer) and its room's
+// project (seenDocumentSocket), so they run beside those reads. A check that closes the socket
+// while any of these reads waits cancels it, and the upgrade is refused with what the check
+// found, its refusal as a request is refused, or 500 where it had no answer in time
+// (socketCheckEnd, socketCheckRefusal); serveLiveSocket and seenDocumentSocket give that answer,
+// before they upgrade, for any check that closed the socket by the time their reads returned. No
+// read's wait so adds anything to how long a revoked credential's socket outlives it. A broker
+// token's socket's first check falls at the end of the kept answer its upgrade's verification
+// read (brokerTokenActor) where that end comes first, and at once where that end has passed by
+// the time the checks start (wakeAtKeptEnd).
+//
+// For a live socket whose upgrade spans a revocation, the ten seconds a revoked credential's
+// socket may outlive it rest on the identity cache, not on the socket's own clock: the upgrade's
+// resolution may take an answer read before the revocation, and no caller takes an admitting
+// answer read IdentityCacheTTL or more after its read began (identity.Cache's joinOnce,
+// identity.ErrStaleAnswer), so the checks from that resolution on read afresh within the bound
+// defaultSocketCheckBound states. A live mount whose chain never sends the resolution's signal
+// (liveUpgradeResolved, which liveSocketViewer sends) leaves its socket unchecked for its whole
+// life, since its first check waits for that signal.
 func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
+		end := &socketCheckEnd{}
 		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
 		closeFor := func(err error) {
-			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) || errors.Is(err, identity.ErrStaleAnswer) {
+			// Only a close the loop decides is held: a check the client's own close cut answers
+			// as one with no answer in time would, which is no answer to give that client.
+			if ctx.Err() == nil {
+				end.hold(err)
+			}
+			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) ||
+				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 				closeConnection(errCredentialExpired)
 			} else {
 				closeConnection(nil)
@@ -2035,29 +2114,47 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 		go func() {
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
-			if recorded := socketAdmissionRecorded(check); recorded != nil {
-				select {
-				case <-ctx.Done():
-					return
-				case <-recorded:
-				}
-			}
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
+				s.liveChecksAwaitingUpgrade.Add(1)
 				select {
 				case <-ctx.Done():
 					return
 				case <-resolved:
 				}
 			}
-			var next time.Time
+			// next is when the next check falls, and checkedFrom when the check last taken
+			// began, the zero time before the first.
+			var next, checkedFrom time.Time
 			if kept != nil {
-				select {
-				case <-ctx.Done():
-					return
-				case <-kept.verified:
-				}
 				next = s.clock().Now().Add(s.deps.CredentialCheck)
+			}
+			// The project read counts from the admission's hand-off (roomReadsFrom), so none waits
+			// beside the admission's own read on the same tables and refuses a sound upgrade at its
+			// bound; a request that carries no hand-off reads no project. readAt is when the next
+			// read is due, the zero time until the hand-off. A read due by a check's moment starts
+			// before that check where no read is in flight, whatever order their timers fired in;
+			// one due while a read runs starts once that read answers (the tick below).
+			var handOff *roomHandOff
+			var handedOn <-chan struct{}
+			if readsRoom != nil {
+				if handOff = roomReadsFrom(check); handOff != nil {
+					handedOn = handOff.done
+				}
+			}
+			var readAt time.Time
+			var reads clock.Timer
+			var readDue <-chan time.Time
+			defer func() {
+				if reads != nil {
+					reads.Stop()
+				}
+			}()
+			takeHandOff := func() {
+				handedOn = nil
+				readAt = handOff.at.Add(roomReadInterval)
+				reads = s.clock().NewTimerAt(readAt)
+				readDue = reads.C()
 			}
 			checks := s.clock().NewTimer(s.deps.CredentialCheck)
 			defer checks.Stop()
@@ -2068,22 +2165,56 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				// Without waking at the kept answer's end, the check that finds it ended starts
 				// anywhere inside the CredentialCheck second before its deadline, so a sound
 				// socket would close for a reopen whenever the broker's answer took longer than
-				// what remained of that second. Each check that asks the broker leaves an end
-				// still to come; an end already past is one no check refreshed, as where a test
-				// replaces brokerTokenCheck, and it waits for the next check rather than re-arm
-				// the timer at once on every pass.
-				if until := kept.get(); !until.IsZero() && until.Before(next) && until.After(s.clock().Now()) {
+				// what remained of that second. An end that has already passed is checked at
+				// once when no check has begun since it: the check after one that began before
+				// the end and returned after it, and a first check whose end passed before the
+				// checks started. An end at or before the last check's start is one that check
+				// took and did not refresh, as where a test replaces brokerTokenCheck, and it
+				// waits for the next check rather than re-arm the timer at once on every pass.
+				until := kept.get()
+				if until.IsZero() || !until.Before(next) {
+					return
+				}
+				switch now := s.clock().Now(); {
+				case until.After(now):
 					next = until
 					checks.ResetAt(until)
+				case until.After(checkedFrom):
+					next = now
+					checks.ResetAt(now)
 				}
 			}
 			wakeAtKeptEnd()
-			// roomRead is the answer of the project read in flight, and nil while none is.
-			var roomRead chan error
+			// roomRead is the answer of the project read in flight, nil while none is. The loop
+			// takes the read's timer only while no read is in flight, as it takes a check's tick
+			// only while no check is, so a timer that fires during a read starts the next read as
+			// soon as that one has answered.
+			var roomRead <-chan error
+			readIsDue := func() {
+				readAt = s.clock().Now().Add(roomReadInterval)
+				reads.ResetAt(readAt)
+				s.roomReadsStarted.Add(1)
+				// A mark of its own for the pool, since the checks go on beside it.
+				roomRead = s.startBoundedCheck(check.WithContext(poolguard.ForConcurrentWorker(check.Context())), readsRoom)
+			}
+			// checked is the answer of the check in flight, nil while none is.
+			var checked <-chan error
 			for {
+				var tick <-chan time.Time
+				if checked == nil {
+					tick = checks.C()
+				}
+				var due <-chan time.Time
+				if roomRead == nil {
+					due = readDue
+				}
 				select {
 				case <-ctx.Done():
 					return
+				case <-handedOn:
+					takeHandOff()
+				case <-due:
+					readIsDue()
 				case err := <-roomRead:
 					roomRead = nil
 					s.roomReadsAnswered.Add(1)
@@ -2091,57 +2222,108 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 						closeFor(err)
 						return
 					}
-				case <-checks.C():
-					next = s.clock().Now().Add(s.deps.CredentialCheck)
+				case <-tick:
+					// A read due by this check's moment starts before the check where no read
+					// is in flight; one due while a read runs starts once that read answers.
+					select {
+					case <-handedOn:
+						takeHandOff()
+					default:
+					}
+					if roomRead == nil && !readAt.IsZero() && !s.clock().Now().Before(readAt) {
+						readIsDue()
+					}
+					checkedFrom = s.clock().Now()
+					next = checkedFrom.Add(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token asks the broker's answer
 					// alone rather than the proof the upgrade already spent
-					// (brokerTokenCheck).
-					err := s.boundedCheck(check, stillResolves)
-					if err == nil && readsRoom != nil && roomRead == nil && s.roomReadDue(check) {
-						s.roomReadsStarted.Add(1)
-						roomRead = make(chan error, 1)
-						// A mark of its own for the pool, since the checks go on beside it.
-						read := check.WithContext(poolguard.ForConcurrentWorker(check.Context()))
-						go func(answer chan<- error) { answer <- s.boundedCheck(read, readsRoom) }(roomRead)
+					// (brokerTokenCheck). Its context is the socket's child, so a close the
+					// project read decides ends it.
+					checked = s.startBoundedCheck(check, stillResolves)
+				case err := <-checked:
+					checked = nil
+					if err == nil {
+						checks.ResetAt(next)
+						wakeAtKeptEnd()
 					}
+					// Counted once the check after it is armed, and before a refusal closes the
+					// socket, so a test that waits on the count reads where that check falls.
 					s.heartbeatChecks.Add(1)
 					if err != nil {
 						closeFor(err)
 						return
 					}
-					checks.ResetAt(next)
-					wakeAtKeptEnd()
 				}
 			}
 		}()
-		handler(w, r.WithContext(ctx))
+		handler(w, r.WithContext(context.WithValue(ctx, socketCheckEndKey{}, end)))
 	}
 }
 
-// errCheckPastBound is boundedCheck's answer for a check that did not answer within
+// socketCheckEndKey carries, on the request whileCallerResolves hands its handler, the
+// *socketCheckEnd of that request's socket.
+type socketCheckEndKey struct{}
+
+// socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
+// held only where the socket's context was still live, so a close the client caused holds none.
+// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
+// serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
+// upgrades; the document socket's gate reads it once its viewer read has failed
+// (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it
+// hands the socket on. A check that closes the socket while any of those reads waits cancels that
+// read, and the upgrade answers the check.
+type socketCheckEnd struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (e *socketCheckEnd) hold(err error) {
+	e.mu.Lock()
+	e.err = err
+	e.mu.Unlock()
+}
+
+// socketCheckEndOf is the error the check that closed r's socket ended with, or nil where none has
+// or r carries no socketCheckEnd.
+func socketCheckEndOf(r *http.Request) error {
+	end, ok := r.Context().Value(socketCheckEndKey{}).(*socketCheckEnd)
+	if !ok {
+		return nil
+	}
+	end.mu.Lock()
+	defer end.mu.Unlock()
+	return end.err
+}
+
+// errCheckPastBound is startBoundedCheck's answer for a check that did not answer within
 // socketCheckBound, on which whileCallerResolves closes the socket for a reopen.
 var errCheckPastBound = errors.New("the socket's check did not answer within its bound")
 
-// boundedCheck answers what check answers of r, run on a goroutine of its own, or
+// startBoundedCheck runs check of r on a goroutine of its own and answers the channel its answer
+// comes on, so the socket's loop takes other answers while it waits. The answer is check's, or
 // errCheckPastBound once socketCheckBound (zero: defaultSocketCheckBound) has passed on the real
 // clock with no answer, or with an answer the bound's end caused. The context check runs on ends at
 // the bound, so a read it waits on stops then; a check that does not read it still leaves its
 // socket's loop at the bound.
-func (s *server) boundedCheck(r *http.Request, check func(*http.Request) error) error {
-	ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.socketCheckBound, defaultSocketCheckBound), errCheckPastBound)
-	defer cancel()
-	answer := make(chan error, 1)
-	go func() { answer <- check(r.WithContext(ctx)) }()
-	select {
-	case err := <-answer:
-		if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {
-			return errCheckPastBound
+func (s *server) startBoundedCheck(r *http.Request, check func(*http.Request) error) <-chan error {
+	answered := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeoutCause(r.Context(), cmp.Or(s.socketCheckBound, defaultSocketCheckBound), errCheckPastBound)
+		defer cancel()
+		answer := make(chan error, 1)
+		go func() { answer <- check(r.WithContext(ctx)) }()
+		select {
+		case err := <-answer:
+			if err != nil && errors.Is(context.Cause(ctx), errCheckPastBound) {
+				err = errCheckPastBound
+			}
+			answered <- err
+		case <-ctx.Done():
+			answered <- context.Cause(ctx)
 		}
-		return err
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	}
+	}()
+	return answered
 }
 
 // errCredentialExpired is the cause whileCallerResolves cancels a socket's context with once the
@@ -2168,8 +2350,17 @@ func (credentialExpired) CloseCode() (int, string) {
 // cookie, or under DISPATCH_IDENTITY=iap the request's IAP assertion. It reads no Authorization
 // header. With no identity configured it is 500 IDENTITY_ERROR. It is the one read of a sign-in
 // that the API's caller (optionalActor) and the document socket's credential check
-// (documentSocketStillResolves) make.
+// (documentSocketStillResolves) make, and it is a span of the request's time on
+// authentication under the browser credential it reads (authTime): inside a caller's own span it
+// adds nothing, and on a check's request, which carries none, it times nothing. It names the
+// credential before it refuses a server with no identity, so that upgrade's time is observed too.
+// It repeats TimeSignIn's span rather than calling it, which names the credential and calls Login
+// on one Identity it is given.
 func (s *server) signInLogin(r *http.Request) (string, error) {
+	timed := authTimeOf(r.Context())
+	timed.start()
+	defer timed.stop()
+	timed.name(credentialSignIn, s.deps.Identity, r)
 	if s.deps.Identity == nil {
 		return "", errorf(apicode.IdentityError, "identity service unavailable")
 	}
@@ -2177,45 +2368,10 @@ func (s *server) signInLogin(r *http.Request) (string, error) {
 }
 
 // roomReadInterval is how often an open document socket reads whether the credential that admitted
-// it still reads the project of the room's document (documentSocketStillReadsRoom): fifteen
-// seconds. The project read is statements, so it keeps that pace beside the checks, which judge
-// the credential every CredentialCheck from memory.
+// it still reads the project of the room's document (documentSocketStillReadsRoom), on a timer of
+// its own (whileCallerResolves). The project read is statements, so it keeps that pace beside the
+// checks, which judge the credential every CredentialCheck from memory.
 const roomReadInterval = 15 * time.Second
-
-// roomReadPaceKey is the request-context key of a document socket's roomReadPace.
-type roomReadPaceKey struct{}
-
-// roomReadPace is when a document socket next starts a read of its credential's project
-// (roomReadDue). Only the socket's one check loop reads and writes it (whileCallerResolves), so it
-// needs no lock.
-type roomReadPace struct{ next time.Time }
-
-// paceRoomReads puts a fresh roomReadPace on each document socket's request, outside
-// whileCallerResolves so its checks' copy of the request carries it, due one roomReadInterval
-// after the upgrade, which read the project itself (seenDocumentSocket). It is on the server's
-// clock, as the checks are.
-func (s *server) paceRoomReads(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		pace := &roomReadPace{next: s.clock().Now().Add(roomReadInterval)}
-		handler(w, r.WithContext(context.WithValue(r.Context(), roomReadPaceKey{}, pace)))
-	}
-}
-
-// roomReadDue answers whether a document socket's check starts a read of the project of its room
-// now: at the first check from each roomReadInterval on, and then not again before the next. A
-// request with no roomReadPace, which the mounted chain never sends, reads it at every check.
-func (s *server) roomReadDue(r *http.Request) bool {
-	pace, ok := r.Context().Value(roomReadPaceKey{}).(*roomReadPace)
-	if !ok {
-		return true
-	}
-	now := s.clock().Now()
-	if now.Before(pace.next) {
-		return false
-	}
-	pace.next = now.Add(roomReadInterval)
-	return true
-}
 
 // apiError is a refusal a handler returns rather than writes: its code, which carries the name
 // and the status each version answers it with, and its message. writeHandlerError writes it for
@@ -2917,7 +3073,7 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		timed.start()
 		r = s.resolvePersonalToken(r)
 		// Before any answer, so a refusal here or by any layer behind carries it too.
-		nameTokenExpiry(w, r)
+		w = nameTokenExpiry(w, r)
 		code, message, refused := limitedTokenRefusal(r)
 		timed.stop()
 		if refused {

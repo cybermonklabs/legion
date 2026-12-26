@@ -2450,12 +2450,12 @@ works (including its 14 s reserve at the end of the 60 s call bound and its retr
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.
 
-For a `dispatch` run that authenticates with a bearer (`dispatchFetch` in `dispatch-cli.ts`),
-`readingTokenExpiry` (`dispatch-http.ts`) inspects `Dispatch-Token-Expires` (`TOKEN_EXPIRES_HEADER`)
-on every answer: when the token's expiry is still in the future and within 7 days, the command
-prints one warning line on stderr — `dispatch: warning: this personal token expires at <RFC 3339
-time>; ask its owner for a new token (Dispatch, Settings, Agent tokens) before then.` — however
-many requests the run makes.
+For a `dispatch` run that authenticates with a bearer (`tokenExpiryWarningFetch` in
+`dispatch-token-expiry-warning.ts`), `readingTokenExpiry` (`dispatch-http.ts`) inspects
+`Dispatch-Token-Expires` (`TOKEN_EXPIRES_HEADER`) on every answer: when the token's expiry is still
+in the future and within 7 days, the command prints one warning line on stderr — `dispatch:
+warning: this personal token expires at <RFC 3339 time>; ask its owner for a new token (Dispatch,
+Settings, Agent tokens) before then.` — however many requests the run makes.
 
 `dispatch-session-state.ts` keeps one directory per session under `DISPATCH_STATE_DIR` (default
 `<XDG_STATE_HOME or ~/.local/state>/dispatch/sessions/<id>`): `state.json` carries what a

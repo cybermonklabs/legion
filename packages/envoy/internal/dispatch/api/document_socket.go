@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -22,12 +23,12 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
 		process = named.ProcessName()
 	}
-	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeHandlerError,
+	room := s.holdUntilPrivate("GET "+documentSocketPattern, s.documentSocketViewer, s.writeAuthenticationError,
 		s.seenDocumentSocket(socket))
-	checks := recordSocketAdmission(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room))
+	checks := s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom, room)
 	caller := s.decideDocumentSocketCaller(s.refuseUnstorableParameters(documentSocketPattern, observeUpgradeAuth(checks)))
-	decide := s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(s.refuseDocumentSocketCredential(caller))))
-	serve := s.paceRoomReads(s.trackBrokerSocketKept(s.timeAuth(decide)))
+	decide := s.decideBrokerToken(trackTransactions(s.refuseDocumentSocketCredential(caller)))
+	serve := s.trackBrokerSocketKept(s.timeAuth(decide))
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, serve), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
@@ -36,6 +37,13 @@ type documentSocketReaderKey struct{}
 type documentSocketReader struct {
 	actor      model.Actor
 	credential socketProjectCredential
+	admitted   admittedCredential
+	handOff    *roomHandOff
+}
+
+type roomHandOff struct {
+	done chan struct{}
+	at   time.Time
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -45,8 +53,15 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, credential: credential,
+		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}), handOff: &roomHandOff{done: make(chan struct{})},
 	}), nil
+}
+
+func roomReadsFrom(r *http.Request) *roomHandOff {
+	if reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader); decided {
+		return reader.handOff
+	}
+	return nil
 }
 
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {

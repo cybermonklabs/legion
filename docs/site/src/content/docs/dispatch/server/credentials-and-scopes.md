@@ -74,6 +74,9 @@ The comment on [`brokerTokenActor`](https://github.com/cybermonklabs/legion/blob
 The live socket (`GET /ws/live`) and the document socket (`GET /ws/doc/{room}`) each ask, while they are open, whether the credential that opened them still resolves (`api.whileCallerResolves`), and for this credential both ask one check, the broker's introspection answer alone (`api.brokerTokenStillLive`):
 the upgrade's proof authenticated it and cannot be presented a second time.
 That check spends nothing of the source address's introspection bucket, so a stranger who empties the bucket of an address that every client behind one load balancer shares closes no socket opened from it.
+An upgrade's verification answers a prompt broker failure, its second ask included, `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when present.
+On the live socket, a check that ends a pending viewer or page-build read, and on the document socket one that ends a pending viewer or room read, answers the upgrade as that check found: a prompt broker failure the same `503`, and a check with no answer by its own deadline or within its bound `500 INTERNAL`.
+An established socket still closes for a reconnect on broker unavailability.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 The document socket (`GET /ws/doc/{room}`) takes a person's sign-in, a personal token that holds `person`, or an access token the secrets broker issued under DPoP.

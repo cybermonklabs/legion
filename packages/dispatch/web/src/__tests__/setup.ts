@@ -104,6 +104,18 @@ Object.defineProperty(Node.prototype, Bun.inspect.custom, {
   writable: true,
 });
 
+const INTERACTIVE_CONTENT =
+  'a[href], audio[controls], button, details, embed, iframe, img[usemap], input:not([type="hidden"]), label, select, textarea, video[controls]';
+const activatingDispatch = HTMLLabelElement.prototype.dispatchEvent;
+const plainDispatch: typeof activatingDispatch = Object.getPrototypeOf(
+  HTMLLabelElement.prototype
+).dispatchEvent;
+HTMLLabelElement.prototype.dispatchEvent = function (this: HTMLLabelElement, event: Event) {
+  const inner = event.target instanceof Element ? event.target.closest(INTERACTIVE_CONTENT) : null;
+  const ownContent = inner !== null && inner !== this && this.contains(inner);
+  return (ownContent ? plainDispatch : activatingDispatch).call(this, event);
+};
+
 notifyManager.setScheduler((callback) => callback());
 
 afterEach(resetReplyDrafts);

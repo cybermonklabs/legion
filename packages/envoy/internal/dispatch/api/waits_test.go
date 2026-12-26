@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +75,17 @@ func goroutinesStartedBy(parent uint64) []string {
 		}
 	}
 	return started
+}
+
+func goroutinesParkedIn(state string, frames ...string) int {
+	parked := 0
+	for _, trace := range goroutinetest.Traces() {
+		header, body, _ := strings.Cut(trace, "\n")
+		if strings.Contains(header, "["+state) && !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(body, frame) }) {
+			parked++
+		}
+	}
+	return parked
 }
 
 const pastTheRun = 24 * time.Hour

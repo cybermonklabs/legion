@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const whoamiTarget = "/api/v1/whoami"
@@ -48,6 +51,21 @@ func authCounts(t *testing.T, registry *metrics.Registry) map[authCredential]int
 		counts[authCredential(label)] = value
 	}
 	return counts
+}
+
+func authSum(t *testing.T, registry *metrics.Registry, label authCredential) float64 {
+	t.Helper()
+	prefix := authSecondsMetric + `_sum{credential="` + string(label) + `"} `
+	for line := range strings.Lines(scrape(t, registry)) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			sum, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("read the series' sum line %q: %v", line, err)
+			}
+			return sum
+		}
+	}
+	return 0
 }
 
 func requireAuthMoved(t *testing.T, what string, before, after, want map[authCredential]int64) {
@@ -195,10 +213,11 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 }
 
 // sign-in (refuseDocumentSocketCredential). The API's Identity is the cookie identity counting its
-func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry) *documentSocketTokenRig {
+func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry, verifier ...func(*ciphertoken.Options)) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &documentSocketTokenRig{sessions: peoplestore.NewPgSessionStore(database.Pool)}
+	rig := &documentSocketTokenRig{sessions: peoplestore.NewPgSessionStore(database.Pool), broker: ciphertokentest.NewStubBroker(t)}
+	rig.verifier = stubBrokerTokens(t, rig.broker, append([]func(*ciphertoken.Options){func(o *ciphertoken.Options) { o.Now = fake.Now }}, verifier...)...)(database)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
@@ -206,7 +225,7 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: documents, Events: broker, CredentialCheck: check, Clock: fake,
+		ServerURL: testServerURL, Docs: documents, Events: broker, BrokerTokens: rig.verifier, CredentialCheck: check, Clock: fake,
 		Metrics: registry,
 	})
 	if err != nil {
@@ -215,8 +234,8 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
@@ -270,6 +289,67 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 
 			resolvedThrough(t, fake, opened.Add(check), 20, check, rig.logins)
 			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[authCredential]int64{})
+		})
+	}
+}
+
+// A broker token's socket upgrade whose kept answer ended while it spent its proof waits for the
+// broker's fresh answer (ciphertoken.Verifier.VerifyHeld), and its one observation holds that
+// wait: the live socket's and the document socket's upgrade spends its proof while the server's
+// clock moves half a check past the end of the answer its verification read (heldProofStore),
+// then asks the broker again, and the broker holds that ask for half a second of the real clock,
+// which authTime reads (slowIntrospectTransport). The upgrade is answered 101 and observed once,
+// under broker_token, with at least that half second.
+//
+// Control: decideBrokerToken ending its span before the verification (brokerTokenActor) runs
+// leaves the held ask out of both upgrades' observations, and both subtests fail at the observed
+// time.
+func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	const check, hold = time.Second, 500 * time.Millisecond
+	for _, socket := range []struct {
+		name     string
+		document bool
+	}{{"the live socket", false}, {"the document socket", true}} {
+		t.Run(socket.name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			spends, transport := newHeldProofStore(), &slowIntrospectTransport{}
+			rig := newAuthSocketRig(t, check, fake, registry, func(o *ciphertoken.Options) {
+				o.Replay = spends
+				o.HTTP = &http.Client{Transport: transport}
+			})
+			rig.served.socketCheckBound = time.Hour
+			caller := newBrokerCaller(t)
+			const token = "a-token-whose-upgrade-asks-the-broker-afresh"
+			answer, path := liveNamedTokenAt(caller.jkt, opened), liveSocketPattern
+			if socket.document {
+				rig.createSpec(t)
+				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+				path = "/ws/doc/" + rig.artifactID
+			}
+			rig.broker.Says(token, answer)
+			before, spent := authCounts(t, registry), authSum(t, registry, authBrokerToken)
+			releaseSpend := spends.holdNext(t)
+			upgrade := dialHeld(t, "ws"+strings.TrimPrefix(rig.server.URL, "http")+path,
+				presentedHeaders(caller.presenting(t, http.MethodGet, path, token, nil)))
+			testwait.Receive(t, "the upgrade's spend of its proof", spends.entered)
+			fake.Set(opened.Add(brokerAnswerHolds() + check/2))
+			started, release := transport.hold(t)
+			releaseSpend()
+			testwait.Receive(t, "the upgrade's fresh ask of the broker", started)
+			testwait.Span(t, hold, "authTime reads the real clock, which no fake clock moves, so the broker holds its fresh ask that long on it for the upgrade's observation to show the ask")
+			release()
+			testwait.Receive(t, "the upgrade's answer once the broker answered its fresh ask", upgrade.answered)
+			if upgrade.err != nil {
+				t.Fatalf("%s's upgrade that asked the broker afresh was answered %s (%v), want 101", socket.name, upgrade.answer(), upgrade.err)
+			}
+			requireAuthMoved(t, socket.name+"'s upgrade", before, authCounts(t, registry), map[authCredential]int64{authBrokerToken: 1})
+			if observed := authSum(t, registry, authBrokerToken) - spent; observed < hold.Seconds() {
+				t.Errorf("%s's upgrade was observed with %.3f s on authentication, want at least the %s the broker held its fresh ask", socket.name, observed, hold)
+			}
 		})
 	}
 }
@@ -369,4 +449,149 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		t.Fatalf("TimeSignIn on an unwrapped request = %q, %v; want %q, nil", got, err, person)
 	}
 	requireAuthMoved(t, "TimeSignIn without TimeAuth", before, authCounts(t, registry), map[authCredential]int64{})
+}
+
+func authSpent(timed *authTime) (time.Duration, int, authCredential) {
+	timed.mu.Lock()
+	defer timed.mu.Unlock()
+	return timed.spent, timed.open, timed.credential
+}
+
+func sessionCookie(t testing.TB, person string) *http.Cookie {
+	t.Helper()
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, 1, testSigningKey, false))
+	if err != nil {
+		t.Fatalf("parse the session cookie: %v", err)
+	}
+	return cookie
+}
+
+func passTime(t testing.TB, d time.Duration) {
+	t.Helper()
+	testwait.Idle(t, d, "authTime's spans read time.Now and arm no timer of their own, so this span is the only time that passes")
+}
+
+// A span of authentication work that starts while another is open adds nothing of its own: the
+// outer span's time holds it, counted once when the outer span stops, and a span after them adds
+// its own. The spans read the real clock, which only a testwait.Bubble's own clock moves here.
+//
+// Control: a stop that adds its span's time whether or not another is still open fails at the
+// inner span's stop.
+func TestAnAuthSpanInsideAnotherAddsNothingOfItsOwn(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		timed := &authTime{}
+		timed.start()
+		passTime(t, time.Second)
+		timed.start()
+		passTime(t, 2*time.Second)
+		timed.stop()
+		if spent, open, _ := authSpent(timed); spent != 0 || open != 1 {
+			t.Fatalf("after the inner span's stop the request had spent %s with %d spans open, want nothing until the outer span stops, and that one open", spent, open)
+		}
+		passTime(t, 4*time.Second)
+		timed.stop()
+		if spent, open, _ := authSpent(timed); spent != 7*time.Second || open != 0 {
+			t.Fatalf("after the outer span's stop the request had spent %s with %d spans open, want 7s, the outer span's whole time, and none open", spent, open)
+		}
+		timed.start()
+		passTime(t, time.Second)
+		timed.stop()
+		if spent, _, _ := authSpent(timed); spent != 8*time.Second {
+			t.Fatalf("after a later span of 1s the request had spent %s, want 8s", spent)
+		}
+	})
+}
+
+// A request's time is observed under the credential its first resolution named: a later
+// resolution that names another, as a sign-in read after a shared token's names a cookie, leaves
+// the label as it was.
+//
+// Control: a name that labels the request whatever named it before counts it under cookie.
+func TestTheFirstResolutionNamesTheAuthCredential(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	timed := &authTime{seconds: registerAuthSeconds(registry)}
+	signedIn := httptest.NewRequest(http.MethodGet, whoamiTarget, nil)
+	signedIn.AddCookie(sessionCookie(t, documentSocketPerson))
+	before := authCounts(t, registry)
+	timed.name(credentialSharedToken, nil, nil)
+	timed.name(credentialSignIn, identity.CookieIdentity{}, signedIn)
+	timed.observe()
+	requireAuthMoved(t, "a request named a shared token's, then a sign-in's", before, authCounts(t, registry), map[authCredential]int64{authSharedToken: 1})
+}
+
+// Every method of a nil *authTime does nothing, which the socket checks rest on: the request a
+// check resolves carries none, or a nil one (observeUpgradeAuth), and the reads it shares with a
+// request, signInLogin among them, open, name and close their span on whatever it carries.
+//
+// Control: start without its nil guard panics.
+func TestANilAuthTimeDoesNothing(t *testing.T) {
+	t.Parallel()
+	var carried *authTime
+	carried.start()
+	carried.name(credentialSharedToken, nil, nil)
+	carried.stop()
+	carried.observe()
+}
+
+type sleepingSignIn struct {
+	person string
+	t      testing.TB
+}
+
+func (s *sleepingSignIn) Login(*http.Request) (string, error) {
+	passTime(s.t, 2*time.Second)
+	return s.person, nil
+}
+
+// signInLogin times its own read of the sign-in, so each of its callers is timed without a span of
+// its own: a request's resolution (optionalActor, inside its span), the document socket's
+// credential rule (refuseDocumentSocketCredential), and the socket checks, whose request carries a
+// nil *authTime. The sign-in takes two seconds of a testwait.Bubble's clock. (a) A request with a
+// session cookie and a fresh authTime spends those two seconds, labelled cookie. (b) Inside an
+// outer span already named shared_token, with a second before and one after, it spends four,
+// still labelled shared_token. (c) A request carrying a nil *authTime is answered.
+//
+// Control: signInLogin that names no credential leaves (a) labelled with none, so it is never
+// observed.
+func TestSignInLoginTimesItsReadOnceWhereverItIsCalled(t *testing.T) {
+	t.Parallel()
+	const person = "alice@d.example"
+	signIn := &sleepingSignIn{person: person}
+	served := directServer(Deps{Identity: signIn})
+	cookie := sessionCookie(t, person)
+	signedIn := func(timed *authTime) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, whoamiTarget, nil)
+		r.AddCookie(cookie)
+		return r.WithContext(context.WithValue(r.Context(), authTimeKey{}, timed))
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		signIn.t = t
+		alone := &authTime{}
+		if login, err := served.signInLogin(signedIn(alone)); err != nil || login != person {
+			t.Fatalf("signInLogin of a request with a fresh authTime = %q, %v; want %q", login, err, person)
+		}
+		if spent, open, credential := authSpent(alone); spent != 2*time.Second || open != 0 || credential != authCookie {
+			t.Fatalf("(a) a sign-in read alone spent %s with %d spans open, labelled %q, want 2s, none open, labelled %q", spent, open, credential, authCookie)
+		}
+
+		nested := &authTime{}
+		r := signedIn(nested)
+		nested.start()
+		nested.name(credentialSharedToken, nil, r)
+		passTime(t, time.Second)
+		if login, err := served.signInLogin(r); err != nil || login != person {
+			t.Fatalf("signInLogin inside an outer span = %q, %v; want %q", login, err, person)
+		}
+		passTime(t, time.Second)
+		nested.stop()
+		if spent, open, credential := authSpent(nested); spent != 4*time.Second || open != 0 || credential != authSharedToken {
+			t.Fatalf("(b) an outer span around a sign-in read spent %s with %d spans open, labelled %q, want 4s, none open, labelled %q", spent, open, credential, authSharedToken)
+		}
+
+		if login, err := served.signInLogin(signedIn(nil)); err != nil || login != person {
+			t.Fatalf("(c) signInLogin of a request carrying a nil *authTime = %q, %v; want %q", login, err, person)
+		}
+	})
 }

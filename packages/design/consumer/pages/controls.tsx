@@ -14,6 +14,7 @@ import {
   RadioGroup,
   Switch,
   Textarea,
+  TextButton,
   Tooltip,
   TooltipsOff,
 } from "@legion/design/ui";
@@ -65,6 +66,20 @@ export function Page() {
           <Button onClick={press} pending variant="primary">
             Save
           </Button>
+        </div>
+      </Section>
+      <Section heading="Text buttons">
+        <div className="flex w-64 flex-col gap-4">
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press}>
+              Nightly release pipeline on the shared build cluster
+            </TextButton>
+            <Button onClick={press}>Revoke</Button>
+          </div>
+          <div className={CONTROL_ROW}>
+            <TextButton onClick={press}>Laptop</TextButton>
+            <Button onClick={press}>Rename</Button>
+          </div>
         </div>
       </Section>
       <Section heading="Icons">
