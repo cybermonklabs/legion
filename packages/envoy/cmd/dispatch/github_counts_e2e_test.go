@@ -25,7 +25,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -44,6 +46,15 @@ const (
 	countsRefusalPath     = "/repos/acme/widgets/pulls/2"
 )
 
+// countsCommit is the commit the counts test stamps the envoy-dispatch it builds with.
+const countsCommit = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+
+// countsGitHub is the loopback GitHub of the counts test: one installation, 1, of the account
+// acme, covering every repository; the App's own reads under its JWT (the App, an empty
+// installation list for the rate reading, each repository's installation and the token mint); and,
+// under an installation token, a completed, successful go-checks run at countsHeadSHA and the pull
+// request acme/widgets#1. Every answer, a 404 among them, carries GitHub's rate headers for the
+// core budget. It counts each call an installation token makes, by path.
 type countsGitHub struct {
 	reset  int64
 	mu     sync.Mutex
@@ -226,6 +237,9 @@ func counted(samples []gitHubSample, name string, match map[string]string) float
 }
 
 func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
+	if os.Getenv(e2eDispatchBinEnv) == "" {
+		t.Setenv(e2eDispatchBinEnv, cmdtest.BuildStamped(t, "envoy-dispatch", countsCommit, serverTag))
+	}
 	rig := newE2ERig(t)
 	github := newCountsGitHub()
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
@@ -382,6 +396,52 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		}
 	})
 
+	t.Run("each form of the priorities read is timed under its own series, and its request line names the commit the process was built with", func(t *testing.T) {
+		health := server.direct(t, http.MethodGet, "/healthz", "", nil, "")
+		var built struct {
+			Commit *string `json:"commit"`
+		}
+		if health.status != http.StatusOK || json.Unmarshal(health.body, &built) != nil || built.Commit == nil || *built.Commit == "" {
+			t.Fatalf("GET /healthz answered %s, want 200 naming the commit the process was built with: %s names an unstamped build", health, e2eDispatchBinEnv)
+		}
+		const metric = accesslog.PrioritiesRequestDurationMetric
+		reads := []struct{ target, userAgent, labels string }{
+			{"/api/v1/priorities", "counts-e2e-priorities-full", `{api="v1",form="full",code="2xx"}`},
+			{"/api/v1/priorities?summary=true", "counts-e2e-priorities-summary", `{api="v1",form="summary",code="2xx"}`},
+		}
+		before := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
+		if before.status != http.StatusOK {
+			t.Fatalf("GET /metrics answered %s", before)
+		}
+		for _, read := range reads {
+			header := http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}, "User-Agent": {read.userAgent}}
+			if answer := server.send(t, server.caller, http.MethodGet, e2eCanonical+read.target, header, ""); answer.status != http.StatusOK {
+				t.Fatalf("GET %s answered %s, want 200", read.target, answer)
+			}
+		}
+		// A request is observed as its line is written, once its handler returns, which may be
+		// after the caller read its answer: each line is read before the series are.
+		for _, read := range reads {
+			line := server.requestLineOf(t, read.userAgent)
+			t.Logf("GET %s: its request line names route %s, status %s and commit %q; /healthz names commit %s", read.target, line["route"], line["status"], line["commit"], *built.Commit)
+			if line["commit"] != *built.Commit {
+				t.Errorf("the request line of GET %s names commit %q, want %s, the commit /healthz names", read.target, line["commit"], *built.Commit)
+			}
+		}
+		after := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
+		if after.status != http.StatusOK {
+			t.Fatalf("GET /metrics answered %s", after)
+		}
+		for _, read := range reads {
+			// A series nothing has observed yet has no lines, and reads as zero.
+			was, _ := accesslogtest.HistogramSeries(t, string(before.body), metric, read.labels)
+			is, _ := accesslogtest.HistogramSeries(t, string(after.body), metric, read.labels)
+			t.Logf("GET %s: %s_count%s went from %d to %d", read.target, metric, read.labels, was.Count, is.Count)
+			if is.Count-was.Count != 1 {
+				t.Errorf("GET %s added %d observations to %s_count%s, want 1", read.target, is.Count-was.Count, metric, read.labels)
+			}
+		}
+	})
 }
 
 func TestGitHubQuotaOnRunningDispatch(t *testing.T) {

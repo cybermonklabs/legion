@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch's priorities read (`GET /api/v1/priorities`, its `?summary=true` and
+  `GET /api/v2/priorities`) counts `priority_members` through five partial indexes, one live priority
+  at a time, so each part of the read reads the rows it counts and no other member row; migrations
+  `20261218171512_priority_members_open` to `20261218171516_priority_members_origins` build them
+  `concurrently`. Every function that keeps `priority_members` runs as its owner with
+  `search_path` set to `pg_catalog, public, pg_temp`, and none grants `EXECUTE` to `PUBLIC` (migration
+  `20261218171509_priority_members_owner_rights`). Each access-log request line, and the line of
+  each member of a read of several, names the commit its process serves (`commit`), and `/metrics`
+  serves `envoy_dispatch_priorities_request_duration_seconds`, which times each priorities read by
+  API version, full or summary form, and response status class.
+  The replay refuses a copy whose membership or fields fills have not finished or whose
+  `priority_members` differs from the issue walk. The load judge reports each offered priorities
+  API/form separately, with p95 at most 0.3 s, p99 at most 1 s, and 5xx share at most 1 in 1,000.
+  Changed mixes select those forms from the replay's offered entries, not the unchanged capture.
+time: 2026-12-18T17:15:00Z
+custom:
+  Issue: infra-7285

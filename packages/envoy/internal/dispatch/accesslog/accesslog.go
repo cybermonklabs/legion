@@ -38,6 +38,9 @@
 // A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
 // so the line names the caller the socket was admitted as.
 //
+// Each request's line and each member's line name the serving build's commit. The server sets
+// it once on its base context with WithCommit; unstamped builds write commit="".
+//
 // A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
 // no cut carries no cut field. The line never carries the time of the cut.
@@ -171,6 +174,8 @@ type recorder struct {
 	closedByClient                                   bool
 	cut                                              CutSource
 	timing                                           Timing
+	commit                                           string
+	priorities                                       prioritiesLabels
 	readShape                                        string
 	observer                                         *Observer
 	clock                                            clock.Clock
@@ -457,7 +462,7 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, rec.status, took)
+	rec.observer.observe(rec.method, rec.route, rec.status, took, rec.priorities)
 }
 
 type sourceRead struct {
@@ -535,6 +540,21 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil, shares)
 }
 
+type commitKey struct{}
+
+// WithCommit sets the serving build once on the server's base context.
+func WithCommit(ctx context.Context, commit string) context.Context {
+	return context.WithValue(ctx, commitKey{}, commit)
+}
+
+func commitOf(ctx context.Context) string {
+	commit, _ := ctx.Value(commitKey{}).(string)
+	return commit
+}
+
+// serveLogged serves r with next through a recorder the authentication layer names the caller on
+// (Note), and writes the request's line under route to logger once next returns or panics, with
+// the address address reads from r and the time next took on clk.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	rec := &recorder{
@@ -544,6 +564,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		request:        r.Context(),
 		browserTiming:  wantsBrowserTiming(r, route),
 		logger:         logger,
+		commit:         commitOf(r.Context()),
 	}
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.clock, rec.start, rec.method = observer, clk, start, r.Method
@@ -558,6 +579,15 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		rec.startResponse(http.StatusOK)
 	}
 	completed = true
+}
+
+// NotePrioritiesForm labels a read before it can fail, so failures keep the form they tried.
+// Call it on the handler's goroutine before any write; the observation uses the same boundary
+// as the request histogram.
+func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.priorities = prioritiesLabels{api, form}
+	}
 }
 
 // Note records who the server took this request's sender for. The authentication layer calls it
@@ -1078,11 +1108,13 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 // listReferenceReads) whose single read answered a server fault (5xx), beside the line of the
 // request it is a member of, which reads 200: the route and status that single read's own line
 // would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
-// that request, whose line names it as member_of and whose caller, host, address, peer and user
-// agent the member's line repeats. route is the single read's registered pattern and path its
-// escaped path, with no query; written is the member's answer in bytes, and elapsed its own time.
-// The member's store time and its requests to GitHub stay on the request's line, which counted
-// them, so this line carries none.
+// that request, whose line names it as member_of and whose caller, host, address, peer, user
+// agent and commit (WithCommit) the member's line repeats. route is the single read's registered
+// pattern and path its escaped path, with no query; written is the member's answer in bytes, and
+// elapsed its own time. The member's store time and its requests to GitHub stay on the request's
+// line, which counted them, so this line carries none, and its commit follows bytes, as the
+// request's line's follows those timings, so a reader that keeps the lines of one release keeps
+// it too.
 // A member that answered below 500 writes no line, and nor does a member of a request its client
 // closed, whose own line reads StatusClientClosed for them all. The line goes to the logger the
 // request's line goes to (HandlerOn).
@@ -1090,7 +1122,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	if status < http.StatusInternalServerError {
 		return
 	}
-	kind, id, credential, enclosing := KindAnonymous, "", "", ""
+	kind, id, credential, enclosing, commit := KindAnonymous, "", "", "", ""
 	logger := slog.Default()
 	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
 		if errors.Is(rec.request.Err(), context.Canceled) {
@@ -1099,7 +1131,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		rec.mu.Lock()
 		kind, id, credential = rec.caller.lineFields()
 		rec.mu.Unlock()
-		enclosing = rec.route
+		enclosing, commit = rec.route, rec.commit
 		logger = rec.log()
 	}
 	attrs := []any{
@@ -1115,6 +1147,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		fieldStatus, status,
 		fieldElapsedMS, elapsed.Milliseconds(),
 		fieldBytesWritten, written,
+		fieldCommit, commit,
 		fieldMemberOf, enclosing,
 	}
 	if credential != "" {
@@ -1158,6 +1191,19 @@ const (
 
 	fieldGitHubCalls = "github_calls"
 
+	// fieldCommit is the commit the process that served the request registers under (WithCommit): the
+	// legion commit its image build stamped (the Dockerfile's LEGION_COMMIT), which /healthz names
+	// as commit, and "" in an unstamped build, whose /healthz names none. A reader of the log
+	// filters on it to read one release's lines apart from another's while two builds serve one
+	// database. It is the request line's alone, not a field of every line the process writes: the
+	// announcement that every live server process serves one build names the commit it announces,
+	// once. A member's line (Member) carries its request's, right after bytes.
+	fieldCommit = "commit"
+
+	// fieldReadShape is the form NoteReadShape recorded for a route that reads in more than one
+	// form, so the line tells the forms of one path apart without its query. api.readShape in
+	// internal/dispatch/api/read_shape.go owns its members and their spelling, built from the
+	// parsed query and never from its text. A request with no shape noted omits it.
 	fieldReadShape = "read_shape"
 
 	fieldCredential = "credential"
@@ -1248,7 +1294,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		if aborted {
 			observed = http.StatusInternalServerError
 		}
-		rec.observer.observe(rec.method, rec.route, observed, took)
+		rec.observer.observe(rec.method, rec.route, observed, took, rec.priorities)
 	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
@@ -1270,6 +1316,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		fieldGitHubCalls, rec.timing.githubCalls.Load(),
+		fieldCommit, rec.commit,
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

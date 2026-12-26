@@ -3,10 +3,10 @@ title: The load test's series
 ---
 ## The load test's series
 
-These five series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
+These six series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`) and production's reads of the server, under these names.
 Each latency histogram has one list of bounds, `metrics.LimitBuckets`: 0.005 to 60 s, every response-time limit among them.
 A series exists only once what it counts has happened.
-The judge also reads three series that are not among the five: the delivery hub's `envoy_dispatch_delivery_view_dirty_age_seconds` and `envoy_dispatch_delivery_view_recompute_seconds`, each with bounds of its own, and the server's count of its GitHub calls, `envoy_dispatch_github_requests_total`.
+The judge also reads three series that are not among the six: the delivery hub's `envoy_dispatch_delivery_view_dirty_age_seconds` and `envoy_dispatch_delivery_view_recompute_seconds`, each with bounds of its own, and the server's count of its GitHub calls, `envoy_dispatch_github_requests_total`.
 It scrapes every `envoy_dispatch_` series of each process, and the final lines carry each of them.
 
 - `envoy_dispatch_http_request_duration_seconds{method,route,code}` is the server's time for each request a route's line is written for (`accesslog.Observer`, which the server's base context carries to every request: `accesslog.WithObserver`, set by `newHTTPServer`).
@@ -18,6 +18,11 @@ It scrapes every `envoy_dispatch_` series of each process, and the final lines c
   `route` is the pattern the request line names, `unmatched` and `refused` included.
   `method` is one the router mounts (`HEAD` beside `GET`) or `other`.
   `code` is the status class (`1xx` to `5xx`, a status of 600 or more being `5xx`), a client's close (the line's `499`) being `4xx` and a panic `5xx`, an attachment's abort after its first byte among them, unless the response is an upgrade or an event stream, which keeps the class it had at its first byte.
+
+- `envoy_dispatch_priorities_request_duration_seconds{api,form,code}` records the same duration and status class as the request histogram for a priorities read whose handler chose its form before reading, including a failed read.
+  `api` is `v1` or `v2`.
+  `form` is `summary` for v1 with `summary=true` and for v2 with `limit=0` and no `fault_issues` in `include`, and `full` otherwise.
+  A handler that notes no form adds no observation.
 
 - `envoy_dispatch_db_pool_acquire_seconds{pool}` is every wait for a connection of each of the store's pools, a failed one included, on any context (`store.Pool.ObserveAcquires`).
   `pool` is `shared`, or the name a separate pool is opened with: `document rooms`, `document room appends`, `health probe`, `listener`, `loop leases`, `events outbox`, `document compaction`, `display tree fill` or `event horizon`.
@@ -56,7 +61,7 @@ Each is set only with `DISPATCH_TEST_HOOKS=1` and refused for a route the API ta
 - `DISPATCH_TEST_PLANT_ITEM=<METHOD> <pattern>=<issue key>`: each 2xx JSON answer of that route holds the issue's `GET /api/v1/issues/{key}` answer as the server's own viewer reads it, whoever asked.
   The item is a member `planted` of an object answer, or one element more of an array answer.
 
-With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with every `envoy_dispatch_` series the process registers in the log, the five and the judge's other three among them.
+With `DISPATCH_FINAL_METRICS_LOG=1`, which the load test's copy sets and production does not, the shutdown ends with every `envoy_dispatch_` series the process registers in the log, the six and the judge's other three among them.
 Once every request is answered, every live socket's handler has returned, the intakes have stopped and the outbox has stopped or reached its budget, it waits up to 2 s for the stamps its waiting deliveries need.
 It gives up on each delivery still waiting, as above, and writes one `dispatch: final metrics <line>` per line of those series' text.
 Then it writes `dispatch: final metrics end` with `lines` and `complete`, which is `false` when the database stopped answering or the outbox missed its stop budget.

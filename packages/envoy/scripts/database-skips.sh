@@ -15,6 +15,10 @@ github.com/sjawhar/envoy/internal/dispatch/api TestAProjectScopedSearchBehindALo
 github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds is a service level only the timing lane reads (benchtime.Timing, DISPATCH_BENCH_TIMING), which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
 github.com/sjawhar/envoy/internal/dispatch/api TestAnAppendWaitsAtMostOneFillBatchWithThePairStored is a measurement of minutes, run only with DISPATCH_APPEND_COST=1, which CI leaves unset (api_norace_test reads this line; api_test skips the test, which its race binary does not compile)
+github.com/sjawhar/envoy/internal/dispatch/api TestBuildThePrioritiesReadCorpusInto builds the external seed of the both-forms proof only with DISPATCH_PRIORITIES_CORPUS_URL naming a caller-created empty isolated database, which scripts/e2e/dispatch-priorities-both-forms.sh supplies and CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts reads the external answers of the both-forms proof only with DISPATCH_PRIORITIES_ANSWER_FILE naming its captured JSON, which scripts/e2e/dispatch-priorities-both-forms.sh supplies and CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadCostDoesNotGrowWithTheIssues measures a fixture grown to ten times its issues only with DISPATCH_PRIORITIES_HEAVY=1 in a build Job, which CI leaves unset
+github.com/sjawhar/envoy/internal/dispatch/api TestThePrioritiesReadAtTenTimesTheMembers measures unloaded latency at ten times the corpus members only with DISPATCH_PRIORITIES_HEAVY=1 in a build Job, which CI leaves unset
 github.com/sjawhar/envoy/internal/dispatch/api TestRecordTheResultsCIParityURLs records the ci.url values of testdata/results_ci_parity.json, run only with DISPATCH_RECORD_GOLDENS=1 at ciParityURLBase, which CI leaves unset'
 
 work="$(mktemp -d)"

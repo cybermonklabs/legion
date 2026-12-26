@@ -95,7 +95,7 @@ func resultsFamilyMeasures(delta map[string]float64, family seriesHist, unmeasur
 		out = append(out,
 			percentileMeasure(measureResultsP95, family, 0.95, resultsP95Limit),
 			percentileMeasure(measureResultsP99, family, 0.99, resultsP99Limit),
-			errorShareMeasure(measureResults5xx, delta, keepResults, errorShareLimitFamily))
+			errorShareMeasure(measureResults5xx, delta, httpDurationMetric, keepResults, errorShareLimitFamily))
 	}
 	for _, r := range resultsRoutes {
 		h := aggregateHistogram(delta, httpDurationMetric, keepRoute(r.method, r.pattern))

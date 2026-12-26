@@ -32,7 +32,7 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		log := strings.Join([]string{
 			line(from.Add(-time.Second), question, 200, 900, 800),
 			valid,
-			line(from.Add(time.Second), question, 304, 5, 0),
+			line(from.Add(time.Second), question, 304, 5, 0) + " commit=0123456789abcdef0123456789abcdef01234567",
 			line(from.Add(2*time.Second), question, 401, 20, 2),
 			line(from.Add(3*time.Second), question, 499, 30, 7),
 			line(to, question, 503, 1000, 8),

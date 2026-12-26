@@ -128,6 +128,7 @@ const (
 	measureEffectsMissed         = "effects.missed_frames"
 	measureFamilyIDFormat        = "family.%s.%s.%s"
 	measureRouteIDFormat         = "route.%s %s.%s"
+	measurePrioritiesIDFormat    = "priorities.%s.%s.%s"
 	measureProbeIDFormat         = "probe.%s.leaks"
 	measureAgreementFormat       = "series.agreement.%s.p95"
 )

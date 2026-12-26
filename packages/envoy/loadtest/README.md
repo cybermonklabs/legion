@@ -239,6 +239,16 @@ Reports are collected under `LOADTEST_VM_ROOT` on the worker; `down` stops the c
 
 This workflow separates copying the data, replaying the workload, and judging the run.
 
+Before opening the replay window, `loadgen run -source mix` requires the membership and fields fills of `priority_members` to be done.
+It then compares the table with the membership walk and refuses missing or differing rows, or an unreadable census.
+The refusal names the fills needed to rebuild the table on the isolated copy.
+The copy, restore, credential and deployment boundaries below still apply.
+
+The judge separately measures each offered priorities form from `envoy_dispatch_priorities_request_duration_seconds`.
+The measures `priorities.<api>.<form>.p95`, `.p99` and `.5xx_rate` require at most 0.3 s, 1 s and 1 in 1,000 respectively.
+An offered form with no observations is unmeasured, not a measured zero.
+Use `-mix-change` to move or add priorities reads between full and summary forms or API versions; the judge selects forms from the replay's offered entries, not the unchanged capture.
+
 **The copy.** A CronJob in the deployment repo dumps production's `dispatch` database at one snapshot with credentials masked, plus an ordered SHA-256 manifest.
 `cluster.sh restore --dump-bucket <bucket> --dump-prefix dumps/<snapshot>/` loads it into the copy's Postgres pod (production's major version, CPU and memory) as ServiceAccount `dispatch-copy-restore` (`--restore-service-account`), mounting only that prefix read-only via Cloud Storage FUSE CSI.
 `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, or missing Postgres extensions before loading, creating extensions before tables.

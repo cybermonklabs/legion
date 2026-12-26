@@ -317,6 +317,17 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "dispatch_priorities_both_forms_test",
+    size = "small",
+    timeout = "short",
+    src = "e2e/dispatch-priorities-both-forms.test.sh",
+    data = [
+        "e2e/dispatch-priorities-both-forms.sh",
+        "//scripts/e2e/lib:all_files",
+    ],
+)
+
 bun_test(
     name = "bun_test_third_party_notices",
     size = "small",

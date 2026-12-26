@@ -35,11 +35,13 @@ func newHTTPServer(handler http.Handler, now func() time.Time, observer *accessl
 		ConnContext:       connAcceptTime(now),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
-	}
-	if observer != nil {
-		server.BaseContext = func(net.Listener) context.Context {
-			return accesslog.WithObserver(context.Background(), observer)
-		}
+		BaseContext: func(net.Listener) context.Context {
+			ctx := accesslog.WithCommit(context.Background(), buildCommit)
+			if observer != nil {
+				ctx = accesslog.WithObserver(ctx, observer)
+			}
+			return ctx
+		},
 	}
 	return server
 }

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -112,6 +115,40 @@ func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, tar
 	if took := rig.timed(t, route, code, target, login); took >= slowWrite.Seconds() {
 		t.Errorf("GET %s, a response that streams, was observed at %g s, past its first write of %s", target, took, slowWrite)
 	}
+}
+
+func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
+	t.Parallel()
+	rig := newDurationRig(t)
+	const metric = accesslog.PrioritiesRequestDurationMetric
+	for i, request := range prioritytest.RouteForms {
+		t.Run(request.Name, func(t *testing.T) {
+			before := string(rig.registry.Text(metric))
+			route := "/api/" + request.API + "/priorities"
+			took := rig.timed(t, route, "2xx", request.Target, "alice")
+			after := string(rig.registry.Text(metric))
+			for j, form := range prioritytest.RouteForms {
+				labels := `{api="` + form.API + `",form="` + form.Form + `",code="2xx"}`
+				was, _ := accesslogtest.HistogramSeries(t, before, metric, labels)
+				is, _ := accesslogtest.HistogramSeries(t, after, metric, labels)
+				var wantCount int64
+				var wantSum float64
+				if i == j {
+					wantCount, wantSum = 1, took
+				}
+				if count, sum := is.Count-was.Count, is.Sum-was.Sum; count != wantCount || math.Abs(sum-wantSum) > 1e-9 {
+					t.Errorf("%s: added %d observations with sum %g s, want %d with sum %g s", labels, count, sum, wantCount, wantSum)
+				}
+			}
+		})
+	}
+	t.Run("another route", func(t *testing.T) {
+		before := string(rig.registry.Text(metric))
+		rig.timed(t, "/api/v1/whoami", "2xx", "/api/v1/whoami", "alice")
+		if after := string(rig.registry.Text(metric)); after != before {
+			t.Fatalf("another route changed the priorities series:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+	})
 }
 
 // One pattern answers both kinds, and the response decides: a document version's JSON is a reply,

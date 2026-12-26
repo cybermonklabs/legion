@@ -467,6 +467,19 @@ func assertNoReason(t *testing.T, handler http.Handler) {
 	}
 }
 
+// mustPriorityWrite makes one requested change and refuses a response that did not write it.
+func mustPriorityWrite(t *testing.T, handler http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	response := dispatchRequest(t, handler, method, path, body, "alice")
+	if response.Code != want {
+		t.Fatalf("%s %s: status=%d body=%.1000s, want %d", method, path, response.Code, response.Body.String(), want)
+	}
+	return response
+}
+
+// seedPriorityIssue writes one issue through the routes and leaves it in the status the caller
+// named: a create carries no status, so the status is a write of its own, which is also what
+// records the `issue.updated` event the parked fault reads.
 func seedPriorityIssue(t *testing.T, handler http.Handler, project, title, status, parent string, advances []string) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "force": true}

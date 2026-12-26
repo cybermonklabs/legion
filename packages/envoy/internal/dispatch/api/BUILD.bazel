@@ -384,6 +384,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/prioritystore/prioritytest",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/readiness",
@@ -601,6 +602,9 @@ go_test_part(
         "-test.run",
         anchored(APPEND_COST + [
             "TestAnEditPastTheDecodeCapAnswersOverHTTP",
+            "TestBuildThePrioritiesReadCorpusInto",
+            "TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts",
+            "TestThePrioritiesReadCountsPriorityMembersThroughItsPartialIndexes",
             "TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte",
         ]),
     ],
@@ -666,6 +670,9 @@ go_test_part(
         "-test.run",
         anchored([
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
+            "TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite",
+            "TestThePrioritiesReadAtTenTimesTheMembers",
+            "TestThePrioritiesReadCostDoesNotGrowWithTheIssues",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
@@ -777,4 +784,11 @@ filegroup(
 exports_files(
     ["status_change.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/priorities-read-corpus.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

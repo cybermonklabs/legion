@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 
 const (
 	httpDurationMetric            = accesslog.RequestDurationMetric
+	prioritiesDurationMetric      = accesslog.PrioritiesRequestDurationMetric
 	poolAcquireMetric             = store.PoolAcquireMetric
 	liveDeliveryMetric            = events.LiveDeliveryMetric
 	liveDeliveryBeforeStartMetric = events.LiveDeliveryBeforeStartMetric
@@ -125,7 +128,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 		}
 		h := aggregateHistogram(in.Window.Delta, httpDurationMetric, keep)
 		return []measure{percentileMeasure(idOf("p95"), h, 0.95, p95Limit), percentileMeasure(idOf("p99"), h, 0.99, p99Limit),
-			errorShareMeasure(idOf("5xx_rate"), in.Window.Delta, keep, errorShareLimitFamily)}
+			errorShareMeasure(idOf("5xx_rate"), in.Window.Delta, httpDurationMetric, keep, errorShareLimitFamily)}
 	}
 
 	for _, class := range in.Families {
@@ -148,6 +151,42 @@ func runJudgeMeasures(in judgeInput) []measure {
 		measures = append(measures, requestMeasures(idOf, keepRoute(method, pattern), p95Limit, p99Limit)...)
 	}
 
+	seenForms := make(map[[2]string]bool, 4)
+	for _, entry := range in.Entries {
+		if entry.Offered <= 0 {
+			continue
+		}
+		api, form := prioritiesEntryForm(entry.Entry)
+		key := [2]string{api, form}
+		if api == "" || seenForms[key] {
+			continue
+		}
+		seenForms[key] = true
+		p95Limit, p99Limit := percentileLimitsFor(familyOther, kindRead)
+		id95 := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "p95")
+		id99 := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "p99")
+		id5xx := fmt.Sprintf(measurePrioritiesIDFormat, api, form, "5xx_rate")
+		reason := ""
+		if in.Window.Unmeasured {
+			reason = in.Window.Reason
+		} else {
+			reason = in.shortOf(func(labels map[string]string) bool {
+				otherAPI, otherForm := prioritiesEntryForm(labels["method"] + " " + labels["route"])
+				return otherAPI == api && otherForm == form
+			})
+		}
+		if reason != "" {
+			measures = append(measures, unmeasured(id95, unitSeconds, p95Limit, reason),
+				unmeasured(id99, unitSeconds, p99Limit, reason), unmeasured(id5xx, unitRatio, errorShareLimitFamily, reason))
+			continue
+		}
+		keep := func(labels map[string]string) bool { return labels["api"] == api && labels["form"] == form }
+		h := aggregateHistogram(in.Window.Delta, prioritiesDurationMetric, keep)
+		measures = append(measures, percentileMeasure(id95, h, 0.95, p95Limit),
+			percentileMeasure(id99, h, 0.99, p99Limit),
+			errorShareMeasure(id5xx, in.Window.Delta, prioritiesDurationMetric, keep, errorShareLimitFamily))
+	}
+
 	measures = append(measures, unmeasuredWhere(resultsMeasures(in), in.shortOf(keepResults))...)
 	if in.GitHubFake != nil {
 		measures = append(measures, githubBudgetMeasures(in.GitHubFake, in.Measured)...)
@@ -164,7 +203,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	case in.shortOf(all) != "":
 		measures = append(measures, unmeasured(measureErrorsAll5xx, unitRatio, errorShareLimitGlobal, in.shortOf(all)))
 	default:
-		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, all, errorShareLimitGlobal))
+		measures = append(measures, errorShareMeasure(measureErrorsAll5xx, in.Window.Delta, httpDurationMetric, all, errorShareLimitGlobal))
 	}
 
 	for _, path := range events.DeliveryPaths {
@@ -454,6 +493,28 @@ func keepRoute(method, pattern string) func(map[string]string) bool {
 	}
 }
 
+func prioritiesEntryForm(entry string) (api, form string) {
+	route, rawQuery, _ := strings.Cut(entry, "?")
+	switch route {
+	case "GET /api/v1/priorities":
+		query, _ := url.ParseQuery(rawQuery)
+		return accesslog.PrioritiesV1.Label(), accesslog.PrioritiesForm(query.Get("summary") == "true").Label()
+	case "GET /api/v2/priorities":
+		query, _ := url.ParseQuery(rawQuery)
+		if limit, err := strconv.Atoi(query.Get("limit")); len(query["limit"]) != 1 || err != nil || limit != 0 {
+			return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesFull.Label()
+		}
+		for _, value := range query["include"] {
+			if slices.Contains(strings.Split(value, ","), "fault_issues") {
+				return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesFull.Label()
+			}
+		}
+		return accesslog.PrioritiesV2.Label(), accesslog.PrioritiesSummary.Label()
+	default:
+		return "", ""
+	}
+}
+
 func percentileMeasure(id string, h seriesHist, quantile, limit float64) measure {
 	l := limit
 	if h.Count <= 0 {
@@ -472,9 +533,9 @@ func percentileMeasure(id string, h seriesHist, quantile, limit float64) measure
 	}
 }
 
-func errorShareMeasure(id string, delta map[string]float64, keep func(map[string]string) bool, limit float64) measure {
-	total := aggregateHistogram(delta, httpDurationMetric, keep).Count
-	fives := aggregateHistogram(delta, httpDurationMetric, func(labels map[string]string) bool {
+func errorShareMeasure(id string, delta map[string]float64, metric string, keep func(map[string]string) bool, limit float64) measure {
+	total := aggregateHistogram(delta, metric, keep).Count
+	fives := aggregateHistogram(delta, metric, func(labels map[string]string) bool {
 		return keep(labels) && labels["code"] == "5xx"
 	}).Count
 	l := limit

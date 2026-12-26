@@ -17,6 +17,58 @@ import (
 // production's reads of the server's latency read.
 const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 
+// PrioritiesRequestDurationMetric records the request duration by priorities form.
+const PrioritiesRequestDurationMetric = "envoy_dispatch_priorities_request_duration_seconds"
+
+type prioritiesAPI uint8
+
+const (
+	// PrioritiesV1 is the v1 priorities read.
+	PrioritiesV1 prioritiesAPI = iota + 1
+	// PrioritiesV2 is the v2 priorities read.
+	PrioritiesV2
+)
+
+// PrioritiesForm is the answer form the priorities handler chose.
+type PrioritiesForm bool
+
+const (
+	// PrioritiesFull is the full priorities answer.
+	PrioritiesFull PrioritiesForm = false
+	// PrioritiesSummary is the summary priorities answer.
+	PrioritiesSummary PrioritiesForm = true
+)
+
+// Label is the API version's metric label, or empty for an unnoted read.
+func (a prioritiesAPI) Label() string {
+	switch a {
+	case PrioritiesV1:
+		return "v1"
+	case PrioritiesV2:
+		return "v2"
+	default:
+		return ""
+	}
+}
+
+// Label is the answer form's metric label.
+func (f PrioritiesForm) Label() string {
+	if f == PrioritiesSummary {
+		return "summary"
+	}
+	return "full"
+}
+
+type prioritiesLabels struct {
+	api  prioritiesAPI
+	form PrioritiesForm
+}
+
+type prioritiesSeriesKey struct {
+	prioritiesLabels
+	code string
+}
+
 // OtherMethod is the method label of a request whose method no mount of the router takes, so a
 // caller that sends made-up methods cannot grow the series without bound.
 const OtherMethod = "other"
@@ -44,7 +96,8 @@ const OtherMethod = "other"
 // snapshot of every series made so far. The first request of a method, route and status class
 // makes its series under mu and stores a new snapshot that holds it.
 type Observer struct {
-	histogram *metrics.Histogram
+	histogram  *metrics.Histogram
+	priorities map[prioritiesSeriesKey]*metrics.HistogramSeries
 	// methods is the snapshot of the methods the router mounts (Mount): a map no one writes once
 	// it is stored.
 	methods atomic.Pointer[map[string]bool]
@@ -64,6 +117,18 @@ func NewObserver(registry *metrics.Registry, methods []string) *Observer {
 		histogram: registry.NewHistogram(RequestDurationMetric,
 			"The server's time for each answered request, from the route taking it to the end of its last write, or to its first byte for a response that streams (an upgrade's 101, an event stream, an attachment), by method, route pattern and status class.",
 			metrics.LimitBuckets),
+		priorities: make(map[prioritiesSeriesKey]*metrics.HistogramSeries, 20),
+	}
+	priorities := registry.NewHistogram(PrioritiesRequestDurationMetric,
+		"The server's time for each priorities read whose form the handler chose, measured at the same boundary as the request duration, by API version, read form and status class.",
+		metrics.LimitBuckets)
+	for _, api := range []prioritiesAPI{PrioritiesV1, PrioritiesV2} {
+		for _, form := range []PrioritiesForm{PrioritiesFull, PrioritiesSummary} {
+			for _, code := range statusClasses[1:] {
+				observer.priorities[prioritiesSeriesKey{prioritiesLabels{api, form}, code}] =
+					priorities.Series([2]string{"api", api.Label()}, [2]string{"form", form.Label()}, [2]string{"code", code})
+			}
+		}
 	}
 	observer.Mount(methods)
 	observer.series.Store(&map[seriesKey]*metrics.HistogramSeries{})
@@ -101,8 +166,8 @@ func observerOf(ctx context.Context) *Observer {
 	return observer
 }
 
-// observe records one request of method, under route, answered status, that took took.
-func (o *Observer) observe(method, route string, status int, took time.Duration) {
+// observe records both histograms at the same boundary.
+func (o *Observer) observe(method, route string, status int, took time.Duration, priorities prioritiesLabels) {
 	if !(*o.methods.Load())[method] {
 		method = OtherMethod
 	}
@@ -112,6 +177,9 @@ func (o *Observer) observe(method, route string, status int, took time.Duration)
 		series = o.made(key)
 	}
 	series.Observe(took.Seconds())
+	if series := o.priorities[prioritiesSeriesKey{priorities, key.code}]; series != nil {
+		series.Observe(took.Seconds())
+	}
 }
 
 // made is key's series, which it makes and adds to a new snapshot where the snapshot holds none.

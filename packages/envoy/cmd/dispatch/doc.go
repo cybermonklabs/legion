@@ -315,6 +315,17 @@
 // each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
 // A scrape opens no pool.
 //
+// envoy_dispatch_priorities_request_duration_seconds{api, form, code} is a histogram of the
+// server's time for each priorities read, from the route taking the request to the end of its
+// answer's last write, or to its handler's return where it wrote nothing. api is v1 or v2, the
+// version whose route served the read. form is summary or full, the read the handler chose before
+// it read: summary for GET /api/v1/priorities?summary=true and for GET /api/v2/priorities with
+// limit=0 and no include=fault_issues, full for every other. code is the status class of the
+// answer: 4xx for a request its client closed, 5xx for a handler that panicked. A read that fails
+// is timed under the form it tried. A request whose handler noted no form, which is every other
+// route and a priorities read refused before it chose one, adds nothing. Its bounds are
+// metrics.LimitBuckets, from 5 ms to 60 s, with 300 ms among them.
+//
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
 // logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
@@ -331,7 +342,7 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
-// It also serves the five series of the load test and production's reads of the server
+// It also serves the six series of the load test and production's reads of the server
 // (docs/site/src/content/docs/dispatch/server/load-test-series.md).
 //
 // envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no

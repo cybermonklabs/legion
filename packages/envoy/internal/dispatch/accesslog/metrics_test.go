@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -142,6 +143,25 @@ func newObservedRig() observedRig {
 // server's base context carries it to every request (WithObserver).
 func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route string, handler http.HandlerFunc) {
 	HandlerOn(route, handler, rig.clock, nil, nil).ServeHTTP(w, request.WithContext(WithObserver(request.Context(), rig.observer)))
+}
+
+func TestAPrioritiesReadThatFailsIsTimedUnderItsForm(t *testing.T) {
+	rig := newObservedRig()
+	const route = "/api/v2/priorities"
+	w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
+	rig.serve(w, httptest.NewRequest(http.MethodGet, route+"?limit=0", nil), route, func(w http.ResponseWriter, r *http.Request) {
+		NotePrioritiesForm(r.Context(), PrioritiesV2, PrioritiesSummary)
+		rig.clock.Advance(20 * time.Millisecond)
+		http.Error(w, "could not read priorities", http.StatusServiceUnavailable)
+		rig.clock.Advance(time.Second)
+	})
+	requireObserved(t, rig.registry, http.MethodGet, route, "5xx", 0.03)
+	form, found := accesslogtest.HistogramSeries(t, string(rig.registry.Text(PrioritiesRequestDurationMetric)),
+		PrioritiesRequestDurationMetric, `{api="v2",form="summary",code="5xx"}`)
+	request, _ := requestSeries(t, rig.registry, http.MethodGet, route, "5xx")
+	if !found || form.Count != request.count || form.Sum != request.sum {
+		t.Fatalf("priorities series = %+v, found %t; request series = %+v", form, found, request)
+	}
 }
 
 // The state table of the request series (envoy_dispatch_http_request_duration_seconds): each
@@ -366,8 +386,8 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 // nothing, so timing a request adds no allocation to the request.
 func TestAWarmObservationAllocatesNothing(t *testing.T) {
 	observer := NewObserver(metrics.New(), []string{http.MethodGet})
-	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
-	allocs := testing.AllocsPerRun(1000, func() { observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond) })
+	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond, prioritiesLabels{})
+	allocs := testing.AllocsPerRun(1000, func() { observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond, prioritiesLabels{}) })
 	if allocs != 0 {
 		t.Fatalf("an observation in a series that exists allocates %v times, want 0", allocs)
 	}
@@ -379,7 +399,7 @@ func TestAWarmObservationAllocatesNothing(t *testing.T) {
 func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 	registry := metrics.New()
 	observer := NewObserver(registry, []string{http.MethodGet})
-	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
+	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond, prioritiesLabels{})
 	observer.mu.Lock()
 	locked := true
 	defer func() {
@@ -388,7 +408,7 @@ func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 		}
 	}()
 	testwait.Returns(t, "an observation in a series that exists, while the observer's lock is held", func() {
-		observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
+		observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond, prioritiesLabels{})
 	})
 	observer.mu.Unlock()
 	locked = false
@@ -415,7 +435,7 @@ func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 				defer done.Done()
 				observing.Done()
 				<-start
-				observer.observe(http.MethodGet, "/r"+strconv.Itoa(route), http.StatusOK, time.Millisecond)
+				observer.observe(http.MethodGet, "/r"+strconv.Itoa(route), http.StatusOK, time.Millisecond, prioritiesLabels{})
 			}()
 		}
 	}
@@ -449,7 +469,7 @@ func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 			observing.Done()
 			<-start
 			for range each {
-				observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
+				observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond, prioritiesLabels{})
 			}
 		}()
 	}
@@ -464,7 +484,7 @@ func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 	if other.count+get.count != workers*each {
 		t.Fatalf("%d requests under %s and %d under GET, want %d in all\n%s", other.count, OtherMethod, get.count, workers*each, registry.Text(RequestDurationMetric))
 	}
-	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
+	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond, prioritiesLabels{})
 	if after, _ := requestSeries(t, registry, http.MethodGet, "/r", "2xx"); after.count != get.count+1 {
 		t.Fatalf("a request observed after Mount returned: GET count %d, want %d\n%s", after.count, get.count+1, registry.Text(RequestDurationMetric))
 	}

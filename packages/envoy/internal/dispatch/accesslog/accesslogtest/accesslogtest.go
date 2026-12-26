@@ -2,11 +2,14 @@ package accesslogtest
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 const Message = "dispatch: request"
@@ -57,4 +60,65 @@ func Timings(t testing.TB, line string) [4]int64 {
 		read[index], _ = strconv.ParseInt(match[index+1], 10, 64)
 	}
 	return read
+}
+
+// SlowWriter is a response writer whose every Write and Flush takes its time on its fake clock
+// before the bytes go, as a slow client's does, so a reply timed to the end of its last write is
+// observed at least that long after its route took it. Its ResponseRecorder holds what it was
+// sent.
+type SlowWriter struct {
+	*httptest.ResponseRecorder
+	clock *clocktest.Fake
+	per   time.Duration
+}
+
+// NewSlowWriter is a SlowWriter onto a new httptest.ResponseRecorder whose every Write and Flush
+// moves clock on by per.
+func NewSlowWriter(clock *clocktest.Fake, per time.Duration) *SlowWriter {
+	return &SlowWriter{ResponseRecorder: httptest.NewRecorder(), clock: clock, per: per}
+}
+
+func (w *SlowWriter) Write(body []byte) (int, error) {
+	w.clock.Advance(w.per)
+	return w.ResponseRecorder.Write(body)
+}
+
+func (w *SlowWriter) Flush() {
+	w.clock.Advance(w.per)
+	w.ResponseRecorder.Flush()
+}
+
+// Series is one label set of a histogram as its exposition text holds it: how many observations
+// it counted and their sum.
+type Series struct {
+	Count int64
+	Sum   float64
+}
+
+// HistogramSeries reads the series of the histogram metric whose labels are labels, as the text
+// writes them (`{api="v1",form="full",code="2xx"}`), from text, the exposition text a registry
+// or /metrics serves, and whether text holds it at all: a label set nothing observed has no
+// lines. A count or a sum that does not parse fails t.
+func HistogramSeries(t testing.TB, text, metric, labels string) (Series, bool) {
+	t.Helper()
+	var series Series
+	found := false
+	for line := range strings.SplitSeq(text, "\n") {
+		space := strings.LastIndexByte(line, ' ')
+		if space < 0 {
+			continue
+		}
+		var err error
+		switch line[:space] {
+		case metric + "_count" + labels:
+			series.Count, err = strconv.ParseInt(line[space+1:], 10, 64)
+			found = true
+		case metric + "_sum" + labels:
+			series.Sum, err = strconv.ParseFloat(line[space+1:], 64)
+		}
+		if err != nil {
+			t.Fatalf("the histogram sample %q: %v", line, err)
+		}
+	}
+	return series, found
 }

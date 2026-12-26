@@ -208,8 +208,8 @@ func TestTheFinalMetricsLogSettingTurnsOnTheFinalLines(t *testing.T) {
 	accesslog.NewObserver(registry, nil)
 	step(true)
 	lines, end := finalLines(t, logged)
-	if len(lines) != 2 || end["lines"] != float64(2) || end["complete"] != true {
-		t.Fatalf("the final lines are %q and the end line %v, want the request series' HELP and TYPE and lines=2 complete=true", lines, end)
+	if len(lines) != 4 || end["lines"] != float64(4) || end["complete"] != true {
+		t.Fatalf("the final lines are %q and the end line %v, want both request histograms' HELP and TYPE and lines=4 complete=true", lines, end)
 	}
 }
 

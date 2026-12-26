@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -213,7 +214,90 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit="" credential=shared-token`)
+}
+
+func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
+	const announcement = "dispatch: every live server process serves one build; announced it"
+	const announced = "fedcba9876543210fedcba9876543210fedcba98"
+	for _, row := range []struct{ name, commit, field string }{
+		{"a build stamped with its commit", "0123456789abcdef0123456789abcdef01234567", "commit=0123456789abcdef0123456789abcdef01234567"},
+		{"a build that carries none", "", `commit=""`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			mux := http.NewServeMux()
+			mux.Handle("GET /answers", Handler("/answers", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				slog.Info(announcement, "commit", announced, "seq", 1, "processes", 2)
+			}), nil))
+			mux.Handle("GET /fails", Handler("/fails", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			}), nil))
+			mux.Handle("GET /aborts", Handler("/aborts", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			}), nil))
+			mux.Handle("GET /reads", Handler("/reads", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				Member(r, "/single", "/single", http.StatusServiceUnavailable, time.Millisecond, 7)
+			}), nil))
+			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
+				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
+			})
+			served := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mux.ServeHTTP(w, r.WithContext(WithCommit(r.Context(), row.commit)))
+			})
+			for _, request := range []*http.Request{
+				httptest.NewRequest(http.MethodGet, "/answers", nil),
+				httptest.NewRequest(http.MethodGet, "/fails", nil),
+				httptest.NewRequest(http.MethodGet, "/aborts", nil),
+				httptest.NewRequest(http.MethodPost, "/refused", nil),
+				httptest.NewRequest(http.MethodGet, "/reads", nil),
+			} {
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+							panic(recovered)
+						}
+					}()
+					served.ServeHTTP(httptest.NewRecorder(), request)
+				}()
+			}
+
+			lines := accesslogtest.Lines(logged.String())
+			if len(lines) != 6 {
+				t.Fatalf("want six access-log lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			const memberLine = 4
+			requestField := regexp.MustCompile(` github_calls=\d+ ` + regexp.QuoteMeta(row.field) + `(?: |$)`)
+			memberField := regexp.MustCompile(` bytes=\d+ ` + regexp.QuoteMeta(row.field) + ` member_of=/reads(?: |$)`)
+			for i, line := range lines {
+				field, place := requestField, "github_calls"
+				if i == memberLine {
+					field, place = memberField, "bytes"
+				}
+				if !field.MatchString(line) || strings.Count(line, " commit=") != 1 {
+					t.Errorf("access-log line %q does not carry %s once, right after %s", line, row.field, place)
+				}
+			}
+			carries(t, lines[0], `status=200`, `credential=shared-token`)
+			carries(t, lines[1], `status=500`)
+			carries(t, lines[2], `status=500`, `aborted=true`)
+			carries(t, lines[3], `route=`+RefusedRoute+` `, `status=400`)
+			carries(t, lines[memberLine], `route=/single `, `status=503`)
+			carries(t, lines[5], `route=/reads `, `status=200`)
+
+			var announcements []string
+			for _, written := range strings.Split(logged.String(), "\n") {
+				if strings.Contains(written, `msg="`+announcement+`"`) {
+					announcements = append(announcements, written)
+				}
+			}
+			if len(announcements) != 1 || strings.Count(announcements[0], " commit=") != 1 || !strings.Contains(announcements[0], " commit="+announced+" ") {
+				t.Fatalf("the announcement written while a request was served reads %q, want one line with its own commit=%s alone", announcements, announced)
+			}
+		})
+	}
 }
 
 func TestTheLineSumsWhatItsTimingWasGivenFromEveryGoroutine(t *testing.T) {
@@ -518,11 +602,11 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 				if strings.Contains(got, "read_shape") {
 					t.Fatalf("access-log line %q of a request nothing was noted on carries read_shape", got)
 				}
-				carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
+				carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit="" credential=shared-token`)
 				return
 			}
 			last := row.shapes[len(row.shapes)-1]
-			carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 read_shape=`+strconv.Quote(last)+` credential=shared-token`)
+			carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 commit="" read_shape=`+strconv.Quote(last)+` credential=shared-token`)
 			if strings.Count(got, "read_shape=") != 1 {
 				t.Errorf("access-log line %q names read_shape other than once", got)
 			}
@@ -944,9 +1028,9 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		absent                      []string
 	}{
 		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
-			want: []string{` github_calls=0 web_build=/assets/index-a.js`}},
+			want: []string{` github_calls=0 commit="" web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
-			want: []string{` github_calls=0 web_build=/assets/index-b.js`}},
+			want: []string{` github_calls=0 commit="" web_build=/assets/index-b.js`}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
 			absent: []string{"web_build=", "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",

@@ -23,7 +23,9 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type mixTags struct {
@@ -135,6 +137,11 @@ func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 
 func (st *step) prepareMix(ctx context.Context) error {
 	s := st.cfg.mixReplay
+	census, err := checkMixPriorityMembers(ctx, st.cfg.ep.pg)
+	if err != nil {
+		return err
+	}
+	st.lg.Printf("mix preflight: priority_members equals its walk:\n%s", census)
 	pools, err := loadMixPools(ctx, st.cfg.ep.pg, s)
 	if err != nil {
 		return err
@@ -173,6 +180,69 @@ func (st *step) prepareMix(ctx context.Context) error {
 		planned.liveSockets, liveOpens, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources), len(pools.uploadSizes), mixUploadsWords[of], sumSizes(pools.uploadSizes),
 		len(pools.handoffIssues), handoffsOf)
 	return nil
+}
+
+const mixPriorityMembersRefill = "to write it again, with no writer on the copy's database run " +
+	"`delete from public.priority_members;` and set the progress row of each of its fills the copy " +
+	"holds back to its start (`update public.<fill> set cursor = '', done = false, completed_at = null;` " +
+	"for priority_members_fill and priority_members_fields_fill), then start a Dispatch server of " +
+	"this build on it, whose boot fills write every issue's rows again, and wait until each fill " +
+	"records itself done (loadgen seed-finish) before the replay"
+
+var mixPriorityMembersFills = [...]string{"priority_members_fill", "priority_members_fields_fill"}
+
+func mixFillsNotDone(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) ([]string, error) {
+	var notDone []string
+	for _, table := range mixPriorityMembersFills {
+		present := "select to_regclass('public." + table + "') is not null"
+		var exists bool
+		if err := db.QueryRow(ctx, present).Scan(&exists); err != nil {
+			return nil, fmt.Errorf("%s: %w", present, err)
+		}
+		if !exists {
+			continue
+		}
+		read := "select coalesce((select done from public." + table + "), false)"
+		var done bool
+		if err := db.QueryRow(ctx, read).Scan(&done); err != nil {
+			return nil, fmt.Errorf("%s: %w", read, err)
+		}
+		if !done {
+			notDone = append(notDone, table)
+		}
+	}
+	return notDone, nil
+}
+
+func checkMixPriorityMembers(ctx context.Context, pgURL string) (string, error) {
+	database, err := store.Open(ctx, pgURL)
+	if err != nil {
+		return "", fmt.Errorf("mix preflight: open the copy's database: %w", err)
+	}
+	defer database.Pool.Close()
+	notDone, err := mixFillsNotDone(ctx, database.Pool)
+	if err != nil {
+		return "", fmt.Errorf("mix preflight: the records of the fills of priority_members cannot be read (%w); %s",
+			err, mixPriorityMembersRefill)
+	}
+	if len(notDone) > 0 {
+		return "", fmt.Errorf("mix preflight: these fills of priority_members have not recorded themselves done: %s; until each has, the replay's priorities reads walk the issues, or take the stored values from issues, rather than read the table alone. A Dispatch server of this build on the copy runs them: wait until each records itself done (loadgen seed-finish), or, %s",
+			strings.Join(notDone, ", "), mixPriorityMembersRefill)
+	}
+	report, err := graphcensus.CensusPriorityMembers(ctx, database)
+	if err != nil {
+		return "", fmt.Errorf("mix preflight: the census of priority_members cannot be read (%w); a copy this build migrated holds the table; %s",
+			err, mixPriorityMembersRefill)
+	}
+	var census strings.Builder
+	report.Write(&census)
+	if !report.Equal() {
+		return census.String(), fmt.Errorf("mix preflight: priority_members differs from its walk (%d difference(s)), so the replay's priorities reads would not answer as production's do; %s:\n%s",
+			report.Differences(), mixPriorityMembersRefill, census.String())
+	}
+	return census.String(), nil
 }
 
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
