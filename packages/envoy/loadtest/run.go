@@ -695,6 +695,8 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 		meta.Replay = &st.replay.meta
+	} else if err := a.primeConditionalRoutes(ctx, st); err != nil {
+		return err
 	}
 
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
@@ -1074,11 +1076,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		defer wg.Wait()
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
-			rt, path := st.requestPath(p, r)
-			id := who{}
-			if rt.Person {
-				id.person = fmt.Sprintf("person-%d", r.IntN(7))
-			}
+			rt, path, id := st.requestRead(p, r)
 			if in {
 				rs := load.routes[rt.Name]
 				rs.scheduled++
@@ -1096,16 +1094,21 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			st.inflight.Add(1)
 			wg.Go(func() {
 				defer st.inflight.Add(-1)
-				res := a.call(ctx, "GET", path, id, nil)
+				res, _ := a.sendRoute(ctx, rt, path, id)
 				if !in {
 					return
 				}
-				load.recs.add(reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
-					at: res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait})
+				load.recs.add(routeRecord(rt, res))
 			})
 		})
 	}()
 	return load, closed
+}
+
+func routeRecord(rt *route, res callResult) reqRec {
+	return reqRec{route: rt.Name, status: res.status, transport: res.err != nil, code: res.code, connFailure: res.connFailure,
+		tolerated: rt.Conditional && res.err == nil && res.status == http.StatusNotModified,
+		at:        res.start, latency: time.Duration(res.end - res.arrival()), connWait: res.connWait}
 }
 
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
@@ -1118,6 +1121,15 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 		return rt, rt.renderPolls(is, project, p.polls, r)
 	}
 	return rt, rt.render(is, project)
+}
+
+func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
+	rt, path := st.requestPath(p, r)
+	reader := who{}
+	if rt.Person {
+		reader.person = fmt.Sprintf("person-%d", r.IntN(7))
+	}
+	return rt, path, reader
 }
 
 type probes struct {
