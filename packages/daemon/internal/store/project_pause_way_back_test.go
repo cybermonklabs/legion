@@ -32,6 +32,7 @@ func TestTheProjectPauseWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	queue("dispatch_message", `{"op": "pause_stop", "claim": "`+role+`"}`)
 	queue("dispatch_message", `{"op": "start", "pause": 1}`)
 
+	runTheWaysBack(t, openWayBackConn(t, store), idleReleaseRemovedVersion-1, 0, "LEGION")
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, projectPauseVersion, projectPauseRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

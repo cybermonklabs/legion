@@ -38,7 +38,7 @@ func TestTheBootRestoresAProjectOfProductionSizeWellInsideItsBudget(t *testing.T
 		session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
 		abandoned_session)
 		select 'legion-sjawharlegion-legion-' || n || '-implementer', 'sjawharlegion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 1,
-			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'retired', '', 0, 0, 0, 0,
+			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'queued', '', 0, 0, 0, 0,
 			case when n % 2 = 0 then jsonb_build_object('session', a,
 				'sessionFile', '/state/sessions/--w--/2026-11-15T00-00-00-000Z_' || a || '.jsonl',
 				'why', 'a retry asked for a new session', 'at', '2026-11-16T00:00:00Z') end
@@ -225,32 +225,32 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 	controllerReady := backfillNow.Add(-10 * time.Hour)
 
 	released := supervise.Claim{Token: token(t, "LEGION-9", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-9",
-		Role: claim.RoleReviewer, Generation: 3, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		Role: claim.RoleReviewer, Generation: 3, State: supervise.StateQueued,
 		Session: "ses-released", SessionFile: "/sessions/ses-released.jsonl", LastReady: ready,
 		Abandoned: supervise.AbandonedSession{Session: "ses-released-before", SessionFile: "/sessions/ses-released-before.jsonl",
 			Why: "a fresh session", At: backfillNow.Add(-5 * time.Hour)}}
 	controller := supervise.Claim{Token: claim.ControllerToken(legionProject), Project: legionProject, Role: claim.RoleController,
-		Generation: 7, State: supervise.StateRetired, Session: "ses-controller", SessionFile: "/sessions/ses-controller.jsonl", LastReady: controllerReady}
+		Generation: 7, State: supervise.StateQueued, Session: "ses-controller", SessionFile: "/sessions/ses-controller.jsonl", LastReady: controllerReady}
 	failed := supervise.Claim{Token: token(t, "LEGION-10", claim.RoleTester), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-10",
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateFailed, Failure: "its launches failed"}
 	retired := supervise.Claim{Token: registered.Token, Project: legionProject, Tree: "LEGION-1", Issue: registered.Issue, Role: registered.Role,
-		Generation: 2, State: supervise.StateRetired, Session: registered.Session, SessionFile: "/elsewhere.jsonl", LastReady: ready}
+		Generation: 2, State: supervise.StateQueued, Session: registered.Session, SessionFile: "/elsewhere.jsonl", LastReady: ready}
 	forgotten := supervise.Claim{Token: token(t, "LEGION-8", claim.RoleImplementer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-8",
-		Role: claim.RoleImplementer, Generation: 2, State: supervise.StateRetired,
+		Role: claim.RoleImplementer, Generation: 2, State: supervise.StateQueued,
 		Abandoned: supervise.AbandonedSession{Session: "ses-forgotten", SessionFile: "/sessions/ses-forgotten.jsonl",
 			Why: "an operator cleared it", At: backfillNow.Add(-7 * time.Hour)}}
 	taker := supervise.Claim{Token: token(t, "LEGION-11", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-11",
-		Role: claim.RoleReviewer, Generation: 1, State: supervise.StateRetired, Session: "ses-released-first", SessionFile: "/sessions/taken.jsonl"}
+		Role: claim.RoleReviewer, Generation: 1, State: supervise.StateQueued, Session: "ses-released-first", SessionFile: "/sessions/taken.jsonl"}
 	deleted, err := claim.AgentToken(legionProject, "LEGION-12", claim.Agent("implementer-2"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	subOwnerToken := token(t, "LEGION-13", claim.RoleTester)
 	subOwner := supervise.Claim{Token: subOwnerToken, Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-13", Role: claim.RoleSubOwner,
-		Generation: 1, State: supervise.StateRetired, Session: "ses-sub-owner", SessionFile: "/sessions/ses-sub-owner.jsonl",
+		Generation: 1, State: supervise.StateQueued, Session: "ses-sub-owner", SessionFile: "/sessions/ses-sub-owner.jsonl",
 		Abandoned: supervise.AbandonedSession{Session: "ses-sub-owner-before", SessionFile: "/sessions/ses-sub-owner-before.jsonl", Why: "a fresh session"}}
 	for _, c := range []supervise.Claim{released, controller, failed, retired, forgotten, taker} {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
