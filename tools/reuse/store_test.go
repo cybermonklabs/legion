@@ -369,6 +369,66 @@ func TestInvalidateWritesNoWithdrawalAfterTheCancellationItSawAsItWrote(t *testi
 	}
 }
 
+type checkingContext struct {
+	context.Context
+	atCheck func()
+}
+
+func (c *checkingContext) Err() error {
+	err := c.Context.Err()
+	if at := c.atCheck; at != nil {
+		c.atCheck = nil
+		at()
+	}
+	return err
+}
+
+func TestTheMemoryStoreWritesNoWithdrawalAfterACancellationItSawWhileItWaitedForTheStore(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checking := &checkingContext{Context: ctx}
+	store := newMemory(time.Now)
+	rec, late := recordOf("run-1", "h"), recordOf("run-2", "h")
+	mustAdd(t, store, rec)
+	locked, checked, cancelled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	added := make(chan error, 1)
+	store.now = func() time.Time {
+		close(locked)
+		<-checked
+		cancel()
+		close(cancelled)
+		return time.Now()
+	}
+	store.step = func(name string) {
+		if name != stepWithdraw {
+			return
+		}
+		go func() { added <- store.Add(t.Context(), late) }()
+		<-locked
+		checking.atCheck = func() {
+			close(checked)
+			<-cancelled
+		}
+	}
+	marked, err := store.Invalidate(checking, testUnit(), AnswerMap{fileQ: {Hash: "h"}}, Cause{Run: "weekly-9", Commit: "c", Reason: "the test failed"})
+	if held := <-added; held != nil {
+		t.Fatalf("the Add that held the store: %v", held)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Invalidate = (%v, %v), want a cancellation", marked, err)
+	}
+	if len(marked) != 0 {
+		t.Fatalf("Invalidate named %v after the cancellation it saw while it waited for the store, want none", marked)
+	}
+	if held := mustInvalidations(t, store); len(held) != 0 {
+		t.Fatalf("it withdrew %d records after the cancellation it saw while it waited for the store, want none", len(held))
+	}
+	if dec := decideFrom(t, store, "h"); !dec.Reuse {
+		t.Fatalf("after the cancelled invalidation the record runs for %q, want it still reusable", dec.Reason)
+	}
+}
+
 func TestADamagedInvalidationStillWithdrawsItsRecord(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

@@ -182,7 +182,9 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 			if err := ctx.Err(); err != nil {
 				return marked, err
 			}
-			m.withdraw(name, rec.ID, cause)
+			if err := m.withdraw(ctx, name, rec.ID, cause); err != nil {
+				return marked, err
+			}
 			marked = append(marked, rec.ID)
 		}
 		unreadable = set.unreadableError()
@@ -190,15 +192,19 @@ func (m *memory) Invalidate(ctx context.Context, unit Unit, answers Answers, cau
 	return marked, errors.Join(ctx.Err(), unreadable)
 }
 
-func (m *memory) withdraw(name string, id RecordID, cause Cause) {
+func (m *memory) withdraw(ctx context.Context, name string, id RecordID, cause Cause) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if m.invalid[name] == nil {
 		m.invalid[name] = Invalidations{}
 	}
 	if _, held := m.invalid[name][id]; !held {
 		m.invalid[name][id] = cause
 	}
+	return nil
 }
 
 func holdingRecords(ctx context.Context, set RecordSet, snap snapshot, seen map[RecordID]bool, step stepHook) ([]Record, bool) {
