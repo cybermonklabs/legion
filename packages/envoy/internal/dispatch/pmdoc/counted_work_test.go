@@ -239,7 +239,7 @@ func buildCounted(t *testing.T) error {
 		_, countedBuild.modules, err = countedPackages(listed)
 		return err
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-tags", testcheckout.Tags, "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -258,7 +258,7 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, "go", "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, "go", "test", "-c", "-tags", testcheckout.Tags, "-race=false",
 		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
 		return err
 	}

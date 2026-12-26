@@ -917,7 +917,7 @@ def build_of(attributes: dict) -> tuple:
     any of them are two programs, so a test may run in each: pmdoc's tables with inlining and
     without it, the merge-order shape tests stamped and unstamped, a two-build scenario's inner
     under the scenario's tag."""
-    return (tuple(sorted(set(strings(attributes, "gotags")))), tuple(strings(attributes, "gc_goopts")),
+    return (tuple(sorted(set(bazel_patterns.built_gotags(strings(attributes, "gotags"))))), tuple(strings(attributes, "gc_goopts")),
             tuple(sorted(string_dict(attributes, "x_defs").items())))
 
 

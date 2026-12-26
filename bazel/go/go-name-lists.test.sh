@@ -1812,6 +1812,25 @@ check "names those two parts" \
 check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
+echo "case: a flattened configured tag list and its default branch are the same build"
+extra=$(
+  RULE_GOTAGS=testhooks,smoke,testhooks part daemon_configured_test on '^(TestA)$$'
+  RULE_GOTAGS=testhooks part daemon_default_test on '^(TestA)$$'
+)$'\n'
+run_check configured_default
+check "the two parts both run TestA: exits 1" "$(is "$status" 1)"
+check "names the configured and explicit-default parts" \
+  "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_configured_test and $pkg:daemon_default_test")"
+check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
+extra=$(
+  RULE_GOTAGS=testhooks,smoke,testhooks part daemon_configured_test on '^(TestA)$$'
+  RULE_GOTAGS=testhooks,smoke part daemon_default_test on '^(TestA)$$'
+)$'\n'
+run_check configured_feature
+check "the control: a real feature tag makes a different build: exits 0" "$(is "$status" 0)"
+check "the control says nothing" "$(is "$out" "")"
+extra=
+
 echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
 defaults
 extra="$(part daemon_check_states_test on '^(TestB)$$')"$'\n'

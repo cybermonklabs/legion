@@ -139,6 +139,8 @@ The checker lists the built binary without running the cases, verifies the parti
 Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
 
 Remove stale rows when deleting statically enumerated cases.
+Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
+The actual build tags and skip filter still apply.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 
 ## What a test's deadline does when it passes

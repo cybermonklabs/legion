@@ -328,25 +328,6 @@ func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testi
 	}
 }
 
-//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
-func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *testing.T) {
-	restore, err := pmdoc.UseStagedBlockForTest("future", false)
-	if err != nil {
-		t.Fatalf("stage the future block as not creatable: %v", err)
-	}
-	testcleanup.Add(t, restore)
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	staged := "before\n\n:::future{#future-1}\nBody.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, staged)
-	if _, _, err := rebuildDocument(t, service, artifactID, nil); err != nil {
-		t.Fatalf("rebuild from a version holding an element this build cannot create: %v", err)
-	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
-		t.Fatalf("the rebuilt document reads %q (%v), want the version's %q", text, err, staged)
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.

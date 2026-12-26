@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
 )
 
@@ -63,7 +64,7 @@ func countedWalkBinary(t *testing.T) string {
 		}
 		build.dir = dir
 		binary := filepath.Join(dir, "api.test")
-		err = countedWalkGo(testwait.Context(t), "test", "-c", "-o", binary, "-vet=off",
+		err = countedWalkGo(testwait.Context(t), "test", "-c", "-tags", testcheckout.Tags, "-o", binary, "-vet=off",
 			"-covermode=atomic", "-coverpkg="+strings.Join(countedWalkPackages, ","), ".")
 		if err != nil {
 			build.failed = fmt.Sprintf("the build of the counted test binary: %v", err)

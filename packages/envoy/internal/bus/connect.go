@@ -117,9 +117,7 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 			if connectedCB != nil {
 				connectedCB(nc)
 			}
-			if gate := firstConnectGate.Load(); gate != nil {
-				<-*gate
-			}
+			awaitFirstConnectGate()
 			refusals.reset()
 			server := natsconn.ServerPosition(urls, nc.ConnectedUrl())
 			if connected != nil {

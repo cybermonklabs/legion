@@ -87,9 +87,10 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
-go test -count=1 -run '^TestName$' ./internal/bus/
+go test -tags testhooks -timeout 20m ./...
+go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
+go vet -tags testhooks ./...
 go vet ./...
 go run ./cmd/dispatch-modules lint
 bash scripts/code-rules-vet.sh
@@ -103,6 +104,11 @@ Pass `--exact` after changing inputs that can affect the output of `write`.
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
+
+The test hooks, and every test that uses one, build only under `testhooks`, so the tests run
+with it, as Bazel builds every test of this module. Without the tag, `go test` builds the
+production code and skips each test that uses a hook, and still prints `ok`; the untagged
+`go vet ./...` checks that the production build compiles.
 
 Plain `go vet ./...` runs none of the code rules under `internal/lint`.
 `bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.

@@ -13,21 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func init() {
-	readRowDrives["GET /api/v2/design-gate-changes"] = rowDrive{
-		target:    "/api/v2/design-gate-changes?day=" + sightDesignGateDay,
-		statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`),
-	}
-	sightWalkSeeds = append(sightWalkSeeds, seedHiddenDesignGateChange)
-}
-
 const sightDesignGateDay = "2026-12-07"
-
-func seedHiddenDesignGateChange(t *testing.T, tour *routeTour, f *sightFixture) {
-	t.Helper()
-	seedExec(t, tour.database, "record a design-gate change of HIDDEN's issue", `insert into design_gate_changes (issue, changed_at) values ($1, $2)`,
-		f.hidden.issue, time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC))
-}
 
 func designGateChangeCount(t *testing.T, database *store.Store, issue string) int64 {
 	t.Helper()
