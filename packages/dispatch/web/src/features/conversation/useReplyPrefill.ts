@@ -51,7 +51,6 @@ export function useReplyPrefill({
     previousReplyRef.current = replyTo.id;
     const takeFocus = () => {
       if (standing || replyKept) return;
-      if (movedFrom === undefined && replyFocus.onReply(replyTo.id)) return;
       replyFocus.keepReply(replyTo.id);
       field.current?.textarea()?.focus();
     };
