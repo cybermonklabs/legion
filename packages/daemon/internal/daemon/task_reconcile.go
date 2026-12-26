@@ -1299,6 +1299,20 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 			Finished: slot.CompletedWithoutCommit || done && slot.ClosedAt == nil, Cancelled: slot.Cancelled,
 		})
 	}
+	for _, slot := range snapshot.Tasks {
+		if slot.Role != "merger" || slot.Serves == nil || slot.Cancelled || slot.ClosedAt != nil || slot.ReleaseID != "" {
+			continue
+		}
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !attempt.Current || attempt.TaskKey != slot.Key || attempt.TeamRun != slot.TeamRun ||
+			attempt.Report != nil || len(attempt.Launches) == 0 {
+			continue
+		}
+		launch := attempt.Launches[len(attempt.Launches)-1]
+		if launch.Session != "" && !launch.Retired && launch.EndedAt == nil {
+			return append(selected, taskgraph.TaskSettlement{})
+		}
+	}
 	return selected
 }
 

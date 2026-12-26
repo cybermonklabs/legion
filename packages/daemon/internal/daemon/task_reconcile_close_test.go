@@ -114,6 +114,18 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		defer mu.Unlock()
 		return append([]dispatch.CloseRequest(nil), closeRequests...)
 	}
+	withMerger := func(s *dispatch.WorkflowSnapshot) {
+		const merger = "generated/merger/1/code"
+		s.Attempts[0].Delivered = true
+		s.Tasks = append(s.Tasks, dispatch.WorkflowTaskSlot{
+			ID: merger, Key: merger, Role: "merger", Serves: new("code"), Attempt: "attempt-merger", TeamRun: "team",
+		})
+		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{
+			ID: "attempt-merger", Task: merger, TaskKey: merger, Current: true, TeamRun: "team",
+			Inputs:   []dispatch.WorkflowInput{{Attempt: "attempt-implementation"}},
+			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "original-merger"}},
+		})
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*dispatch.WorkflowSnapshot)
@@ -130,6 +142,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		{"check waiting", func(s *dispatch.WorkflowSnapshot) {
 			s.Attempts[1].Decision, s.Attempts[1].PassStands = "waiting", false
 		}},
+		{"the confirmed merger still owes its report", withMerger},
 		{"current task wait unresolved", func(s *dispatch.WorkflowSnapshot) {
 			s.People.Waits = append(s.People.Waits, dispatch.WorkflowWait{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true})
 		}},
@@ -206,6 +219,20 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 	got = requests()
 	if len(got) != 6 || got[4].ExpectedRevision != 15 || got[5].ExpectedRevision != 16 || got[4].RequestID == got[5].RequestID {
 		t.Fatalf("close requests after all tasks were cancelled = %+v, want one at each of the new evidence revisions", got)
+	}
+	for i, completed := range []bool{true, false} {
+		snapshot := settled()
+		withMerger(&snapshot)
+		snapshot.Revision = int64(17 + i)
+		merger := &snapshot.Attempts[len(snapshot.Attempts)-1]
+		if completed {
+			merger.Report = &report.Receipt{ID: "merge-receipt", Status: report.Accepted}
+		} else {
+			merger.Launches[0].EndedAt = new(time.Now())
+		}
+		if err := read(snapshot, snapshot.Revision, http.StatusOK, ""); err != nil || len(requests()) != 7+i {
+			t.Fatalf("completed=%t: close requests %+v, error %v, want closing to proceed", completed, requests(), err)
+		}
 	}
 }
 
