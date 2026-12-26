@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -74,22 +75,43 @@ func TestAPageVersionOutsideAFrameIsADownload(t *testing.T) {
 		t.Run(route.name, func(t *testing.T) {
 			artifact := uploadVersions(t, handler, route.owner, "page.html", "text/html", []byte("<p>page</p>"))
 			target := fmt.Sprintf("/api/v2/artifacts/%s/versions/1/page", artifact.ID)
-			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("status %d: %s", response.Code, response.Body.String())
+			for _, dest := range []string{"", "document"} {
+				label := dest
+				if label == "" {
+					label = "no-fetch-dest"
+				}
+				t.Run(label, func(t *testing.T) {
+					request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+					if dest != "" {
+						request.Header.Set("Sec-Fetch-Dest", dest)
+					}
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					if response.Code != http.StatusOK {
+						t.Fatalf("status %d: %s", response.Code, response.Body.String())
+					}
+					disposition, parameters, err := mime.ParseMediaType(response.Header().Get("Content-Disposition"))
+					if err != nil || disposition != "attachment" || parameters["filename"] != "page.html" {
+						t.Errorf("top-level Content-Disposition = %q, error %v; want attachment named page.html", response.Header().Get("Content-Disposition"), err)
+					}
+					if response.Body.String() != "<p>page</p>" {
+						t.Errorf("download body = %q, want the file bytes", response.Body.String())
+					}
+					requirePagePolicy(t, response.Header().Get("Content-Security-Policy"))
+					requireHeaders(t, target, response.Header(), map[string]string{
+						"Cache-Control":          "private, no-cache",
+						"Content-Type":           "text/html",
+						"Referrer-Policy":        "no-referrer",
+						"X-Content-Type-Options": "nosniff",
+					})
+					if response.Header().Get("ETag") == "" {
+						t.Error("top-level answer has no ETag")
+					}
+					if !strings.Contains(strings.Join(response.Header().Values("Vary"), ","), "Sec-Fetch-Dest") {
+						t.Errorf("top-level Vary = %q, want Sec-Fetch-Dest", response.Header().Values("Vary"))
+					}
+				})
 			}
-			if !strings.HasPrefix(response.Header().Get("Content-Disposition"), "attachment;") {
-				t.Errorf("top-level page must be an attachment: %q", response.Header().Get("Content-Disposition"))
-			}
-			if response.Body.String() != "<p>page</p>" {
-				t.Errorf("download body = %q, want the file bytes", response.Body.String())
-			}
-			requirePagePolicy(t, response.Header().Get("Content-Security-Policy"))
-			requireHeaders(t, target, response.Header(), map[string]string{
-				"Cache-Control":   "private, no-cache",
-				"Content-Type":    "text/html",
-				"Referrer-Policy": "no-referrer",
-			})
 		})
 	}
 }
@@ -179,5 +201,17 @@ func TestAPrivateFilePageIsVisibleOnlyToAuthorizedReaders(t *testing.T) {
 	}
 	if strings.Contains(hidden.Body.String(), string(content)) {
 		t.Error("the hidden file's bytes were returned to an unauthorized reader")
+	}
+}
+
+func TestAFilePageRejectsAnUnknownVersion(t *testing.T) {
+	handler, routes := downloadRoutes(t)
+	artifact := uploadVersions(t, handler, routes[0].owner, "page.html", "text/html", []byte("<p>page</p>"))
+	for _, number := range []string{"0", "2", "bad"} {
+		target := fmt.Sprintf("/api/v2/artifacts/%s/versions/%s/page", artifact.ID, number)
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"VERSION_NOT_FOUND"`) {
+			t.Errorf("version %s: status %d body %s, want 404 VERSION_NOT_FOUND", number, response.Code, response.Body.String())
+		}
 	}
 }
