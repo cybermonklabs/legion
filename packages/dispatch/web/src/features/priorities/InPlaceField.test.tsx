@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test";
 import { act, render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   BeforeEffects,
   type StepBeforeEffects,
@@ -189,6 +189,7 @@ function HeldField({
   froms,
   land,
   madeOn,
+  pagehideOn,
   required,
   start = "Old name",
   step,
@@ -198,6 +199,7 @@ function HeldField({
   froms?: string[];
   land: { write?: (text: string) => void };
   madeOn?: string[];
+  pagehideOn?: string;
   required?: boolean;
   start?: string;
   step?: StepBeforeEffects;
@@ -222,8 +224,16 @@ function HeldField({
         value={value}
       />
       {step === undefined ? null : <BeforeEffects step={step} />}
+      {pagehideOn === undefined ? null : <PagehideAfterArrival value={value} when={pagehideOn} />}
     </>
   );
+}
+
+function PagehideAfterArrival({ value, when }: { value: string; when: string }): null {
+  useEffect(() => {
+    if (value === when) window.dispatchEvent(new Event("pagehide"));
+  }, [value, when]);
+  return null;
 }
 
 function answerAt(
@@ -649,6 +659,46 @@ test("a write made once the page drew another person's title, and before the fie
   view.unmount();
   expect(writes).toEqual(["Old name, mine"]);
   expect(froms).toEqual(["Old name"]);
+});
+
+test("pagehide between an arrival effect and its draft render does not rebase kept text", async () => {
+  const user = userEvent.setup({ delay: null });
+  const writes: string[] = [];
+  const froms: string[] = [];
+  const answers: ((answer: WriteAnswer) => void)[] = [];
+  const land: { write?: (text: string) => void } = {};
+  const view = render(
+    <HeldField
+      answers={answers}
+      froms={froms}
+      land={land}
+      pagehideOn="Bob's rename"
+      start="Raced title"
+      writes={writes}
+    />
+  );
+  const page = within(view.container);
+  const field = page.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+  try {
+    await onFakeClock(async () => {
+      await user.type(field, " two");
+      await jump(SAVE_AFTER_MS);
+      await answerAt(answers, 0, "refused");
+      await user.type(field, "-t");
+      act(() => land.write?.("Bob's rename"));
+      await jump(SAVE_AFTER_MS);
+    });
+    expect(field.value).toBe("Bob's rename");
+    const notice = page.getByRole("alert", { name: "Title, changed by another person" });
+    expect(within(notice).getByText("Raced title two-t")).toBeDefined();
+    expect(writes.map((text, at) => ({ from: froms[at], text }))).toEqual([
+      { from: "Raced title", text: "Raced title two" },
+    ]);
+  } finally {
+    view.unmount();
+  }
+  expect(writes).toEqual(["Raced title two"]);
+  expect(froms).toEqual(["Raced title"]);
 });
 
 test("the answer to an earlier write of the same text leaves Use my text's write out, and that write's landing is the reader's own", async () => {
