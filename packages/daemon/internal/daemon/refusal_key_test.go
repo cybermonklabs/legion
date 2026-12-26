@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -602,6 +603,87 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 			t.Fatalf("the row is kept: %t, and the holder took %v; want the row finished and the message taken once, under %s", kept, service.takenKeys(), second)
 		}
 	})
+	for _, complete := range []bool{false, true} {
+		t.Run("an oversized 404, complete body "+strconv.FormatBool(complete), func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			requests := 0
+			listener.serve = func(w http.ResponseWriter, _ listenerwire.PublishRequest) {
+				requests++
+				if requests != 1 {
+					if !complete && requests == 2 {
+						refusedUnclaimed.write(w)
+					} else {
+						answeredTaken.write(w)
+					}
+					return
+				}
+				length := 8192
+				if complete {
+					length = 5000
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(length))
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, strings.Repeat("x", 5000))
+				w.(http.Flusher).Flush()
+				if !complete {
+					connection, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					_ = connection.Close()
+				}
+			}
+			runner, id, _ := queueWorkingArchitectsNotice(t, listener)
+			base := publishKey(t, runner.pool, id)
+			first := claimedRow(t, runner, id)
+			result := runner.execute(t.Context(), first)
+			runner.settle(t.Context(), first, result)
+			if result == nil || errors.Is(result, notify.ErrPublishRefused) != complete {
+				t.Fatalf("complete body %t: publish answered %v, want a refusal only after the complete body", complete, result)
+			}
+			var count int
+			var saved []byte
+			if err := runner.pool.QueryRow(t.Context(), `select refusals, first_publish from outbox where id = $1`, id).Scan(&count, &saved); err != nil {
+				t.Fatal(err)
+			}
+			wantCount := 0
+			if complete {
+				wantCount = 1
+			}
+			if count != wantCount || (saved == nil) != complete {
+				t.Fatalf("complete body %t: count %d, saved publication %s; want count %d and a saved publication only for an unknown outcome",
+					complete, count, saved, wantCount)
+			}
+			if !complete {
+				var pin record.FirstPublish
+				if err := json.Unmarshal(saved, &pin); err != nil {
+					t.Fatal(err)
+				}
+				sent := listener.publishes()[0]
+				if pin.DedupeKey != base || pin.Message != sent.Message || sent.Payload == nil || pin.Payload != *sent.Payload {
+					t.Fatalf("saved publication %+v differs from the uncertain HTTP publication %+v", pin, sent)
+				}
+			}
+			runner = restarted(runner)
+			runRowAt(t, runner, id, 5*time.Minute)
+			want := []string{base, record.AfterRefusals(base, 1)}
+			if !complete {
+				if count := refusalsOf(t, runner.pool, id); count != 1 {
+					t.Fatalf("the fully read retry counts %d refusals, want 1", count)
+				}
+				runRowAt(t, runner, id, 5*time.Minute)
+				want = []string{base, base, record.AfterRefusals(base, 1)}
+			}
+			if keys := publishedKeys(listener); !slices.Equal(keys, want) {
+				t.Fatalf("complete body %t: HTTP keys %v, want %v", complete, keys, want)
+			}
+			if _, kept := outboxRowOf(t, runner.pool, id); kept {
+				t.Fatal("accepted notice remains queued")
+			}
+		})
+	}
 	t.Run("control: a role message whose settlement did not commit", func(t *testing.T) {
 		t.Parallel()
 		listener := newListenerStandIn(t, 0, "")
@@ -717,6 +799,313 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			t.Fatalf("UNKNOWN: row %d is still queued after its forward failed, want it finished and its copy queued", id)
 		}
 		return noticeRowID(t, runner.pool)
+	}
+	legacyCopy := func(t *testing.T) (*listenerStandIn, *roleService, *outbox, int64, int64, string) {
+		t.Helper()
+		listener := newListenerStandIn(t, 0, "")
+		service := listener.answersAsRoleService(answeredTaken)
+		service.holderTakes()
+		runner, source, topic := queueWorkingArchitectsNotice(t, listener)
+		original := claimedRow(t, runner, source)
+		decoded, err := record.DecodeOutboxPayload(original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notice := decoded.(record.Notice)
+		key := record.OutboxKey(source)
+		if _, err := listener.publisher.Publish(ctx, topic, noticeSummary(notice.Kind, original.Issue), notice, key); err != nil {
+			t.Fatalf("publish the older release's id-only attempt: %v", err)
+		}
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return runner.records.FinishOutbox(ctx, tx, source, original.LeaseToken)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := report(t, runner, listener.publishes()[0]); err != nil {
+			t.Fatalf("decode and re-hold the legacy HTTP attempt's exception: %v", err)
+		}
+		copied := copyOf(t, runner, source)
+		var at time.Time
+		var count int
+		var first []byte
+		var resendOf int64
+		if err := runner.pool.QueryRow(ctx, `select created_at, refusals, first_publish, (payload->>'resend_of')::bigint
+			from outbox where id = $1`, copied).Scan(&at, &count, &first, &resendOf); err != nil {
+			t.Fatal(err)
+		}
+		if copied == source || at.IsZero() || count != 0 || first != nil || resendOf != source {
+			t.Fatalf("legacy copy %d: created_at %s, refusals %d, saved publication %s, resend_of %d; want a new unpublished row copying %d",
+				copied, at, count, first, resendOf, source)
+		}
+		return listener, service, runner, source, copied, key
+	}
+	t.Run("an unpublished legacy copy across restart and retention pruning", func(t *testing.T) {
+		t.Parallel()
+		listener, service, runner, source, copied, key := legacyCopy(t)
+		if _, err := runner.pool.Exec(ctx, `update processed_events set processed_at = now() - interval '10 days'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.KeepPublishedNoticeKey(ctx, runner.pool, "legion-outbox:99:1797665400123456"); err != nil {
+			t.Fatal(err)
+		}
+		var expired, origins int
+		if err := runner.pool.QueryRow(ctx, `select (select count(*) from processed_events where source = 'outbox-notice-published' and processed_at < now() - interval '72 hours'),
+			(select count(*) from processed_events where source = $1)`, record.LegacyNoticeCopySource).Scan(&expired, &origins); err != nil || expired != 0 || origins != 1 {
+			t.Fatalf("retention pruning left %d expired published keys and %d legacy origins (%v), want 0 and 1", expired, origins, err)
+		}
+		leased := claimedRow(t, runner, copied)
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return runner.records.HoldOutbox(ctx, tx, copied, leased.LeaseToken, runner.now().Add(time.Minute), "the unpublished copy waits")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var pinned bool
+		if err := runner.pool.QueryRow(ctx, `select first_publish is not null from outbox where id = $1`, copied).Scan(&pinned); err != nil || pinned {
+			t.Fatalf("the held unpublished copy has a saved publication: %t (%v), want none before restart", pinned, err)
+		}
+		runner = restarted(runner)
+		runRowAt(t, runner, copied, 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key}) || !slices.Equal(service.takenKeys(), []string{key}) {
+			t.Fatalf("HTTP keys %v, deliveries %v; want two sends under %s and one delivery", keys, service.takenKeys(), key)
+		}
+		if err := report(t, runner, listener.publishes()[1]); err != nil {
+			t.Fatal(err)
+		}
+		again := copyOf(t, runner, copied)
+		var marked bool
+		if err := runner.pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+			record.LegacyNoticeCopySource, strconv.FormatInt(again, 10)).Scan(&marked); err != nil || !marked {
+			t.Fatalf("re-held legacy copy %d has its own origin mark: %t (%v)", again, marked, err)
+		}
+		runRowAt(t, restarted(runner), again, 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, key}) || !slices.Equal(service.takenKeys(), []string{key}) {
+			t.Fatalf("the re-held copy of original row %d sent %v and delivered %v; want its same legacy attempt", source, keys, service.takenKeys())
+		}
+	})
+	for _, failure := range []listenerAnswer{answeredBusDown, answeredUnread, answeredNot} {
+		t.Run("a legacy copy with "+failure.name+" across restart", func(t *testing.T) {
+			t.Parallel()
+			listener, service, runner, _, copied, key := legacyCopy(t)
+			service.answer(failure)
+			runRowAt(t, runner, copied, 5*time.Minute)
+			var encoded []byte
+			if err := runner.pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, copied).Scan(&encoded); err != nil {
+				t.Fatal(err)
+			}
+			var first record.FirstPublish
+			if err := json.Unmarshal(encoded, &first); err != nil || first.DedupeKey != key || refusalsOf(t, runner.pool, copied) != 0 {
+				t.Fatalf("unknown legacy outcome saved %s (%v), want its complete publication under %s and no refusal", encoded, err, key)
+			}
+			service.holderTakes()
+			runRowAt(t, restarted(runner), copied, 5*time.Minute)
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, key}) || !slices.Equal(service.takenKeys(), []string{key}) {
+				t.Fatalf("HTTP keys %v and deliveries %v; want the unknown legacy attempt retried unchanged", keys, service.takenKeys())
+			}
+		})
+	}
+	t.Run("a legacy copy after first and second recorded refusals", func(t *testing.T) {
+		t.Parallel()
+		listener, service, runner, source, copied, key := legacyCopy(t)
+		at := rowCreatedAt(t, runner.pool, copied)
+		base := fmt.Sprintf("legion-outbox:%d:%d", source, at.UnixMicro())
+		for count, refusal := range []listenerAnswer{refusedUnclaimed, refusedGone} {
+			service.answer(refusal)
+			runRowAt(t, runner, copied, 5*time.Minute)
+			var saved []byte
+			var marked bool
+			if err := runner.pool.QueryRow(ctx, `select first_publish, exists (select 1 from processed_events
+				where source = $2 and event_id = $3) from outbox where id = $1`,
+				copied, record.LegacyNoticeCopySource, strconv.FormatInt(copied, 10)).Scan(&saved, &marked); err != nil {
+				t.Fatal(err)
+			}
+			if got := refusalsOf(t, runner.pool, copied); got != count+1 || saved != nil || !marked || !rowCreatedAt(t, runner.pool, copied).Equal(at) {
+				t.Fatalf("after refusal %d: count %d, saved %s, origin mark %t; want count %d, no pin, and stable copy identity",
+					count+1, got, saved, marked, count+1)
+			}
+			runner = restarted(runner)
+		}
+		service.holderTakes()
+		runRowAt(t, runner, copied, 5*time.Minute)
+		last := base + ":r2"
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, base + ":r1", last}) {
+			t.Fatalf("legacy refusal HTTP keys %v; want %s, %s, %s:r1, %s", keys, key, key, base, last)
+		}
+		if err := report(t, runner, listener.publishes()[3]); err != nil {
+			t.Fatal(err)
+		}
+		again := copyOf(t, runner, copied)
+		if count := refusalsOf(t, runner.pool, again); count != 2 || !rowCreatedAt(t, runner.pool, again).Equal(at) {
+			t.Fatalf("re-held counted copy has count %d and created_at %s, want 2 and %s", count, rowCreatedAt(t, runner.pool, again), at)
+		}
+		runRowAt(t, restarted(runner), again, 5*time.Minute)
+		if keys := publishedKeys(listener); len(keys) != 5 || keys[4] != last {
+			t.Fatalf("the re-held counted copy sent %v, want its last attempt under %s", keys, last)
+		}
+	})
+	t.Run("overlapping legacy copies keep independent origin marks", func(t *testing.T) {
+		t.Parallel()
+		listener, service, runner, _, copied, key := legacyCopy(t)
+		secondReport := listener.publishes()[0]
+		var notice record.Notice
+		if err := json.Unmarshal([]byte(*secondReport.Payload), &notice); err != nil {
+			t.Fatal(err)
+		}
+		notice.Resends = 1
+		encoded, err := json.Marshal(notice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := string(encoded)
+		secondReport.Payload = &payload
+		if err := report(t, runner, secondReport); err != nil {
+			t.Fatal(err)
+		}
+		var other int64
+		if err := runner.pool.QueryRow(ctx, `select id from outbox where kind = 'notice' and id <> $1`, copied).Scan(&other); err != nil {
+			t.Fatal(err)
+		}
+		runRowAt(t, runner, copied, 5*time.Minute)
+		var first []byte
+		var marked bool
+		if err := runner.pool.QueryRow(ctx, `select first_publish, exists (select 1 from processed_events where source = $2 and event_id = $3)
+			from outbox where id = $1`, other, record.LegacyNoticeCopySource, strconv.FormatInt(other, 10)).Scan(&first, &marked); err != nil ||
+			first != nil || !marked {
+			t.Fatalf("the surviving unpublished copy %d has saved %s and origin mark %t (%v)", other, first, marked, err)
+		}
+		runRowAt(t, restarted(runner), other, 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{key, key, key}) || !slices.Equal(service.takenKeys(), []string{key}) {
+			t.Fatalf("overlapping copies sent %v and delivered %v; want their original legacy key and one delivery", keys, service.takenKeys())
+		}
+	})
+	for _, callerHasPin := range []bool{false, true} {
+		t.Run("a saved legacy-copy publication across rollback and upgrade, caller has pin "+strconv.FormatBool(callerHasPin), func(t *testing.T) {
+			t.Parallel()
+			listener, service, runner, source, copied, legacy := legacyCopy(t)
+			at := runner.now().Add(5 * time.Minute)
+			runner.now = func() time.Time { return at }
+			row := claimedRow(t, runner, copied)
+			back, err := migrations.WayBack(20261222215111)
+			if err != nil {
+				t.Fatal(err)
+			}
+			connection, err := pgx.ConnectConfig(ctx, runner.pool.Config().ConnConfig.Copy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = connection.Close(context.Background()) }()
+			if _, err := connection.Exec(ctx, back, pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatal(err)
+			}
+			key := fmt.Sprintf("legion-outbox:%d:%d", source, row.CreatedAt.UnixMicro())
+			notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "the rollback release's saved instructions", Resends: 1}
+			encoded, err := json.Marshal(notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := record.FirstPublish{Message: "the rollback release's summary", Payload: string(encoded), DedupeKey: key}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.records.KeepFirstPublish(ctx, tx, copied, row.LeaseToken, first, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			topic := listener.publishes()[0].Topic
+			if _, err := listener.publisher.Publish(ctx, topic, first.Message, json.RawMessage(first.Payload), first.DedupeKey); err != nil {
+				t.Fatal(err)
+			}
+			all, err := migrations.All()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied, err := runner.pool.PG().Migrate(ctx, all); err != nil || applied != 1 {
+				t.Fatalf("migrate again: %d migrations (%v), want the refusal-key migration alone", applied, err)
+			}
+			if callerHasPin {
+				row.FirstPublish = &first
+			}
+			runner = restarted(runner)
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			var marked bool
+			var kept []byte
+			if err := runner.pool.QueryRow(ctx, `select first_publish, exists (select 1 from processed_events where source = $2 and event_id = $3)
+				from outbox where id = $1`, copied, record.LegacyNoticeCopySource, strconv.FormatInt(copied, 10)).Scan(&kept, &marked); err != nil {
+				t.Fatal(err)
+			}
+			var saved record.FirstPublish
+			if err := json.Unmarshal(kept, &saved); err != nil || !marked || saved != first {
+				t.Fatalf("after upgrade: legacy mark %t, saved %s (%v), want unchanged complete publication %+v", marked, kept, err, first)
+			}
+			sent := listener.publishes()
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{legacy, key, key}) ||
+				!slices.Equal(service.takenKeys(), []string{legacy, key}) || sent[2].Message != first.Message ||
+				sent[2].Payload == nil || *sent[2].Payload != first.Payload {
+				t.Fatalf("rollback/upgrade HTTP publications %+v, deliveries %v; want the saved complete publication retried under %s", sent, service.takenKeys(), key)
+			}
+			runner.settle(ctx, row, nil)
+		})
+	}
+	for _, failMark := range []bool{false, true} {
+		t.Run("a legacy copy's enqueue transaction, origin mark fails "+strconv.FormatBool(failMark), func(t *testing.T) {
+			t.Parallel()
+			listener, _, runner, _, copied, _ := legacyCopy(t)
+			published := listener.publishes()[0]
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(*published.Payload), &notice); err != nil {
+				t.Fatal(err)
+			}
+			notice.Resends = 1
+			encoded, err := json.Marshal(notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := string(encoded)
+			published.Payload = &payload
+			table, condition := "outbox", "new.kind = 'notice'"
+			if failMark {
+				table, condition = "processed_events", "new.source = '"+record.LegacyNoticeCopySource+"'"
+			}
+			for _, statement := range []string{
+				`create function fail_legacy_copy() returns trigger language plpgsql as $$
+					begin raise exception 'legacy copy transaction failed'; end $$`,
+				`create trigger fail_legacy_copy before insert on ` + table + ` for each row when (` + condition + `)
+					execute function fail_legacy_copy()`,
+			} {
+				if _, err := runner.pool.Exec(ctx, statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := report(t, runner, published); err == nil {
+				t.Fatal("re-hold succeeded while its enqueue transaction was refused")
+			}
+			var copies, origins, reholds int
+			if err := runner.pool.QueryRow(ctx, `select (select count(*) from outbox where kind = 'notice'),
+				(select count(*) from processed_events where source = $1),
+				(select count(*) from processed_events where source = $2)`, record.LegacyNoticeCopySource, reholdMarks).
+				Scan(&copies, &origins, &reholds); err != nil {
+				t.Fatal(err)
+			}
+			if copies != 1 || origins != 1 || reholds != 1 {
+				t.Fatalf("failed re-hold left %d copies, %d origin marks, %d re-hold marks; want the existing copy %d and its marks alone",
+					copies, origins, reholds, copied)
+			}
+			if _, err := runner.pool.Exec(ctx, `drop trigger fail_legacy_copy on `+table); err != nil {
+				t.Fatal(err)
+			}
+			if err := report(t, runner, published); err != nil {
+				t.Fatalf("retry the rolled-back exception: %v", err)
+			}
+			var other int64
+			if err := runner.pool.QueryRow(ctx, `select id from outbox where kind = 'notice' and id <> $1`, copied).Scan(&other); err != nil {
+				t.Fatal(err)
+			}
+			var marked bool
+			if err := runner.pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+				record.LegacyNoticeCopySource, strconv.FormatInt(other, 10)).Scan(&marked); err != nil || !marked {
+				t.Fatalf("retried copy %d has its physical-row origin mark: %t (%v)", other, marked, err)
+			}
+		})
 	}
 	for _, failed := range []string{"its 504 receipt_timeout", "an earlier listener's report"} {
 		t.Run("a copy queued from "+failed, func(t *testing.T) {

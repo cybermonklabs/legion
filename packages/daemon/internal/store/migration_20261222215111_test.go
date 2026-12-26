@@ -1,8 +1,16 @@
 package store
 
 import (
+	"context"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 const refusalKeysVersion = 20261222215111
@@ -33,6 +41,10 @@ func TestTheRefusalKeysMigrationAndItsWayBack(t *testing.T) {
 					'payload', '{"key": "legion-outbox:1:1797665400123456", "kind": "held", "role": "planner"}'))`); err != nil {
 			t.Fatalf("seed a queued controller notice with no count: %v", err)
 		}
+		if _, err := store.Pool().Exec(t.Context(), `insert into processed_events (source, event_id, processed_at)
+			values ('unrelated-history', 'kept-event', '2026-12-01T00:00:00Z')`); err != nil {
+			t.Fatalf("seed unrelated processed history: %v", err)
+		}
 		backExtra, backMissing, againExtra, againMissing := roundTrip(t, store, refusalKeysVersion, wayBackOf(t, refusalKeysVersion, release))
 		if len(backExtra)+len(backMissing) != 0 {
 			t.Errorf("after the way back the database holds %q it did not before, and lacks %q", backExtra, backMissing)
@@ -41,6 +53,82 @@ func TestTheRefusalKeysMigrationAndItsWayBack(t *testing.T) {
 			t.Errorf("after the migration up again the database holds %q it did not after the first, and lacks %q", againExtra, againMissing)
 		}
 	})
+	for _, count := range []int{0, 2} {
+		t.Run("a legacy copy across rollback with initial count "+strconv.Itoa(count), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			store := emptyStore(t)
+			migrateThrough(t, store, refusalKeysVersion)
+			records := record.NewStore()
+			notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request", ResendOf: 7, Resends: 1}
+			row, err := record.NewOutboxRow("LEGION-208", notice, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			row.Refusals = count
+			var id int64
+			if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				id, err = records.EnqueueID(ctx, tx, row)
+				if err != nil {
+					return err
+				}
+				_, err = records.MarkProcessed(ctx, tx, record.LegacyNoticeCopySource, strconv.FormatInt(id, 10))
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if count > 0 {
+				if _, err := store.Pool().Exec(ctx, `update outbox set first_publish = jsonb_build_object(
+					'message', 'the counted publication', 'payload', payload::text,
+					'dedupe_key', 'legion-outbox:7:' || (extract(epoch from created_at) * 1000000)::bigint::text || ':r2')
+					where id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			readKey := func(stage string, countedColumn bool, wantCount int) {
+				t.Helper()
+				var legacy bool
+				var saved []byte
+				counter := "0"
+				if countedColumn {
+					counter = "refusals"
+				}
+				if err := TransactWith(ctx, store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					if err := tx.QueryRow(ctx, `select id, kind, issue, payload, created_at, first_publish, `+counter+` from outbox where id = $1`, id).
+						Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt, &saved, &row.Refusals); err != nil {
+						return err
+					}
+					var err error
+					legacy, err = records.Processed(ctx, tx, record.LegacyNoticeCopySource, strconv.FormatInt(id, 10))
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				decoded, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				key, err := record.SendKey(row, decoded, "legion", legacy)
+				wantKey := "legion-outbox:7"
+				if wantCount > 0 {
+					wantKey += ":" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10) + ":r2"
+				}
+				if err != nil || key != wantKey || !legacy || row.Refusals != wantCount ||
+					(saved != nil) != (wantCount > 0) || row.CreatedAt.IsZero() {
+					t.Fatalf("%s: legacy copy sends %q (%v), marked %t, count %d, saved publication %s, created_at %s; want key %s and count %d",
+						stage, key, err, legacy, row.Refusals, saved, row.CreatedAt, wantKey, wantCount)
+				}
+			}
+			readKey("before rollback", true, count)
+			if err := runWayBack(t, store, wayBackOf(t, refusalKeysVersion, release)); err != nil {
+				t.Fatal(err)
+			}
+			readKey("after the way back", false, 0)
+			migrateThrough(t, store, refusalKeysVersion)
+			readKey("after migration again without running the older daemon", true, 0)
+		})
+	}
 	const clear = "update outbox set first_publish = null where refusals > 0;"
 	for _, tc := range []struct {
 		name, clear string

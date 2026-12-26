@@ -164,6 +164,42 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 
 func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *testing.T) {
 	t.Parallel()
+	for _, keep := range []bool{false, true} {
+		for _, callerHasPin := range []bool{false, true} {
+			t.Run(fmt.Sprintf("a saved send, kept %t, caller has pin %t", keep, callerHasPin), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				listener := newListenerStandIn(t, http.StatusOK, `{}`)
+				runner, id, topic := queueRoleMessage(t, listener)
+				row := claimedRow(t, runner, id)
+				first := record.FirstPublish{Message: "the saved summary", Payload: `"the saved instructions"`,
+					DedupeKey: fmt.Sprintf("legion-outbox:%d:%d", id, row.CreatedAt.Add(-time.Hour).UnixMicro())}
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := runner.records.KeepFirstPublish(ctx, tx, id, row.LeaseToken, first, nil)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if callerHasPin {
+					row.FirstPublish = &first
+				}
+				var err error
+				if keep {
+					_, err = runner.publishKept(ctx, row, topic, "a later summary", "later instructions")
+				} else {
+					_, err = runner.publishTo(ctx, row, topic, "a later summary", "later instructions")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				sent := listener.publishes()
+				if len(sent) != 1 || sent[0].DedupeKey != first.DedupeKey || sent[0].Message != first.Message ||
+					sent[0].Payload == nil || *sent[0].Payload != first.Payload || sent[0].Keep == nil || *sent[0].Keep != keep {
+					t.Fatalf("HTTP publications %+v, want saved complete publication %+v with keep %t", sent, first, keep)
+				}
+			})
+		}
+	}
 	const was, given = "Accept the widget as the spec says.", "Accept the widget once its benchmark passes."
 	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
 	givePlan := func(version int, text string) { giveOwnerStepPlan(t, c, version, text) }
@@ -309,6 +345,67 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	for _, callerHasPin := range []bool{false, true} {
+		t.Run("a saved publication with another key, caller has pin "+fmt.Sprint(callerHasPin), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredUnconfirmed)
+			runner, id, _ := queueWorkingArchitectsNotice(t, listener)
+			row := claimedRow(t, runner, id)
+			decoded, err := record.DecodeOutboxPayload(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notice := decoded.(record.Notice)
+			notice.Reason = "the saved attempt's instructions, not the queued reason"
+			encoded, err := json.Marshal(notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := fmt.Sprintf("legion-outbox:%d:%d:r2", id, row.CreatedAt.Add(-time.Hour).UnixMicro())
+			first := record.FirstPublish{Message: "the saved attempt's summary", Payload: string(encoded), DedupeKey: key}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.records.KeepFirstPublish(ctx, tx, id, row.LeaseToken, first, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if callerHasPin {
+				row.FirstPublish = &first
+			}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("publish the saved attempt and re-hold its receipt timeout: %v", err)
+			}
+			runner.settle(ctx, row, nil)
+			sent := listener.publishes()
+			if len(sent) != 1 || sent[0].DedupeKey != key || sent[0].Message != first.Message || sent[0].Payload == nil ||
+				*sent[0].Payload != first.Payload {
+				t.Fatalf("HTTP publications %+v, want the saved complete publication %+v", sent, first)
+			}
+			if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, key); err != nil || !kept {
+				t.Fatalf("the actual delivery key %s was retained: %t (%v)", key, kept, err)
+			}
+			copied := noticeRowID(t, runner.pool)
+			var payload []byte
+			var count int
+			var at time.Time
+			if err := runner.pool.QueryRow(ctx, `select payload, refusals, created_at from outbox where id = $1`, copied).Scan(&payload, &count, &at); err != nil {
+				t.Fatal(err)
+			}
+			var reheld record.Notice
+			if err := json.Unmarshal(payload, &reheld); err != nil || reheld.Reason != notice.Reason || reheld.ResendOf != id ||
+				count != 2 || !at.Equal(row.CreatedAt.Add(-time.Hour)) {
+				t.Fatalf("re-held payload %s, refusals %d, created_at %s (%v), want the saved instructions and saved attempt identity", payload, count, at, err)
+			}
+			service.holderTakes()
+			runRowAt(t, restarted(runner), copied, 5*time.Minute)
+			sent = listener.publishes()
+			if len(sent) != 2 || sent[1].DedupeKey != key {
+				t.Fatalf("re-held HTTP publications %+v, want the saved key %s again", sent, key)
+			}
+		})
+	}
 	d := newCatchUpDelivery(t)
 	d.putSpecGate(t, "artifact-spec", 7)
 	keptCatchUp(t, d.pool, d.records, "LEGION-1", 1, d.now)
@@ -387,6 +484,58 @@ func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T
 
 func TestAPublishLetsGoOfItsLockedRowWithinItsWriteBound(t *testing.T) {
 	t.Parallel()
+	for _, controller := range []bool{false, true} {
+		for _, failedPin := range []bool{false, true} {
+			t.Run(fmt.Sprintf("a failed pre-publish write, controller %t, pin %t", controller, failedPin), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				listener := newListenerStandIn(t, 0, "")
+				listener.answersAsRoleService(answeredTaken).holderTakes()
+				queue := queueWorkingArchitectsNotice
+				if controller {
+					queue = queueControllerNotice
+				}
+				runner, id, _ := queue(t, listener)
+				row := claimedRow(t, runner, id)
+				if failedPin {
+					runner.records = &pinFailsOnce{Store: runner.records}
+				} else {
+					table, condition := "processed_events", "new.source = 'outbox-notice-published'"
+					if controller {
+						table, condition = "published_controller_notices", "true"
+					}
+					statements := []string{
+						`create function fail_publication_retention() returns trigger language plpgsql as $$
+							begin raise exception 'publication retention failed'; end $$`,
+						`create trigger fail_publication_retention before insert on ` + table + ` for each row
+							when (` + condition + `) execute function fail_publication_retention()`,
+					}
+					for _, statement := range statements {
+						if _, err := runner.pool.Exec(ctx, statement); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				err := runner.execute(ctx, row)
+				if sent := listener.publishes(); err == nil || len(sent) != 0 {
+					t.Fatalf("pre-publish write failed: execution answered %v and sent %+v, want an error and no HTTP publication", err, sent)
+				}
+				var saved []byte
+				if err := runner.pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, id).Scan(&saved); err != nil {
+					t.Fatal(err)
+				}
+				if (saved == nil) != failedPin {
+					t.Fatalf("saved publication %s after failed pin %t, want a complete pin only when pinning succeeded", saved, failedPin)
+				}
+				if !failedPin {
+					var first record.FirstPublish
+					if err := json.Unmarshal(saved, &first); err != nil || first.Message == "" || first.Payload == "" || first.DedupeKey == "" {
+						t.Fatalf("saved publication %s (%v), want a complete publication", saved, err)
+					}
+				}
+			})
+		}
+	}
 	refused := fmt.Errorf("publish the message: listener returned 404 Not Found: %w", notify.ErrPublishRefused)
 	for _, tc := range []struct {
 		name   string

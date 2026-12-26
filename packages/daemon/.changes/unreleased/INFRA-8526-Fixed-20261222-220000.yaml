@@ -7,8 +7,11 @@ body: |-
   message or controller notice held after a refusal would have met that refusal again after its
   role had a holder that would take it. A refusal is a 400, 403, 404, 409 or 413 of the
   listener's publish route whose body the daemon read, whatever that body or its reason, which
-  the publisher marks with one value (`notify.ErrPublishRefused`). The outbox counts each such
-  refusal on its row (`outbox.refusals`) in its one publish path, before the executor decides on
+  the publisher marks with one value (`notify.ErrPublishRefused`).
+  It keeps only a bounded diagnostic prefix but reads and discards the remaining response before
+  marking a refusal. If that remainder cannot be read, the outcome stays unknown and its retry
+  keeps the saved publication and key.
+  The outbox counts each refusal on its row (`outbox.refusals`) in its one publish path, before the executor decides on
   it, and the row's next attempt goes out
   under its key with `:r<n>` after it (`record.AfterRefusals`), n the refusals so far:
   `legion-outbox:<id>:<created_at>:r<n>`, and `legion-update-ask:<claim>:<row>:<created_at>:r<n>`.
@@ -22,8 +25,15 @@ body: |-
   other retry sends the key its last attempt sent: no answer at all, an answer whose body cannot be
   read, a 401, a 421, a 5xx, a 504 and a retry of a settlement after the listener took the send. A
   notice copy queued again after a failed forward goes out under the key of the attempt whose
-  forward failed: the re-hold reads that key's row, created_at and count itself, whoever queues the
-  copy, and refuses a key it cannot read with an error naming it, writing nothing. Every retry of
+  forward failed: the re-hold reads that key's row, created_at where present and count itself,
+  whoever queues the copy, and refuses a key it cannot read with an error naming it, writing
+  nothing. A legacy id-only copy enqueued by this release records its origin atomically with
+  enqueue under a dedicated processed_events source, keyed by its physical row, not in Notice
+  JSON. It keeps that exact key through unknown retries and restarts until its first recorded
+  refusal; its later keys name the original row, the copy's stable created_at and count.
+  A complete saved publication always supplies its saved key, message and payload together,
+  including notice-key retention and controller read-back, even if a different candidate was
+  composed before the store returned the saved publication. Every retry of
   one row under one key sends the bytes that row's first attempt under that key kept
   (`outbox.first_publish`); a counted refusal or take drops them, so the first attempt under the
   next key sends what its executor composes then, a controller notice naming that key. A re-held
@@ -39,6 +49,10 @@ body: |-
   row; its way back drops them and the first publish each row with a count kept under a key with
   that count, so the release before then sends each row under its key with no count; an attempt
   under a counted key that the listener took, whose finish did not commit, goes out once more.
+  A formerly counted legacy copy retains its origin mark but loses its count and counted
+  publication, so roll-forward can repeat its original id-only key even when the older daemon
+  never ran. An unpublished count-zero marked copy instead keeps its original id-only key
+  through that round trip. Rollback remains limited to before the role service first serves.
 time: 2026-12-22T22:00:00Z
 custom:
   Issue: INFRA-8526

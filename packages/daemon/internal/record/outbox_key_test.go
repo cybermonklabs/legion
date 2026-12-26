@@ -77,6 +77,28 @@ func TestAnOutboxKeyOfEitherFormNamesItsRow(t *testing.T) {
 				tc.key, id, got, refusals, ok, tc.id, tc.micros, tc.refusals, tc.ok)
 		}
 	}
+	for _, tc := range []struct {
+		name     string
+		resendOf int64
+		refusals int
+		legacy   bool
+		want     string
+	}{
+		{"a notice", 0, 0, false, "legion-outbox:11:1797665400123456"},
+		{"a timestamped copy", 7, 0, false, "legion-outbox:7:1797665400123456"},
+		{"a legacy copy", 7, 0, true, "legion-outbox:7"},
+		{"a legacy copy after one refusal", 7, 1, true, "legion-outbox:7:1797665400123456:r1"},
+		{"a legacy copy after two refusals", 7, 2, true, "legion-outbox:7:1797665400123456:r2"},
+		{"an original notice with no copy identity", 0, 0, true, "legion-outbox:11:1797665400123456"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := OutboxRow{ID: 11, CreatedAt: time.UnixMicro(1797665400123456), Refusals: tc.refusals}
+			got, err := SendKey(row, Notice{ResendOf: tc.resendOf}, "legion", tc.legacy)
+			if err != nil || got != tc.want {
+				t.Fatalf("SendKey = %q (%v), want %q", got, err, tc.want)
+			}
+		})
+	}
 }
 
 func TestAnUpdateAskKeyNamesItsClaimItsRowAndItsCreatedAt(t *testing.T) {

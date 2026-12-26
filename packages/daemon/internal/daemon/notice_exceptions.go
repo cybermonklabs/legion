@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -383,14 +384,19 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return err
 			}
 		}
-		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
-			id, err := r.records.EnqueueID(ctx, tx, row)
-			if err != nil {
+		id, err := r.records.EnqueueID(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		if createdAt.IsZero() {
+			if _, err := r.records.MarkProcessed(ctx, tx, record.LegacyNoticeCopySource, strconv.FormatInt(id, 10)); err != nil {
 				return err
 			}
+		}
+		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
 			return r.records.MoveKeptClaims(ctx, tx, reported.claims, id)
 		}
-		return r.records.Enqueue(ctx, tx, row)
+		return nil
 	}
 	if notice.Kind == record.WorkspaceNoReaderNotice {
 		err = store.TransactScoped(ctx, r.pool, "re-hold a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {

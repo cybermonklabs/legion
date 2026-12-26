@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -224,6 +225,8 @@ func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 		{"403 whose body is no JSON", http.StatusForbidden, `Forbidden`, false, true},
 		{"403 with no error", http.StatusForbidden, `{"message":"forbidden"}`, false, true},
 		{"control: 404 whose body is cut off", http.StatusNotFound, `{"error":"no holder`, true, false},
+		{"404 whose complete body exceeds the diagnostic limit", http.StatusNotFound, strings.Repeat("x", refusalBodyLimit+904), false, true},
+		{"control: 404 cut off after the diagnostic limit", http.StatusNotFound, strings.Repeat("x", refusalBodyLimit+904), true, false},
 		{"control: 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, false},
 		{"control: 421", http.StatusMisdirectedRequest, `{"error":"request Host is not a host this listener serves"}`, false, false},
 		{"control: 500", http.StatusInternalServerError, `{"error":"nats: no response from stream"}`, false, false},
@@ -249,6 +252,9 @@ func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 			_, err := New(server.URL, "").Publish(context.Background(), "notifications.role.legion-demo-controller", "held on DEMO-1", map[string]string{"kind": "held"}, "legion-outbox:9:1797665400123456")
 			if err == nil || errors.Is(err, ErrPublishRefused) != tc.refused || typedRefusal(err) != "" {
 				t.Fatalf("publish error = %v, marked refused: %t, read as %q; want a plain refusal, marked refused: %t", err, errors.Is(err, ErrPublishRefused), typedRefusal(err), tc.refused)
+			}
+			if tc.cut && !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("publish error for cut body = %v; want the unexpected end of the body it read", err)
 			}
 		})
 	}

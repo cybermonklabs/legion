@@ -153,6 +153,9 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{kept: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+	if readErr == nil && cut {
+		_, readErr = io.Copy(io.Discard, response.Body)
+	}
 	if readErr != nil {
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}

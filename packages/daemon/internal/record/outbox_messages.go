@@ -52,10 +52,17 @@ func OutboxPublishKey(id int64, createdAt time.Time) string {
 	return outboxKeyPrefix + rowAt(id, createdAt)
 }
 
-func SendKey(row OutboxRow, payload OutboxPayload, project string) (string, error) {
+// LegacyNoticeCopySource records physical notice-copy rows whose copied key has no timestamp.
+const LegacyNoticeCopySource = "outbox-notice-legacy-copy"
+
+// SendKey names an attempt, preserving an id-only copied key until its first recorded refusal.
+func SendKey(row OutboxRow, payload OutboxPayload, project string, legacyCopy bool) (string, error) {
 	key := OutboxPublishKey(row.ID, row.CreatedAt)
 	switch payload := payload.(type) {
 	case Notice:
+		if legacyCopy && payload.ResendOf != 0 && row.Refusals == 0 {
+			return OutboxKey(payload.ResendOf), nil
+		}
 		key = payload.PublishKey(row)
 	case UpdateAsk:
 		token, err := payload.ClaimOf(project, row.Issue)
