@@ -100,6 +100,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   carryResult: (client) => client.carryResult("DSP-1", carry),
   dryRunCarryResult: (client) => client.dryRunCarryResult("DSP-1", carry),
+  mergedWorkflowPull: (client) =>
+    client.mergedWorkflowPull("DSP-1", {
+      claim: "legion-dsp-1-implementer",
+      launch: 1,
+      repository: "acme/widgets",
+      branch: "legion/DSP-1",
+      head: "1".repeat(40),
+    }),
   reportWorkflowRun: (client) =>
     client.reportWorkflowRun("DSP-1", "00000000-0000-4000-8000-000000000001", {
       launch: 1,
