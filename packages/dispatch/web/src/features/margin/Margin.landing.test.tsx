@@ -1473,33 +1473,65 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
   });
 }
 
-test("another tab's issue.page host swap at a Threads address keeps focus in the same margin Thread", async () => {
-  const fixture = await closeFixture("Thread", {
-    inDetails: true,
-    path: "/issues/CORE-1/threads",
-  });
-  try {
-    act(() => storeHostChoice("tabs"));
-    expect(fixture.dialog.isConnected, "the stored choice left the Details Thread mounted").toBe(
-      false
-    );
-    const current = screen.getByRole("dialog", { name: "Thread" });
-    expect(current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item")).toBe(
-      comment.id
-    );
-    expect(current.contains(document.activeElement)).toBe(true);
+for (const tab of ["spec", "threads"] as const) {
+  test(`a passive host swap on /${tab} keeps the margin Thread without focusing Reply`, async () => {
+    const fixture = await closeFixture("Thread", {
+      inDetails: true,
+      path: `/issues/CORE-1/${tab}`,
+    });
+    const priorBack = within(fixture.dialog).getByRole("button", { name: "Back" });
+    act(() => priorBack.focus());
+    const focused: EventTarget[] = [];
+    const recordFocus = (event: FocusEvent) => {
+      if (event.target !== null) focused.push(event.target);
+    };
+    document.addEventListener("focusin", recordFocus);
+    try {
+      expect(document.activeElement).toBe(priorBack);
+      act(() => storeHostChoice("tabs"));
+      expect(fixture.dialog.isConnected, "the stored choice left the Details Thread mounted").toBe(
+        false
+      );
+      const current = screen.getByRole("dialog", { name: "Thread" });
+      expect(current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item")).toBe(
+        comment.id
+      );
+      expect(current.contains(document.activeElement)).toBe(true);
 
-    await nextFrame();
-    await fixture.user.click(within(current).getByRole("button", { name: "Back" }));
-    await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
-    expect(
-      document.activeElement,
-      "the replacement returned focus to the removed Details host"
-    ).toBe(document.body);
-  } finally {
-    fixture.restore();
-  }
-});
+      const back = within(current).getByRole("button", { name: "Back" });
+      const reply = within(current).getByRole("textbox", { name: "Reply" });
+      await nextFrame();
+      expect(focused).not.toContain(reply);
+      expect(document.activeElement).toBe(back);
+      await fixture.user.click(back);
+      await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
+      expect(
+        document.activeElement,
+        "the replacement returned focus to the removed Details host"
+      ).toBe(document.body);
+    } finally {
+      document.removeEventListener("focusin", recordFocus);
+      fixture.restore();
+    }
+  });
+
+  test(`pressing Back and reopening the same phone margin Thread on /${tab} focuses Reply`, async () => {
+    const fixture = await closeFixture("Thread", { path: `/issues/CORE-1/${tab}` });
+    try {
+      await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
+      expect(fixture.dialog.isConnected).toBe(false);
+
+      const card = await screen.findByTestId(`margin-comment-${comment.id}`);
+      await fixture.user.click(within(card).getByRole("button", { expanded: false }));
+      const reopened = screen.getByRole("dialog", { name: "Thread" });
+      const reply = within(reopened).getByRole("textbox", { name: "Reply" });
+      await nextFrame();
+      expect(document.activeElement).toBe(reply);
+    } finally {
+      fixture.restore();
+    }
+  });
+}
 
 test("an automatic move to Inbox during a stored host swap closes a Thread inside Details without returning focus", async () => {
   const fixture = await closeFixture("Thread", {

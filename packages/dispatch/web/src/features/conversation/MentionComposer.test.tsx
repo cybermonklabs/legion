@@ -91,6 +91,7 @@ import { composerNameOf } from "./composer-names";
 import { COMPOSER_WORDS, EDIT_READ_FAILED } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
+import { ReplyFocusKeeperProvider } from "./reply-focus";
 import { withInsertText } from "./textarea-history-fixture";
 import { unsentDraftsOf } from "./unsent-drafts";
 
@@ -5008,6 +5009,76 @@ function renderRemountedReply(user: UserEvent) {
     user.click(screen.getByRole("button", { name: /^(Collapse|Expand) thread$/ }));
   return { invalidated, toggle, view };
 }
+
+test("a deliberate Reply can focus either editor when they show the same comment", async () => {
+  const user = userEvent.setup();
+  const queryClient = newQueryClient();
+  const replyTo = {
+    actor: plannerAuthor,
+    excerpt: "",
+    id: "same-comment",
+    parentKind: "comment",
+  } as const;
+  const owner = { issueKey: "CORE-1", kind: "issue" } as const;
+  function Editors() {
+    const [opened, setOpened] = useState(false);
+    return (
+      <>
+        <section aria-label="Conversation editor">
+          <MentionComposer
+            box="conversation-composer"
+            inline
+            mutationKey={["conversation-composer", "CORE-1", "same-comment"]}
+            onClose={() => {}}
+            onSent={() => {}}
+            owner={owner}
+            replyTo={replyTo}
+          />
+        </section>
+        <button onClick={() => setOpened(true)} type="button">
+          Open margin Reply
+        </button>
+        {opened ? (
+          <section aria-label="Margin editor">
+            <MentionComposer
+              box="margin-composer"
+              inline
+              mutationKey={["margin-composer", "CORE-1", "same-comment"]}
+              onClose={() => {}}
+              onSent={() => {}}
+              owner={owner}
+              replyTo={replyTo}
+            />
+          </section>
+        ) : null}
+      </>
+    );
+  }
+  const view = render(
+    <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
+      <QueryClientProvider client={queryClient}>
+        <ReplyFocusKeeperProvider>
+          <Editors />
+        </ReplyFocusKeeperProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const conversation = within(screen.getByRole("region", { name: "Conversation editor" }));
+    const first = conversation.getByRole("textbox", { name: "Reply" });
+    expect(first).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Open margin Reply" }));
+    const margin = within(screen.getByRole("region", { name: "Margin editor" }));
+    const second = margin.getByRole("textbox", { name: "Reply" });
+    expect(second).toHaveFocus();
+    expect(first).toBeInTheDocument();
+    await user.click(first);
+    expect(first).toHaveFocus();
+    expect(second).toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a reply composer mounted again while its send is out holds it, and then shows its refusal", async () => {
   const user = userEvent.setup();
