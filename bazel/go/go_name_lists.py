@@ -18,8 +18,9 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    own `<dir>_test` runs by skipping the others, is in no target's `-test.run` or `-test.skip`, so
    the args alone never show a name of it that no test declares. A `-test.run` of `^$` names no
    test and must give `-test.bench` or `-test.fuzz`. Each benchmark alternative, up to its first
-   `/` (top_levels), must match a declared benchmark. An active `-test.fuzz` must select exactly
-   one declared fuzz function after `-test.skip`. Fuzz seed replays use `-test.run`, like tests.
+   `/` (top_levels), must match a declared benchmark. An active `-test.fuzz` must name one fuzz
+   function with exact anchors, in a source the target compiles, without `-test.list` or a
+   `-test.skip` that excludes it. Fuzz seed replays use `-test.run`, like tests.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
    is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
@@ -499,12 +500,8 @@ def declared_by_package(packages: set) -> tuple:
     return declared, benchmarks
 
 
-def built_tests(builds: set) -> dict:
-    """{(package, gotags, race): frozenset of test names} for each build of `builds` (rule 5): the
-    tests of the package's _test.go files that `go list` lists under the build's gotags, and under
-    the race tag too for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a
-    `//go:build !race` file is no test of a race build, a test of a file of another tag is none of
-    an untagged build, and a test that a race file and a !race file both declare is one of each."""
+def built_test_files(builds: set) -> dict:
+    """Go test source paths by (package, gotags, race), in the repository's inventory platform."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -512,15 +509,18 @@ def built_tests(builds: set) -> dict:
         dirs.setdefault(key, set()).add(Path(package))
     listed = {key: compiled(key[0], GOOS, GOARCH, list(key[1]), sorted(held), CGO_ENABLED="1")
               for key, held in dirs.items()}
-    tests = {}
+    files = {}
     for build in builds:
-        names = set()
-        for path in sorted(Path(build[0]).glob("*_test.go")) if build in listing else ():
-            resolved = str(path.resolve())
-            if resolved in listed[listing[build]]:
-                names.update(file_test_names(path)[0])
-        tests[build] = frozenset(names)
-    return tests
+        candidates = listed[listing[build]] if build in listing else set()
+        paths = (path.resolve() for path in Path(build[0]).glob("*_test.go"))
+        files[build] = {path for path in paths if str(path) in candidates}
+    return files
+
+
+def built_tests(builds: set) -> dict:
+    """Test names for each (package, gotags, race) build (rule 5)."""
+    return {build: frozenset(name for path in files for name in file_test_names(path)[0])
+            for build, files in built_test_files(builds).items()}
 
 
 
@@ -1095,9 +1095,9 @@ NO_TESTS = "^$"
 
 
 def top_levels(pattern: str) -> list:
-    """Top-level patterns for a benchmark or fuzz function, as testing's splitRegexp reads them:
-    each alternative of a `|` outside brackets and parentheses, up to its first `/` outside
-    them. `^(A|B)$` is one, whose `|` is inside parentheses."""
+    """Top-level benchmark patterns, as testing's splitRegexp reads them: each alternative of
+    a `|` outside brackets and parentheses, up to its first `/` outside them. `^(A|B)$` is one,
+    whose `|` is inside parentheses."""
     tops, start, cut, brackets, parens, i = [], 0, None, 0, 0, 0
     while i < len(pattern):
         character = pattern[i]
@@ -1142,7 +1142,7 @@ GO_TEST_VALUE_FLAGS = frozenset({
     "test.gocoverdir", "test.list", "test.memprofile", "test.memprofilerate", "test.mutexprofile",
     "test.mutexprofilefraction", "test.outputdir", "test.parallel", "test.run", "test.shuffle", "test.skip",
     "test.testlogfile", "test.timeout", "test.trace"})
-READ_FLAGS = ("-test.run", "-test.skip", "-test.bench", "-test.count", "-test.cpu", "-test.fuzz")
+READ_FLAGS = ("-test.run", "-test.skip", "-test.bench", "-test.count", "-test.cpu", "-test.fuzz", "-test.list")
 
 
 def go_flag(args, flag: str) -> str | None:
@@ -1224,6 +1224,34 @@ def run_of(test: GoTest) -> tuple:
             flag_value(test.args, "-test.fuzz") or None)
 
 
+FUZZ_NAME = r"Fuzz(?:[A-Z0-9_][A-Za-z0-9_]*)?"
+EXACT_FUZZ = re.compile(rf"\^(?:({FUZZ_NAME})|\(({FUZZ_NAME})\))\$")
+
+
+def test_build(test: GoTest) -> tuple:
+    return test.package, test.build[0], test.race
+
+
+def fuzz_problem(test: GoTest, fuzz: str, compiled_sources: set) -> str | None:
+    if flag_value(test.args, "-test.list"):
+        return "-test.list lists names without running them"
+    selector = EXACT_FUZZ.fullmatch(fuzz)
+    if not selector:
+        return "use ^FuzzName$ or ^(FuzzName)$ without a suffix"
+    name = selector[1] or selector[2]
+    if (skip := flag_value(test.args, "-test.skip")) and matched(skip, {name}):
+        return f"-test.skip excludes {name}"
+    for source in test.sources:
+        label = absolute(source, test.package)
+        if not label.startswith("//") or not label.endswith("_test.go"):
+            continue
+        package, _, file = label[2:].partition(":")
+        path = (Path(package) / file).resolve()
+        if path in compiled_sources and name in file_test_names(path)[0]:
+            return None
+    return f"{name} is not declared in the target's sources for its build tags"
+
+
 def model_go_tests() -> list:
     """The model manifest's Go test patterns and whether a CI property runs each one."""
     manifest = json.loads(Path("tests/models/manifest.json").read_text())
@@ -1256,9 +1284,11 @@ def main() -> str | None:
         test.package
         for test in rules.values()
         if any(flag_value(test.args, flag) is not None
-               for flag in ("-test.run", "-test.skip", "-test.bench", "-test.fuzz"))
+               for flag in ("-test.run", "-test.skip", "-test.bench"))
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
+    fuzz_sources = built_test_files({test_build(test) for test in rules.values()
+                                    if flag_value(test.args, "-test.fuzz")})
     names_of = {}
 
     for label, (package, args, *_) in sorted(rules.items()):
@@ -1270,15 +1300,9 @@ def main() -> str | None:
                                     f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
                                     "none: follow the rename, or take the name out of the list")
         fuzz = flag_value(args, "-test.fuzz")
-        if fuzz:
-            selected = {name for pattern in top_levels(fuzz) for name in matched(pattern, declared[package])
-                        if name.startswith("Fuzz")}
-            if skip := flag_value(args, "-test.skip"):
-                selected -= matched(skip, selected)
-            if len(selected) != 1:
-                found = ", ".join(sorted(selected)) or "none"
-                problems.append(f"{label}: its -test.fuzz {fuzz!r} must select exactly one declared fuzz function "
-                                f"of {package} after -test.skip (selected: {found})")
+        if fuzz and (reason := fuzz_problem(rules[label], fuzz, fuzz_sources[test_build(rules[label])])):
+            problems.append(f"{label}: its -test.fuzz {fuzz!r} must select exactly one fuzz function "
+                            f"compiled into the target: {reason}")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue

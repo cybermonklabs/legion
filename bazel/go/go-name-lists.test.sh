@@ -1330,26 +1330,39 @@ echo "case: a fuzz target selects exactly one declared fuzz function"
 defaults
 printf 'package daemon\n\nimport "testing"\n\nfunc FuzzReplay(f *testing.F) {}\nfunc FuzzOther(f *testing.F) {}\n' \
   > "$root/$dir/fuzz_test.go"
+printf '//go:build fuzzextra\n\npackage daemon\n\nimport "testing"\n\nfunc FuzzTagged(f *testing.F) {}\n' \
+  > "$root/$dir/fuzz_tagged_test.go"
+sources="$pkg:fuzz_test.go,$pkg:fuzz_tagged_test.go"
 extra="$(part daemon_fuzz_missing_test auto '^$$')
-$(part daemon_fuzz_wrong_test auto '^$$' -test.fuzz '^FuzzGone$$')
-$(part daemon_fuzz_not_fuzz_test auto '^$$' -test.fuzz '^TestA$$')
-$(part daemon_fuzz_many_test auto '^$$' -test.fuzz '^Fuzz')
-$(part daemon_fuzz_skipped_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^FuzzReplay$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_wrong_test auto '^$$' -test.fuzz '^FuzzGone$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_not_fuzz_test auto '^$$' -test.fuzz '^TestA$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_many_test auto '^$$' -test.fuzz '^Fuzz')
+$(RULE_SRCS="$sources" part daemon_fuzz_skipped_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.skip '^FuzzReplay$$')
+$(RULE_SRCS="$pkg:daemon_test.go" part daemon_fuzz_source_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_tag_test auto '^$$' -test.fuzz '^FuzzTagged$$')
+$(RULE_SRCS="$sources" part daemon_fuzz_suffix_test auto '^$$' -test.fuzz '^FuzzReplay$$/[')
+$(RULE_SRCS="$sources" part daemon_fuzz_list_test auto '^$$' -test.fuzz '^FuzzReplay$$' -test.list=.)
 "
 run_check fuzz_broken
 check "refuses a target with no active selector" "$(is "$status" 1)"
 check "names the target with no active selector" "$(contains "$out" "^$pkg:daemon_fuzz_missing_test: its -test.run")"
-for part in wrong not_fuzz many skipped; do
+for part in wrong not_fuzz many skipped source tag suffix list; do
   check "refuses the $part fuzz selector" \
     "$(contains "$out" "^$pkg:daemon_fuzz_${part}_test: its -test.fuzz .*must select exactly one")"
 done
-extra="$(part daemon_fuzz_part_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+check "names the source and build-tag failures" \
+  "$(is "$(grep -c "not declared in the target's sources for its build tags" <<<"$out")" 3)"
+check "names the unsupported suffix" "$(contains "$out" 'without a suffix')"
+check "says listing does not run fuzz" "$(contains "$out" 'test.list lists names without running them')"
+extra="$(RULE_SRCS="$sources" part daemon_fuzz_part_test auto '^$$' -test.fuzz '^FuzzReplay$$')
+$(RULE_SRCS="$sources" RULE_GOTAGS=fuzzextra part daemon_fuzz_tagged_test auto '^$$' '-test.fuzz=^(FuzzTagged)$$' -test.list=)
+$(RULE_SRCS="$sources" part daemon_fuzz_mask_test auto '^$$' '-test.fuzz=^FuzzOther$$')
 $(part daemon_fuzz_seed_test auto '^(FuzzOther)$$')
 "
 run_check fuzz_valid
 check "accepts a fuzz target and a seed replay" "$(is "$status" 0)"
 check "reports no problems" "$(is "$out" "")"
-rm "$root/$dir/fuzz_test.go"
+rm "$root/$dir/"fuzz{,_tagged}_test.go
 extra=
 
 echo "case: rule 1 fails naming a name of a part's -test.bench no benchmark of its package has"
