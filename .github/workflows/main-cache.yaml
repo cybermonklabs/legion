@@ -408,7 +408,7 @@ jobs:
         run: |
           guard="$GITHUB_WORKSPACE/.github/scripts/ci-disk-guard.py"
           if [[ -s "$guard" ]]; then
-            python3 -I "$guard" report 'before build'
+            python3 -I "$guard" report 'selector handoff (before build)'
           else
             df -h /
             df -i /

@@ -8,6 +8,7 @@ import re
 import select
 import subprocess
 import sys
+from typing import NamedTuple
 
 WARN_BYTES = 4 << 30
 WARN_INODES_PERCENT = 5
@@ -21,30 +22,46 @@ def read(path):
         return ''
 
 
-def output_base(temp):
-    match = re.fullmatch(r'(/.+)/execroot/[^/]+/bazel-out/.+/testlogs\n?', read(temp / 'testlogs-path'))
-    return Path(match[1]) if match else None
+def bazel_paths(temp):
+    match = re.fullmatch(r'((/.+)/execroot/[^/]+/bazel-out)/.+/testlogs\n?', read(temp / 'testlogs-path'))
+    return (Path(match[2]), Path(match[1])) if match else (None, None)
+
+
+class Scan(NamedTuple):
+    label: str
+    path: Path | None
+    part: str = ''
+    context: bool = False
 
 
 def directories(temp, temporary_root=Path('/tmp')):
-    yield 'Bazel output base', output_base(temp)
-    yield 'Bazel test sandbox', Path('/mnt/legion-bazel-sandbox')
-    yield 'Runner work directory', temp.parent
-    yield 'Runner home cache', Path.home() / '.cache'
-    yield 'Temporary directory', temporary_root
-    repository_root = temporary_root / 'legion-bazel'
-    yield 'Bazel repository cache root', repository_root
-    yield 'Bazel repository cache', repository_root / 'repository-cache'
-    yield 'Bazel repository contents cache', repository_root / 'repository-cache/contents'
-    for comparison in sorted(temp.glob('bazel-diff.*')):
-        yield 'Bazel-diff base worktree', comparison / 'base'
-        yield 'Bazel-diff base output base', comparison / 'base-output'
-    yield 'Bazel local cache store', temp / 'bazel-remote'
+    base, outputs = bazel_paths(temp)
+    repository = temporary_root / 'legion-bazel'
+    yield Scan('Bazel output base', base, context=True)
+    yield Scan('Runner work directory', temp.parent, context=True)
+    yield Scan('Runner home cache', Path.home() / '.cache', context=True)
+    yield Scan('Temporary directory', temporary_root, context=True)
+    yield Scan('Bazel repository cache root', repository, context=True)
+    yield Scan('Bazel repository contents cache', repository / 'repository-cache/contents')
+    yield Scan('Bazel repository cache excluding contents', repository / 'repository-cache', 'repository')
+    yield Scan('Bazel local cache store (proxy)', temp / 'bazel-remote')
+    comparisons = sorted(path for path in temp.glob('bazel-diff.*') if (path / 'base').is_dir())
+    if not comparisons:
+        yield Scan('Bazel-diff base worktree: no comparison checkout', None)
+        yield Scan('Bazel-diff base output base: no comparison checkout', None)
+    for comparison in comparisons:
+        yield Scan('Bazel-diff base worktree', comparison / 'base')
+        yield Scan('Bazel-diff base output base', comparison / 'base-output')
+    yield Scan('Head external repositories', base / 'external' if base else None)
+    yield Scan('Head outputs excluding *.runfiles', outputs, 'outputs')
+    yield Scan('Head *.runfiles trees', outputs, 'runfiles')
+    yield Scan('Head build sandbox', base / 'sandbox' if base else None)
+    yield Scan('Bazel test sandbox', Path('/mnt/legion-bazel-sandbox'))
 
 
-def directory_size(label, path, inodes):
+def directory_size(label, path, inodes, part=''):
     if path is None:
-        return -1, f'{label}: unreadable: no usable Bazel test-log path'
+        return -1, f'{label}: unavailable'
     configured = path
     try:
         path = path.resolve()
@@ -53,9 +70,37 @@ def directory_size(label, path, inodes):
     name = f'{label} ({path})' if path == configured else f'{label} ({configured} → {path})'
     units = 'inodes' if inodes else 'bytes'
     mode = '--inodes' if inodes else '-B1'
-    command = ['timeout', '--foreground', '-k', '1s', '4s', 'stdbuf', '-o0', 'du', '-H', '-x', mode,
-               '--null', '--max-depth=1', '--', path]
-    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    limit = ['timeout', '--foreground', '-k', '1s', '4s']
+    command = [*limit, 'stdbuf', '-o0', 'du', '-H', '-x', mode, '--null']
+    inputs = None
+    complete_paths = True
+    if part == 'runfiles':
+        root_device = device_of(path)
+        if root_device is None:
+            return -1, f'{name}: runfiles root absent or unreadable'
+        found = subprocess.run(
+            [*limit, 'stdbuf', '-o0', 'find', path, '-xdev', '-type', 'd', '-name', '*.runfiles', '-prune', '-print0'],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        roots = []
+        complete_paths = found.returncode == 0
+        for entry in found.stdout.split(b'\0')[:-1]:
+            mount = device_of(Path(os.fsdecode(entry)))
+            if mount == root_device:
+                roots.append(entry)
+            elif mount is None:
+                complete_paths = False
+        if not roots:
+            return (0, f'0 {units}  {name}') if complete_paths else (-1, f'{name}: runfiles search incomplete')
+        inputs = b'\0'.join(roots) + b'\0'
+        command += ['--max-depth=0', '--files0-from=-']
+    else:
+        if part == 'outputs':
+            command.append('--exclude=*.runfiles')
+        elif part == 'repository':
+            command.append(f'--exclude={path / "contents"}')
+        command += ['--max-depth=1', '--', path]
+    result = subprocess.run(command, input=inputs, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     total = None
     partial = []
     # GNU du writes a root total at the end of its walk, even after some read errors.
@@ -68,12 +113,16 @@ def directory_size(label, path, inodes):
             total = int(size)
         else:
             partial.append(int(size))
-    if result.returncode == 0 and total is not None:
+    if part == 'runfiles' and partial:
+        total = sum(partial)  # One du invocation deduplicates hardlinks across all runfiles roots.
+    if result.returncode == 0 and total is not None and complete_paths:
         return total, f'{total:,} {units}  {name}'
     if result.returncode == 124:
         reason = 'directory scan timed out'
     elif result.returncode == 137:
         reason = 'directory scan killed (SIGKILL); deadline or out-of-memory not distinguished'
+    elif not complete_paths:
+        reason = 'runfiles search incomplete'
     else:
         reason = 'du could not read the entire directory'
     if total is not None or partial:
@@ -98,9 +147,23 @@ def annotation(level, title, message):
     print(f'::{level} title={title}::{escaped}', flush=True)
 
 
-def count_rows(paths, inodes):
+def device_of(path):
+    try:
+        return path.stat().st_dev if path is not None else None
+    except OSError:
+        return None
+
+
+def count_rows(paths, inodes, device):
+    def measure(scan):
+        size, row = directory_size(scan.label, scan.path, inodes, scan.part)
+        mount = device_of(scan.path)
+        if mount is not None and mount != device:
+            row += f' [device {os.major(mount)}:{os.minor(mount)}]'
+        return size, row, scan.context, mount == device
+
     with ThreadPoolExecutor(max_workers=4) as pool:
-        return sorted(pool.map(lambda entry: directory_size(*entry, inodes), paths), reverse=True)
+        return sorted(pool.map(measure, paths), reverse=True)
 
 
 def report(phase, filesystem=Path('/'), pressure='', outcome=''):
@@ -111,19 +174,31 @@ def report(phase, filesystem=Path('/'), pressure='', outcome=''):
     body = [df('-h', filesystem), df('-i', filesystem)]
     if outcome:
         body.insert(0, outcome)
-    byte_rows, inode_rows = (count_rows(paths, inodes) for inodes in (False, True))
+    device = filesystem.stat().st_dev
+    name = f'{os.major(device)}:{os.minor(device)}'
+    byte_rows, inode_rows = (count_rows(paths, inodes, device) for inodes in (False, True))
     title = f'Runner disk usage {phase}'
-    heading = 'Directory totals (largest first; paths can overlap)'
-    sample = '\n\n'.join(body + [
-        heading + ' — bytes:\n' + '\n'.join(row for _, row in byte_rows),
-        heading + ' — inodes:\n' + '\n'.join(row for _, row in inode_rows),
-    ])
-    rows = inode_rows if pressure == 'inodes' else byte_rows
-    largest = [row for size, row in rows if size >= 0][:4] or ['No directory counts could be read.']
-    annotation('notice', title, '\n\n'.join(body + ['\n'.join(largest)]))
+    body.insert(0, f'Sampled filesystem: {filesystem} (device {name}).')
+    sample = list(body)
+    for unit, rows in (('bytes', byte_rows), ('inodes', inode_rows)):
+        same = [row for _, row, context, matches in rows if not context and matches]
+        other = [row for _, row, context, matches in rows if not context and not matches]
+        context_rows = [row for _, row, context, _ in rows if context]
+        sample.extend([
+            f'Same-device attribution — {unit} (disjoint paths; do not add hardlinks across rows):\n'
+            + '\n'.join(same or ['No candidate path could be matched to this device.']),
+            f'Other-device, absent or unavailable candidates — {unit}:\n' + '\n'.join(other),
+            f'Context totals — {unit} (overlap with attribution; do not add):\n' + '\n'.join(context_rows),
+        ])
+    ranks = inode_rows if pressure == 'inodes' else byte_rows
+    largest = [row for size, row, context, matches in ranks if size >= 0 and not context and matches][:4]
+    selection = [] if any(scan.label == 'Bazel-diff base worktree' for scan in paths) else [
+        'No comparison checkout: this sample cannot size the selector worktree lifetime.'
+    ]
+    annotation('notice', title, '\n\n'.join(body + selection + (largest or ['No same-device counts could be read.'])))
     try:
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-            summary.write(f'### {title}\n\n```text\n{sample}\n```\n')
+            summary.write(f'### {title}\n\n```text\n' + '\n\n'.join(sample + selection) + '\n```\n')
     except OSError:
         print(f'::warning::Could not write the runner disk usage summary {phase}; use its check annotation.', flush=True)
 
