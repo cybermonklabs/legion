@@ -46,10 +46,8 @@ func TestAPrincipalNamesTheKindOfItsCredential(t *testing.T) {
 func TestACallerActsForThePersonOfAPrincipalOnlyWhenBothNameThatPerson(t *testing.T) {
 	ada := ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson}
 	held := map[string]string{
-		"person":                "person:ada@example.com",
-		"named":                 "named:INFRA:ada@example.com",
-		"named with no project": "named::ada@example.com",
-		"consented":             "consented:ada@example.com:" + firstSignIn,
+		"person":    "person:ada@example.com",
+		"consented": "consented:ada@example.com:" + firstSignIn,
 	}
 	for name, principal := range held {
 		if !ada.ActsForPersonOf(principal) {
@@ -67,6 +65,8 @@ func TestACallerActsForThePersonOfAPrincipalOnlyWhenBothNameThatPerson(t *testin
 		{"ada's Dispatch sign-in's token against its own sign-in", ciphertoken.Caller{Session: "s", Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopeConsented, Consented: []string{"person"}, SignIn: firstSignIn}, "consented:ada@example.com:" + firstSignIn},
 		{"another person", ciphertoken.Caller{Session: "s", Person: "eve@example.com", ProjectScope: ciphertoken.ProjectScopePerson}, "person:ada@example.com"},
 		{"another person's sign-in", ciphertoken.Caller{Session: "s", Person: "eve@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Consented: []string{"person"}, SignIn: firstSignIn}, "consented:ada@example.com:" + firstSignIn},
+		{"a project entry's principal of the caller's own person", ada, "named:INFRA:ada@example.com"},
+		{"a project entry's principal naming no project", ada, "named::ada@example.com"},
 		{"a person whose name ends another's", ciphertoken.Caller{Session: "s", Person: "a@example.com", ProjectScope: ciphertoken.ProjectScopePerson}, "named:INFRA:ada@example.com"},
 		{"a named principal of a person whose name holds a colon", ada, "named:INFRA:eve:ada@example.com"},
 		{"a consented principal of a person whose name holds a colon", ciphertoken.Caller{Session: "s", Person: "eve", ProjectScope: ciphertoken.ProjectScopePerson}, "consented:eve:ada@example.com:" + firstSignIn},

@@ -52,11 +52,6 @@ func personOf(principal string) (string, bool) {
 	var person string
 	if rest, ok := strings.CutPrefix(principal, principalPerson); ok {
 		person = rest
-	} else if rest, ok := strings.CutPrefix(principal, principalNamed); ok {
-		var projects bool
-		if _, person, projects = strings.Cut(rest, ":"); !projects {
-			return "", false
-		}
 	} else if rest, ok := strings.CutPrefix(principal, principalConsented); ok {
 		at := strings.LastIndexByte(rest, ':')
 		if at < 0 {

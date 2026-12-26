@@ -715,6 +715,55 @@ func TestASessionOfTheSamePersonTakesANewKeyWithoutProof(t *testing.T) {
 	}
 }
 
+func TestAKeyAMachinesEntryRecordedIsKeptFromThePersonItNames(t *testing.T) {
+	machineEntry := func(rig *brokerRig, caller *ciphertokentest.Caller, person string) continuityRegistration {
+		claims := sessionAnswer(registrationKeySession, person, caller.JKT())
+		claims.Machine = "holder-box@example-project.iam.gserviceaccount.com"
+		if person != "" {
+			claims.ProjectScope, claims.Projects = ciphertoken.ProjectScopeNamed, []string{"INFRA"}
+		} else {
+			claims.Service = "test-box-fleet"
+		}
+		return continuityRegistration{rig.handler, caller, "holder-box", claims, ""}
+	}
+	for _, row := range []struct {
+		name     string
+		holder   string
+		held     string
+		claimant string
+	}{
+		{"a project entry of the claimant's own person", "ada@example.com", "named:INFRA:ada@example.com", "ada@example.com"},
+		{"a project entry of another person", "ada@example.com", "named:INFRA:ada@example.com", "eve@example.com"},
+		{"a machine login naming no person", "", "service:test-box-fleet", "ada@example.com"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRegistrationKeyRig(t)
+			held := registerForContinuity(t, rig, machineEntry(rig, rig.caller, row.holder), http.StatusOK)
+			record, found, err := rig.deps.known.Read(t.Context(), registrationKeySession)
+			if err != nil || !found || record.Principal != row.held || record.KeyThumbprint != rig.caller.JKT() {
+				t.Fatalf("the holder's registration recorded principal %q and key %q; want %q holding %q", record.Principal, record.KeyThumbprint, row.held, rig.caller.JKT())
+			}
+			person := ciphertokentest.NewCaller(t)
+			claiming := continuityRegistration{rig.handler, person, "acting-person",
+				boxClaims(row.claimant, "holder-box", person), ""}
+			if got := registerForContinuity(t, rig, claiming, http.StatusForbidden); got != "" {
+				t.Error("a refused registration received a registration proof")
+			}
+			requireLeaderKey(t, rig, rig.caller.JKT(), held, "the person's token replaced a key a machine's entry recorded")
+			if audits := rekeyAudits(t, rig); len(audits) != 0 {
+				t.Errorf("the refused registration wrote %d re-key audit lines: %v", len(audits), audits)
+			}
+			withProof := claiming
+			withProof.proof = held
+			fresh := registerForContinuity(t, rig, withProof, http.StatusOK)
+			if fresh == "" || fresh == held {
+				t.Fatal("the same token presenting the holder's current proof got no fresh registration proof")
+			}
+			requireLeaderKey(t, rig, person.JKT(), fresh, "the proof did not move the key")
+		})
+	}
+}
+
 func rekeyAudits(t *testing.T, rig *brokerRig) []map[string]any {
 	t.Helper()
 	var audits []map[string]any
