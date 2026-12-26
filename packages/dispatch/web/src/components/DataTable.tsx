@@ -24,36 +24,30 @@ import {
   type Row as TableRow,
   useReactTable,
 } from "@tanstack/react-table";
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { putTheBoxAt } from "../features/doc/readers-place";
 import { ViewportAnchor } from "../features/shell/ViewportAnchor";
 import { tableResizeActive, tableResizeHover, textMutedOnCanvas } from "../theme/classes";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../theme/shell-classes";
+import { borderDefault, surfaceBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import { ColumnFilter } from "./ColumnFilter";
 import { CONTROL, type ControlSize } from "./control-names";
 import { ARM_ON_PRESS, focusableIn, inSightNow, landNearest, useFocusPlace } from "./focus-place";
+import {
+  type FrameWindow,
+  HAND_OFF_CONTAINER_ATTRIBUTE,
+  ListFrame,
+  useFrameWindow,
+  WINDOW_OVERSCAN,
+  WindowRows,
+} from "./list/ListFrame";
 import { Pager, type PagerOptions } from "./Pager";
 import { TruncatedText } from "./TruncatedText";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 
-export const WINDOW_OVERSCAN = 12;
-
 const EMPTY_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_SELECTION: RowSelectionState = {};
 const NONE_UNLOADED: readonly string[] = [];
-
-export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
-
-export const HAND_OFF_CONTAINER = { [HAND_OFF_CONTAINER_ATTRIBUTE]: "" } as const;
 
 export interface GroupOrder<Row> {
   readonly compare: (columnId: string, a: string, b: string) => number;
@@ -108,7 +102,7 @@ export interface DataTableModel<Row> {
   readonly table: Table<Row>;
   readonly layout: TableLayoutModel;
   readonly displayRows: readonly DisplayRow<Row>[];
-  readonly virtualizer: Virtualizer<HTMLDivElement, Element>;
+  readonly virtualizer: FrameWindow;
   readonly anchorEnabled: () => boolean;
   readonly focusRow: FocusRow;
   readonly names: DataTableNames;
@@ -226,14 +220,13 @@ export function useDataTable<Row>({
   useLayoutEffect(() => {
     setPageRows(pageRowIds === "" ? [] : pageRowIds.split("\n"));
   }, [pageRowIds, setPageRows]);
-  const virtualizer = useVirtualizer({
+  const virtualizer = useFrameWindow({
     count: displayRows.length,
-    getScrollElement: () => layout.scrollRef.current,
     estimateSize: (index) => (displayRows[index]?.row.getIsGrouped() ? 48 : rowHeight),
     getItemKey: (index) =>
       `${displayRows[index]?.continued ? "continued-" : ""}${displayRows[index]?.row.id}`,
-    initialRect: { width: 1000, height: 600 },
     overscan: WINDOW_OVERSCAN,
+    scroller: layout.scrollRef,
   });
 
   const focusRow = useRowKeymap({
@@ -503,9 +496,6 @@ export function DataTable<Row>({
   const filled = table
     .getVisibleLeafColumns()
     .some((column) => column.id === fillColumn && !column.getIsPinned());
-  const virtualRows = virtualizer.getVirtualItems();
-  const first = virtualRows[0];
-  const last = virtualRows.at(-1);
   const headerGroups = table.getHeaderGroups();
   useLayoutEffect(() => {
     for (const line of body.current?.children ?? []) {
@@ -537,26 +527,31 @@ export function DataTable<Row>({
 
   return (
     <>
-      <div
-        className={`min-w-0 overflow-auto rounded-xl border ${borderDefault}`}
-        ref={layout.attachBox}
-        data-control={CONTROL.dataTable}
-        data-testid={scrollTestId}
-        style={{
-          overflowAnchor: "none",
-          height: fitRows ? undefined : layout.boxHeight,
-          maxHeight: fitRows ? layout.boxHeight : undefined,
-          scrollPaddingTop: 64,
+      <ListFrame
+        box={{
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className: `min-w-0 overflow-auto rounded-xl border ${borderDefault}`,
+          "data-control": CONTROL.dataTable,
+          "data-testid": scrollTestId,
+          element: "div",
+          ref: layout.attachBox,
+          style: {
+            overflowAnchor: "none",
+            height: fitRows ? undefined : layout.boxHeight,
+            maxHeight: fitRows ? layout.boxHeight : undefined,
+            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+            scrollPaddingTop: 64,
+          },
+          tabIndex: -1,
         }}
-        tabIndex={-1}
       >
         <ViewportAnchor
-          item={names.rowAttribute}
           className="w-max min-w-full"
+          enabled={model.anchorEnabled}
           group={names.groupAttribute}
+          item={names.rowAttribute}
           leaving={leaving}
           scroller={layout.scrollRef}
-          enabled={model.anchorEnabled}
         >
           <table
             aria-label={label}
@@ -599,29 +594,22 @@ export function DataTable<Row>({
               ))}
             </thead>
             <tbody {...ARM_ON_PRESS} onFocus={noteFocus} ref={body}>
-              {first ? <tr aria-hidden style={{ height: first.start }} /> : null}
-              {virtualRows.map((virtual) => {
-                const entry = displayRows[virtual.index];
-                if (entry === undefined) return null;
-                const line = { index: virtual.index, measure: virtualizer.measureElement };
-                return (
-                  <Fragment key={virtual.key}>
-                    {entry.row.getIsGrouped()
-                      ? renderGroup({ ...line, entry })
-                      : renderRow({ ...line, row: entry.row })}
-                  </Fragment>
-                );
-              })}
-              {last ? (
-                <tr aria-hidden style={{ height: virtualizer.getTotalSize() - last.end }} />
-              ) : null}
+              <WindowRows spacer="tr" window={virtualizer}>
+                {(index, measure) => {
+                  const entry = displayRows[index];
+                  if (entry === undefined) return null;
+                  return entry.row.getIsGrouped()
+                    ? renderGroup({ entry, index, measure })
+                    : renderRow({ index, measure, row: entry.row });
+                }}
+              </WindowRows>
             </tbody>
           </table>
         </ViewportAnchor>
         {table.getFilteredRowModel().rows.length === 0 ? (
           <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
         ) : null}
-      </div>
+      </ListFrame>
 
       {pager === undefined ? null : (
         <Pager
@@ -671,52 +659,5 @@ export function DataTableCells<Row>({
         <td className={`border-b px-2 py-2 text-right ${borderDefault}`}>{trailing}</td>
       )}
     </>
-  );
-}
-
-export interface DataTableGroupRowProps {
-  readonly columns: number;
-  readonly expanded: boolean;
-  readonly heading: ReactNode;
-  readonly index: number;
-  readonly label: string;
-  readonly measure: (element: Element | null) => void;
-  readonly onToggle: () => void;
-  readonly slot?: ReactNode;
-  readonly width: number;
-}
-
-export function DataTableGroupRow({
-  columns,
-  expanded,
-  heading,
-  index,
-  label,
-  measure,
-  onToggle,
-  slot,
-  width,
-}: DataTableGroupRowProps): ReactNode {
-  return (
-    <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
-      <td className="px-2 py-2" colSpan={columns}>
-        <div
-          className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
-          style={{ width }}
-        >
-          <button
-            aria-expanded={expanded}
-            aria-label={label}
-            className={`flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
-            onClick={onToggle}
-            type="button"
-          >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
-            {heading}
-          </button>
-          {slot}
-        </div>
-      </td>
-    </tr>
   );
 }

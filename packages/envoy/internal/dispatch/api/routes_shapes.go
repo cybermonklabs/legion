@@ -79,8 +79,11 @@ type projectPlansQuery struct {
 }
 
 type issueResultsQuery struct {
-	At   string `query:"at"`
-	AsOf string `query:"as_of"`
+	At          string `query:"at"`
+	AsOf        string `query:"as_of"`
+	Results     string `query:"results" enum:"standing"`
+	Check       string `query:"check"`
+	Comparisons string `query:"comparisons" enum:"none"`
 }
 
 type issueListQuery struct {

@@ -146,9 +146,6 @@ func init() {
 	pods := getWriteDrives["GET /api/v1/agents/pods"]
 	pods.target = strings.Replace(pods.target, "/api/v1", "/api/v2", 1)
 	getWriteDrives["GET /api/v2/agents/pods"] = pods
-	going := getWriteDrives["GET /api/v1/going/requests/{id}/stream"]
-	going.target = "/api/v2/going-requests/$going/stream"
-	getWriteDrives["GET /api/v2/going-requests/{id}/stream"] = going
 	for _, pattern := range []string{"/credential-grants", "/credential-requests"} {
 		key := "GET /api/v2" + pattern
 		drive := readRowDrives[key]

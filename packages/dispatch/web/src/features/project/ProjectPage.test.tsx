@@ -972,7 +972,7 @@ function todo(key: string, title: string): IssueSummary {
 
 test("a move refused on one project's board leaves no refusal above the board the reader goes back to", async () => {
   const user = userEvent.setup();
-  const restoreViewport = installBoardViewport();
+  const restoreViewport = installBoardViewport().restore;
   const viewKey = "dispatch.project.issue-view:alice";
   window.localStorage.setItem(viewKey, "board");
   const page = renderPage(

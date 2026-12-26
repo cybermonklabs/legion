@@ -20,6 +20,7 @@ export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
+export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 export const workspaceDropTarget = {
   border: "border-focus",
   ring: "ring-focus",

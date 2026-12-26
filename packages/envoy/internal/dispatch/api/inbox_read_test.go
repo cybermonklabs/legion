@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -727,5 +729,48 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	if response := awaitResponse(t, answered); response.Code != http.StatusOK || markedBy(t, response) != 2 {
 		t.Fatalf("the press once the other writer committed: status=%d body=%s, want both threads marked",
 			response.Code, response.Body.String())
+	}
+}
+
+// A mark-all whose lock pass waits on a row another transaction holds is ended by its statement
+// bound (inboxReadStatementTimeout), not by the holder: the statement that locks the caller's
+// threads (inboxReadLockThreads) ends with Postgres's statement timeout, the press answers 500 and
+// it marks nothing. The test holds the row until the press has answered, so only the bound can end
+// the wait, and its server runs on production's bound, so the bound it proves is the one production
+// runs. It reads how that statement ended from a tracer (statementTrace) once the press has
+// answered, rather than watching the press queue, so none of its own reads has to land inside that
+// bound.
+func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing(t *testing.T) {
+	t.Parallel()
+	trace := &statementTrace{}
+	seed := seedInboxReadOn(t, testServerOptions{tracer: trace})
+	awaitSettledDocuments(t, seed.database)
+	unread := []string{seed.first, seed.second, seed.other, seed.document, seed.agent}
+	slices.Sort(unread)
+	if before := unreadThreads(t, seed.handler, "alice"); !slices.Equal(before, unread) {
+		t.Fatalf("still unread before the press = %#v, want the seed's five threads %#v", before, unread)
+	}
+	held := holdGateThread(t, seed.database, seed.first)
+	through := seed.cutoff.UTC().Format(time.RFC3339Nano)
+	press := startRequest(func() *httptest.ResponseRecorder {
+		return postInboxRead(t, seed.handler, "alice", map[string]any{"read_through": through})
+	})
+	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.done)
+	var ends []statementTraceEvent
+	for _, event := range trace.recorded() {
+		if event.ended && event.sql == inboxReadLockThreads {
+			ends = append(ends, event)
+		}
+	}
+	var timeout *pgconn.PgError
+	if len(ends) != 1 || !errors.As(ends[0].err, &timeout) || timeout.Code != "57014" || !strings.Contains(timeout.Message, "statement timeout") {
+		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (57014)", ends)
+	}
+	if press.response.Code != http.StatusInternalServerError {
+		t.Fatalf("the press whose wait outlasted its statement bound answered %s, want 500", press)
+	}
+	held.release()
+	if after := unreadThreads(t, seed.handler, "alice"); !slices.Equal(after, unread) {
+		t.Fatalf("still unread after the cancelled press = %#v, want the seed's five threads %#v", after, unread)
 	}
 }
