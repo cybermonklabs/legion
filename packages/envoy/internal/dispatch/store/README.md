@@ -91,6 +91,7 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 
 **An index on a large table can be built concurrently.**
 The concurrent mode avoids holding off the table's ordinary writes during a build.
+The runner leaves a concurrent index build without a statement or transaction timeout, because ending it before it commits leaves an INVALID index.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 Give such a migration a header that says which read its index serves, and a `.down.sql` that drops the index with `DROP INDEX CONCURRENTLY IF EXISTS`.

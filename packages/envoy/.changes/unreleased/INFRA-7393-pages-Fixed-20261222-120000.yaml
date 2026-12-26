@@ -19,6 +19,8 @@ body: |-
   keep windows, projected relay frames and degraded-health checks. Migration startup prose
   distinguishes deferred index work from readiness requirements and removes obsolete rollout
   history and copied release-pass inventories.
+  The store guide preserves why concurrent index builds have no statement or transaction timeout.
+  The merge-bot guide excludes queued pull requests and shared-stack changes from in-flight holds.
 time: 2026-12-22T12:00:00Z
 custom:
     Issue: INFRA-7393
