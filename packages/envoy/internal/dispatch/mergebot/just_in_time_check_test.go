@@ -559,29 +559,67 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		}
 	})
 	t.Run("an in-flight stack call resolves first", func(t *testing.T) {
-		r, g := newLandingRig(t, 1, 2)
-		id, err := r.s.IntendMerge(t.Context(), stagingRepo, r.first(t).ID, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "base")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := r.s.RecordStackMerge(t.Context(), id, "request-before-the-stop"); err != nil {
-			t.Fatal(err)
-		}
-		g.checks["head-1"], g.checks["head-2"] = "success", "success"
-		g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
-		g.checks["head-4"] = "success"
-		g.pending = 4
-		r.step(t)
-		r.step(t)
-		if posts := g.posts(); len(posts) != 0 || len(g.merges()) != 0 {
-			t.Fatalf("while the call was pending the bot posted %v and merged %v", posts, g.merges())
-		}
-		for range 3 {
-			r.step(t)
-		}
-		before(t, g, "post #4 head-4 failure", "merge #3 head-3")
-		if slices.Contains(g.calls, "post #1 head-1 failure") || slices.Contains(g.calls, "post #2 head-2 failure") || !landed(t, r) {
-			t.Fatalf("after the call merged: calls=%v staging=%+v failure=%q", g.calls, r.first(t), landingFailure(t, r))
+		for _, tc := range []struct {
+			name          string
+			recordedProof bool
+		}{
+			{name: "recorded target checks", recordedProof: true},
+			{name: "missing target checks"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r, g := newLandingRig(t, 1, 2)
+				staging := r.first(t)
+				if tc.recordedProof {
+					checks := make(map[int][]mergebot.GroupTargetCheck, len(staging.Members))
+					for _, member := range staging.Members {
+						checks[member.Number] = []mergebot.GroupTargetCheck{}
+					}
+					ok, err := r.s.BindLandingTargetChecks(t.Context(), staging, staging.Pushes[0].N, checks, true)
+					if err != nil || !ok {
+						t.Fatalf("record target checks before the seeded stack call: %t, %v", ok, err)
+					}
+				} else {
+					var missingProof bool
+					err := r.p.QueryRow(t.Context(), `select landing_target_checks is null
+						from merge_bot_stagings where repo=$1 and id=$2 and tester='build'`, staging.Repo, staging.ID).Scan(&missingProof)
+					if err != nil || !missingProof {
+						t.Fatalf("seeded Build Service staging must have no recorded target checks: missing=%t, err=%v", missingProof, err)
+					}
+				}
+				id, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "base")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.s.RecordStackMerge(t.Context(), id, "request-before-the-stop"); err != nil {
+					t.Fatal(err)
+				}
+				g.checks["head-1"], g.checks["head-2"] = "success", "success"
+				g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
+				g.checks["head-4"] = "success"
+				g.pending = 4
+				r.step(t)
+				r.step(t)
+				if posts := g.posts(); len(posts) != 0 || len(g.merges()) != 0 {
+					t.Fatalf("while the call was pending the bot posted %v and merged %v", posts, g.merges())
+				}
+				for range 3 {
+					r.step(t)
+				}
+				before(t, g, "post #4 head-4 failure", "merge #3 head-3")
+				if !slices.Contains(g.calls, "stack #2 merged") ||
+					slices.Contains(g.calls, "post #1 head-1 failure") || slices.Contains(g.calls, "post #2 head-2 failure") {
+					t.Fatalf("the stack did not resolve before the remaining members were checked: calls=%v", g.calls)
+				}
+				if tc.recordedProof {
+					if !landed(t, r) {
+						t.Fatalf("after the call merged: calls=%v staging=%+v failure=%q", g.calls, r.first(t), landingFailure(t, r))
+					}
+					return
+				}
+				if st := r.first(t); st.Verdict != mergebot.StagingNotReady || len(g.merges()) != 0 {
+					t.Fatalf("resume without proof: verdict=%s failure=%q calls=%v; want refusal before any remaining merge", st.Verdict, landingFailure(t, r), g.calls)
+				}
+			})
 		}
 	})
 	t.Run("an unreadable check run merges nothing", func(t *testing.T) {
