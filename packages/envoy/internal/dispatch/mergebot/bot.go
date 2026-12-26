@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
+// GitHubReads is the bot's read-only GitHub surface. Print mode uses only this surface, so it
+// cannot enqueue or remove a pull request, push a staging ref or post a check run through it.
+// mergebotgithub reads it through the App.
 type GitHubReads interface {
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
 	MergeGroupRuns(ctx context.Context, repo, sha string) ([]GroupRun, error)
@@ -22,6 +25,9 @@ type GitHubReads interface {
 	Changes(ctx context.Context, repo string, number int, head string) (MemberChange, error)
 }
 
+// PullRequestState is a pull request as GitHub holds it now: its head and base branch, whether it
+// merged and when (MergedAt, zero where it did not), and the commit its merge made on the base
+// branch (MergeCommit, empty where it did not merge).
 type PullRequestState struct {
 	Head        string
 	Base        string
@@ -31,6 +37,8 @@ type PullRequestState struct {
 	MergeCommit string
 }
 
+// RemovalEvent is GitHub's authoritative queue-removal reason and time. Its
+// clock is shared with Actions completion times, not database queue snapshots.
 type RemovalEvent struct {
 	Reason string
 	At     time.Time
@@ -43,11 +51,15 @@ type FailedJob struct {
 	SetupOnly  bool
 }
 
+// RunFailures retains one entry per failed job, including unexplained work.
+// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep).
 type RunFailures struct {
 	Jobs      []FailedJob
 	Cancelled bool
 }
 
+// GroupRun is one workflow run of a merge group's commit: its id, its attempt, whether it
+// completed, its conclusion (GitHub's, empty before it completes) and when it completed.
 type GroupRun struct {
 	ID          int64
 	Attempt     int
@@ -56,6 +68,8 @@ type GroupRun struct {
 	CompletedAt time.Time
 }
 
+// BotStore is the records the bot reads and writes: Store's, and the queue reads after a moment,
+// which the bot walks on from the read it walked last.
 type BotStore interface {
 	Store
 	QueueReadsAfter(ctx context.Context, repo string, after time.Time, limit int) ([]QueueRead, error)
@@ -63,6 +77,7 @@ type BotStore interface {
 	ClaimOutcomeStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
 }
 
+// The bot's bounds.
 const (
 	// ActiveFor is how long after its last lease-held window pass a process's bot
 	// keeps rechecking results and ended heads. OnPass refreshes it even when the
@@ -82,6 +97,7 @@ const (
 	PendingLimit = 64
 )
 
+// GitHubCaller attributes both outcome reads and issue-result reads to the bot.
 const GitHubCaller = "merge_bot"
 
 // Bot is the merge bot. Each pass of the merge window that judges a repository hands it the
@@ -94,8 +110,9 @@ const GitHubCaller = "merge_bot"
 // Results reads the issue's acceptance:owner steps and before_merge checks for pull request
 // number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
 // request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
-// clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when
-// nil.
+// clean-base-merge-only proof. A failed read is not ready. OwnCI reads the fact on the pull
+// request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
+// fact. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes         Modes
 	GroupSizes    GroupSizes
@@ -105,6 +122,7 @@ type Bot struct {
 	Stagings      StagingStore
 	StagingGitHub StagingReads
 	Results       func(ctx context.Context, issueKey, head, repo, base string, number int) (IssueResults, error)
+	OwnCI         OwnCIReader
 	Log           *slog.Logger
 	Now           func() time.Time
 	Builder       StagingBuilder
@@ -133,20 +151,27 @@ type Bot struct {
 	sweep    map[string]map[string]headSweep
 }
 
+// StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
 type StagingBuilder interface {
 	Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error)
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
+// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
+// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
+// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
+// commits change a workflow file.
 type StagingTokens interface {
 	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
 }
 
+// StagingAccess is the token one git write carries and the proxy it goes through, nil for none.
 type StagingAccess struct {
 	Token string
 	Proxy *conflicts.Proxy
 }
 
+// Teller tells the issue why a member left a staging, once per staging and head.
 type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
 }
@@ -181,10 +206,15 @@ func (b *Bot) log() *slog.Logger {
 	return b.Log
 }
 
+// WantsJudgement requests optional window metadata for every enabled bot repository.
 func (b *Bot) WantsJudgement(repo string) bool {
 	return b.Modes.Of(repo) != ModeOff
 }
 
+// OnEvaluation keeps the evaluation e of repo's snapshot s, which a pass of the window judged, for
+// the bot's next step, and wakes its loop. It reads nothing and waits for nothing, so no pass of
+// the window waits on the bot, whatever its reads of GitHub or its records wait on: it runs inside
+// the window's lease, before the pass posts. A repository in ModeOff is left out here.
 func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
 	if b.Modes.Of(repo) == ModeOff {
 		return
@@ -211,6 +241,8 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 	}
 }
 
+// OnPass keeps the latest lease-held pass time without replacing a judged
+// evaluation. It does no I/O and never waits for the step's GitHub reads.
 func (b *Bot) OnPass(_ context.Context, repo string) {
 	if b.Modes.Of(repo) == ModeOff {
 		return
@@ -222,6 +254,7 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Unlock()
 }
 
+// Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
 func (b *Bot) Run(ctx context.Context) {
 	b.init()
 	tick := time.NewTicker(b.intervals().Step)
@@ -237,6 +270,10 @@ func (b *Bot) Run(ctx context.Context) {
 	}
 }
 
+// Step records pending judged passes in order, retaining a pass on any failed record.
+// It also rechecks the latest evaluation's issue results while this process is active,
+// because a retracted result need not trigger a new window judgement.
+// Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
@@ -408,6 +445,10 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	return results
 }
 
+// SameGroup compares group contents, not their record ids, judgement ids or
+// decision times. A rank does not matter beside the member's resulting place. A left-out row's
+// head and the window's verdicts (Verdicts) are the group's evidence, so a change of either is a
+// new group.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
 		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&

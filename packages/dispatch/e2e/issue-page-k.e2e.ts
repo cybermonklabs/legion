@@ -33,7 +33,7 @@ import {
   requirementBlockId,
   specBlockRef,
 } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, openDetails, phase, presetToggle } from "./issue-page";
+import { gotoIssue, iconRail, issuePage, openDetails, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -85,10 +85,15 @@ async function primarySlug(key: string): Promise<string> {
   return primary?.slug ?? "";
 }
 
+/** `seedPlanOrder` with a size of `PLAN_ORDER_MINUTES` (30) minutes on `T.first`, `T.second`,
+ *  `T.third` and `T.loose`, so each of those four has a known end and the chart draws its planned
+ *  bar and the curves that join them. */
 function seedSizedPlanOrder(): Promise<PlanOrderSeed> {
   return seedPlanOrder({ sized: true });
 }
 
+/** How long each sized task of `seedSizedPlanOrder` is: its minutes, the seed's own, and the
+ *  words the chart writes them in. */
 const SIZED = { minutes: PLAN_ORDER_MINUTES, words: "30m" } as const;
 
 async function planOrderPlaces(seeded: PlanOrderSeed) {
@@ -1028,6 +1033,7 @@ test("on a phone the Plan chart is one card for each step @phone @phone-only", a
       "the chart draws a curve at 390 px"
     ).toHaveCount(0);
 
+    // Each card's estimate words, read once the cards' count and order have settled just above.
     const estimates = new Map(
       (await planChartRows(page))
         .filter((row) => row.kind === "bar")
@@ -1149,6 +1155,54 @@ test("the Plan view names a needed task by its words, with no mark of their sour
         .poll(needs, { message: `t2's row does not draw one needs chip at ${size.width} px` })
         .toEqual([expect.stringMatching(/\S/)]);
       expectPlainNeed((await needs())[0] ?? "");
+    }
+  });
+});
+
+// The shell draws one Suspense fallback while a route's code loads (`web/src/app.tsx`), which
+// hides the page the reader leaves instead of taking it away. This row holds the Inbox's code
+// back, presses the rail's Dispatch link and goes Back before that code arrives, so the shell
+// draws the same chart again with the state it held. The chart lands the address's step again
+// there, as it does at a load: the browser dropped the focus of the row while the page was
+// hidden.
+// SLOW(>=2s): it seeds the ordered plan, loads the chart at an address that names a step, and
+// makes one trip away and back.
+test("the Plan chart drawn again after the shell's fallback lands the address's step", async ({
+  browser,
+}) => {
+  await phase(browser, seedSizedPlanOrder, async (page, seeded) => {
+    const { step } = await planOrderPlaces(seeded);
+    const T = PLAN_ORDER_TASKS;
+    const inboxCode = Promise.withResolvers<void>();
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, planPath(seeded.key, `#b-${T.first}`));
+      await expect
+        .poll(() => focusedNodeId(page), { message: `#b-${T.first} does not focus its row` })
+        .toBe(step(T.first));
+
+      await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+
+      await page.goBack();
+      await expect(page).toHaveURL(new RegExp(`${planPath(seeded.key)}#b-${T.first}$`));
+      await expect
+        .poll(() => focusedNodeId(page), {
+          message: "the chart drawn again leaves the focus on no step of its own",
+        })
+        .toBe(step(T.first));
+    } finally {
+      inboxCode.resolve();
     }
   });
 });

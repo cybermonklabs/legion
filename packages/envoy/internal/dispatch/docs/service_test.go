@@ -133,6 +133,8 @@ func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
 	}
 }
 
+// An edit names the ask blocks it added in document order, each with its question, whatever
+// their ids' order; a block already in the document is not among them.
 func TestEditNamesTheAddedAskBlocksInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -234,6 +236,11 @@ func TestSettlementIndexesRetractsAndRestoresTypedAskBlocks(t *testing.T) {
 	}
 }
 
+// An ask's question and options are caller text, which the ask's edit writes into the block as
+// plain text and reads back through the document's own markdown pipeline. Text holding a web
+// address - after a space, after a letter and `;`, with a lowercase scheme - is written, settles,
+// and its row reads back as written, whether or not a reader takes the address for a link
+// (INFRA-531).
 func TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -274,6 +281,13 @@ func TestAnAskWhoseTextHoldsWebAddressesSettlesAsWritten(t *testing.T) {
 	}
 }
 
+// A spec's decisions are ask blocks, and the write that adds one already carries its words into
+// a version: indexing it afterwards is bookkeeping over the same document. Settlement recording
+// that bookkeeping as a version of its own wrote a byte-identical version credited to nobody,
+// which staled the approval pinned to the version the agent wrote and closed Legion's design gate
+// with nothing in the event log to explain it (LEGION-273). The approval carry now carries that
+// approval to such a version instead, which is a version and an artifact.approved event nothing in
+// the log explains, so settlement still writes none.
 func TestSettlementIndexingAnAskBlockTheEditVersionedWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -339,6 +353,10 @@ func agentEditVersion(t *testing.T, service *Service, artifactID string, actor m
 	return written.Version
 }
 
+// The same defect from the other producer: settlement stamps a legacy document's missing block
+// ids and records that as a content change, because the stored Proof state really did move. The
+// rendered markdown did not - a paragraph's block id is not in it - so a version for the repair
+// repeats the version before it on a document nobody edited (LEGION-229 requirement 2).
 func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -367,6 +385,12 @@ func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	}
 }
 
+// A settlement that writes no version moves no version cursor, so the row its closure appended
+// stays past that cursor for good. The row therefore has to say what the closure actually
+// rendered: one that claimed a content change it never made would leave `contentChanged` true on
+// every later settlement of that document, and the first one after a renderer change - opening
+// the document schedules one - would version a document nobody had touched, credited to nobody,
+// staling its approval all over again.
 func TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -466,6 +490,10 @@ func requireApprovedAt(t *testing.T, service *Service, artifactID string, number
 	}
 }
 
+// A renderer change leaves every version stored before it in its renderer's spelling, and an edit
+// typed and undone since changes the content and changes it back. Settlement then renders the same
+// tree in this build's spelling, which the version holds in another: it writes no version, so an
+// approval of that version still reads approved. An edit that stays is still versioned.
 func TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTree(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -493,6 +521,9 @@ func TestSettlementWritesNoVersionForAnotherRendererVersionsSpellingOfTheSameTre
 	}
 }
 
+// A settlement that writes no version leaves the document at the version it found, and the
+// events that name one - here `block.invalid`, whose `invalid` attribute no rendering carries -
+// have to say that number rather than the one the settlement would have written.
 func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -529,6 +560,9 @@ func TestSettlementWritingNoVersionNamesTheOneItLeavesTheDocumentAt(t *testing.T
 	}
 }
 
+// While another build serves (serveTwoBuilds), settlement repairs an ask block's server-owned
+// attributes into step with its answered row for that build's pages (rollWindowAskAttributes),
+// once per version: the settlement after the repair finds the block in step and repairs nothing.
 func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -688,6 +722,8 @@ func TestSettlementRecordsMalformedAskAndRepairsIt(t *testing.T) {
 	}
 }
 
+// A browser edit can put a block an ask's body does not allow into it; settlement keeps the block
+// and flags it instead of indexing it.
 func TestSettlementMarksUnsupportedAskBodyInvalid(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -712,6 +748,9 @@ func TestSettlementMarksUnsupportedAskBodyInvalid(t *testing.T) {
 	}
 }
 
+// Concurrent browser edits can leave an ask holding a second bullet list, which the browser keeps
+// and draws its options from the last list alone. Settlement marks it invalid and leaves its row
+// open and as it was, until an edit joins the lists.
 func TestSettlementMarksAnAskWithASecondBulletListInvalid(t *testing.T) {
 	t.Parallel()
 	const reason = `ask block "ask-lists", asking "Should we ship?", holds a second bullet list where its content rule, paragraph+ bullet_list?, allows one or more paragraphs and then at most one bullet list, last`
@@ -734,6 +773,11 @@ func TestSettlementMarksAnAskWithASecondBulletListInvalid(t *testing.T) {
 	})
 }
 
+// The ask-edit route rebuilds no decision that breaks its content rule, whatever shape breaks it:
+// a second list, a second list repeating a label, an item holding more than its text, a block
+// after the list. Every edit is refused - options, question, urgency - and writes nothing, and
+// the refusal quotes every block of the decision, its id with it, so a caller deleting one with a
+// document edit sees every word it removes.
 func TestSetAskBlockTextRefusesEveryEditOfAnAskBreakingItsContentRule(t *testing.T) {
 	t.Parallel()
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
@@ -773,6 +817,8 @@ func TestSetAskBlockTextRefusesEveryEditOfAnAskBreakingItsContentRule(t *testing
 	}
 }
 
+// The refusal of a two-list decision, word for word: the content rule it breaks, the one path out,
+// and every block quoted in full by its id.
 // If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfATwoListAskQuotesEveryBlock(t *testing.T) {
 	t.Parallel()
@@ -888,6 +934,9 @@ func followRefusal(t *testing.T, service *Service, artifactID string, edit AskBl
 	}
 }
 
+// The refusal's one path applies when followed: the caller reads the ids to delete from the
+// refusal, deletes them with one document edit, and edits the ask, sending back the deleted list's
+// option with the words the refusal quoted.
 func TestSetAskBlockTextRefusalOfABrokenAskNamesAPathThatApplies(t *testing.T) {
 	t.Parallel()
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
@@ -899,6 +948,8 @@ func TestSetAskBlockTextRefusalOfABrokenAskNamesAPathThatApplies(t *testing.T) {
 		[]model.AskOption{ship, hold, {Label: "Defer", Description: "Wait a week, only if finance agrees"}})
 }
 
+// With two extra lists, a document edit deleting one is refused (it leaves the decision broken),
+// so the refusal names both, to delete in one document edit, which applies.
 func TestSetAskBlockTextRefusalOfAThreeListAskNamesEveryDeleteInOneEdit(t *testing.T) {
 	t.Parallel()
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
@@ -911,6 +962,10 @@ func TestSetAskBlockTextRefusalOfAThreeListAskNamesEveryDeleteInOneEdit(t *testi
 		[]model.AskOption{ship, hold, {Label: "Defer", Description: "Wait a week"}, {Label: "Drop", Description: "Abandon it"}})
 }
 
+// Whatever shape breaks the rule - a list before the question, a paragraph after the list, a
+// paragraph holding no text before the one holding the question - the refusal names the blocks
+// whose deletion leaves the question's paragraphs and the first list after them, and a document
+// edit deleting exactly those applies.
 func TestSetAskBlockTextRefusalNamesADeleteThatAppliesWhateverTheShape(t *testing.T) {
 	t.Parallel()
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
@@ -971,6 +1026,12 @@ func TestSetAskBlockTextRefusalNamesADeleteThatAppliesWhateverTheShape(t *testin
 	}
 }
 
+// A person's document edit can leave an ask holding no question at all, which settlement flags
+// `invalid` while it leaves the row as it was. An ask edit carrying a question writes one back
+// into the block: the option list is the node the document already held, the row takes the new
+// question, and the next settlement clears the flag. A decision holding a second list is written
+// the same way, every list of it kept as it is, since the content rule it breaks is weighed
+// after its question: no delete repairs a decision while it asks nothing.
 func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 	t.Parallel()
 	t.Run("the decision keeps its content rule", func(t *testing.T) {
@@ -1074,6 +1135,11 @@ func TestEditAskRepairsAnEmptyQuestion(t *testing.T) {
 	})
 }
 
+// An ask edit carrying no question cannot repair an emptied question, so it is refused with the
+// step that does: sending the ask edit again with a question. Where that ask breaks its content
+// rule too the refusal says the same thing and names no delete: a document edit may not leave a
+// decision it changes unreadable, and one asking nothing is unreadable, so the deletes the
+// content rule would name are a step no caller can take yet.
 // If this test fails because it is brittle, delete it.
 func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 	t.Parallel()
@@ -1222,6 +1288,12 @@ func TestEditAskOfAnEmptyQuestionNamesTheStep(t *testing.T) {
 	}
 }
 
+// The refusals of a decision whose question a person emptied and which holds a second bullet
+// list name a path a caller can walk, step by step: the edit carrying no question is refused for
+// the question, the ask edit carrying one writes it whatever the content rule says, the refusal
+// after that names the blocks to delete, one document edit deletes them, and the ask edit after
+// it applies. The decision ends reading as one, and every word no refusal named for deletion -
+// the words under an option among them - is still in the document.
 func TestEditAskRefusalOfAnEmptyQuestionNamesAPathThatApplies(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -1309,6 +1381,10 @@ func TestEditAskRefusalOfAnEmptyQuestionNamesAPathThatApplies(t *testing.T) {
 	}
 }
 
+// An options edit of a decision holding more than one bullet list cannot say which list an
+// option is in, so it is refused on the options while the emptied question still has it read
+// leniently: a merge across the lists would move a person's words from one into another. The
+// question alone applies, and once the decision reads as one the same options edit applies too.
 func TestEditAskOptionsOfADecisionHoldingTwoListsWaitForTheQuestion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -1362,6 +1438,14 @@ func askRowCount(t *testing.T, service *Service, artifactID, blockID string) int
 	return count
 }
 
+// Every decision body of one to four blocks - each a paragraph holding text (P), a paragraph
+// holding none (E), a bullet list (L), or a bullet list whose item holds a nested list (N) - that
+// breaks the content rule is refused, and the refusal followed exactly as written - the same ask
+// edit again with a question where no paragraph of the body holds text, then ONE document edit
+// holding one delete per block it names, then the same ask edit - leaves the decision valid,
+// every word it did not name for deletion still in the document, and every word it did quoted in
+// it; or the refusal names no delete and says why. No body is skipped for resembling another, and
+// each block's words are its own, so a lost word names its block.
 // If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
@@ -1383,6 +1467,8 @@ func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecisionPart4(t *te
 	checkBrokenAskBodies(t, 3)
 }
 
+// Bazel assigns each part to a shard. Deal bodies by their original index to keep one check
+// per shape and preserve the nested choice that the index selects.
 const askBodyParts = 4
 
 func checkBrokenAskBodies(t *testing.T, part int) {
@@ -1578,6 +1664,11 @@ func noDeleteExplanation(ask *pmdoc.Node, reason string) string {
 	return ""
 }
 
+// AskContentError reads the decisions nested in an ask too, so an ask whose own blocks keep the
+// rule breaks it when an option holds a decision with two lists. Deleting the ask's own blocks
+// repairs nothing there, and a document edit may not leave a decision it changes unreadable, so
+// the refusal names the nested decision's own extra block, by its id, as the one edit that
+// repairs both - which applies, and the ask edit after it.
 func TestSetAskBlockTextRefusalOfAnAskHoldingABrokenDecisionNamesTheNestedDelete(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -1623,6 +1714,17 @@ func TestSetAskBlockTextRefusalOfAnAskHoldingABrokenDecisionNamesTheNestedDelete
 	}
 }
 
+// The exhaustive test above with a fifth kind of block, D: a bullet list whose option holds a
+// decision of its own, valid or broken, its body cycled through every body of one to two blocks
+// over the same four kinds. Every decision body of one to three blocks over the five kinds is
+// enumerated, and each one that breaks the content rule - its own blocks', or a nested decision's,
+// which the rule reads too - is refused for every decision an option holds that settlement cannot
+// read and for the decision itself. Each refusal is followed exactly as written - the same ask
+// edit again with a question where the decision asks nothing, then ONE document edit holding one
+// delete per block it names, then the same ask edit - and leaves the decision it was sent to
+// valid, every word it did not name for deletion still in the document and every word it did
+// quoted in it; or it names no delete and says why, naming no decision that already reads as one,
+// so a caller is never sent to one, nor from the decision to the one holding it and back.
 // If this test fails because it is brittle, delete it.
 func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDecision(t *testing.T) {
 	t.Parallel()
@@ -1749,6 +1851,12 @@ func checkBrokenAskBodiesHoldingADecision(t *testing.T, part int) {
 	}
 }
 
+// The four shapes the review of sjawhar/legion#2433 found, word for word: a decision and the one
+// an option holds both breaking the rule, where one edit must repair both; a decision holding one
+// that reads as no decision for another reason (an empty question) before the one that breaks the
+// rule, which the refusal must not name in its place; and the two where the decision holding the
+// edited one would have to change - it has no question of its own, or it is decided and broken
+// too - where the refusal names no delete and no decision to edit.
 func TestSetAskBlockTextRefusalOfNestedDecisionsNamesOnlyWhatBreaksTheRule(t *testing.T) {
 	t.Parallel()
 	t.Run("the decision and the one it holds both broken", func(t *testing.T) {
@@ -2406,6 +2514,11 @@ func askHeldBodyBlock(t *testing.T, kind string, position, index int) *pmdoc.Nod
 	return block
 }
 
+// Before settlement stamps block ids, a block of the ask may have no id, or an id may repeat in the
+// tree, which a document edit restamps first (keeping the id on the first block in document
+// order). The refusal then names no block to delete and asks for a retry once the document
+// settles, still quoting every block. Once it settles, the retried edit names the delete, which
+// applies.
 func TestSetAskBlockTextRefusalBeforeBlockIDsSettleNamesNoDelete(t *testing.T) {
 	t.Parallel()
 	for name, edit := range map[string]func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node{
@@ -2452,6 +2565,9 @@ func TestSetAskBlockTextRefusalBeforeBlockIDsSettleNamesNoDelete(t *testing.T) {
 	}
 }
 
+// A block id is the document's data, which a collaborator can make hold a shell's quotes and
+// command substitution. The refusal gives it only as Go-quoted data and names no command; %q does
+// not escape $, backtick or ' for a shell, so the reason must hold no command text to paste.
 func TestSetAskBlockTextRefusalGivesABlockIDOnlyAsQuotedData(t *testing.T) {
 	t.Parallel()
 	const id = `x'; $(touch pwned); echo "`
@@ -2522,6 +2638,9 @@ func askOptionItemMarkdown(t *testing.T, list, item *pmdoc.Node) string {
 	return strings.TrimSpace(markdown)
 }
 
+// An options edit writes the lines it sends and nothing else: an option it sends unchanged keeps
+// the very node the document holds, so the sub-list, the second paragraph, the bold run and the
+// link's address under it survive with their own block ids and marks.
 func TestAskOptionsEditKeepsWhatItDoesNotWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -2548,6 +2667,8 @@ func TestAskOptionsEditKeepsWhatItDoesNotWrite(t *testing.T) {
 	assertAskRepaired(t, service, artifactID, "ask-lists", "Should we ship?", options)
 }
 
+// An option whose description the edit changes is rewritten where it stands: its first paragraph
+// carries the new line, and every other node the item holds is the one that was there.
 func TestAskOptionsEditRewritesAnOptionAndKeepsTheRest(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -2582,6 +2703,11 @@ func TestAskOptionsEditRewritesAnOptionAndKeepsTheRest(t *testing.T) {
 	assertAskRepaired(t, service, artifactID, "ask-lists", "Should we ship?", options)
 }
 
+// An options edit pairs each option it sends with the item already holding its label, not with
+// the item standing at its position: an edit that reorders the options carries what a person
+// wrote under an option along with that option's own label. Pairing by position would leave the
+// sub-list, the second paragraph and the link under another option's words, which is a wrong
+// record rather than a deletion anyone can see.
 func TestAskOptionsEditPairsAnOptionByItsLabelNotItsPosition(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -2616,6 +2742,10 @@ func TestAskOptionsEditPairsAnOptionByItsLabelNotItsPosition(t *testing.T) {
 	assertAskRepaired(t, service, artifactID, "ask-lists", "Should we ship?", options)
 }
 
+// An edit that leaves an option out, renames it, or sends no option at all drops that option's
+// item. An item holding nothing but its plain line is the edit's to drop; one holding what a
+// person wrote is not, and the whole edit is refused, quoting the item so the caller can restore
+// every word of it.
 // If this test fails because it is brittle, delete it.
 func TestAskOptionsEditRefusesDroppingAnItemHoldingContent(t *testing.T) {
 	t.Parallel()
@@ -2691,6 +2821,9 @@ func markAsTyped(node *pmdoc.Node, id string) {
 	}
 }
 
+// An option a person typed in the browser carries the editor's own mark on every character of
+// it, and no markdown writes that mark: the item holds nothing a rebuilt item would not write
+// again, so the edit that drops it is applied rather than refused for a mark no reader can see.
 func TestAskOptionsEditDropsAnItemTheEditorMarked(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -2717,6 +2850,11 @@ func TestAskOptionsEditDropsAnItemTheEditorMarked(t *testing.T) {
 	assertAskRepaired(t, service, artifactID, "ask-lists", "Should we ship?", options)
 }
 
+// A person typing an option in the browser leaves the whitespace they typed in its line - a
+// trailing space, or one before the colon the parse cuts the label at - under the editor's own
+// mark. That whitespace is text of the item's own, which a rebuilt item writes again, and the
+// ask row reads the same words either way, so an edit dropping such an option and one rewording
+// it are both applied rather than refused for markup the line does not hold.
 func TestAskOptionsEditOfALineHoldingTypedWhitespace(t *testing.T) {
 	t.Parallel()
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
@@ -2775,6 +2913,12 @@ func seedTypedOptionLine(t *testing.T, line string) (*Service, string) {
 	return service, artifactID
 }
 
+// A line break a person typed is text of the option's own line, whichever way the document holds
+// it: a soft break, which the editor keeps from a paste and the markdown writes as the space a
+// reader sees, and a line feed a text node ends with, which the markdown writes as the trailing
+// whitespace it is. Neither is markup the line holds, and the ask row reads the same words
+// either way, so an edit dropping such an option and one rewording it are both applied, as they
+// are for the whitespace a person typed.
 func TestAskOptionsEditOfALineHoldingATypedBreak(t *testing.T) {
 	t.Parallel()
 	ship := model.AskOption{Label: "Ship", Description: "Release it"}
@@ -2851,6 +2995,10 @@ func seedOptionLineHolding(t *testing.T, inline []*pmdoc.Node, text string) (*Se
 	return service, artifactID
 }
 
+// A person who empties a decision's question in the browser can leave the whitespace they typed
+// behind, under the editor's own mark. The markdown writes nothing of that mark, so a question
+// written over the paragraph deletes no word, and the ask edit carrying one repairs the decision
+// rather than being refused for a mark no reader can see.
 func TestEditAskRepairsAnEmptyQuestionOfTypedWhitespace(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -2879,6 +3027,10 @@ func TestEditAskRepairsAnEmptyQuestionOfTypedWhitespace(t *testing.T) {
 	})
 }
 
+// Rewriting an option replaces its line with the plain text the edit sends, so a link's address,
+// bold or code written in that line would be deleted unseen - what the drop refusal exists to
+// prevent. The whole edit is refused instead, quoting the line's markdown so every word of it
+// can be restored and naming both ways out.
 // If this test fails because it is brittle, delete it.
 func TestAskOptionsEditRefusesRewritingALineHoldingMarkup(t *testing.T) {
 	t.Parallel()
@@ -2936,6 +3088,10 @@ func TestAskOptionsEditRefusesRewritingALineHoldingMarkup(t *testing.T) {
 	}
 }
 
+// An option that holds its markup in its own line and nothing under it is a drop the refusal
+// must still catch: the item's words are the link's address and the bold run in that one line,
+// which the plain line a rebuilt list writes would delete, and the row shows the sender none of
+// it. Weighing the item by its text alone would read the item as plain and drop it.
 // If this test fails because it is brittle, delete it.
 func TestAskOptionsEditRefusesDroppingALineHoldingMarkup(t *testing.T) {
 	t.Parallel()
@@ -2977,6 +3133,14 @@ func TestAskOptionsEditRefusesDroppingALineHoldingMarkup(t *testing.T) {
 	}
 }
 
+// A task option carries its checkbox as its item's own `checked` attribute, which the markdown
+// writes as content, `- [x] ` or `- [ ] ` before the line: the item holds more than its plain
+// line, dropping it would delete the box and change the issue's task count under the person who
+// wrote it, and the ask row shows the sender none of that. The drop is refused, quoting the item
+// so every word and the box can be restored, while the plain option beside it is still the
+// edit's to drop. An unticked box is a task of the count as a ticked one is, so weighing an item
+// against one carrying `checked: false` rather than against one carrying no box at all would
+// drop it unseen.
 func TestAskOptionsEditRefusesDroppingATaskOption(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -3035,6 +3199,12 @@ func TestAskOptionsEditRefusesDroppingATaskOption(t *testing.T) {
 	}
 }
 
+// Two items can carry one label, and what a person wrote belongs to the item they wrote it
+// under. An ask's labels are unique, so one option of that label is what an edit can send, and
+// it pairs with the item that says exactly what it says, wherever that item stands, keeping it
+// whole. Pairing on the label alone would give it the first item of that label instead,
+// rewriting that item's line and dropping the item holding the sub-list, which is no edit's to
+// delete.
 func TestAskOptionsEditPairsOnTheWholeOptionBeforeTheLabel(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -3065,6 +3235,8 @@ func TestAskOptionsEditPairsOnTheWholeOptionBeforeTheLabel(t *testing.T) {
 	assertAskRepaired(t, service, artifactID, "ask-lists", "Should we ship?", options)
 }
 
+// A comment anchored inside what a person wrote under an option is anchored to the same words
+// after an options edit: the nodes it points into are the document's own, not a rebuilt copy.
 func TestAskOptionsEditKeepsACommentAnchoredUnderAnOption(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -3088,6 +3260,9 @@ func TestAskOptionsEditKeepsACommentAnchoredUnderAnOption(t *testing.T) {
 	}
 }
 
+// Settlement writes a decided ask's recorded wording back into a block a person reworded after
+// the decision. That restore goes through the same options write, so the sub-list a person wrote
+// under an option it does not reword stays where they wrote it.
 func TestAskOptionsEditRestoringADecidedWordingKeepsASubList(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -3117,6 +3292,10 @@ func TestAskOptionsEditRestoringADecidedWordingKeepsASubList(t *testing.T) {
 	}
 }
 
+// Settlement writes a decided ask's recorded wording back into its block, and no caller can
+// answer a refusal there: an option a person added under the decision, with words under it, is
+// dropped as it was before an options edit kept an option's content, so the block and its row
+// agree again rather than disagreeing for good.
 func TestRestoringADecidedWordingDropsAnOptionTheDecisionNeverHeld(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedRichAsk(t)
@@ -3141,6 +3320,12 @@ func TestRestoringADecidedWordingDropsAnOptionTheDecisionNeverHeld(t *testing.T)
 	}
 }
 
+// An option line a caller sends is the caller's own text, so one write may make no more of it
+// than of any other text it sends: an ask edit writes its question and its options on one budget
+// (askBlockChildren), and the items the caller sent are charged to it (editedOptionList). What
+// the document already holds under an option is no caller's text, and is charged to the merged
+// list's own budget, so an edit of one option's line is taken beside a preserved sub-list of
+// thousands of items whatever the question sent with it took of the write's.
 func TestAskOptionsEditChargesTheItemsItSendsToTheWritesBudget(t *testing.T) {
 	t.Parallel()
 	const paragraphElements, itemElements = 4, 7
@@ -3239,6 +3424,10 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 	}
 }
 
+// A decided ask given a second list is marked invalid and keeps its decided row; once the second
+// list is gone, settlement clears invalid and the block carries its decided wording again. Its
+// decided state is its ask's, on its node and its row, and its block's opener keeps of it only
+// what a version keeps on a fleet of one build (keptAskState): the state, who answered and when.
 func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
@@ -3297,6 +3486,9 @@ func TestSettlementMarksADecidedAskWithASecondBulletListInvalid(t *testing.T) {
 	}
 }
 
+// Concurrent browser edits can leave an ask holding a paragraph after its options, which the
+// browser keeps and takes no part of its question from. Settlement marks it invalid and leaves its
+// row open and as it was, until an edit moves the paragraph into the question.
 func TestSettlementMarksAnAskWithAParagraphAfterItsOptionsInvalid(t *testing.T) {
 	t.Parallel()
 	const reason = `ask block "ask-paragraph", asking "Should we ship?", holds a paragraph after its options where its content rule, paragraph+ bullet_list?, allows one or more paragraphs and then at most one bullet list, last`
@@ -3317,6 +3509,12 @@ func TestSettlementMarksAnAskWithAParagraphAfterItsOptionsInvalid(t *testing.T) 
 	})
 }
 
+// A browser edit reaches a document through the Yjs room and settlement, where no ask route's
+// check runs, so the bound an ask's question and options share (askWordingTooLong) is
+// settlement's too: a decision one unit over is marked invalid, with a block.invalid event
+// naming the bound, and its row is left open as it was. Were that wording stored, the ask
+// would take no PATCH at all - an urgency-only edit included - because every ask route holds
+// the merged ask to the same bound. Shortening the question by one unit repairs it.
 func TestSettlementMarksADecisionOverTheWordingBoundInvalid(t *testing.T) {
 	t.Parallel()
 	const blockID = "ask-wording"
@@ -3469,6 +3667,10 @@ func codeBlockNode(text string) *pmdoc.Node {
 	return &pmdoc.Node{Type: "code_block", Attrs: pmdoc.Attrs{Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Null[string]()}}, Children: []*pmdoc.Node{{Type: "text", Text: text}}}
 }
 
+// A version's markdown carries what a rendering writes, and an upload's server-owned ask
+// attributes are discarded for the ask row's, so an unreadable ask it carries through unchanged is
+// taken whatever the live ask holds besides: a comment's anchor mark in its text, the id a
+// reader's browser derives for a heading in it, or the answer or resolution the ask was given.
 // If this test fails because it is brittle, delete it.
 func TestReplaceCarriesAnUnreadableAskWithWhatNoRenderingWrites(t *testing.T) {
 	t.Parallel()
@@ -3512,6 +3714,9 @@ func TestReplaceCarriesAnUnreadableAskWithWhatNoRenderingWrites(t *testing.T) {
 	}
 }
 
+// A refused seed leaves no room behind. A room leaves the service only when it is evicted, and every
+// room counts toward the live-room limit, so a room made for a document that was never written
+// would hold a slot for good.
 func TestARefusedSeedLeavesNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -3537,6 +3742,9 @@ func TestARefusedSeedLeavesNoRoom(t *testing.T) {
 	}
 }
 
+// An ask body the schema does not allow - `paragraph+ bullet_list?` - is refused where markdown
+// enters a document, as the browser editor's parser refuses to build the block; a replace of the
+// document refuses it the same way and leaves the document as it was.
 func TestSeedAndReplaceRefuseAnAskBodyTheSchemaDoesNotAllow(t *testing.T) {
 	t.Parallel()
 	const withCode = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n"
@@ -3563,6 +3771,8 @@ func TestSeedAndReplaceRefuseAnAskBodyTheSchemaDoesNotAllow(t *testing.T) {
 	}
 }
 
+// A new version that carries an ask a browser edit left unreadable through unchanged is taken, as
+// an edit beside it is; one that writes into it, or writes another ask breaking the rule, is not.
 func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -3584,6 +3794,14 @@ func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 	}
 }
 
+// An upload is checked against the asks the document holds by each ask's markdown
+// (newAskMarkdown), and an ask a browser edit left holding a table the upload carries unchanged is
+// taken. The document's render wrote its tables' spans out under one budget, so the asks of one
+// check share one: the upload of the document's own markdown, holding twenty asks each over a table
+// whose body rows each span its twenty-column header, is taken. The document stays under the
+// elements one write may make (pmdoc.MaxDocumentElements), as an upload must: twenty asks over tables
+// whose spans took the render's whole budget would make some 400,000, and their upload is refused
+// when it is parsed, before any ask is checked.
 func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.T) {
 	t.Parallel()
 	var source strings.Builder
@@ -3615,6 +3833,9 @@ func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.
 	}
 }
 
+// An ask a browser edit left unreadable is the browser's to repair; an edit elsewhere in the
+// document is accepted beside it, while an edit that writes into it, or writes another unreadable
+// ask, is refused.
 func TestEditsBesideAnAskTheBrowserLeftUnreadableAreAccepted(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -3642,6 +3863,13 @@ func TestEditsBesideAnAskTheBrowserLeftUnreadableAreAccepted(t *testing.T) {
 	}
 }
 
+// The browser editor derives attributes that no rendering carries: every heading's id, slugged
+// from its text as soon as it opens the document (Milkdown's syncHeadingIdPlugin), and every
+// ordered list item's label and list type, rewritten on the first keyboard caret move or edit
+// (syncListOrderPlugin). The server parses headings with an empty id and every list item as a
+// bullet. A version records the rendered markdown alone, so such an update changes nothing a
+// version records: it credits no connected reader and settles without a version, which would
+// otherwise be a version and, over an approved document, a carried approval no change explains.
 func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -3673,6 +3901,10 @@ func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 	}
 }
 
+// A comment or suggestion marked on part of an identifier changes no version's markdown, whether
+// the mark reaches the room directly, where the room's update observer classifies it, or through
+// a transaction that then snapshots the document, as an anchored comment's handler does. Either
+// way the document keeps its one version, and the marker is credited with nothing.
 func TestAMarkInsideAWordWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -3733,6 +3965,8 @@ func TestAMarkInsideAWordWritesNoVersion(t *testing.T) {
 	}
 }
 
+// Renaming a heading changes its text, and the editor re-derives its id with it: that is a real
+// edit, versioned and credited to the reader connected when it happened.
 func TestRenamingAHeadingIsVersionedAndCredited(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -3757,6 +3991,9 @@ func TestRenamingAHeadingIsVersionedAndCredited(t *testing.T) {
 	}
 }
 
+// A browser that has a document open and changes nothing is no author of an agent's edit: the
+// version written for it names only the agent, whether the edit reaches the room directly or
+// through a committed transaction, and whether the reader left before it or is still connected.
 func TestAReaderIsNoAuthorOfAnAgentsVersion(t *testing.T) {
 	t.Parallel()
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -4154,6 +4391,9 @@ func TestBackfillStampsClosedIssueDocument(t *testing.T) {
 	}
 }
 
+// A closed issue's document stays readable: GET /blocks reads it as GET /text does
+// (readDocument), rather than asking the room, whose inject gate refuses a closed issue, and
+// failing the room over that refusal.
 func TestAClosedIssuesDocumentReadsItsBlocksWithoutFailingItsRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -4269,6 +4509,13 @@ func TestBackfillReportsStoppingDocumentAsSkipped(t *testing.T) {
 	}
 }
 
+// The block-id backfill lists the live documents alone. A deleted document's room does not load
+// (issueOpen), and the identity closure runs in a room, so a list that held one would fail the
+// document: backfill-block-ids would exit 1, and backfill-anchor-blocks would stop before its
+// anchor pass. Here a document is seeded unidentified and deleted, and the backfill runs on a
+// fresh service beside a live document that needs the same stamp: it reports no error, reports
+// nothing for the deleted document, stamps the live one, and writes nothing to the deleted
+// document's history.
 func TestBackfillLeavesOutADeletedDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -4300,6 +4547,13 @@ func TestBackfillLeavesOutADeletedDocument(t *testing.T) {
 	}
 }
 
+// A document whose delete lands after the backfill has listed it is reported as skipped, not as a
+// failure: the delete asked for the document as it is, and a failure would fail the command that
+// runs the backfill (backfill-block-ids exits 1 on a document's error). The delete lands at each
+// seam the document's stamp has: before its room loads, which the delete refuses
+// (issueOpen), and after the stamp is made in a room that loaded before the delete, which the
+// gate refuses to store because the room's instance is behind the document's count of deletes
+// (gateAppend, ErrDocumentDeleted). Either way the document's history is as the delete left it.
 func TestBackfillReportsADocumentDeletedAfterTheListAsSkipped(t *testing.T) {
 	t.Parallel()
 	seams := []struct {
@@ -4469,6 +4723,8 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 	}
 }
 
+// A joined write reaches the room only when its transaction commits: the room never holds a
+// write that rolls back, and no settlement can version one.
 func TestRolledBackWriteNeverReachesTheRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -4560,6 +4816,10 @@ func TestConnectedActorIsPendingAfterEachDocumentUpdate(t *testing.T) {
 	}
 }
 
+// A browser edit's author is a connected peer, never the API caller who edited earlier. When a
+// version consumes the room's pending authors before settlement (an anchored comment snapshots
+// the document), the settlement's fallback must be that peer, or a human's block ask is
+// attributed to whichever agent last wrote through the API.
 func TestSettleAttributesBrowserWrittenAskBlockToTheConnectedPeer(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -4583,6 +4843,9 @@ func TestSettleAttributesBrowserWrittenAskBlockToTheConnectedPeer(t *testing.T) 
 	}
 }
 
+// The converse: a service mutation's block ask belongs to its API actor even while a human has
+// the document open in a browser, and even after an anchored comment consumed the room's
+// pending authors before settlement.
 func TestSettleAttributesServiceWrittenAskBlockToTheAPIActorWhilePeerConnected(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -4608,6 +4871,9 @@ func TestSettleAttributesServiceWrittenAskBlockToTheAPIActorWhilePeerConnected(t
 	}
 }
 
+// A service edit's ask block belongs to that service actor even when a browser edits elsewhere
+// before settlement. The service knows which write introduced the block; the browser's later
+// content is not its author (LEGION-503).
 func TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -4648,6 +4914,8 @@ func TestSettleAttributesAServiceWrittenAskBlockToItsWriterAfterBrowserEdits(t *
 	}
 }
 
+// An upload's ask block belongs to its uploader even when a browser edits elsewhere before
+// settlement. The upload is a service write that introduced the block (LEGION-503).
 func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -4671,6 +4939,10 @@ func TestSettleAttributesAnUploadedAskBlockToItsUploaderAfterBrowserEdits(t *tes
 	}
 }
 
+// The ask.opened that settlement writes for a new question block names the document that holds the
+// block (block_artifact), as the ask's own reads name it, so an open page refreshes the question map
+// of that document alone rather than every map it shows (questionMapTargets in the web app's
+// api/event-refresh.ts).
 func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -4701,6 +4973,10 @@ func TestSettlementsAskOpenedOfANewQuestionBlockNamesItsDocument(t *testing.T) {
 	}
 }
 
+// A settlement attributes the block ask it indexes to the room's latest editor, whose change its
+// version credits, not to an author still pending from an earlier change: an author whose edits
+// came to nothing - typed and undone - stays pending past the settlement that found nothing to
+// version (LEGION-503), and sorts ahead of the ask's writer here.
 func TestSettleAttributesAnAskBlockToItsLatestEditorOverAnEarlierPendingAuthor(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5076,6 +5352,9 @@ func (s *shutdownCompactStore) compactRoom(ctx context.Context, room string, rul
 	return s.VersionedStore.compactRoom(ctx, room, rule, wait)
 }
 
+// Shutdown closes its resident rooms, and each close compacts the document under the tail rule
+// before the store closes: a document whose rows are all older than the tail is one row once
+// Shutdown returns, and no compaction runs after.
 func TestShutdownCompletesCompactionBeforeTestStoreCloses(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -5168,6 +5447,12 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 	assertTableCellPipeVersionAndEventCounts(t, database, artifactID, 2, 1)
 }
 
+// A deploy stops the server on a fixed budget, and a large document's settlement can take longer
+// than it: a 1 MiB `a_b*` document's took 4.5 s at load 90, and a shutdown running it took 8.4 s
+// against its 5 s budget. Shutdown abandoned the settlement its budget cut short, and the
+// settlement lived only in memory, so the restarted server armed none: the document's ask blocks
+// stayed out of the open asks, and an edit's version unwritten, until someone edited it again. The
+// settlement a shutdown leaves runs on the document's next load instead, and Shutdown names it.
 func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5223,6 +5508,10 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	}
 }
 
+// A document left owing a settlement settles without anyone opening it. On a rolling deploy the
+// old server stops after the new one has started, so the new server's resumption, not a room
+// load, is what reaches the settlement the old one's shutdown cut short. A row younger than the
+// resumption's age belongs to a settlement its writer is about to run, and is left to it.
 func TestResumptionSettlesAnOwedDocumentNobodyOpens(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5374,6 +5663,8 @@ func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (
 	return s.VersionedStore.DocumentStamp(ctx, room)
 }
 
+// DocumentStamps answers every room as DocumentStamp answers it: the same injected failure or
+// stand-in stamp, else the store's own batch.
 func (s failingVersionedStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
 	if len(rooms) == 0 {
 		return nil, nil
@@ -5932,6 +6223,12 @@ func TestTreeOfRefusesAnUnloadedDocument(t *testing.T) {
 	}
 }
 
+// The settlement an eviction cut short is owed, and the next write's load of the room arms it
+// (onLoadDocument), the settle delay out: it can run before that write commits, which load made
+// happen at random (INFRA-3149). Here the write's commit is held until the owed settlement has
+// versioned the document. No edit is lost, and the versions come in that order: the owed
+// settlement's version holds the evicted room's edit, "after", and the next version, the write's
+// own settlement's, holds the write, "later".
 func TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit(t *testing.T) {
 	t.Parallel()
 	service, artifactID := evictMidSettle(t)
@@ -5994,6 +6291,14 @@ func evictMidSettle(t *testing.T) (*Service, string) {
 	return service, artifactID
 }
 
+// A settlement whose room a close retires between its warm-up and its read of the room, a close
+// that moves no room generation - ygo's idle sweep, the close of the room at its issue's reopen, a
+// repeated close of a record that already reads closed; the test closes the room through ygo
+// (CloseRoom), which moves none - has no room to settle from, and no load of the document follows
+// to arm its settlement again: the timer that ran it was its only arming. It stops short
+// (errRoomReplaced), and its retry warms the room again and settles the document. An eviction
+// moves the generation, so its settlement is not retried and the document is left to the reload
+// (TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit).
 // If this test fails because it is brittle, delete it.
 func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T) {
 	t.Parallel()
@@ -6031,6 +6336,11 @@ func TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain(t *testing.T
 	}
 }
 
+// A read that loads its room and then reads it takes what it reads from the room it holds: a
+// version's capture (POST /versions, captureLiveTextAndAuthors) and a mark's verification
+// (VerifyMark) read inside the Apply that holds the room, so an eviction once the room is warm
+// - the last peer leaving, a settlement's forced eviction - does not leave them a room that is no
+// longer there, which they answered `warm live document did not retain room`, a 500.
 func TestAWarmedReadSurvivesItsRoomsEviction(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -6221,6 +6531,12 @@ func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Stor
 	}
 }
 
+// Quiesce is what lets the browser-test harness truncate its database between scenarios: it
+// leaves the server with no live document and no settlement of its own to run. It has to flush
+// each room before it closes it, or an edit that had only reached the room would be lost, and
+// it has to leave the service able to load the document again afterwards. The record of a room it
+// closes goes with the settlement it cancels, unless a browser that joined while it ran still
+// holds it (evictRoom).
 func TestQuiesceFlushesEveryLiveDocumentAndLeavesTheServiceUsable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

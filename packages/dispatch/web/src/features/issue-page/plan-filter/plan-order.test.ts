@@ -14,6 +14,7 @@ const NOW = Date.parse("2026-11-24T19:00:00Z");
 const HOUR = 3_600_000;
 const OPTIONS = { now: NOW, ticks: 12, timeZone: "America/Los_Angeles" };
 
+/** Task nodes go through the same adapter as the view. Chart cases give each block 60 minutes. */
 function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly GanttEntry[] {
   const plan = artifact("artifact-plan", PLAN);
   const blocks: ArtifactBlock[] = estimated
@@ -319,6 +320,7 @@ test("dependencies place each row after what it needs and group a cycle, and dup
   ]);
 });
 
+// Each task holds its 1h block estimate on the wall clock, from now or from its needs' ends.
 test("a bar starts where every task it needs has ended", () => {
   const chart = planChart(
     taskOrder([task("t1"), task("t2", ["t1"]), task("t3", ["t1"]), task("t4", ["t2", "t3"])], true),
@@ -368,6 +370,7 @@ test("a cycle is one row of the chart at its place, and what waits on it starts 
         : `cycle ${row.rows.map((one) => blockOf(one.key)).join(" ")}`
     )
   ).toEqual([`t1@${NOW}`, "cycle t2 t3", `t4@${NOW + HOUR}`]);
+  // Each cycle member plans from its own outside dependencies: t3 has none, so ends after 1h.
   const last = chart.rows.at(-1);
   expect(last?.kind === "row" ? last.row.dependsOn.map((key) => blockOf(key)) : []).toEqual(["t3"]);
 });

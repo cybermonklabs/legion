@@ -32,6 +32,8 @@
 ["TestExtractRejectsMalformedDispatchVersion"]	300
 ["TestExtractTerminatesArtifactSlugsAtMarkdownPunctuation"]	300
 ["TestExtractTrimsALongClosingRunInLinearTime"]	300
+["TestExtractTrimsMarkdownLinkDelimiter"]	300
+["TestExtractTrimsParenthesizedDispatchReference"]	300
 ["TestFormatBlockRefWritesTheCanonicalReference"]	300
 ["TestHeadBytesCutsBeforeTheCharacterTheLimitLandsIn"]	300
 ["TestHeadRunesCutsAsARuneConversion"]	300

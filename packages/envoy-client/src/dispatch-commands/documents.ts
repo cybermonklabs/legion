@@ -585,7 +585,8 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
       ? artifactUnderName(
           artifactOwner.kind === "project"
-            ? await client.listProjectArtifacts(artifactOwner.project, true)
+            ? // unlinked, as every other read of a project's own documents is: without it the
+              await client.listProjectArtifacts(artifactOwner.project, true)
             : await client.listIssueArtifacts(issue()),
           name
         )

@@ -131,6 +131,8 @@ function classifyComposite(value: string): { bg?: SwatchPair; text?: SwatchPair 
     const prop =
       colour?.property === "background-color" ? "bg" : colour?.property === "color" ? "text" : null;
     if (colour === undefined || prop === null) continue;
+    // Under forced colours the system draws every colour, so no contrast check reads one there;
+    // the page's colour judge (`shared-controls-fixture.tsx`) refuses any but a system colour.
     if (colour.chain.split(":").includes("forced-colors")) continue;
     const [name, alpha] = colour.utility.replace(/^!|!$/g, "").slice(`${prop}-`.length).split("/");
     if (SWATCHLESS_COLOURS.has(name)) continue;

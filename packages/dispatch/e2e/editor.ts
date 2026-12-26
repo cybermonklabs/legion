@@ -505,6 +505,8 @@ export interface DocumentTransport {
   ): { readonly update: number; readonly step2: number };
 }
 
+/**
+ */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}

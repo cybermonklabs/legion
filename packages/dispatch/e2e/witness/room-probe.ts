@@ -103,6 +103,8 @@ export function frameOf(
   return Array.from(toUint8Array(encoder));
 }
 
+/**
+ *  closed before the failure is thrown. */
 export async function openRoomProbe(
   browser: Browser,
   process: DispatchProcess,

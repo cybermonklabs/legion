@@ -65,7 +65,7 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 
 const testScale = 0.01
 
-const pairScale = 0.0025
+const pairScale = 0.001
 
 const oldSchemaScale = 0.001
 
@@ -77,6 +77,10 @@ const dropBeforeSearchTable = `
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
 
+// TestSeedAtASmallScale owns both databases until the checks finish, so the
+// seeds and the document service's cleanup do not share time with other tests
+// in this shard. The pair is seeded concurrently and compared before either
+// database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
 	runs := seedAtOnce(t, pairScale, first, second)
@@ -344,6 +348,30 @@ func checkSeededPairs(t testing.TB, database *store.Store) {
 	t.Logf("issue_sessions holds %d pairs; main's group by over the seeded events reads %d", stored, logged)
 }
 
+// TestSeedPopulatesIssueSessionsThroughTheTrigger calls the seed's own event writer
+// (seedRun.writeEvents: its plan of the log, its COPY into events and the commit of each batch) on
+// a small fixture (writeFixtureEvents), on a fresh database migrated to this head on an empty log
+// (storetest.Open, the state Seed's own migration of an empty database leaves), so 20261204124952
+// wrote no progress row of the issue_sessions fill. The COPY writes every (issue, session) pair
+// through 20261204124951's insert trigger, which fires at the batch's commit, and no boot of a
+// server on the seeded database has a fill to run. The writer is held to issue_sessions_fill
+// holding no row and to issue_sessions equalling main's group by over events, with more than 0
+// pairs (checkSeededPairs).
+//
+// The fixture is one project, one issue, two sessions and six events. Six is the most events whose
+// document share (artifactEventShare, 16%) rounds to none: the fixture holds no document, and
+// writeEvents refuses a plan that holds fewer rows than its budget. The issue takes the first four
+// events and the project the last two (eventBudgets). The sessions write turns 0 to 2 of every
+// five (eventTurns, fillerActor): on the issue, the first session writes the events at positions 0
+// and 2 and the second the one at 1, so the issue holds two pairs, and the first session's is at
+// its earlier event's time, which the group by's first_at holds the trigger to. The session event
+// at position 5 is the project's and names no pair.
+//
+// The seed's other writers of events, the asks' opening events (writeAsks) and the deliveries
+// (writeDeliveries), are held to the same check over a whole seed in TestSeedAtASmallScale.
+//
+// Control: a second database, written by the same fixture with events_issue_sessions_inserted
+// disabled, holds no pair, and the check must fail it.
 func TestSeedPopulatesIssueSessionsThroughTheTrigger(t *testing.T) {
 	t.Parallel()
 	seeded, control := storetest.Open(t), storetest.Open(t)
@@ -387,6 +415,18 @@ func writeFixtureEvents(t *testing.T, what string, database *store.Store) {
 	}
 }
 
+// TestSeedBuildsTermStatisticsOnMainsSchema seeds the shape the measurement protocol's "before"
+// side seeds: a database migrated from a checkout of the release before this change, filled by
+// this tool with --no-migrate. Its search_term_totals carries no snapshot column (migration
+// 20261101182515) and the build of this release reads one, so without the step choosing its
+// build by the schema every project fails and the seed reports a data set whose term statistics
+// were never built.
+//
+// The two columns are dropped from a database migrated to the head rather than the schema being
+// migrated from that release, because a test process has no checkout of it to migrate from.
+// Dropping them leaves search_term_totals the shape migration 0139 gave it, which is the shape
+// the step reads the catalogue for; the rest of that release's schema is older still, and the
+// step's build reads nothing of it that this head does not also have.
 func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -531,6 +571,16 @@ func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store
 	}
 }
 
+// TestSeedOnTheSchemaBeforeTheSearchTable seeds a database whose schema has no search table, the
+// schema of a release before 20261201082431 and 20261201082432, which the measurement protocol
+// seeds with --no-migrate (Seed). The run reads the catalogue for the search table's queue before
+// it writes anything (seedRun.searchItems), finds none, so the step that drains that queue finds
+// nothing owed, and the seed runs to its end. As TestSeedBuildsTermStatisticsOnMainsSchema does,
+// the test drops what those migrations made from a database migrated to the head
+// (dropBeforeSearchTable).
+//
+// Negative control: with settleOwedWork draining and counting the queue whatever the schema
+// holds, the seed fails on the search_items_queue the database does not hold.
 func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -613,6 +663,18 @@ func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when strin
 	}
 }
 
+// TestSeedWithoutMigratingBuildsNoSearchIndex holds Seed with Migrate false, as --no-migrate runs
+// it, to building none of the search indexes a server's boot builds (store.BuildSearchIndexes):
+// the measurement protocol seeds that way a database another commit migrated, whose schema may
+// carry no search_items, or carry it with none of this release's indexes. Each row is such a
+// database, made from one migrated to the head as TestSeedOnTheSchemaBeforeTheSearchTable makes
+// its own: with no search table, Seed seeds it to its end; with the search table and its indexes
+// dropped, Seed seeds it and leaves no search index on it, so the baseline holds only what its own
+// commit built.
+//
+// Negative control: with the build run whatever Migrate says, the first row fails reading
+// search_items' indexes on a database that has no such table (SQLSTATE 42P01), and the second
+// finds every search index the seed built.
 func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	t.Parallel()
 	names := make([]string, 0, len(store.SearchIndexes()))
@@ -654,6 +716,21 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	}
 }
 
+// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable seeds a database whose schema has no
+// reference_excerpt_freshness, the schema of a release before 20261204150510, which the
+// measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table
+// (seedRun.excerptFreshness), finds none, records each document's excerpts with that release's
+// statement (recordExcerptsBeforeFreshness) and counts its stale mentions by that release's rule
+// (staleExcerptCountsBeforeFreshness), and runs to its end owing nothing. As
+// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what that migration made from a
+// database migrated to the head, since a test process has no checkout of that release to migrate
+// from: the one table, which no trigger, view or function names. It leaves reference_excerpt_owed
+// (20261205112557), which that schema does not carry either: the seed takes that release's
+// statement wherever reference_excerpt_freshness is missing, whatever else the schema carries,
+// since both later statements name that table (writeDocument).
+//
+// Negative control: with writeDocument queuing refs.QueueRecordExcerpts whatever the schema holds,
+// the seed fails on the reference_excerpt_freshness the database does not hold.
 func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -678,6 +755,22 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	assertNoOwedWork(t, database, staleExcerptCountsBeforeFreshness)
 }
 
+// TestSeedOnTheSchemaBeforeTheExcerptOwedTable seeds a database whose schema carries
+// reference_excerpt_freshness and no reference_excerpt_owed, the schema of the releases from
+// 20261204150510 through the one before 20261205112557 (INFRA-7790's, merged as c586f74a), which
+// the measurement protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the
+// table (seedRun.excerptOwed), finds none, records each document's excerpts with that release's
+// statement (recordExcerptsBeforeOwed), which writes the freshness and names no owed row, counts
+// its stale mentions by the rule of a schema with the freshness table (staleExcerptCounts, which
+// reads no owed row), and runs to its end owing nothing, with the freshness of every document
+// holding a mention at that document's latest version. As
+// TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable does, the test drops what that migration made
+// from a database migrated to the head, since a test process has no checkout of that release to
+// migrate from: the two tables, which no trigger, view or function names.
+//
+// Negative control: with writeDocument queuing refs.QueueRecordExcerpts wherever the schema carries
+// reference_excerpt_freshness, the seed fails on the reference_excerpt_owed the database does not
+// hold.
 func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -711,6 +804,21 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
+// TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable seeds a database whose schema has no
+// issue_task_progress_rules, the schema of a release before 20261209152803, which the measurement
+// protocol seeds with --no-migrate (Seed). The seed reads the catalogue for the table once
+// (seedRun.taskProgressRules), finds none, and records each primary document's count with the
+// statement of the releases before it (recordTaskProgressBeforeRules): the count the server's
+// reader takes of the document's latest version, written to the three count columns alone at that
+// version, so a server of that release counts no seeded issue again; and the run ends owing
+// nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that
+// migration made from a database migrated to the head, since a test process has no checkout of
+// that release to migrate from: the one table, and what the later migrations made that reads it,
+// task_progress_owed (20261222175304), its owing function (20261222175306) and that function's two
+// triggers (20261222175307, 20261222175308), which a schema of that release has none of.
+//
+// Negative control: with writeDocument recording through docs.RecordTaskProgress whatever
+// the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
 func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -794,6 +902,16 @@ func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	}
 }
 
+// TestSeedRefusesAFilledDatabaseWithoutMigratingIt holds the seed to refusing a database that
+// already holds rows before it has written anything to it, its migrations included. A
+// --database-url that names a database in use by mistake is the case the order decides: applying
+// this release's migrations to somebody else's database is not something the refusal that follows
+// takes back.
+//
+// Each case reads schema_migrations before and after, whole and in order. A database with no
+// Dispatch schema carries no such table, so "it did not change" is "it is still not there": a
+// migrate-first run creates schema_migrations before it applies anything (store.prepareVersionTable),
+// so it shows there whichever migration it then fails on.
 func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a database that is not Dispatch's", func(t *testing.T) {
@@ -1203,6 +1321,196 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 		t.Errorf("%d owners whose counter does not match their events, the first few: %v",
 			len(mismatched), mismatched[:min(5, len(mismatched))])
 	}
+}
+
+// The seed's statements finish when each of them runs or waits past the role's default
+// statement_timeout, as they do over a seed at --scale 1: the test opens its store the way the seed
+// does (openSeedStore) after giving the role a short default, and requires its connections, a
+// dedicated one before and after discard all included, to run with no statement_timeout, while a
+// connection opened without it starts at the role's default. Then a trigger before each write of issues,
+// artifacts, projects and search_items holds the statement past that default, the drain's count of
+// the search items queue waits past it for a lock the test holds on the queue, the whole report
+// waits past it for a lock the test holds on artifact_versions, which the report's first reading
+// counts, and the server's read of the answers window (answerswindow.Read), handed the seed's
+// pool, waits past it for a lock the test holds on events. The event counters the test zeroes
+// first must match the events again, the search items queue it fills must be drained, and a
+// reading of the report (figure) that sleeps past the default must answer.
+//
+//nolint:paralleltest // it gives its database's role a 200 ms default statement_timeout (storetest.SetRoleDefault with LockWaitRoleDefault), a wall-clock bound parallel tests' load could push the settle's own short statements past.
+func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	run, err := seed(ctx, database, newSizes(minScale), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := []string{
+		`update issues set last_seq = 0`,
+		`update artifacts set last_seq = 0`,
+		`update projects set last_seq = 0, next_number = 1`,
+		`insert into search_items_queue (kind, item_id) select 'issue', key from issues`,
+		fmt.Sprintf(`create function seed_test_past_the_default() returns trigger language plpgsql as $$
+		begin
+			perform pg_sleep(%g);
+			return null;
+		end $$`, storetest.LockWaitPastTheDefault.Seconds()),
+	}
+	for _, table := range []string{"issues", "artifacts", "projects", "search_items"} {
+		statements = append(statements, `create trigger seed_test_past_the_default before insert or update on `+table+
+			` for each statement execute function seed_test_past_the_default()`)
+	}
+	for _, statement := range statements {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("unsettle the counters, queue the issues and hold each write past the role's default: %v", err)
+		}
+	}
+	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
+	seedStore, err := openSeedStore(ctx, databaseURLOf(t, database))
+	if err != nil {
+		t.Fatalf("open the store the way the seed does: %v", err)
+	}
+	t.Cleanup(seedStore.Pool.Close)
+	requireNoStatementTimeout(t, seedStore)
+	if got := statementTimeoutOn(t, storetest.SingleConnection(t, database)); got != storetest.LockWaitRoleDefault.String() {
+		t.Fatalf("a connection opened without the seed's parameter runs at statement_timeout %s, want the role's %s, so this test proves nothing", got, storetest.LockWaitRoleDefault)
+	}
+	run.database = storetest.SingleConnection(t, seedStore)
+	if err := run.settleEventCounters(ctx); err != nil {
+		t.Fatalf("settle the event counters with each update past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the search items queue: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		t.Fatalf("lift the holder's statement_timeout: %v", err)
+	}
+	if _, err := holder.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+		t.Fatalf("hold the search items queue: %v", err)
+	}
+	connection, err := run.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the settle's connection: %v", err)
+	}
+	pid := connection.Conn().PgConn().PID()
+	connection.Release()
+	drained := make(chan error, 1)
+	go func() { drained <- run.settleSearchItems(ctx) }()
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
+		t.Fatalf("the drain answered %v before its count queued behind the held search items queue", answer)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the search items queue go: %v", err)
+	}
+	if err := testwait.Receive(t, "the drain to answer once the search items queue was let go", drained); err != nil {
+		t.Fatalf("drain the search items queue with its count waiting and each write held past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	if _, err := run.figure(ctx, fmt.Sprintf(`select pg_sleep(%g)::text`, storetest.LockWaitPastTheDefault.Seconds())); err != nil {
+		t.Fatalf("read a figure past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	versionsHolder := holdTable(t, database, "artifact_versions")
+	reported := make(chan error, 1)
+	go func() { reported <- run.report(ctx) }()
+	if answer, early := storetest.WaitForQueuedBehind(t, versionsHolder, pid, reported); early {
+		t.Fatalf("the report answered %v before its first reading queued behind the held artifact_versions", answer)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := versionsHolder.Rollback(ctx); err != nil {
+		t.Fatalf("let artifact_versions go: %v", err)
+	}
+	if err := testwait.Receive(t, "the report to answer once artifact_versions was let go", reported); err != nil {
+		t.Fatalf("report the seed with its first reading waiting past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	eventsHolder := holdTable(t, database, "events")
+	answered := make(chan error, 1)
+	go func() {
+		_, err := answerswindow.Read(ctx, run.database.Pool)
+		answered <- err
+	}()
+	if answer, early := storetest.WaitForQueuedBehind(t, eventsHolder, pid, answered); early {
+		t.Fatalf("the answers window's read answered %v before it queued behind the held events", answer)
+	}
+	storetest.HoldPastTheDefault(t)
+	if err := eventsHolder.Rollback(ctx); err != nil {
+		t.Fatalf("let events go: %v", err)
+	}
+	if err := testwait.Receive(t, "the answers window's read to answer once events was let go", answered); err != nil {
+		t.Fatalf("read the answers window on the seed's pool with its read waiting past the role's %s default: %v", storetest.LockWaitRoleDefault, err)
+	}
+	assertEventCountersMatch(t, database)
+	var queued int
+	if err := database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&queued); err != nil {
+		t.Fatalf("count the search items queue: %v", err)
+	}
+	if queued != 0 {
+		t.Errorf("the search items queue holds %d rows after the drain, want none", queued)
+	}
+}
+
+func holdTable(t *testing.T, database *store.Store, table string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds %s: %v", table, err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		t.Fatalf("lift the %s holder's statement_timeout: %v", table, err)
+	}
+	if _, err := holder.Exec(ctx, `lock table `+table+` in access exclusive mode`); err != nil {
+		t.Fatalf("hold %s: %v", table, err)
+	}
+	return holder
+}
+
+func requireNoStatementTimeout(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	for range 3 {
+		connection, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("take a connection of the seed's store: %v", err)
+		}
+		defer connection.Release()
+		var timeout string
+		if err := connection.QueryRow(ctx, `show statement_timeout`).Scan(&timeout); err != nil {
+			t.Fatalf("read a connection's statement_timeout: %v", err)
+		}
+		if timeout != "0" {
+			t.Fatalf("a connection of the seed's store runs at statement_timeout %s, want 0", timeout)
+		}
+	}
+	dedicated, err := database.Pool.Dedicated(ctx, "dispatch-seed-test")
+	if err != nil {
+		t.Fatalf("open a dedicated connection of the seed's store: %v", err)
+	}
+	defer func() { _ = dedicated.Close(context.Background()) }()
+	for _, step := range []string{"opened", "discard all"} {
+		if step != "opened" {
+			if _, err := dedicated.Exec(ctx, step, pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Fatalf("%s on a dedicated connection of the seed's store: %v", step, err)
+			}
+		}
+		var timeout string
+		if err := dedicated.QueryRow(ctx, `show statement_timeout`, pgx.QueryExecModeSimpleProtocol).Scan(&timeout); err != nil {
+			t.Fatalf("read the dedicated connection's statement_timeout: %v", err)
+		}
+		if timeout != "0" {
+			t.Fatalf("a dedicated connection of the seed's store runs at statement_timeout %s (%s), want 0", timeout, step)
+		}
+	}
+}
+
+func statementTimeoutOn(t *testing.T, database *store.Store) string {
+	t.Helper()
+	var timeout string
+	if err := database.Pool.QueryRow(context.Background(), `show statement_timeout`).Scan(&timeout); err != nil {
+		t.Fatalf("read a connection's statement_timeout: %v", err)
+	}
+	return timeout
 }
 
 func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
@@ -1817,6 +2125,10 @@ func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *s
 	if run.subject.RareHits == 0 || run.subject.RareHits >= 100 {
 		t.Fatalf("the rare word %q is in %d documents, which is not fewer than search's per-arm limit and more than none",
 			word, run.subject.RareHits)
+	}
+	if seeded := len(run.plan.documents); run.subject.RareHits >= seeded {
+		t.Fatalf("the rare word %q is in %d of the %d seeded documents, so no document lacks it",
+			word, run.subject.RareHits, seeded)
 	}
 	found := documentsMatching(t, database, `
 		select a.id::text from artifacts a

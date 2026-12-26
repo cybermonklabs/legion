@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,10 @@ import {
   writtenOrder,
 } from "./plan-order";
 
+/** The three reads the Plan view is drawn from (`slots/view-plan.tsx`): the plan document's
+ *  blocks, which are its tasks and their estimates, the spec's blocks, which are the statements a
+ *  task serves, and the issue's steps read, the runs Legion recorded, which the chart's actual
+ *  bars come from. */
 export type PlanRead = "plan" | "statements" | "steps";
 
 export type PlanFailedRead = Pick<FailedRead, "failure" | "retry" | "retrying"> & {
@@ -64,6 +69,8 @@ export type PlanReads =
   | {
       readonly state: "failed";
       readonly failed: readonly PlanFailedRead[];
+      /** Whether the plan's and the spec's blocks reads hold their answers, so the rows are drawn
+       *  under the failed lines: only the steps read stands failed, which hides no row. */
       readonly held: boolean;
       readonly out: boolean;
     };
@@ -81,28 +88,40 @@ export function PlanFilterBody({
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
+  /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
+   *  reader's zone, and nothing where none is given. */
   due?: string | undefined;
+  /** Whether a words filter is on, under which the chart draws the view's tasks alone and no row
+   *  that no task stands behind. */
   filtered: boolean;
+  /** The issue's read, as the slot is handed it: its close, and which of its documents is its
+   *  plan (`planTaskRows`). */
   issue: IssueDetails;
   namesLine: OutlineReads["names"];
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
+  /** The issue's steps read, where it holds an answer. */
   stepsRead: IssueSteps | undefined;
 }): ReactNode {
   const [steps, setSteps] = useState(false);
   const { artifacts } = tree;
+  // The whole plan's tasks by id, each as the plan hands it over first.
   const tasks = useMemo(() => {
     const held = new Map<string, TreeNode>();
     for (const node of plan) if (!held.has(node.id)) held.set(node.id, node);
     return held;
   }, [plan]);
+  // The documents the plan's tasks are blocks of, and each one's blocks in the order it is
+  // gives them. The plan document's blocks also give each task its estimate (`planTaskRows`).
   const documentIds = useMemo(() => taskDocumentIds(plan, artifacts), [artifacts, plan]);
   const written = useQueries({
     combine: blocksOf,
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), enabled: false })),
   });
   const planId = roleDocument(issue, "plan")?.id;
+  // The chart's rows and their order, from every task of the plan, so a words filter changes no
+  // row's times or place.
   const entries = useMemo(() => {
     const held = new Map<string, readonly string[]>();
     for (const [rank, id] of documentIds.entries()) {
@@ -122,8 +141,13 @@ export function PlanFilterBody({
       })
     );
   }, [artifacts, documentIds, issue, plan, planId, stepsRead, written]);
+  // How many ticks the chart's axis column allows, as the chart says (`onAxisTicks`), and the
+  // reader's zone, which the chart is drawn in (`PlanChart`).
   const [axisTicks, setAxisTicks] = useState<number | undefined>(undefined);
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
+  // drawn are those holding one of them, and none until the reads have answered, or until only
+  // the steps read stands failed (`slots/view-plan.tsx`).
   const drawsRows = reads.state === "answered" || (reads.state === "failed" && reads.held);
   const inView = useMemo(() => {
     const held = new Map<string, TreeNode>();
@@ -131,6 +155,8 @@ export function PlanFilterBody({
     for (const node of root.children) if (!held.has(node.id)) held.set(node.id, node);
     return held;
   }, [drawsRows, root]);
+  // Whether the chart draws the row of `key`: a task's where the view holds it, and a row that
+  // no task stands behind while no words filter is on.
   const draws = useCallback(
     (key: string) => (tasks.has(key) ? inView.has(key) : drawsRows && !filtered),
     [drawsRows, filtered, inView, tasks]
@@ -157,11 +183,28 @@ export function PlanFilterBody({
   }, [entries, inView, root]);
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
+  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
+  // this page instead of taking it away, and draws it again where the reader comes back to it.
+  // The browser drops the focus of the row the chart landed on, so the landing belongs to each
+  // drawing of the page: React makes the layout effects again as it draws the page, which is how
+  // the chart knows to land again.
+  const drawnBefore = useRef(false);
+  useLayoutEffect(() => {
+    if (!drawnBefore.current) {
+      drawnBefore.current = true;
+      return;
+    }
+    setTaken(undefined);
+  }, []);
   const landing = revealed !== undefined && revealed !== taken;
   const show = (next: boolean): void => {
     setTaken(revealed);
     setSteps(next);
   };
+  // A view with no row to draw - none in the view, or the reads not yet answered - draws no
+  // slot hands on (`emptyLine`) once the reads have answered. A view with no task but a row of
+  // Legion's run draws the switch and that row. The chart draws one line for each entry, in their
+  // order, holding the entry's own rows (`planChart`), so the entries say which rows it draws.
   const empty = !entries.some((entry) =>
     entry.kind === "row" ? draws(entry.row.key) : entry.rows.some((row) => draws(row.key))
   );
@@ -189,6 +232,12 @@ export function PlanFilterBody({
     [leaves]
   );
 
+  // The chart's handlers, the issue page's, as the outline's are. The focus on a task's row puts
+  // its task in Details by the outline's own facts of it (`focusedNodeOf`: who wrote it, the item
+  // it is, its address, its state, its first line as its title, its kind), so a step's facts in
+  // Details are the same in the chart and under "Steps"; a row that no task stands behind puts the
+  // issue's own facts back. Enter on a task's row goes to it in the conversation, where it is
+  // edited, and on any other row nowhere.
   const navigate = useNavigate();
   const setFocusedNode = useSetFocusedNode();
   const focusRow = (key: string): void => {
@@ -200,6 +249,8 @@ export function PlanFilterBody({
     const path = task === undefined ? undefined : conversationPath(task);
     if (path !== undefined) navigate(path);
   };
+  // A task's row carries its node's marks, so the page's `[data-node-row]` readers (`t p`,
+  // Details) reach it as any row, and a row that no task stands behind its key.
   const rowMarks = (key: string): Readonly<Record<string, string>> => {
     const task = tasks.get(key);
     return {
@@ -208,6 +259,8 @@ export function PlanFilterBody({
       ...(task === undefined ? {} : { "data-node-type": task.type }),
     };
   };
+  // Each row's words: a task's own line; Legion's run in the page's words, and any other Legion
+  // task by its id.
   const label = (row: GanttRow): ReactNode => {
     const task = tasks.get(row.key);
     if (task !== undefined) return <TaskLine task={task} />;
@@ -336,6 +389,19 @@ export function PlanFilterBody({
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
 }
 
+/**
+ * The Plan view's chart (`GanttChart`) of `entries` at now, taken each minute (`useMinute`), in
+ * the reader's zone, with as many ticks as its axis column allows: `axisTicks`, and 12 until the
+ * chart says and where it draws no axis column. The body draws it only where it draws the chart,
+ * so the minute's timer and its render reach the chart alone, and not the body under Steps,
+ * while its reads are out, or on an empty view.
+ *
+ * An address that names a task puts the focus on its row, a cycle's included, and holds the row
+ * on screen until the reader acts, by the outline's own landing (`IssueTree.tsx`'s `landOnRow`):
+ * the rows around it are still arriving and push it down the page. The hold is the chart's, and
+ * ends as it leaves the page. The landing takes the following's acts (`addressActs`), including
+ * the frame before focus; see the module doc of `components/focus-place.ts`.
+ */
 function PlanChart({
   addressActs,
   axisTicks,
@@ -345,8 +411,11 @@ function PlanChart({
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
+  /** How many ticks the chart's axis column allows, where the chart has said. */
   readonly axisTicks: number | undefined;
+  /** The issue's due date, `YYYY-MM-DD`, where it has one. */
   readonly due: string | undefined;
+  /** The chart's rows in their order (`planOrder`). */
   readonly entries: readonly GanttEntry[];
   readonly onLanded: (key: string) => void;
 }): ReactNode {
@@ -374,12 +443,18 @@ const UNREADABLE_LINES: Readonly<Record<PlanRead, string>> = {
   steps: STATE_LINES.steps_unreadable,
 };
 
+/** Each document's blocks in the order they are written, or undefined while its read is out. It
+ *  is one function for every render, so the reads' answer is one value until a read changes
+ *  (`useQueries`' `combine`). */
 function blocksOf(
   answers: readonly { readonly data?: readonly ArtifactBlock[] | undefined }[]
 ): readonly (readonly ArtifactBlock[] | undefined)[] {
   return answers.map((answer) => answer.data);
 }
 
+/** An estimate as the chart's facts draw it (`estimateWords`): "No estimate" is the page's own
+ *  words, and an estimate's minutes and hours are a value (`authorText`), as a fact's value is
+ *  (`NodeFacts.tsx`). */
 function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode {
   return minutes === undefined ? (
     <span {...pageChrome}>{PLAN_WORDS.no_estimate}</span>
@@ -388,6 +463,8 @@ function EstimateWords({ minutes }: { minutes: number | undefined }): ReactNode 
   );
 }
 
+/** The estimate a step's row draws in its body under Steps, which the chart draws in the row's
+ *  facts: its size in words (`estimateWords`), or "No estimate" where it holds none. */
 function estimateFact(minutes: number | undefined): NodeFact {
   return minutes === undefined
     ? { draw: "word", name: "size", value: PLAN_WORDS.no_estimate }
@@ -427,6 +504,8 @@ function useTaskLine(task: TreeNode): {
   };
 }
 
+/** A task's line (`useTaskLine`) in the marks that say whose words it is: the label of its row
+ *  in the chart, and the row a row that waits on it names. */
 function TaskLine({ task }: { task: TreeNode }): ReactNode {
   const line = useTaskLine(task);
   return (
@@ -469,6 +548,15 @@ function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): Reac
   );
 }
 
+/**
+ * A task's facts in the chart: its estimate in words, or "No estimate" (`EstimateWords`), and what
+ * it needs, each by the task's own `needs` chip for it (`needsChip`), as the tree names it and the
+ * steps' row draws it, in the needed task's marks: the author's words, or the page's own where
+ * that task holds none, since the tree names it then by its kind's word. A chip the tree has not
+ * named, or names by no words, names no task, so the row draws no need for it, names none from
+ * the needed task's own node, and draws "· needs" only before a need it draws. The arrows are the
+ * chart's, and join two drawn rows whatever the names.
+ */
 function TaskFacts({
   row,
   task,
@@ -534,6 +622,14 @@ function TaskServes({
     });
   return serves.map((one) => {
     const href = one.route === undefined ? undefined : referenceHref(one.route);
+    // The chip is a box of its own, `data-plan-serve` for either kind, which draws its border and
+    // padding and wraps a long first word inside the column rather than run past it. A linked
+    // chip's link inside it draws none: below 1280 px a `dispatch-inline-link` takes 6 px of
+    // padding above and below (`styles.css`), which an inline link inside the box's 18 px line
+    // takes without growing the box. The chip draws a border and padding around its link, so the
+    // link is stretched over the whole box, its border included (the link's `::after`, laid over
+    // the box it is `relative` to): a press anywhere on the chip opens the statement, where a
+    // press on its edge would land on the row and give the row the focus.
     const look = `min-w-0 rounded-[5px] border px-1.5 text-xs leading-[18px] font-semibold text-page-statement [overflow-wrap:anywhere] ${pageHairBorder}`;
     return href === undefined ? (
       <span className={look} data-plan-serve="" key={one.key} {...authorText}>

@@ -19,6 +19,7 @@
 ["TestBindRefusesAStatementThatLeavesTheReadOnlyTransaction"]	300
 ["TestBindRefusesAUnicodeEscapedIdentifier"]	300
 ["TestBindWritesOnlyTheShadowsAStatementNames"]	300
+["TestEachEventIndexNamesTheTypesItsShadowReads"]	300
 ["TestEachShadowReadsEveryPayloadShapeProductionHolds"]	300
 ["TestEveryShadowAnswersEveryColumnOfItsTable"]	300
 ["TestParseCutRoundsDownToTheMicrosecond"]	300

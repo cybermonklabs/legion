@@ -7,7 +7,51 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var held string
+	var settings []string
+	var cost float32
+	if err := tx.QueryRow(ctx, `
+		select coalesce(pg_get_function_sqlbody(oid), ''), coalesce(proconfig, '{}'), procost
+		from pg_proc where oid = 'public.session_content_visible(text, jsonb)'::regprocedure`).Scan(&held, &settings, &cost); err != nil {
+		t.Fatalf("read session_content_visible: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		create function pg_temp.session_content_visible(session_id text, viewer jsonb) returns boolean
+		language sql stable cost 0.0001
+		begin atomic `+sessionContentFunctionBody()+`; end`); err != nil {
+		t.Fatalf("create pg_temp.session_content_visible from sessionContentFunctionBody: %v", err)
+	}
+	var rendered string
+	if err := tx.QueryRow(ctx, `
+		select pg_get_function_sqlbody('pg_temp.session_content_visible(text, jsonb)'::regprocedure)`).Scan(&rendered); err != nil {
+		t.Fatalf("render pg_temp.session_content_visible: %v", err)
+	}
+	if held != rendered {
+		at := 0
+		for at < len(held) && at < len(rendered) && held[at] == rendered[at] {
+			at++
+		}
+		t.Errorf("session_content_visible's stored body differs from the one sessionContentFunctionBody makes, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
+			at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
+	}
+	if len(settings) > 0 {
+		t.Errorf("session_content_visible sets %v on each of its calls, want none", settings)
+	}
+	if cost != float32(0.0001) {
+		t.Errorf("session_content_visible is declared at cost %v, want 0.0001", cost)
+	}
+}
 
 func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.T) {
 	ctx := context.Background()

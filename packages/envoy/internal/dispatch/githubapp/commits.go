@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
@@ -42,6 +43,14 @@ const PollResponseLimit = 16 << 20
 
 const objectsPerPage = 100
 
+// CheckRepositoryResponse classifies one repository read's answer. A 200, or a status the caller
+// names in handled and reads itself, is no error. A 403 or 404 is ErrRepositoryUnreadable — the
+// installation may not read this resource, or cannot see the repository at all — which the
+// results read takes as unknown, never as a commit it placed elsewhere. A rate limit behind
+// either status is the *RateLimitError instead. Any other status is the error CheckResponse
+// makes, named by the target as ShownBody shows it. repoFull is the `owner/repo` the error names.
+// A rate limit's wait is read against time.Now; the client's own reads take it against its clock
+// (checkRepositoryResponseAt, limitNow).
 func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
 }
@@ -69,8 +78,48 @@ func checkRepositoryStatus(status int, body []byte, repoFull, target string) err
 	return nil
 }
 
+// ErrCompareNotFound is GitHub's answer that it cannot compare the pair CommitOnBranch asks about:
+// the compare's 404 that is no rate limit, always wrapped together with ErrRepositoryUnreadable,
+// and its 422 whose message begins `No commit found`, wrapped together with the error any 422 is.
+// GitHub answers the 404 for a commit or a comparison it does not have in a repository it can read
+// and for a repository the installation cannot see, so only a caller that knows the repository
+// readable may take it for an answer about the pair (delivery's attribution step). No other answer
+// is it, any other 422 included. The 422 `not_available` is no failure at all but CommitOnBranch's
+// answer "does not hold" (compareNotAvailable). GitHub documents 422 as "Validation failed, or the
+// endpoint has been spammed", so a throttled compare carries the status of a commit it does not
+// have, and only the body tells them apart.
 var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 
+// CommitOnBranch reports whether sha is the head of branch or one of its ancestors.
+// GitHub's compare endpoint returns "identical" for the head and "behind" for an ancestor.
+// "ahead" and "diverged" both mean the branch does not contain sha.
+//
+// This request asks for page 2 with one commit per page and decodes only status.
+// [GitHub's compare documentation] says the list of changed files appears only on page 1: up
+// to 300 files with their patches, which can put page 1 over the client's 1 MiB limit, while
+// every page carries status.
+//
+// GitHub's 422 whose errors name the Comparison `not_available` ("Sorry, this diff is taking too
+// long to generate", internal/githubtest/testdata/compare-not-available.json) means the branch
+// does not contain sha too, and answers false with no error, as "ahead" does. The compare is
+// three-dot: GitHub builds its diff from the merge base of branch and sha to sha. Where branch
+// contains sha, that merge base is sha itself, so the diff is empty, and an empty diff is never
+// too long to generate. So GitHub answers `not_available` only where branch does not contain sha,
+// and a caller stores that answer as it stores any other (delivery's commit_holds keeps it for
+// good).
+//
+// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable, and a 404 returns
+// ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
+// test of ErrRepositoryUnreadable still holds for both. A 403 says the installation may not read
+// the repository. GitHub also returns 404 for a missing commit, so a 404 proves neither that the
+// branch lacks the commit nor that the App cannot read the repository. Any other 422 returns
+// GitHub's status (StatusError), with ErrCompareNotFound wrapped together with it where the message
+// begins `No commit found`, and alone where it begins with anything else. This read decides how
+// GitHub's answer to the compare is classed: the `not_available` answer, the pair's failure it tags
+// ErrCompareNotFound, and every other failure, which it leaves untagged. A caller reads that tag
+// (delivery's pairFailure).
+//
+// [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
 	if c == nil {
 		return false, ErrNoAppKey
@@ -107,6 +156,33 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return holds, nil
 }
 
+// MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
+// base...head names it (merge_base_commit), read from the compare's second page of one commit so
+// that the answer carries as few commits and files as GitHub sends. It answers an error where the
+// compare fails, and where GitHub names no whole commit as the merge base.
+func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	var comparison struct {
+		MergeBase *struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, base, head, ShownErr(err))
+	}
+	if comparison.MergeBase == nil || !commitid.Valid(comparison.MergeBase.SHA) {
+		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
+	}
+	return comparison.MergeBase.SHA, nil
+}
+
 func compareNotAvailable(body []byte) bool {
 	var answer struct {
 		Errors []struct {
@@ -125,6 +201,32 @@ func compareNotAvailable(body []byte) bool {
 	return false
 }
 
+// HasCommit answers whether the repository holds sha
+// (`GET /repos/{owner}/{repo}/commits/{sha}`). Measured against GitHub on 2026-11-05: that
+// path answers 200 for a commit a repository the caller can read holds, 422 with the message
+// `No commit found for SHA: <sha>` for one it does not, and 404 Not Found for a repository
+// the caller cannot see. That split is the whole mechanism of this read: a (false, nil)
+// answer comes of that one 422 and of nothing else, and it is the only proof of absence
+// Dispatch has.
+//
+// The status alone does not make the proof. GitHub documents 422 on this path as "Validation
+// failed, or the endpoint has been spammed", so a throttled read carries the same status as a
+// commit that is not there; the message is what tells them apart (noCommitForSHA).
+//
+// Every other answer is the error, which says that Dispatch cannot tell rather than that the
+// commit is missing: any other 422, the 403 and the 404 CheckRepositoryResponse makes
+// ErrRepositoryUnreadable of, a rate limit, a 5xx, a transport failure, and a nil client as
+// ErrNoAppKey, the way CommitOnBranch answers it. The 404 is unusable on its own either way —
+// it is GitHub's answer for an unreadable repository and, as CommitOnBranch's comment records,
+// for a commit a readable repository does not have.
+//
+// A held commit's body is read for nothing, so the read asks GitHub for the smallest answer
+// that path sends: `Accept: application/vnd.github.sha`, whose answer is the commit's SHA on
+// one line, in place of the commit object with its message, its parents and every file's
+// patch. That media type asks for the shape of a commit, and GitHub sends a failure as JSON
+// under it as under any other, so the 422's message still arrives. Ref reads the same path
+// that way, for the same reason; this read cannot call Ref, which folds 404 and 422 into one
+// ErrNoBranch and so loses the split the classification above turns on.
 func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) (bool, error) {
 	if c == nil {
 		return false, ErrNoAppKey
@@ -165,6 +267,9 @@ type RepositoryAnswer struct {
 	Fork          bool   `json:"fork"`
 }
 
+// Repository is what GitHub answers of the repository (`GET /repos/{owner}/{repo}`). A 403 or 404
+// is ErrRepositoryUnreadable, and an answer naming no default branch is an error: every caller
+// reads the branch.
 func (c *Client) Repository(ctx context.Context, token, owner, repo string) (RepositoryAnswer, error) {
 	if c == nil {
 		return RepositoryAnswer{}, ErrNoAppKey
@@ -184,10 +289,12 @@ func (c *Client) Repository(ctx context.Context, token, owner, repo string) (Rep
 	return answer, nil
 }
 
+// RepoPath is the API path of owner/repo, each part escaped as CommitOnBranch escapes its own.
 func RepoPath(owner, repo string) string {
 	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 }
 
+// PageLimitError means GitHub named a next page after the caller's final page.
 type PageLimitError int
 
 func (limit PageLimitError) Error() string {

@@ -378,6 +378,23 @@ go_test_part(
     tags = ["x86_64"],
 )
 
+# The tables in a build without inlining: this target compiles pmdoc's own sources
+# and tests with -l (gc_goopts reach this target's packages, not its dependencies).
+# keep
+go_test_part(
+    name = "pmdoc_tables_noinline_test",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_tables_noinline_test.tsv",
+    gc_goopts = ["-l"],
+    # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
+    # test-x86_64; the tests it selects run no host go.
+    tags = ["x86_64"],
+)
+
 # The retained-heap cases run alone so other test allocations do not affect their readings.
 # keep
 go_test_part(
@@ -453,13 +470,13 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "schema/blocks.json",
     ],
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
         "//packages/pi-legion:__pkg__",

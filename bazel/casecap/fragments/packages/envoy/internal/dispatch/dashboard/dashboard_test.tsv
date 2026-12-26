@@ -1,5 +1,6 @@
 ["TestAPublishAtOwnerLockProtocolZeroIsRefused"]	300
 ["TestAStoredMapOfAnUnchangedChunkIsKeptWithNoCollision"]	300
+["TestCaptureLogsGivesTheLogPackageItsOutputBack"]	300
 ["TestEveryAssetOfBothBuildsAnswersFromEitherProcess"]	300
 ["TestEverySourceMapOfBothBuildsAnswersFromEitherProcess"]	300
 ["TestGetAssetAnswersTheFirstKeyItHolds"]	300

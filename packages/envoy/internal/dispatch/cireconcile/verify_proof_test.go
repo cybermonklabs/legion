@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// proofWriter interposes at completed real reads and writes. Every operation still goes through
+// the real CI writer; the callbacks arrange another writer or a cancellation at that boundary.
 type proofWriter struct {
 	Writer
 	afterRuns     func()
@@ -151,6 +153,8 @@ func (h *harness) requireProofRequestGone(request contracts.CIVerifyRequest) {
 	})
 }
 
+// Each ERROR names a request revision. An unproved successor request Dispatch does not hold
+// retains its ten-minute ERRORs; only the retired request is required to have none after its stop.
 func (h *harness) proofEpisodeErrors(revision uint64) int {
 	h.t.Helper()
 	count := 0
@@ -162,6 +166,8 @@ func (h *harness) proofEpisodeErrors(revision uint64) int {
 	return count
 }
 
+// proofEpisodeHolds counts the listener's lines of a look at request revision that found
+// Dispatch's hold of it (listenerVerifyHeld), which take the place of its ten-minute ERRORs.
 func (h *harness) proofEpisodeHolds(revision uint64) int {
 	h.t.Helper()
 	count := 0
@@ -182,6 +188,8 @@ func (h *harness) requireNoProofErrors() {
 	}
 }
 
+// duringProofRead holds an actual HTTP request, not a fabricated currentness answer. The pass
+// resumes only after change has made its real-store write or driven the real listener.
 func (h *harness) duringProofRead(path string, pass func(), change func()) {
 	h.t.Helper()
 	entered, released, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -214,6 +222,8 @@ func (h *harness) duringProofRead(path string, pass func(), change func()) {
 	h.github.mu.Unlock()
 }
 
+// proofPullTimeout ends only the named-pull HTTP request on its own fake deadline. The outer
+// Verify context remains live, so this exercises a failed attempt rather than pass cancellation.
 type proofPullTimeout struct {
 	base  http.RoundTripper
 	clock *clocktest.Fake
@@ -277,6 +287,8 @@ func (h *harness) makeProofTTLOld() {
 	h.putProofRecord(state)
 }
 
+// closeProofGate closes one gate a GitHub read must pass: "cancellation" ends the pass's context
+// (cancel), and "app" or "installation" records an hour's limit on that budget.
 func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	h.t.Helper()
 	if gate == "cancellation" {
@@ -292,6 +304,7 @@ func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	}
 }
 
+// removeProofRows deletes every stored pull request row, the candidacy a head's read needs.
 func (h *harness) removeProofRows() {
 	h.t.Helper()
 	if _, err := h.pool.Exec(h.ctx, `delete from pull_request_heads`); err != nil {
@@ -299,6 +312,7 @@ func (h *harness) removeProofRows() {
 	}
 }
 
+// hideProofRows makes every read of a stored pull request row fail.
 func (h *harness) hideProofRows() {
 	h.t.Helper()
 	if _, err := h.pool.Exec(h.ctx, `alter table pull_request_heads rename to unavailable_pull_request_heads`); err != nil {
@@ -306,6 +320,8 @@ func (h *harness) hideProofRows() {
 	}
 }
 
+// recreateProofBucket deletes the CI bucket, creates it again with the config the listener's store
+// makes it with (startListener), and moves h.ci to it. It moves no listener.
 func (h *harness) recreateProofBucket() {
 	h.t.Helper()
 	if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {

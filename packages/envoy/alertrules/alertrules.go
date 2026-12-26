@@ -1,3 +1,8 @@
+// Package alertrules loads the alert rules file packages/envoy/alerts/delivery.rules.yaml, refuses
+// a file outside its schema, and renders it as one Prometheus rule group, each threshold parameter
+// at its production value or at a caller's value. packages/envoy/alerts/README.md describes the
+// schema, the rules and their committed render. The cluster deployment's alert policies and a load
+// harness's rule evaluator import this package, so both read the same file the same way.
 package alertrules
 
 import (
@@ -15,30 +20,43 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// File is a rules file Parse accepted.
 type File struct {
 	Rules []Rule
 }
 
+// Rule is one rule of the file: the name of its alert, the line a person reads when it fires, its
+// PromQL expression with a ${<parameter>} placeholder for each threshold, the Prometheus duration
+// its expression must hold before the alert fires, its parameters by name, and the owner whose
+// runbook answers it, empty where the file names none.
 type Rule struct {
 	Name    string
 	Summary string
 	Expr    string
 	For     string
+	Owner   string
 	Params  map[string]Param
 }
 
+// Param is a threshold parameter: its production value, and why production uses that value.
 type Param struct {
 	Value  float64
 	Reason string
 }
 
+// Values are a caller's parameter values, by rule name and then by parameter name: two rules may
+// name a parameter alike, and a value sets the parameter of one rule alone.
 type Values map[string]map[string]float64
 
+// Group is a render: one Prometheus rule group, each rule an alerting rule.
 type Group struct {
 	Name  string         `yaml:"name"`
 	Rules []AlertingRule `yaml:"rules"`
 }
 
+// AlertingRule is one rule of a Group as Prometheus reads it: the rule's name as `alert`, its
+// expression with each placeholder replaced by a value, its `for`, its summary as the `summary`
+// annotation, and its owner, where it has one, as the `owner` annotation.
 type AlertingRule struct {
 	Alert       string            `yaml:"alert"`
 	Expr        string            `yaml:"expr"`
@@ -61,6 +79,7 @@ type (
 		Summary string               `yaml:"summary"`
 		Expr    string               `yaml:"expr"`
 		For     string               `yaml:"for"`
+		Owner   *string              `yaml:"owner"`
 		Params  map[string]paramYAML `yaml:"params"`
 	}
 	paramYAML struct {
@@ -69,6 +88,7 @@ type (
 	}
 )
 
+// Load reads the rules file at path and checks it as Parse does.
 func Load(path string) (File, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -81,6 +101,11 @@ func Load(path string) (File, error) {
 	return f, nil
 }
 
+// Parse reads a rules file, one YAML document, and refuses it, naming each problem, where it holds
+// a key the schema does not have, no rule, a rule with a field missing or a name another rule has,
+// an explicitly empty or whitespace-only owner string, a placeholder that names no parameter of its
+// rule, a parameter no placeholder of its rule uses, a parameter with no value or with an empty
+// reason, or anything after its one document. An omitted or YAML-null owner names no annotation.
 func Parse(data []byte) (File, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
@@ -119,6 +144,12 @@ func Parse(data []byte) (File, error) {
 			problems = append(problems, fmt.Errorf("rule %q has no params: each threshold of its expression is a parameter", name))
 		}
 		rule := Rule{Name: r.Name, Summary: r.Summary, Expr: r.Expr, For: r.For, Params: make(map[string]Param, len(r.Params))}
+		if r.Owner != nil {
+			if strings.TrimSpace(*r.Owner) == "" {
+				problems = append(problems, fmt.Errorf("rule %q has an empty owner: name the owner or leave the field out", name))
+			}
+			rule.Owner = *r.Owner
+		}
 		for _, param := range slices.Sorted(maps.Keys(r.Params)) {
 			p := r.Params[param]
 			if !parameterName.MatchString(param) {
@@ -156,6 +187,10 @@ func Parse(data []byte) (File, error) {
 	return f, nil
 }
 
+// Render is the file as one Prometheus rule group, each placeholder replaced by its parameter's
+// production value, or by the value values gives that parameter of that rule. It refuses, naming
+// each, a value for a rule the file does not have and a value for a parameter its rule does not
+// have, whatever another rule names.
 func (f File) Render(values Values) (Group, error) {
 	var problems []error
 	for _, ruleName := range slices.Sorted(maps.Keys(values)) {
@@ -179,16 +214,21 @@ func (f File) Render(values Values) (Group, error) {
 		if err != nil {
 			return Group{}, err
 		}
+		annotations := map[string]string{"summary": r.Summary}
+		if r.Owner != "" {
+			annotations["owner"] = r.Owner
+		}
 		g.Rules = append(g.Rules, AlertingRule{
 			Alert:       r.Name,
 			Expr:        expr,
 			For:         r.For,
-			Annotations: map[string]string{"summary": r.Summary},
+			Annotations: annotations,
 		})
 	}
 	return g, nil
 }
 
+// Marshal is the group as a Prometheus rules file, the one group under `groups`.
 func (g Group) Marshal() ([]byte, error) {
 	var b bytes.Buffer
 	encoder := yaml.NewEncoder(&b)

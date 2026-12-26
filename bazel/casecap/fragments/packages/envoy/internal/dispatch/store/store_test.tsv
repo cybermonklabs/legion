@@ -125,6 +125,7 @@
 ["TestEachCursorFillWaitsForTransactionsOlderThanTheMigration"]	1800
 ["TestEachRollbackScriptOfD0sTriggersChangesNothingWhenItFailsPartway"]	1800
 ["TestEmbeddingsMigrationsLockOneTableAtATime"]	1800
+["TestEveryCheckConstraintHasAKind"]	1800
 ["TestEveryConnectionOfTheDisplayTreeFillsPoolBoundsItsStatements"]	1800
 ["TestEveryEnumerationCheckMatchesItsGoSet"]	1800
 ["TestEveryExistingPullRequestHeadReadsItsAttributionComplete"]	1800
@@ -388,8 +389,19 @@
 ["TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey"]	1800
 ["TestTheAddedAndMergedMigrationsAgreeInBothOrders"]	1800
 ["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]	1800
+["TestTheApplyOrderSeedWritesRowsIntoEveryTable"]	1800
+["TestTheApplyOrderTestAgreesOnARealPairOfTheSet"]	1800
+["TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText"]	1800
+["TestTheApplyOrderTestComparesARunVaryingColumnOnNull"]	1800
 ["TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath"]	1800
+["TestTheApplyOrderTestFindsADivergentPair"]	1800
+["TestTheApplyOrderTestFindsAPairTheDivergencePointAlreadyHeld"]	1800
+["TestTheApplyOrderTestFindsAPairWhoseOrdersLeaveDifferentSchemas"]	1800
 ["TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText"]	1800
+["TestTheApplyOrderTestLeavesOutTheBookkeeping"]	1800
+["TestTheApplyOrderTestNamesTheDivergentPairAmongTwo"]	1800
+["TestTheApplyOrderTestPassesACommutingPair"]	1800
+["TestTheApplyOrderTestPassesACommutingRunVaryingPair"]	1800
 ["TestTheApplyOrderTestPassesAMigrationAddedOverABaseThatHoldsABaseline"]	1800
 ["TestTheAskBlockMigrationsOweEveryStoredAsk"]	1800
 ["TestTheBlockEmbeddingMigrationsLockOneTableEach"]	1800
@@ -397,6 +409,7 @@
 ["TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit"]	1800
 ["TestTheBlockIndexTriggersOweWhatAnyBuildWrites"]	1800
 ["TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered"]	1800
+["TestTheBlockRefProbeRollbackStatesTheViewBeforeIt"]	1800
 ["TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger"]	1800
 ["TestTheBySessionMigrationWayBackDropsTheNewTable"]	1800
 ["TestTheCarriesVersionMigrationFillsEveryApprovalRequestItMatches"]	1800
@@ -408,9 +421,11 @@
 ["TestTheCoreOutageItemsMigrationCreatesItsTables"]	1800
 ["TestTheDefaultAssigneeBackfillFillsEveryProject"]	1800
 ["TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepository"]	1800
+["TestTheDownFileTestFindsAColumnItsDownFileLeaves"]	1800
 ["TestTheDueDateMigrationKeepsEveryIssueAndAddsANullableDay"]	1800
 ["TestTheEditCheckAcceptsTheRevertsSet"]	1800
 ["TestTheEmbeddedMigrationsPassEveryCheckLoadMakes"]	1800
+["TestTheEmbeddedSetRecordsTheEarliestTextWithItsStatements"]	1800
 ["TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheCursor"]	1800
 ["TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan"]	1800
 ["TestTheEmbeddingProjectKeyFillLogsItsStartItsProgressAndItsFinish"]	1800

@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/testcontainers/testcontainers-go"
@@ -35,6 +35,9 @@ func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 	})
 }
 
+// failInContainer ends the test with the container's state and output beside its message: an exec
+// into a container that stopped answers only that it stopped, and those say why. It reads them past
+// ctx's end, since the test's deadline can be what ended the exec.
 func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Container, format string, args ...any) {
 	t.Helper()
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -58,17 +61,10 @@ func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Contain
 
 func TestSmoke(t *testing.T) {
 	t.Parallel()
-	image := smokeImage(t)
-	net, natsC := startSmokeNATS(t)
-	natsURL, err := natsC.ConnectionString(t.Context())
-	if err != nil {
-		t.Fatalf("NATS connection string: %v", err)
-	}
-	bustest.ProvisionURL(t, natsURL, 1)
-	baseURL, listener := startSmokeListener(t, net, image)
+	baseURL, readImageFile := startSmoke(t)
 
 	t.Run("notices", func(t *testing.T) {
-		assertImageNotices(t, listener)
+		assertImageNotices(t, readImageFile)
 	})
 
 	t.Run("healthz", func(t *testing.T) {
@@ -146,32 +142,21 @@ func TestSmoke(t *testing.T) {
 	})
 }
 
-func assertImageNotices(t *testing.T, listener testcontainers.Container) {
+func assertImageNotices(t *testing.T, readImageFile func(*testing.T, string) []byte) {
 	t.Helper()
 	const combined = "/usr/share/doc/legion/THIRD_PARTY_NOTICES"
 	const web = "/srv/dispatch-web/THIRD_PARTY_NOTICES.txt"
 
 	licensePath := "../dispatch/writingcheck/plainwords/skill/LICENSE"
-	if root := os.Getenv("TEST_SRCDIR"); root != "" {
-		path := os.Getenv("ENVOY_SMOKE_EMBEDDED_LICENSE")
-		if path == "" {
-			t.Fatal("Bazel did not set ENVOY_SMOKE_EMBEDDED_LICENSE to the license runfile")
-		}
-		licensePath = filepath.Join(root, path)
+	if underBazel() {
+		licensePath = testimage.Runfile(t, "ENVOY_SMOKE_EMBEDDED_LICENSE")
 	}
 	license, err := os.ReadFile(licensePath)
 	if err != nil || len(bytes.TrimSpace(license)) == 0 {
 		t.Fatalf("read nonempty embedded license %s: %v", licensePath, err)
 	}
 	for _, path := range []string{combined, web} {
-		reader, err := listener.CopyFileFromContainer(t.Context(), path)
-		if err != nil {
-			failInContainer(t, t.Context(), listener, "copy image notices %s: %v", path, err)
-		}
-		data, err := io.ReadAll(reader)
-		if err := errors.Join(err, reader.Close()); err != nil {
-			t.Fatalf("read image notices %s: %v", path, err)
-		}
+		data := readImageFile(t, path)
 		found := false
 		for line := range bytes.Lines(data) {
 			if text, ok := bytes.CutPrefix(line, []byte("License: ")); ok && len(bytes.TrimSpace(text)) != 0 {
@@ -271,13 +256,47 @@ func listSmokeSessions(t *testing.T, baseURL string) []listenerwire.SessionInfo 
 	return sessions
 }
 
+func startSmoke(t *testing.T) (string, func(*testing.T, string) []byte) {
+	t.Helper()
+	if underBazel() {
+		image := openSmokeArchive(t)
+		return startArchiveListener(t, image), func(t *testing.T, path string) []byte {
+			t.Helper()
+			return readArchiveFile(t, image, path)
+		}
+	}
+
+	image := smokeImage(t)
+	net, natsC := startSmokeNATS(t)
+	natsURL, err := natsC.ConnectionString(t.Context())
+	if err != nil {
+		t.Fatalf("NATS connection string: %v", err)
+	}
+	bustest.ProvisionURL(t, natsURL, 1)
+	baseURL, listener := startSmokeListener(t, net, image)
+	return baseURL, func(t *testing.T, path string) []byte {
+		t.Helper()
+		return readContainerFile(t, listener, path)
+	}
+}
+
+func readContainerFile(t *testing.T, image testcontainers.Container, path string) []byte {
+	t.Helper()
+	reader, err := image.CopyFileFromContainer(t.Context(), path)
+	if err != nil {
+		failInContainer(t, t.Context(), image, "copy %s from the image: %v", path, err)
+	}
+	data, err := io.ReadAll(reader)
+	if err := errors.Join(err, reader.Close()); err != nil {
+		t.Fatalf("read %s from the image: %v", path, err)
+	}
+	return data
+}
+
 func smokeImage(t *testing.T) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
 	if image == "" {
-		if os.Getenv("TEST_SRCDIR") != "" {
-			t.Fatal("Bazel did not set ENVOY_SMOKE_IMAGE to the declared image tag")
-		}
 		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n" +
 			"From the repository root:\n" +
 			"  img=$(docker buildx build --load -q " +
@@ -297,13 +316,6 @@ func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer)
 	t.Helper()
 	ctx := context.Background()
 
-	image := testnats.HubImage
-	if os.Getenv("TEST_SRCDIR") != "" {
-		image = os.Getenv("ENVOY_SMOKE_NATS_IMAGE")
-		if image == "" {
-			t.Fatal("Bazel did not set ENVOY_SMOKE_NATS_IMAGE to the declared image tag")
-		}
-	}
 	net, err := network.New(ctx)
 	if err != nil {
 		t.Fatalf("create network: %v", err)
@@ -315,7 +327,7 @@ func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer)
 	})
 
 	options = append(options, network.WithNetwork([]string{"nats"}, net), capped(1, 512))
-	natsC, err := tcnats.Run(ctx, image, options...)
+	natsC, err := tcnats.Run(ctx, testnats.HubImage, options...)
 	testcontainers.CleanupContainer(t, natsC)
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
@@ -342,15 +354,8 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 		testcontainers.WithWaitStrategy(
 			wait.ForHTTP("/healthz").
 				WithPort("9020/tcp").
-				WithStatusCodeMatcher(func(status int) bool {
-					return status == http.StatusOK
-				}).
-				WithResponseMatcher(func(body io.Reader) bool {
-					var health struct {
-						Status string `json:"status"`
-					}
-					return json.NewDecoder(body).Decode(&health) == nil && health.Status == "healthy"
-				}).
+				WithStatusCodeMatcher(func(status int) bool { return status == http.StatusOK }).
+				WithResponseMatcher(healthySmokeBody).
 				WithStartupTimeout(60*time.Second),
 		),
 	)
@@ -368,6 +373,13 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 		t.Fatalf("get mapped port: %v", err)
 	}
 	return fmt.Sprintf("http://%s:%s", host, port.Port()), listenerC
+}
+
+func healthySmokeBody(body io.Reader) bool {
+	var health struct {
+		Status string `json:"status"`
+	}
+	return json.NewDecoder(body).Decode(&health) == nil && health.Status == "healthy"
 }
 
 const smokeAPIToken = "smoke-api-token"

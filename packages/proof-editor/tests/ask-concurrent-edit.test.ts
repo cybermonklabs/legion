@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { pendingPictureAddress } from "@legion/contracts";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
@@ -272,6 +273,31 @@ test("a list a collaborator leaves holding a bare paragraph is still deleted", a
       expect(view.state.doc.textContent).not.toContain("Stray words");
       expect(ydoc.getXmlFragment("prosemirror").toString()).not.toContain("Stray words");
       expect(blocks(view.state.doc).map(([type]) => type)).toEqual(["paragraph", "ask"]);
+    },
+    { blockSchema }
+  );
+});
+
+test("the server's block node types and the schema's typed blocks naming no parents are the live schema's block group", async () => {
+  const serverBlockNodeTypes: string[] = JSON.parse(
+    readFileSync(
+      new URL("../../envoy/internal/dispatch/pmdoc/schema/block-node-types.json", import.meta.url),
+      "utf8"
+    )
+  );
+  await withMarksEditor(
+    "",
+    ({ view }) => {
+      const blockGroup = Object.values(view.state.schema.nodes)
+        .filter((type) => type.isInGroup("block"))
+        .map((type) => type.name);
+      const accepted = [
+        ...serverBlockNodeTypes,
+        ...blockSchema.types
+          .filter((type) => (type.parents?.length ?? 0) === 0)
+          .map((type) => type.name),
+      ];
+      expect(accepted.sort()).toEqual(blockGroup.sort());
     },
     { blockSchema }
   );

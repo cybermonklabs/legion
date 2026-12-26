@@ -7,6 +7,7 @@ import type { HeldDocument, RunMemory } from "./replay-memory";
 import { goQuote, isJson, type Json, text } from "./replay-values";
 import { Answer, actorOf, refusal, refuseClosed } from "./write-route";
 
+/** Older Dispatch captures omit the review kind because they only record person reviews. */
 function isPersonReview(approval: Json | undefined): approval is Json {
   return approval !== undefined && (approval.kind === "person" || approval.kind === undefined);
 }
@@ -127,6 +128,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     open ??
     openedApprovalAsk({ actor, created: memory.now(), id: randomUUID(), key: doc.issueKey });
   if (!stood) {
+    // The capture holds only the latest review, so it cannot recover an earlier person review that it hides.
     const [lead] = renewed;
     const approved =
       open !== undefined

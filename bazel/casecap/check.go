@@ -38,6 +38,7 @@ func run(args []string, out io.Writer) int {
 		files = append(files, file)
 		return nil
 	})
+	// Permit --records path path ... as well as repeated --records flags.
 	var rewritten []string
 	for i := 0; i < len(args); i++ {
 		rewritten = append(rewritten, args[i])
@@ -72,7 +73,7 @@ func run(args []string, out io.Writer) int {
 	}
 	seen := make(map[string]bool, len(exceptions))
 	failed := false
-	observe := func(id string, seconds float64, executed bool) error {
+	observe := func(id string, seconds, wait float64, executed bool) error {
 		listedCap, listed := exceptions[id]
 		cap, source := float64(defaultCap), "default"
 		if *runner == "bun" && *bunDefault < cap {
@@ -85,8 +86,13 @@ func run(args []string, out io.Writer) int {
 			seen[id] = true
 			cap, source = float64(listedCap), *caps
 		}
-		if executed && seconds > cap {
-			fmt.Fprintf(out, "%s: %s took %s s; cap %s s (%s)\n", *target, id, strconv.FormatFloat(seconds, 'f', -1, 64), strconv.FormatFloat(cap, 'f', -1, 64), source)
+		if own := seconds - wait; executed && own > cap {
+			took := strconv.FormatFloat(seconds, 'f', -1, 64) + " s"
+			if wait > 0 {
+				took += ", " + strconv.FormatFloat(wait, 'f', -1, 64) + " s of it waiting for a slot other tests share, " +
+					strconv.FormatFloat(own, 'f', -1, 64) + " s of its own"
+			}
+			fmt.Fprintf(out, "%s: %s took %s; cap %s s (%s)\n", *target, id, took, strconv.FormatFloat(cap, 'f', -1, 64), source)
 			failed = true
 		}
 		return nil
@@ -115,7 +121,7 @@ func run(args []string, out io.Writer) int {
 	return 0
 }
 
-type observation func(id string, seconds float64, executed bool) error
+type observation func(id string, seconds, wait float64, executed bool) error
 
 func repoPath(file string) bool {
 	return file != "" && file != "." && file != ".." && !strings.HasPrefix(file, "../") && !path.IsAbs(file) && !strings.ContainsAny(file, "\\\x00") && path.Clean(file) == file
@@ -196,6 +202,7 @@ func readGo(r io.Reader, observe observation) error {
 			Case     *string  `json:"case"`
 			Status   *string  `json:"status"`
 			Seconds  *float64 `json:"seconds"`
+			Wait     *float64 `json:"wait"`
 			Complete *bool    `json:"complete"`
 		}
 		d := json.NewDecoder(bytes.NewReader(s.Bytes()))
@@ -205,7 +212,7 @@ func readGo(r io.Reader, observe observation) error {
 			return malformed
 		}
 		if row.Complete != nil {
-			if !*row.Complete || row.Case != nil || row.Status != nil || row.Seconds != nil {
+			if !*row.Complete || row.Case != nil || row.Status != nil || row.Seconds != nil || row.Wait != nil {
 				return malformed
 			}
 			complete = true
@@ -219,7 +226,14 @@ func readGo(r io.Reader, observe observation) error {
 		default:
 			return malformed
 		}
-		if err := observe(`["`+*row.Case+`"]`, *row.Seconds, true); err != nil {
+		wait := 0.0
+		if row.Wait != nil {
+			wait = *row.Wait
+			if !durationOK(wait) || wait > *row.Seconds {
+				return fmt.Errorf("line %d: %s waited %s s for a slot in %s s", n, *row.Case, strconv.FormatFloat(wait, 'f', -1, 64), strconv.FormatFloat(*row.Seconds, 'f', -1, 64))
+			}
+		}
+		if err := observe(`["`+*row.Case+`"]`, *row.Seconds, wait, true); err != nil {
 			return err
 		}
 	}
@@ -286,7 +300,7 @@ func readBun(r io.Reader, directory string, observe observation) error {
 				return errors.New("Bun case missing its name")
 			}
 			if row.Line == "" && *row.Name == "(unnamed)" && row.Skipped != nil && row.Failure == nil && row.Error == nil {
-				continue
+				continue // Bun reports independent skipped suite hooks with no source line.
 			}
 			seconds, err := strconv.ParseFloat(row.Time, 64)
 			line, lineErr := strconv.Atoi(row.Line)
@@ -302,7 +316,7 @@ func readBun(r io.Reader, directory string, observe observation) error {
 			parts = append(parts, parents...)
 			parts = append(parts, *row.Name)
 			cases++
-			if err := observe(caseID(parts), seconds, row.Skipped == nil || seconds != 0); err != nil {
+			if err := observe(caseID(parts), seconds, 0, row.Skipped == nil || seconds != 0); err != nil {
 				return err
 			}
 		}

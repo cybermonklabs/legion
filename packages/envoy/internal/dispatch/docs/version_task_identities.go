@@ -3,7 +3,10 @@ package docs
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -14,6 +17,9 @@ import (
 
 const planTaskBlockType = "plan_task"
 
+// AddVersionTaskIdentities sets BlockID on the plan tasks listed by VersionBlocks for selected.
+// The graph address may be reused after removal, so an identity also needs the first version of
+// this uninterrupted run.
 func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, refKey string, selected int, blocks []model.ArtifactBlock) error {
 	starts := make(map[string]int)
 	for _, block := range blocks {
@@ -22,7 +28,11 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 		}
 	}
 	if selected > 1 && len(starts) > 0 {
-		if err := extendTaskRunsFromStoredVersions(ctx, q, artifactID, selected, starts); err != nil {
+		read, err := extendTaskRunsFromBlockIndex(ctx, q, artifactID, selected, starts)
+		if err == nil && !read {
+			err = extendTaskRunsFromStoredVersions(ctx, q, artifactID, selected, starts)
+		}
+		if err != nil {
 			return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, err)
 		}
 	}
@@ -34,8 +44,100 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 	return nil
 }
 
+// taskOpenerFence is how many bytes of a nesting fence the read allows before a recorded text's
+// type name. A plan task holds paragraphs alone, so its own fence is three colons; the slack costs
+// only the bytes the read takes of each recorded text.
+const taskOpenerFence = 16
+
+// extendTaskRunsFromBlockIndex lowers each run in starts to the version it began at, read from the
+// block index, and reports whether it settled every one of them. The index records a block at each
+// version that changed its text and records it with no text at the version that dropped it, so the
+// block an id names at a version is its latest row at or before that version (migration 0121). A
+// typed block's recorded text opens with its own directive line, which names its type and its id,
+// so those rows say which versions the id named a plan task. The read settles nothing unless the
+// index holds every version up to the one read: a version no pass indexed records no change of its
+// own, and a run that crossed it would read as unbroken. It also settles nothing where a recorded
+// text opens as no plan task of that id, which the id naming a block of another type, a fence
+// deeper than taskOpenerFence and a text another writer cut each make. The walk over the stored
+// versions answers each of them, so this read moves nothing into starts until it has settled
+// every run.
+func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) (bool, error) {
+	var indexed int
+	if err := q.QueryRow(ctx, `
+		select count(*) from document_indexed_versions where artifact_id = $1 and version between 1 and $2
+	`, artifactID, selected).Scan(&indexed); err != nil {
+		return false, err
+	}
+	if indexed != selected {
+		return false, nil
+	}
+	ids := slices.Sorted(maps.Keys(starts))
+	openers := make(map[string]string, len(ids))
+	opener := 0
+	for _, id := range ids {
+		openers[id] = planTaskBlockType + "{" + pmdoc.TypedBlockIDAttribute(id)
+		opener = max(opener, taskOpenerFence+len(openers[id])+1)
+	}
+	rows, err := q.Query(ctx, `
+		select block_id, version, left(text, $4) from document_block_texts
+		where artifact_id = $1 and block_id = any($2) and version <= $3
+		order by block_id, version
+	`, artifactID, ids, selected, opener)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	runs := make(map[string]int, len(starts))
+	for rows.Next() {
+		var id string
+		var number int
+		var head *string
+		if err := rows.Scan(&id, &number, &head); err != nil {
+			return false, err
+		}
+		switch {
+		case head == nil:
+			delete(runs, id)
+		case !opensPlanTask(*head, openers[id]):
+			return false, nil
+		default:
+			if _, running := runs[id]; !running {
+				runs[id] = number
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if _, running := runs[id]; !running {
+			return false, nil
+		}
+	}
+	for id, run := range runs {
+		starts[id] = run
+	}
+	return true, nil
+}
+
+// opensPlanTask reports whether head, the opening bytes of a block's recorded text, is a directive
+// line that opens with opener, under a fence of at least three colons.
+func opensPlanTask(head, opener string) bool {
+	named := strings.TrimLeft(head, ":")
+	if len(head)-len(named) < 3 {
+		return false
+	}
+	rest, opens := strings.CutPrefix(named, opener)
+	return opens && (strings.HasPrefix(rest, "}") || strings.HasPrefix(rest, " "))
+}
+
+// firstHistoryPage is how many earlier versions the walk reads first; each later page is twice the
+// one before. The driver receives every row a statement selects even after the walk stops, so a
+// task that began recently reads one page, and a long run reads about twice the text it needs.
 const firstHistoryPage = 8
 
+// The block index can omit intermediate versions. Read consecutive stored versions to detect
+// when a slug was absent or named a block of a different type.
 func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) error {
 	for highest, page := selected-1, firstHistoryPage; highest >= 1; highest, page = highest-page, page*2 {
 		lowest := max(highest-page+1, 1)
@@ -47,6 +149,11 @@ func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, arti
 	return nil
 }
 
+// extendTaskRunsFromPage walks versions highest down to lowest and answers the last version that
+// extended a task's run, lowest when every version of the page did. A version's text is read
+// through the versions accessor, since an earlier version may be stored as a delta of the one after
+// it, and it is admitted by the schema version it declares before it is parsed, as every read of a
+// stored version is (versions.Stored.Admit).
 func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
 	rows, err := q.Query(ctx, `
 		select number, `+versions.TextOf("")+`, coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions

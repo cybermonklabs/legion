@@ -88,6 +88,19 @@ BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
 API_GENERATED = "//packages/contracts:api_generated"
 
+def same_test_script(package, want):
+    """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
+    target of its BUILD file: it holds the script of package (its directory from the root) to want,
+    the commands those targets run between them, so a command the script gains fails every lane
+    rather than running in no target. The target holds the package's package.json."""
+    return """
+got=$(jq -r .scripts.test {package}/package.json)
+if [ "$got" != '{want}' ]; then
+  echo "{package}/package.json's test script is '$got', and {package}/BUILD.bazel's lanes run '{want}': write the lanes from the script again" >&2
+  exit 1
+fi
+""".format(package = package, want = want)
+
 def _tracked_paths_impl(ctx):
     """The list of the main repository's source files among srcs and their runfiles, one path from
     the repository's root a line, sorted."""

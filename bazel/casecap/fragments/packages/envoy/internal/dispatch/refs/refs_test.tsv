@@ -234,6 +234,7 @@
 ["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900
 ["TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange"]	900
 ["TestTheKeptAskCountMarksEveryRelationItReads"]	900
+["TestTheKeptCountsManifestIsTheMigrations"]	900
 ["TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker"]	900
 ["TestTheKeptCountsPartsServeEachReaderKey"]	900
 ["TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds"]	900

@@ -24,6 +24,9 @@ go_test(
         "tables_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/tables/tables_test.tsv",
+    # Its tests read the module notes of the checkout (testcheckout) and run the declared go's
+    # `go tool dist list`, in the tree of the files declared here (source_tree), so they run in the
+    # sandbox and Bazel can reuse their result.
     data = [
         "//:dispatch_architecture",  # keep
         "//:go_work",  # keep

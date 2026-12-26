@@ -49,6 +49,8 @@ def _workspace_packages_repository_impl(ctx):
             if relative not in deleted and has_build:
                 packages[relative] = module
 
+            # A Go directory can embed any filename below it, up to another
+            # BUILD file. Gazelle also checks whether its testdata is empty.
             embed_scope = (embed_scope and not has_build) or any([name.endswith(".go") for name in names])
             for entry in entries:
                 name = entry.basename

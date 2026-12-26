@@ -9,6 +9,7 @@ go_library(
         "flaky_record_decode.go",
         "land_writes.go",
         "open_pull_requests.go",
+        "own_ci.go",
         "reads.go",
         "removal_event.go",
         "staging_reads.go",
@@ -19,6 +20,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/delivery",
@@ -58,6 +60,8 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebotgithub/mergebotgithub_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
+    # TestLandCheckWritesUseTheSharedWindowReservation's rows run on the Postgres server its
+    # services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         ":mergebotgithub",

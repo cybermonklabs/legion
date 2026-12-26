@@ -207,6 +207,61 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	}
 }
 
+func TestWindowGitHubReadinessDownAllowsReapply(t *testing.T) {
+	t.Parallel()
+	const version = 20261223121654
+	const name = "20261223121654_window_github_readiness"
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version)
+	const table = "merge_window_readiness_policy_fences"
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s missing after initial migration", table)
+	}
+	if err := runDownScript(t, store, name, psqlStops); err != nil {
+		t.Fatal(err)
+	}
+	if tableExists(t, store, table) {
+		t.Fatalf("%s survived the down migration", table)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, version)); err != nil {
+		t.Fatalf("apply readiness again after down: %v", err)
+	}
+	if !tableExists(t, store, table) {
+		t.Fatalf("%s is missing after reapplying: the down migration left the version recorded", table)
+	}
+}
+
+func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run := func(down string) ([]string, []error) {
+		return checkCraftedDownFiles(t, ctx, fstest.MapFS{
+			"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer)")},
+			"migrations/0002_b.up.sql":   {Data: []byte("alter table t add column b integer")},
+			"migrations/0002_b.down.sql": {Data: []byte(down)},
+		}, 1)
+	}
+	ran, failures := run("-- Drops nothing, so the column b stays.\nselect 1")
+	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) {
+		t.Errorf("the walk ran %v, want %v", ran, want)
+	}
+	if len(failures) != 1 {
+		t.Fatalf("the walk failed %d times (%v), want once, naming 0002_b.down.sql and the column b", len(failures), failures)
+	}
+	message := failures[0].Error()
+	t.Logf("the walk's failure: %s", message)
+	for _, want := range []string{"0002_b.down.sql", "0002_b.up.sql", "\n+    b integer\n"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("the failure does not name %q:\n%s", want, message)
+		}
+	}
+
+	ran, failures = run("alter table t drop column b")
+	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) || len(failures) != 0 {
+		t.Errorf("with a down file that drops b, the walk ran %v and failed with %v, want it to run %v and fail nothing", ran, failures, want)
+	}
+}
+
 func TestTheDownFileTestFindsARowItsDownFileLeavesAtARangesEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -15,6 +15,7 @@ go_test(
     deps = ["//packages/envoy/modelreplay"],
 )
 
+# Catalog validation checks that this directory exists without reading the replay source.
 # keep
 filegroup(
     name = "manifest_directory",

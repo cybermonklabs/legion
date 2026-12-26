@@ -392,6 +392,15 @@ func TestGCSRefusesABodyThatIsNotItsHashBeforeAnyCall(t *testing.T) {
 	}
 }
 
+func TestGCSAnswersNotFoundForAHashItDoesNotHold(t *testing.T) {
+	t.Parallel()
+	store, _ := gcsStore(t, testBucket)
+	_, err := store.Get(context.Background(), strings.Repeat("ab", 32))
+	if !errors.Is(err, files.ErrNotFound) {
+		t.Fatalf("Get of an absent hash: %v, want ErrNotFound", err)
+	}
+}
+
 func TestGCSReadsAMissingBucketAsAFailureNotAnAbsence(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, "no-such-bucket")

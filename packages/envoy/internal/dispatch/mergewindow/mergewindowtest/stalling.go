@@ -15,17 +15,28 @@ import (
 	"testing"
 )
 
+// StallingOrigin serves an Origin's repositories over plain http with git http-backend, as GitHub
+// serves a fetch, at URL, the root a conflict worker takes as its origin (URL()+"/o/r.git" is o/r).
+// It holds each upload-pack request that wants an object Stall named, and the first that wants an
+// object StallOnce or HoldOnce named: it reads the request and answers nothing, not a byte, until
+// Release or until the client hangs up, as GitHub answered the lazy blob fetches of the merge
+// window's four requests at a new base of cybermonklabs/legion on 2026-12-22. Every other request
+// it serves.
 type StallingOrigin struct {
 	URL string
 
 	mu       sync.Mutex
 	stalled  map[string]bool
-	once     map[string]bool
+	once     map[string]chan struct{}
 	free     chan struct{}
 	freeOnce sync.Once
 	held     atomic.Int64
 }
 
+// ServeStalling serves o over http (StallingOrigin) until t ends. Its cleanup lets every held
+// request go (Release) before it closes the server, which waits for each request it still serves,
+// so a test registers after this call the cleanups that stop the clients of the origin, such as a
+// conflict worker's server, and those run first.
 func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 	t.Helper()
 	execPath, err := exec.Command("git", "--exec-path").Output()
@@ -37,7 +48,7 @@ func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 		Env: []string{"GIT_PROJECT_ROOT=" + filepath.Join(o.root, "server"), "GIT_HTTP_EXPORT_ALL=1",
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + o.home},
 	}
-	s := &StallingOrigin{stalled: map[string]bool{}, once: map[string]bool{}, free: make(chan struct{})}
+	s := &StallingOrigin{stalled: map[string]bool{}, once: map[string]chan struct{}{}, free: make(chan struct{})}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
 			body, err := requestBody(r)
@@ -45,8 +56,11 @@ func (o *Origin) ServeStalling(t testing.TB) *StallingOrigin {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if s.stalls(body) {
+			if holding, ok := s.stalls(body); ok {
 				s.held.Add(1)
+				if holding != nil {
+					close(holding)
+				}
 				select {
 				case <-s.free:
 				case <-r.Context().Done():
@@ -76,10 +90,10 @@ func requestBody(r *http.Request) ([]byte, error) {
 	return io.ReadAll(body)
 }
 
-func (s *StallingOrigin) stalls(body []byte) bool {
+func (s *StallingOrigin) stalls(body []byte) (chan struct{}, bool) {
 	select {
 	case <-s.free:
-		return false
+		return nil, false
 	default:
 	}
 	s.mu.Lock()
@@ -87,18 +101,19 @@ func (s *StallingOrigin) stalls(body []byte) bool {
 	wants := func(object string) bool { return bytes.Contains(body, []byte("want "+object)) }
 	for object := range s.stalled {
 		if wants(object) {
-			return true
+			return nil, true
 		}
 	}
-	for object := range s.once {
+	for object, holding := range s.once {
 		if wants(object) {
 			delete(s.once, object)
-			return true
+			return holding, true
 		}
 	}
-	return false
+	return nil, false
 }
 
+// Stall makes the origin hold each later upload-pack request that wants one of objects.
 func (s *StallingOrigin) Stall(objects ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,14 +122,28 @@ func (s *StallingOrigin) Stall(objects ...string) {
 	}
 }
 
+// StallOnce makes the origin hold the next upload-pack request that wants each of objects, and
+// serve every request after it.
 func (s *StallingOrigin) StallOnce(objects ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, object := range objects {
-		s.once[object] = true
+		s.once[object] = nil
 	}
 }
 
+// HoldOnce makes the origin hold the next upload-pack request that wants object, as StallOnce does,
+// and returns a channel that it closes once it holds that request.
+func (s *StallingOrigin) HoldOnce(object string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	holding := make(chan struct{})
+	s.once[object] = holding
+	return holding
+}
+
+// Held counts the requests the origin has held.
 func (s *StallingOrigin) Held() int64 { return s.held.Load() }
 
+// Release lets every held request go, answering nothing, and serves every request after it.
 func (s *StallingOrigin) Release() { s.freeOnce.Do(func() { close(s.free) }) }

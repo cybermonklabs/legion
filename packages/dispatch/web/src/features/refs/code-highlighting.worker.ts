@@ -90,12 +90,16 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
       await loadGrammar(language);
     }
     await loadGrammar(data.language);
+    // TextMate grammars can include scopes registered by an earlier request,
+    // even when that request used the other engine.
     let next = nextRegistration.get(highlighterReady) ?? 0;
     for (let grammar = registrations[next]; grammar !== undefined; grammar = registrations[next]) {
       highlighterReady.loadLanguageSync(grammar);
       nextRegistration.set(highlighterReady, ++next);
     }
     const themes = { light: "github-light-high-contrast", dark: "github-dark-default" } as const;
+    // The JavaScript engine compiles regexes in the first line. Shiki does not
+    // report partial tokens at its line cutoff, so rely on the whole-job limit.
     const tokenizeTimeLimit = ONIGURUMA_LANGUAGES.includes(data.language) ? 500 : 0;
     const lines = highlighterReady.codeToTokensWithThemes(data.text, {
       lang: data.language,

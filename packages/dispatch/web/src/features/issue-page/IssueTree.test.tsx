@@ -8306,6 +8306,8 @@ function renderAddressedBody(
   });
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
+  // The issue's steps read the Plan view sends as it is drawn (`slots/view-plan.tsx`), answered
+  // with no Legion task.
   answerRequests(
     http.get("/api/v1/issues/:key/steps", ({ params }) =>
       Response.json({ issue: params.key, tasks: [] })

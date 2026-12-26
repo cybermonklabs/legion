@@ -87,6 +87,7 @@ def debian_layers(name, base, repos):
         name = name + "_packages_mapped",
         packages = ":" + name + "_packages_unmapped",
     )
+    # The move into usr/ can repeat a path, which Docker refuses in a layer; pkg_tar keeps the first entry of each.
     pkg_tar(
         name = name + "_packages",
         deps = [":" + name + "_packages_mapped"],

@@ -226,6 +226,10 @@ func touching(head Head, reason string, names ...string) Head {
 	return head
 }
 
+// A gap of the record touches some check-run names: each of them reads unread with the gap's
+// reason, whatever its runs say, and a name resolved through the map reads unread where a gap
+// touches a mapped name and no mapped name failed; every other name decides from its runs. Mutant:
+// a gap read as one mark of the whole head (every name unread; fails the untouched rows).
 func TestANameAGapTouchesReadsUnreadAndNoOtherName(t *testing.T) {
 	t.Parallel()
 	suites := map[int64]Suite{100: facts(ciWorkflow, "pull_request", 1001, attempt(1, 0))}
@@ -943,6 +947,8 @@ func TestTheLatestRunOfASuiteOfAnotherAppDecides(t *testing.T) {
 	})
 }
 
+// Rule 5's two readings are GitHub Actions' alone: suites of another App, which hold no workflow
+// run, are decided by the name's latest counting run across them, whichever suite is the newest.
 func TestSuitesOfAnotherAppAreDecidedByTheirLatestRun(t *testing.T) {
 	t.Parallel()
 	ossMap := "apps:\n  test: 5447700\n"
@@ -1180,6 +1186,51 @@ func TestAMappedNameWithRunsOfTwoWorkflowsMakesItsCheckAmbiguous(t *testing.T) {
 	unitPass, racePass, raceFail := ran(12, "go / unit", 100, "success", 0), ran(11, "go / race", 100, "success", 0), ran(11, "go / race", 100, "failure", 0)
 	unitUnread, raceUnread := ran(12, "go / unit", 400, "success", 0), ran(11, "go / race", 400, "success", 0)
 	unitRunning := running(12, "go / unit", 100, 0)
+	t.Run("a mapped whole-suite pass does not prove an individual check", func(t *testing.T) {
+		t.Parallel()
+		rollup := ran(10, "ci", 100, "success", 0)
+		checkRows(t, []selectRow{
+			{
+				name: "the map names only the rollup",
+				ask:  "unit",
+				head: openHead(t, "checks:\n  unit: [ci]\n", suites, rollup),
+				want: answerWant{ciCase: CaseAbsent, mapped: true},
+			},
+			{
+				name: "the map also names an individual run",
+				ask:  "unit",
+				head: openHead(t, "checks:\n  unit: [ci, go / unit]\n", suites, rollup, unitPass),
+				want: answerWant{runs: []int64{12}, conclusion: "success", mapped: true},
+			},
+		})
+	})
+	t.Run("only a missing own job allows a mapped failure notice", func(t *testing.T) {
+		t.Parallel()
+		rollup := ran(10, "ci", 100, "failure", 0)
+		const checks = "checks:\n  unit: [ci]\n"
+		missing := openHead(t, checks, suites, rollup)
+		mixed := openHead(t, "checks:\n  unit: [ci, go / unit, go / race]\n", suites, rollup,
+			ran(12, "go / unit", 100, "success", 0), ran(13, "go / race", 100, "failure", 0))
+		passing := openHead(t, checks, suites, rollup, ran(12, "unit", 100, "success", 0))
+		unread := missing
+		unread.Unread = func(name string, _ int64) (string, bool) { return "no answer", name == "unit" }
+		for _, row := range []struct {
+			name string
+			head Head
+			ids  []int64
+		}{
+			{"missing own run", missing, []int64{10}},
+			{"passing own run", passing, nil},
+			{"unread own run", unread, nil},
+			{"mapped passing and failing runs", mixed, []int64{10, 13}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				if got := SelectFailures(row.head, []string{"unit"})["unit"].IDs; !slices.Equal(got, row.ids) {
+					t.Errorf("failure notice names runs %v, want %v", got, row.ids)
+				}
+			})
+		}
+	})
 	at := func(runs ...Run) Head { return openHead(t, mapText, suites, runs...) }
 	checkRows(t, []selectRow{
 		{

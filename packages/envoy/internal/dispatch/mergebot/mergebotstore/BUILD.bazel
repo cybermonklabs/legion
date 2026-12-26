@@ -7,6 +7,7 @@ go_library(
         "design_gate.go",
         "discard.go",
         "doc.go",
+        "fork_departures.go",
         "judgements.go",
         "landing.go",
         "outcome_claims.go",
@@ -86,6 +87,8 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebotstore/mergebotstore_test.tsv",
     embed = [":mergebotstore"],
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL); without
+    # one storetest.Open skips them, which only the deleted native job's server used to prevent.
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/delivery",

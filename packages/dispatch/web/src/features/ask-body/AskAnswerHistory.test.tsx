@@ -30,7 +30,7 @@ test("an earlier answer's chosen options are drawn from the trees of their label
     <MemoryRouter>
       <AskAnswerHistory
         answers={answers}
-        ask={{ id: "ask-1", issue_key: "CORE-1" }}
+        ask={{ id: "ask-1", issue_key: "CORE-1", question_document: null }}
         renderText={markdownText}
       />
     </MemoryRouter>

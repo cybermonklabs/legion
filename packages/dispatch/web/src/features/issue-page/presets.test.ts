@@ -137,6 +137,12 @@ test("Spec draws the requirements as rows, the issue as none, and the ask above 
   });
 });
 
+// The Spec filter draws and counts statements alone. Schema version 23 adds two kinds of
+// block, and neither is a statement: a `component` holds a part of the software, or an interface
+// between two parts, that statements of The Spec are about, and a `conclusion` records what a
+// change found. So Spec draws neither, and the conversation draws each where it stands. A
+// component is drawn in the conversation: the Spec tab (`spec-filter/spec-decided-by.ts`) groups
+// the statements alone and draws every other row it is given below all of them.
 test("Spec draws no component and no conclusion, and the conversation draws each where it stands", () => {
   const read = node("spec#b-read", "component", [], { text: "The tree read." });
   const root = node(issue().id, "issue", [
@@ -150,6 +156,8 @@ test("Spec draws no component and no conclusion, and the conversation draws each
   expect(view.matches).toBe(1);
   expect(filterSignals(root, "").spec).toEqual({ count: 1 });
   expect(drawn(root, "spec", "tree read")).toEqual([]);
+  // The conversation draws both at their places, folded to the frontier: the component under a
+  // comment is under that comment's row, and the words filter finds it there.
   expect(drawn(root, "conversation")).toEqual([
     "CORE-1",
     "spec#b-names",

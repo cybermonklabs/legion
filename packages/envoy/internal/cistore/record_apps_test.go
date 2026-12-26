@@ -215,6 +215,93 @@ func TestTheWindowsAndTheBotsArchivedRunsDoNotChangeSettlement(t *testing.T) {
 	}
 }
 
+func TestTheListenersCopyTakesTheWindowsAndTheBotsRunOutOfTheOtherAppsRuns(t *testing.T) {
+	completed := time.Date(2026, 12, 24, 13, 37, 56, 0, time.UTC)
+	for _, row := range []struct {
+		name, app string
+		option    Option
+		marked    func(Check) bool
+	}{
+		{checknames.MergeWindowCheck, windowApp, WithMergeWindowApp(windowApp), func(run Check) bool { return run.MergeWindow && !run.MergeBot }},
+		{checknames.MergeBotCheck, botApp, WithMergeBotApp(botApp), func(run Check) bool { return run.MergeBot && !run.MergeWindow }},
+	} {
+		for _, timing := range []struct {
+			name     string
+			listener time.Duration
+		}{
+			{"the listener's copy observed earlier", -time.Second},
+			{"both copies observed at its completion", 0},
+			{"the listener's copy observed later", time.Second},
+		} {
+			own := recordRunsCheck(row.name, 159473993406, "completed", "failure", completed.Format(time.RFC3339))
+			own.AppID = row.app
+			foreign := recordRunsCheck(row.name, own.CheckRunID+1, "completed", "success", completed.Add(time.Minute).Format(time.RFC3339))
+			foreign.AppID = foreignApp
+			listener := own
+			listener.ObservedAt = completed.Add(timing.listener).Format(time.RFC3339)
+			filed := func(st State) (string, bool) {
+				for app, run := range st.ChecksByApp[row.name] {
+					if app == row.app || uint64(run.CheckRunID) == own.CheckRunID {
+						return app, true
+					}
+				}
+				return "", false
+			}
+			open := func(t *testing.T, writer ...WriterOption) (*Store, *Writer) {
+				conn, cleanup := connectNATS(t)
+				t.Cleanup(cleanup)
+				return openStore(t, conn, row.option), dispatchWriter(t, conn, writer...)
+			}
+			write := func(t *testing.T, writer *Writer, runs ...contracts.CIObservation) {
+				t.Helper()
+				if _, err := writer.RecordRuns(t.Context(), runs); err != nil {
+					t.Fatalf("write Dispatch's read of the head: %v", err)
+				}
+			}
+
+			t.Run(row.name+"/"+timing.name+"/a writer that names no App filed the run first", func(t *testing.T) {
+				s, writer := open(t)
+				recordAll(t, s, foreign)
+				write(t, writer, own, foreign)
+				read, _ := recordRunsStored(t, s)
+				if _, held := filed(read); !held {
+					t.Fatalf("Dispatch's write left the other Apps' runs of %s as %+v; want App %s's run %d among them, the state the listener's copy is to clear",
+						row.name, read.ChecksByApp, row.app, own.CheckRunID)
+				}
+
+				recordAll(t, s, listener)
+				st, _ := recordRunsStored(t, s)
+				if app, held := filed(st); held {
+					t.Errorf("after the listener's copy of App %s's run %d the other Apps' runs of %s hold it under App %s: %+v",
+						row.app, own.CheckRunID, row.name, app, st.ChecksByApp)
+				}
+				runs := st.Runs[row.name]
+				if kept := slices.IndexFunc(runs, func(run Check) bool { return uint64(run.CheckRunID) == own.CheckRunID }); kept < 0 || !row.marked(runs[kept]) {
+					t.Errorf("after the listener's copy the archived %s runs are %+v; want run %d marked App %s's", row.name, runs, own.CheckRunID, row.app)
+				}
+			})
+
+			t.Run(row.name+"/"+timing.name+"/Dispatch read the run first as the name's own", func(t *testing.T) {
+				s, writer := open(t, WithWriterMergeApps(windowApp, botApp))
+				write(t, writer, own)
+				recordAll(t, s, listener)
+				write(t, writer, own, foreign)
+				read, _ := recordRunsStored(t, s)
+				if app, held := filed(read); held {
+					t.Errorf("Dispatch's write that kept App %s's run %d beside App %s's newer run filed it among the other Apps' runs of %s under App %s: %+v",
+						row.app, own.CheckRunID, foreignApp, row.name, app, read.ChecksByApp)
+				}
+				recordAll(t, s, foreign)
+				st, _ := recordRunsStored(t, s)
+				if app, held := filed(st); held {
+					t.Errorf("after Dispatch kept App %s's run %d beside App %s's newer run the other Apps' runs of %s hold it under App %s: %+v",
+						row.app, own.CheckRunID, foreignApp, row.name, app, st.ChecksByApp)
+				}
+			})
+		}
+	}
+}
+
 func TestSameNamedForeignRunsKeepTheirApp(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -300,6 +387,9 @@ func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
 	}
 }
 
+// A later observation of a run that names no App, of a run the record keeps beside the name's own
+// run (State.ChecksByApp), completes that run under the App it was kept for, and leaves the name's
+// own run, another App's newer one, in its place.
 func TestAWriteWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()

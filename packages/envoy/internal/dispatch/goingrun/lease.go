@@ -21,6 +21,7 @@ const (
 	historyByteLimit = 2 << 20
 	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
 
+	// Claim and Recover use the same deadline: the expired lease plus the work time the run had left.
 	workingBudgetMS = `(case r.level when 'fast' then 90000 when 'deep' then 1200000 else 300000 end)`
 	modelCallLimit  = `(case r.level when 'fast' then 6 when 'deep' then 80 else 24 end)`
 	abandonedUntil  = `r.lease_ends_at + make_interval(secs =>
@@ -36,6 +37,7 @@ var (
 	ErrDecisionTimeBudget = errors.New("the run has spent its working time")
 )
 
+// Claimed holds the run and the lease that permits its worker to write.
 type Claimed struct {
 	Run
 	Login, Kind string
@@ -51,9 +53,12 @@ type SavedStep struct {
 	Kind   string
 	Note   string
 	Body   json.RawMessage
+	// Source is the call descriptor for a tool step, even after its body is compacted.
 	Source json.RawMessage
 }
 
+// Claim takes the oldest ready run it can lock, or returns nil. A positive limit bounds the
+// instance's live leases. Every takeover gives the run a new token, even for the same instance.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
 	if instance == "" {
 		return nil, errors.New("a claim must name its instance")
@@ -102,6 +107,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 		if unavailable[c.login] {
 			continue
 		}
+		// The sweep takes the person before the run rows. Don't wait with rows already held.
 		var locked bool
 		if err := tx.QueryRow(ctx, tryPersonLock, c.login).Scan(&locked); err != nil {
 			return nil, fmt.Errorf("lock the person's runs: %w", err)
@@ -155,6 +161,7 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 	return nil, nil
 }
 
+// Older steps retain their notes, not the bodies or complete tool responses.
 func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool, error) {
 	rows, err := tx.Query(ctx, `
 		with tail as (
@@ -164,6 +171,10 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 			select step, kind, note, case when step >= coalesce((select step from tail), 0) then body end as body,
 			  case when kind = 'tool' then body->'call' end as source
 			from going_run_steps where run_id = $1::uuid
+			union all
+			select distinct l.step, 'plan-row', 'Processed an approved change', null::jsonb, null::jsonb
+			from going_plan_landings l where l.run_id = $1::uuid
+			and not exists (select from going_run_steps s where s.run_id = l.run_id and s.step = l.step)
 		), sized as (
 			select coalesce(sum(octet_length(note) + coalesce(octet_length(body::text), 0) +
 			  coalesce(octet_length(source::text), 0)), 0) > $3 as too_large
@@ -195,6 +206,7 @@ func savedHistory(ctx context.Context, tx pgx.Tx, id string) ([]SavedStep, bool,
 	return history, false, rows.Err()
 }
 
+// Renew extends a still-live lease belonging to instance. Expiry cannot be undone by renewal.
 func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (time.Time, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -208,6 +220,8 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	if err := tx.QueryRow(ctx, `select author_login from going_runs where id = $1::uuid`, id).Scan(&login); err != nil {
 		return time.Time{}, err
 	}
+	// Serialize renewals with both claimant counts: at the old deadline neither count should
+	// miss a renewal that has extended the lease but not yet committed.
 	if err := lockPersonRuns(ctx, tx, login); err != nil {
 		return time.Time{}, err
 	}
@@ -225,6 +239,7 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	return until, tx.Commit(ctx)
 }
 
+// Acquire the row before checking the deadline so lock waits do not let an expired worker write.
 func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	var held int
 	return tx.QueryRow(ctx, `
@@ -237,6 +252,9 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	`, id, token).Scan(&held)
 }
 
+// WithLeasedPlan saves a proposal and publishes its event in the same transaction.
+// keep runs under the lease lock and returns the inserted plan number, or zero on replay.
+// confirm rechecks the caller's grant after any blocking append and before commit.
 func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -276,6 +294,8 @@ func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, kee
 	return tx.Commit(ctx)
 }
 
+// NewStep is a worker's persisted model or tool step and the frames it produced. Whole, when
+// supplied, is the original tool result as text rather than a JSONB re-encoding of those bytes.
 type NewStep struct {
 	Number int
 	Kind   string
@@ -287,6 +307,8 @@ type NewStep struct {
 	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
 }
 
+// Step persists the step and its frames atomically. A retry of a saved step returns the latest
+// sequence without adding frames. A caller without a live lease gets pgx.ErrNoRows.
 func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep) (int64, error) {
 	if step.Number < 1 || step.Kind == "" || !json.Valid(step.Body) {
 		return 0, errors.New("a step must have a positive number, a kind and a JSON body")
@@ -332,6 +354,8 @@ func Step(ctx context.Context, pool *store.Pool, id, token string, step NewStep)
 	return sequence, tx.Commit(ctx)
 }
 
+// Append saves frames without a step, for example the start of a tool call. It uses the same
+// lease check and sequence as Step.
 func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Frame) (int64, error) {
 	if err := validateWorkerFrames(frames); err != nil {
 		return 0, err
@@ -351,11 +375,14 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 	return sequence, tx.Commit(ctx)
 }
 
+// ActiveLease is the authority and work window attached to a live lease.
 type ActiveLease struct {
 	Login      string
 	BudgetEnds time.Time
 }
 
+// ReadLease verifies a lease without holding a database lock during an external call.
+// The caller must check again before it consumes the answer.
 func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLease, error) {
 	var lease ActiveLease
 	err := q.QueryRow(ctx, `
@@ -367,6 +394,8 @@ func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLe
 	return lease, err
 }
 
+// ReserveDecision charges one batch to a live run before Dispatch contacts the provider.
+// The lease's row lock serializes competing batches and Stop.
 func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (int, time.Duration, error) {
 	var spent *int
 	var workLeft int64
@@ -398,6 +427,8 @@ func ReserveDecision(ctx context.Context, pool *store.Pool, id, token string) (i
 	}
 }
 
+// ReleaseClaim returns an unhanded run to the queue only under the exact live lease Claim made.
+// It leaves the saved steps, budget and crash count alone.
 func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -413,6 +444,8 @@ func ReleaseClaim(ctx context.Context, pool *store.Pool, id, token string) error
 	return tx.Commit(ctx)
 }
 
+// ReleaseInstance releases only this instance's leases. A crash while working on
+// one run counts against that run. On its third such crash the run ends instead.
 func ReleaseInstance(ctx context.Context, pool *store.Pool, instance string, crashed bool) (int, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

@@ -988,6 +988,8 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   });
   const id = issue.primary_artifact_id;
   expect((await reviewArtifact(id, { state: "approved" })).version).toBe(1);
+  // Naming the same text carries the approval forward. Change the text first
+  // so version 1 remains the approved version beyond the first page.
   await editArtifact(
     id,
     { ops: [{ op: "replace", find: "Initial approved text.", with: "Revised draft text." }] },

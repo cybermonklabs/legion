@@ -34,6 +34,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// sizingCensus runs the store census with its growth pass over database, as
+// `envoy-dispatch census --store --sizing` runs it, and returns everything it printed.
 func sizingCensus(t *testing.T, database *store.Store) string {
 	t.Helper()
 	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), true, nil)
@@ -45,6 +47,10 @@ func sizingCensus(t *testing.T, database *store.Store) string {
 	return printed.String()
 }
 
+// seedOwedDocuments writes three documents owed a block index, their debts dated an hour apart,
+// and one event to stand as the database's own clock. A version carrying markdown owes its
+// document an index through migration 0122's trigger, which is how a document is owed one in
+// production too, so nothing here marks the rows by hand.
 func seedOwedDocuments(t *testing.T, database *store.Store, clock time.Time, ages []time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -73,6 +79,8 @@ func seedOwedDocuments(t *testing.T, database *store.Store, clock time.Time, age
 			t.Fatalf("write version 1 of %s: %v", slug, err)
 		}
 	}
+	// The newest event is the clock the report measures the oldest debt against. A test writes
+	// it directly because this package seeds no document through the server.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		values ('CORE-1', 1, 'artifact.version', '{"kind":"user","id":"alice"}', '{}', false, $1)
@@ -81,8 +89,14 @@ func seedOwedDocuments(t *testing.T, database *store.Store, clock time.Time, age
 	}
 }
 
+// The sizing reports the block-index backlog, so somebody holding the database and not the
+// server's log can read it: how many documents are owed an index, when the oldest of those
+// debts was incurred, and how old that debt is. The age follows the oldest owed document, not
+// the newest, because a backlog dated by its newest arrival reads as fresh however long its
+// oldest has waited.
 func TestTheSizingReportsTheOwedDocumentsAndTheAgeOfTheOldest(t *testing.T) {
 	database := storetest.Open(t)
+	// Postgres holds a timestamp to the microsecond, so the test's own clock is rounded to it.
 	clock := time.Now().UTC().Truncate(time.Microsecond)
 	ages := []time.Duration{3 * time.Hour, 2 * time.Hour, time.Hour}
 	seedOwedDocuments(t, database, clock, ages)
@@ -99,6 +113,10 @@ func TestTheSizingReportsTheOwedDocumentsAndTheAgeOfTheOldest(t *testing.T) {
 	}
 }
 
+// Two runs over one unchanged database print one report, which is what the growth check holds
+// the command to (the check c-growth diffs the two). An age measured against
+// now() would move between the two runs, so the backlog lines carry the oldest debt's own
+// timestamp and an age measured against the newest write the database recorded.
 func TestTwoSizingRunsOverAnUnchangedDatabaseAgree(t *testing.T) {
 	database := storetest.Open(t)
 	clock := time.Now().UTC().Truncate(time.Microsecond)
@@ -114,6 +132,8 @@ func TestTwoSizingRunsOverAnUnchangedDatabaseAgree(t *testing.T) {
 	}
 }
 
+// A database owing nothing says so rather than printing a date no row holds, and the age is
+// zero against the clock it would be measured from.
 func TestTheSizingPrintsNoDateWhereNothingIsOwed(t *testing.T) {
 	database := storetest.Open(t)
 	printed := sizingCensus(t, database)
@@ -127,6 +147,8 @@ func TestTheSizingPrintsNoDateWhereNothingIsOwed(t *testing.T) {
 	}
 }
 
+// readBacklog reads the block-index backlog of database as the sizing reads it
+// (readBlockIndexBacklog), in a transaction it rolls back.
 func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
 	t.Helper()
 	ctx := context.Background()
@@ -146,8 +168,20 @@ func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
 	return backlog
 }
 
+// The sizing reads the block-index backlog in each of the four states a database can hold of the
+// mark's rule (store_owed_rule, migration 20261120122600) and artifact_retirements (migration
+// 20261117002045), through the text of that state (refs.OwedBlockIndexDebtsOver), with no error in
+// any of them. Each state is a database of its own, migrated and then stripped of what the state
+// lacks, holding the same four documents, each owed through its version 1 and dated an hour apart:
+// the oldest is retired and holds a null version, the next holds an indexed version and the
+// census's mark, and the two newest hold a null version. With the mark's rule and
+// artifact_retirements the sizing counts the mark and the two null versions and leaves the retired
+// document out; with the mark's rule alone it counts every null version and the mark; with
+// artifact_retirements alone it counts the two null versions of the documents that are not retired
+// and no mark; with neither it counts every null version.
 func TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements(t *testing.T) {
 	clock := time.Now().UTC().Truncate(time.Microsecond)
+	// The retired document, the marked one and the two others, oldest first.
 	ages := []time.Duration{4 * time.Hour, 3 * time.Hour, 2 * time.Hour, time.Hour}
 	const (
 		dropTheRule        = `alter table document_block_versions drop column store_owed_rule cascade`
@@ -156,7 +190,8 @@ func TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements(t *testin
 	for _, state := range []struct {
 		name  string
 		drops []string
-		owed  []int
+		// owed is each document the sizing counts, by its index in ages.
+		owed []int
 	}{
 		{"the mark's rule and artifact_retirements", nil, []int{1, 2, 3}},
 		{"the mark's rule and no artifact_retirements", []string{dropTheRetirements}, []int{0, 1, 2, 3}},
@@ -200,6 +235,7 @@ func TestTheSizingReadsTheBacklogInEachStateOfTheMarkAndTheRetirements(t *testin
 	}
 }
 
+// Sizes and projections remain in the report without a migration admission rule.
 func TestSizingKeepsSizesAndProjectionsWithoutAMigrationGate(t *testing.T) {
 	t.Parallel()
 	const gib int64 = 1 << 30
@@ -261,14 +297,24 @@ func TestSizingKeepsSizesAndProjectionsWithoutAMigrationGate(t *testing.T) {
 	}
 }
 
+// The three versions seedSizedHistory writes of each of its two documents: a callout holding two
+// paragraphs beside two paragraphs of the document's own; then the same document with the
+// callout's second paragraph moved out of it, the document's last paragraph dropped and a new one
+// added that cites CORE-1; then the dropped paragraph brought back at the document's end.
 const (
 	sizedVersion1 = ":::callout{#box kind=\"note\" title=\"\"}\nInside.\n\nMoving.\n:::\n\nStays.\n\nDropped.\n"
 	sizedVersion2 = ":::callout{#box kind=\"note\" title=\"\"}\nInside.\n:::\n\nMoving.\n\nStays.\n\nAdded for dispatch://CORE-1.\n"
 	sizedVersion3 = sizedVersion2 + "\nDropped.\n"
 )
 
+// sizedServerURL is the server the block index reads the archived document's references against
+// (text.ExtractAt). Its one reference is a dispatch:// one, which names no server.
 const sizedServerURL = "https://dispatch.sizing.invalid"
 
+// renderedBlocks is markdown as the block index takes it: the render of its parse, which a version
+// stores and the index reads each block's text out of (markdown[From:To]), and each block of that
+// render under the id this test gives it: a callout's own id, and a paragraph's first word after
+// `p-`, since a version's markdown names no paragraph's id.
 func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBlock) {
 	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -290,6 +336,8 @@ func renderedBlocks(t *testing.T, markdown string) (string, []model.ArtifactBloc
 	return rendered, blocks
 }
 
+// renderedTexts is each block of markdown's render as the block index sums it, by the id
+// renderedBlocks gives it.
 func renderedTexts(t *testing.T, markdown string) map[string]string {
 	t.Helper()
 	rendered, blocks := renderedBlocks(t, markdown)
@@ -300,6 +348,32 @@ func renderedTexts(t *testing.T, markdown string) map[string]string {
 	return texts
 }
 
+// seedSizedHistory writes, as a build before the store writes them, the history of one document
+// the block index indexed three times inside the sizing window, one comment, one clear, a message
+// and its reply, a delivery of each and the events beside them. The block index records a
+// version's blocks in document_block_texts and the version itself in document_indexed_versions,
+// and leaves the latest version's blocks in document_blocks and what they cite in block_refs; this
+// writes those rows by hand as that build's index left them, each block's text exactly as the
+// index sums it and each row naming no node, since that build wrote none.
+//
+// The comment is written by "Alice", whose canonical login is alice, anchored to the document and
+// owned by it, so its write states an authored_by, an anchored_to, an owned_by and the
+// recorded_as alias that keeps the raw id beside the canonical login. Its mention of the role sizer
+// reached the session ses_sized, which the listener took (seedSizedRelations), and CORE-1, which
+// owns the document, is routed to that role.
+//
+// The message is alice's on the issue, addressed to the role sizer, and the reply is the session
+// ses_sized's, answering it; the delivery is the message's attempt to that session, which the
+// listener took. The events stand for what the server appends beside such writes, and the outbox
+// published them long ago: the message's message.created, which first addresses the role, and an
+// ask's events, whose ask no row holds, since the ask terms read the events alone. The comment's
+// own comment.created is still to be published, so that a test that runs the outbox over this
+// history publishes it (publishTheLog); the receipt of its mention's attempt is not in the log yet,
+// since the settle that appends it comes after the comment (appendTheMentionReceipt).
+//
+// Beside it is a second document of CORE-1, the archive: the same three versions, each written
+// before the window opened and none indexed yet, so that a test can run the block index itself
+// over them (indexTheArchive) without the window counting what the index writes.
 func seedSizedHistory(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -332,6 +406,7 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	for block, body := range first {
 		versions[0].texts = append(versions[0].texts, text{block, new(body)})
 	}
+	// The version that last wrote each block's text, which its document_blocks row records.
 	changed := map[string]int{}
 	for index, version := range versions {
 		number := index + 1
@@ -429,6 +504,10 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, message, "6a0e5d4c-3b2a-4f19-8e7d-6c5b4a392817", "7b1f6e5d-4c3b-4a20-9f8e-7d6c5b4a3928", document); err != nil {
 		t.Fatalf("write the events: %v", err)
 	}
+	// The comment's comment.created, as the API appends one for a person's comment on a document:
+	// owned by the document and notifying, so the outbox delivers it to the route of the issue the
+	// document belongs to. The receipt of the mention's attempt comes later, as the settle that
+	// appends it does (appendTheMentionReceipt).
 	alice := model.Actor{Kind: "user", ID: "Alice"}
 	created, err := json.Marshal(model.CommentEventPayload{
 		Comment:      model.Comment{ID: comment, ArtifactID: &document, Author: alice, Body: "A remark on the spec."},
@@ -464,6 +543,16 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	seedSizedRelations(t, database, document, comment, message)
 }
 
+// seedSizedRelations writes, beside the history seedSizedHistory writes, one row for each further
+// table a term counts: a mention of the comment that resolved to a session and its attempt, which
+// the listener took, two body blocks of the comment of which one is removed, a link out of the
+// live one, a child issue that waits on its parent, a failed result with two screenshots and its
+// retraction, a Keep, two components of one imported snapshot, one under and depending on the
+// other, with CORE-1 affecting the first, alice's dismissal of the message's thread, her snooze
+// of an ask the session ses_asker opened before the window, so that inside the window the snooze
+// is the one write of it a term counts, a copy in the spec of an ask block of a document written
+// before the window, and an answered ask asked before the window whose block, Dropped, the spec's
+// second version took out.
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
@@ -564,6 +653,9 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 	}
 }
 
+// sizedTerm is one term of the sizing as the report prints it: its tuples a write, the writes the
+// window holds, for the moved parents the versions it read and could not parse, and whether its
+// rate is assumed rather than read.
 type sizedTerm struct {
 	tuples, writes, read, unreadable int64
 	assumed                          bool
@@ -575,6 +667,7 @@ var (
 	tuplesADayLine   = regexp.MustCompile(`(?m)^census: sizing rows-a-day table=graph_tuples rows_a_day=(\S+)$`)
 )
 
+// sizedTerms reads every term the report printed, and fails on a term whose two lines disagree.
 func sizedTerms(t *testing.T, printed string) map[string]sizedTerm {
 	t.Helper()
 	number := func(text string) int64 {
@@ -608,12 +701,17 @@ func sizedTerms(t *testing.T, printed string) map[string]sizedTerm {
 	return terms
 }
 
+// writtenKind is one kind of tuple a drive of the store's writers appended: the drive, as its
+// StoreDrive names it, the kind of the node the tuple is out of, and the tuple's own kind.
 type writtenKind struct{ writer, from, kind string }
 
 func compareWritten(a, b writtenKind) int {
 	return cmp.Or(strings.Compare(a.writer, b.writer), strings.Compare(a.from, b.from), strings.Compare(a.kind, b.kind))
 }
 
+// The drives of the store's writers over the history seedSizedHistory wrote, each named by the
+// site of the register of the store's writers it drives (graphstoretest.StoreWriteCallSites), and
+// by what it drives that site over where the test drives one site twice.
 const (
 	archiveIndexDrive  = "refs/blocks.go#Queue, over the archive's three versions"
 	blockBatchDrive    = "graphcensus/backfill_blocks.go#writeBlockBatch"
@@ -629,8 +727,22 @@ const (
 	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
 )
 
+// sweptDocument is the address of the document the orphan sweep's drive states gone: one of
+// CORE-1 whose node stands behind no row, as a build before this one leaves the node of a
+// document it removes.
 const sweptDocument = "CORE-1/swept-md"
 
+// seededDrives are the drives of the store's writers over the history seedSizedHistory wrote, one
+// after another: the block index over the archive (refs.IndexBlocks, then graphstore.Caused, as a
+// writer with no write phase runs it), the backfill's five passes, and the outbox, run whole,
+// publishing the comment's comment.created, then the receipt of its mention, then a held copy.
+// The outbox publishes the comment and the receipt in two drives, so the delivered_to each states
+// is read apart: the bus's delivery of the comment to the role sizer, which the term bus_delivery
+// counts, and the delivery the mention's attempt made to ses_sized, which the term delivery counts.
+//
+// The terms each drive's tuples are counted by are the one thing about the writers this test
+// states rather than reads: which term counts a tuple is what that term's driver says of the
+// writer, and no writer says it.
 func seededDrives(database *store.Store) []StoreDrive {
 	ctx := context.Background()
 	backfill := func(pass func(context.Context, *store.Store) (KindBackfill, error)) func(*testing.T) {
@@ -650,6 +762,12 @@ func seededDrives(database *store.Store) []StoreDrive {
 		}
 	}
 	return []StoreDrive{{
+		// A version's blocks, as the index states them over the archive's three versions: the
+		// blocks it inserts afresh, each with its node's base attributes, its in_document and its
+		// part_of; the paragraph the second version drops, stated gone; the paragraph it moves out
+		// of the callout, its old parent retracted and its new one asserted; the dropped paragraph
+		// the third version brings back, stated live, with its in_document and at most a parent the
+		// restore moved; and the added paragraph's reference to CORE-1.
 		Name: archiveIndexDrive, Sites: []string{"refs/blocks.go#Queue", "graphstore/write.go#Caused"},
 		Database: database, Drive: func(t *testing.T) { indexTheArchive(t, database) },
 		Counts: map[StoredKind][]string{
@@ -661,6 +779,12 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{refs.BlockNodeKind, "mentions"}:                     {"block_ref"},
 		},
 	}, {
+		// The backfill's passes over the rows the build before the store wrote: the blocks of the
+		// window's document, which it states a block's node and membership of and leaves the
+		// parent of to the index; that document's reference; the comment, as api's commentStored
+		// and graphstore.QueueAuthored state one (graphstore.CommentFacts,
+		// graphstore.AuthorFacts), so its kinds are the comment path's; the role sizer and its
+		// page; and the sessions the census holds to a node.
 		Name: blockBatchDrive, Sites: []string{"graphcensus/backfill_blocks.go#writeBlockBatch", "graphstore/write.go#Write"},
 		Database: database, Drive: backfill(func(ctx context.Context, database *store.Store) (KindBackfill, error) {
 			return backfillBlocks(ctx, database, refs.BlockIndexMarkingRule)
@@ -707,6 +831,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
 		},
 	}, {
+		// The backfill's pass over the issues, documents, asks and messages the build before the
+		// store wrote: each one's node and its visibility, state and project, as its create states
+		// them. The seeded history's are all in project CORE, so none states parties.
 		Name: objectBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeObjectBatch"},
 		Database: database, Drive: passes(backfillObjectNodes),
 		Counts: map[StoredKind][]string{
@@ -724,6 +851,13 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindMessage, graphstore.AttributeProject}:     {graphstore.KindMessage},
 		},
 	}, {
+		// The backfill's fill of the project of a node an earlier build stored with none: the
+		// comment's, which the comment pass above wrote with its project, is put back as a build
+		// before the project stored it - no project on its row and no project tuple in its log, as
+		// the column is the projection of its tuples - and the fill states its project, in the lock
+		// and fill FillScopes runs as one batch of its own (store.RunWrite), which calls no other
+		// writer of the store, so the site is writeScopeBatch alone. The comment row stays, so the
+		// sized window holds the writes it held.
 		Name: scopeBatchDrive, Sites: []string{"graphcensus/projects_backfill.go#writeScopeBatch"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -744,6 +878,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Drive:  passes(backfillScopes),
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
 	}, {
+		// The block-index tick's sweep of a document a build before this one removed, stating
+		// nothing: the node it leaves standing behind no row, stated gone as a release whose
+		// removal states the node gone states it, which the term artifact_removed counts.
 		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#StateOrphanedGone"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -761,6 +898,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"}},
 	}, {
+		// The outbox's record of the batch that delivers the comment's comment.created to the role
+		// sizer: the delivered_to of that delivery, which bus_delivery counts, and the holder of the
+		// role, whose held_by and whose part_of the role the session term counts.
 		Name: busDeliveryDrive, Sites: []string{"outbox/publisher.go#recordBatch"},
 		Database: database, Drive: func(t *testing.T) { publishTheLog(t, database) },
 		Counts: map[StoredKind][]string{
@@ -769,6 +909,9 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindSession, graphstore.TuplePartOf}:      {graphstore.KindSession},
 		},
 	}, {
+		// The outbox's record of the receipt of the comment's mention, a delivery to ses_sized,
+		// which the term delivery counts: ses_sized claimed no role, so it takes a page of its own,
+		// which the session term counts with its node.
 		Name: receiptDrive, Sites: []string{"outbox/publisher.go#recordBatch"},
 		Database: database, Ready: func(t *testing.T) { appendTheMentionReceipt(t, database) },
 		Drive: func(t *testing.T) { publishTheLog(t, database) },
@@ -779,6 +922,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindSession},
 		},
 	}, {
+		// The outbox's fallback pass: the copy it publishes to ses_copy's own topic, and that
+		// session's node, which the copy's row is the first to name.
 		Name: fallbackDrive, Sites: []string{"outbox/mentions.go#recordFallbackCopies"},
 		Database: database, Drive: func(t *testing.T) { publishAFallbackCopy(t, database) },
 		Counts: map[StoredKind][]string{
@@ -789,6 +934,17 @@ func seededDrives(database *store.Store) []StoreDrive {
 	}}
 }
 
+// writeTheStore runs every drive of the store's writers: the ones over the history
+// seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
+// (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
+// passes (askBackfillDrives), the seed (seedRunDrives), and the drives of the sites whose packages
+// import this one (ImportedDrives). It holds them to driving every site the
+// register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
+// itself and not a copy of what it writes. It answers how many tuples of each kind each drive
+// appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
+// drive says count each kind it appends; and it logs, for every listed site, what each drive that
+// runs it appended.
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -851,6 +1007,11 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	return appended, counted
 }
 
+// indexTheArchive runs the block index over each version of the archive in turn, at the time
+// that version was written, as each version's write runs it: the render's blocks under the ids
+// renderedBlocks gives them, and what the render cites (text.ExtractAt). No event recorded those
+// writes, so what the index states carries the sentinel, as the seed's own documents' does
+// (cmd/dispatch-seed's writeDocument).
 func indexTheArchive(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -902,11 +1063,17 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 	}
 }
 
+// publishTheLog runs the outbox until it has published every event the log holds unpublished: the
+// comment's comment.created the history left, and then, once appendTheMentionReceipt has appended
+// it, the receipt of its mention's attempt.
 func publishTheLog(t *testing.T, database *store.Store) {
 	t.Helper()
 	runTheOutbox(t, database, "publish every event", `select not exists (select 1 from events where published_at is null)`)
 }
 
+// appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
+// the mention's settle appends one (api's settleRelayIntent) once the listener took the
+// send: owned by the comment's document and notifying nobody.
 func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -929,6 +1096,10 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	}
 }
 
+// publishAFallbackCopy holds the comment's copy for the session ses_copy as a fallback row, as a
+// batch holds one back for a mention it waits on no longer (outbox's holdFallbackCopy), and runs
+// the outbox until its fallback pass has published it. No attempt of the comment names ses_copy,
+// which the pass reads as a mention that delivered nothing, so the copy goes.
 func publishAFallbackCopy(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -941,6 +1112,9 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 		`select exists (select 1 from comment_fallback_copies where published and settled_at is not null)`)
 }
 
+// runTheOutbox runs the real outbox over database (outbox.New, Run), every role held by
+// censusRoleHolder and every send acknowledged at once, until settled answers true, and then
+// stops it and waits for it to stop, so nothing it writes lands after this returns.
 func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	t.Helper()
 	commits := watchOutboxCommits(t, database)
@@ -973,6 +1147,26 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 	}
 }
 
+// The sizing counts every tuple the writers append, term by term: rows a day is the sum over the
+// terms of writes a day times tuples a write (R4), so a kind it leaves out reads the one-year
+// verdict low. The test takes its list of kinds from the writers themselves: it drives every site
+// the register of the store's writers lists (writeTheStore), the real site each time, and
+// requires each kind of tuple each drive appended to be counted by a term the sizing prints (each
+// drive's Counts), naming the drive and the kind where none does. The outbox's record of a batch
+// is driven twice, once over the bus's delivery of a comment and once over the receipt of its
+// mention, so the delivered_to of a comment event the bus delivers, that of a mention's attempt
+// and that of a published fallback copy are each held to a term of their own.
+//
+// The history holds at least one write of every term, so that the sum over the terms sees each:
+// a version that drops a block, which the index states gone, moves a paragraph out of a callout,
+// which it states as the retraction of one parent and the assertion of the other, and brings the
+// dropped block back, beside the blocks each version writes afresh, a reference and the texts
+// the blocks child moves; a comment with each fact its write states, its mention's delivery and the
+// bus's and a fallback copy's delivery of it; the read marks that comment and a message move, a
+// clear, a dismissal and a snooze; a message with a reply and a delivery; the events of an ask;
+// and a row of each further table a term counts (seedSizedRelations). Every term is printed with
+// the tuples a write this test states for it and its writes inside the window or the writes it is
+// assumed at, none of them zero, and the rows a day of graph_tuples is exactly their sum.
 func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	database := storetest.Open(t)
 	seedSizedHistory(t, database)
@@ -1002,31 +1196,56 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	want := map[string]sizedTerm{
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
+		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
+		// sizer, and the copy the fallback pass published to ses_copy.
 		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 1},
+		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
+		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
+		// a text.
 		"block": {tuples: 5, writes: 6}, "block_restored": {tuples: 4, writes: 1}, "block_gone": {tuples: 1, writes: 1},
+		// Version 1 is the document's first indexed version, so it is compared with nothing,
+		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
+		// The comment is alice's first, the delivery records ses_sized and the published copy
+		// ses_copy, and the message.created event is the first to address the role sizer, which
+		// takes a page with it.
 		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 2}, "role": {tuples: 2, writes: 1},
-		"page":             {tuples: 3, writes: 1},
+		"page": {tuples: 3, writes: 1},
+		// The comment and the message each move alice's read_through on their thread (migrations
+		// 0095 and 0097's triggers), so she takes part in two threads and each is a read mark; the
+		// reply, a session's, reaches her in the message's thread, and the ask opened reaches the
+		// person it waits on.
 		"message_delivery": {tuples: 1, writes: 1}, "read_mark": {tuples: 1, writes: 2}, "clear": {tuples: 1, writes: 1},
 		"dismissal": {tuples: 1, writes: 1}, "snooze": {tuples: 1, writes: 1},
 		"message": {tuples: 3, writes: 2}, "message_relation": {tuples: 2, writes: 2}, "message_pointer": {tuples: 1, writes: 1},
-		"reply":   {tuples: 2, writes: 1},
+		"reply": {tuples: 2, writes: 1},
+		// The mention is one tuple to its target.
 		"mention": {tuples: 1, writes: 1}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
 		"ask_asked_of": {tuples: 4, writes: 1}, "body_block": {tuples: 3, writes: 2}, "body_block_gone": {tuples: 1, writes: 1},
+		// The attempts are the mention's and the message's.
 		"body_block_ref": {tuples: 2, writes: 1}, "delivery_attempt": {tuples: 14, writes: 2},
+		// CORE-2 is a child of CORE-1 and waits on it. The archive was written before the window.
 		"issue": {tuples: 3, writes: 2}, "issue_relation": {tuples: 1, writes: 2}, "artifact": {tuples: 3, writes: 1},
 		"artifact_part_of": {tuples: 1, writes: 1},
+		// The scratch document removed in the window.
 		"artifact_removed": {tuples: 1, writes: 1},
 		"document_version": {tuples: 2, writes: 3}, "criterion": {tuples: 1, writes: 5 * sizingWindowDays, assumed: true},
 		"result": {tuples: 16, writes: 1}, "result_screenshot": {tuples: 1, writes: 2}, "result_retraction": {tuples: 1, writes: 1},
+		// The leaf's part_of the root and its depends_on it, and CORE-1's affects of the root.
 		"component": {tuples: 2, writes: 2}, "component_relation": {tuples: 1, writes: 3},
+		// The ask's part_of the document holding its block beside its anchored_to, an answer's
+		// decided_by beside its answered_by, and a resolution's value and its retraction.
 		"ask": {tuples: 3, writes: 1}, "ask_opened": {tuples: 7, writes: 1}, "ask_edit": {tuples: 2, writes: 1}, "answer": {tuples: 6, writes: 1},
 		"ask_resolved": {tuples: 3, writes: 1}, "ask_follower": {tuples: 1, writes: 1}, "keep": {tuples: 2, writes: 1},
+		// The copy of the source document's ask block, the spec's block the settlement flagged, and
+		// the version that took out the answered ask's block; no table dates a moved_to.
 		"ask_copy": {tuples: 1, writes: 1}, "ask_invalid": {tuples: 2, writes: 1},
 		"ask_removal": {tuples: 2, writes: 1}, "block_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
-		"decision":      {tuples: 5, writes: 10 * sizingWindowDays, assumed: true},
-		"reading":       {tuples: 1, writes: 10 * sizingWindowDays, assumed: true},
+		"decision": {tuples: 5, writes: 10 * sizingWindowDays, assumed: true},
+		"reading":  {tuples: 1, writes: 10 * sizingWindowDays, assumed: true},
+		// No table holds a kind of the lenses child's yet, so each term reads the writes it
+		// is assumed at, and the tuples its writer appends (storeKinds names each writer).
 		"interaction":   {tuples: 11, writes: 10 * sizingWindowDays, assumed: true},
 		"frame":         {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
 		"lens":          {tuples: 11, writes: 2 * sizingWindowDays, assumed: true},
@@ -1047,6 +1266,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 			t.Errorf("the sizing prints term %s as %+v, want %+v", name, got, want[name])
 		}
 	}
+	// A term with no write adds nothing to the sum, so the sum below would read the same with the
+	// term left out of it: every term needs a write for that check to see it.
 	for _, name := range slices.Sorted(maps.Keys(terms)) {
 		if terms[name].writes == 0 {
 			t.Errorf("the seeded history gives term %s no write, so the sum of the terms cannot tell whether it counts %s", name, name)
@@ -1075,6 +1296,11 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	}
 }
 
+// The sizing needs nothing of the store: R4 takes its readings before the branch's first
+// migration, on a database that holds no graph_nodes, no graph_tuples and no node column on any
+// projection. The test takes the sizing of a seeded history, then takes every object of the store
+// out of the same database and takes it again: the census says the store is absent and reads no
+// kind, the sizing passes, and every term reads what it read with the store there.
 func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	database := storetest.Open(t)
 	seedSizedHistory(t, database)
@@ -1109,8 +1335,16 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 }
 
+// owedDocumentsLine is the sizing's count of the documents owed a block index.
 var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
 
+// The sizing reads a database the version form's migrations have not reached. It migrates nothing
+// (`census --store --sizing`, cmd/dispatch's README), so it can read the database the release
+// before left: one that holds the block index's mark and none of the columns and functions that
+// give a document version its form, where a statement written for this release's schema fails on
+// a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
+// and writes its two reads of a version for it: the replay of the moved parents, which reads each
+// version's text, and the dates of the backlog, which reads which versions hold document text.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
@@ -1144,12 +1378,25 @@ func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	}
 }
 
+// The two versions TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares writes of its document: a
+// claim, a typed block the store declares and the file this binary embeds does not, holding two
+// paragraphs beside one of the document's own; then the same document with the claim's second
+// paragraph moved out of it.
 const (
 	claimVersion1 = ":::claim{#c1}\nInside.\n\nMoving.\n:::\n\nStays.\n"
 	claimVersion2 = ":::claim{#c1}\nInside.\n:::\n\nMoving.\n\nStays.\n"
 )
 
+// The sizing's replay parses each version against the block schema the store's type nodes build,
+// as the block index that indexed it did, and not against the file this binary embeds: a type the
+// store holds and the file lacks would read as unreadable, and the replay would count none of the
+// moves of a version holding one. The store here declares claim, which blocks.json does not, in a
+// supertag node as a type migration writes one, and the process holds the embedded schema, as the
+// census subcommand does. A document's two versions, both indexed inside the window, hold a claim,
+// and version 2 moves a paragraph out of it: the replay reads both and counts that one move.
 func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
+	// The installed schema is the process's, and the sizing installs the store's: the hook puts
+	// back the one installed before the test once it is over.
 	var installed pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &installed); err != nil {
 		t.Fatalf("decode the installed block schema: %v", err)
@@ -1169,6 +1416,9 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 		t.Fatalf("declare the typed block claim in the store: %v", err)
 	}
 
+	// Each version is stored as the block index takes it, the render of its parse, and each of its
+	// blocks' texts as the index sums them, which only a schema declaring claim can give: the test
+	// renders them under one and puts the embedded schema back before the census runs.
 	declaring, err := json.Marshal(pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{}))
 	if err != nil {
 		t.Fatalf("encode a block schema declaring claim: %v", err)
@@ -1201,6 +1451,8 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 	`).Scan(&document); err != nil {
 		t.Fatalf("create the document: %v", err)
 	}
+	// The block index records each block a version writes, drops or changes the text of, at that
+	// version, and every block of the document's first.
 	held := map[string]string{}
 	for index, markdown := range rendered {
 		number := index + 1

@@ -35,6 +35,11 @@ export function ViewPlanSlot({
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
   const specId = spec?.id;
   const specBlocks = useQuery({ ...artifactBlocksQuery(specId ?? ""), enabled: false });
+  // The steps read, held as the Steps tab holds it: never enabled, so it fetches nothing on its
+  // own, and asked by `useStepsCatchUp` alone, once as the view mounts or the page is shown again
+  // where the cache holds no answer of it or an event marked it stale, and with the catch-up on
+  // each refresh that reaches it; a refused read is asked again by its Retry, not by the app's
+  // retry policy, whose retries no unmount could stop.
   const stepsRead = useQuery({ ...issueStepsQuery(issue.key), enabled: false, retry: false });
   useStepsCatchUp(issue.key, true, "once-if-unread");
   const documentsAnswered =

@@ -13,12 +13,22 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// The three migrations of a project's delivery-rank setting: the table project_rank_orders
+// (rankOrderVersion), the carry into it of what a database that ran that version's first text
+// holds in projects.rank_order (rankOrderCarryVersion), and the widening of its check to take the
+// value of the delivery-rank cutover (oneBoardOrderVersion).
 const (
 	rankOrderVersion      = 20261201141645
 	rankOrderCarryVersion = 20261206233626
 	oneBoardOrderVersion  = 20261207062052
 )
 
+// rankOrderFiles, rankOrderCarryFiles and oneBoardOrderFiles are the files of each of the three, as
+// the embedded set names them, the forward migration first. A set that leaves out a forward
+// migration leaves out its rollback script too, which the runner refuses without it.
+// rankRevisionSettingFiles are the files of a later migration of this tree that puts a trigger on
+// project_rank_orders: the release before does not hold it either, and it cannot run before the
+// table exists, so the Migrate a test calls applies it after the three.
 var (
 	rankOrderFiles           = []string{"migrations/20261201141645_project_rank_order.up.sql"}
 	rankOrderCarryFiles      = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
@@ -29,8 +39,14 @@ var (
 	}
 )
 
+// oneBoardOrderDown is the rollback script of oneBoardOrderVersion, which an operator runs by hand.
 const oneBoardOrderDown = "migrations/20261207062052_project_rank_orders_one_board_order.down.sql"
 
+// rankOrderFirstText is the first text of 20261201141645, which added projects.rank_order, byte for
+// byte as main held it before the file was edited in place. The runner accepts the row a database
+// records of that text only while this tree's file of the version names the text's sha256 in its
+// replaces line, so the Migrate that TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds
+// calls over a database that ran these bytes proves them: one changed here fails it.
 const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the project's delivery-rank setting.\n" +
 	"--\n" +
 	"-- priority_first uses an issue's resolved priority, then its board rank.\n" +
@@ -43,6 +59,18 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 	"  add column rank_order text\n" +
 	"  check (rank_order in ('priority_first', 'board_rank_alone'));\n"
 
+// openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
+// does not hold this tree's migrations of the setting left it. It applies every embedded migration
+// but the carry's, the widening's and the delivery-rank setting trigger's
+// (rankRevisionSettingFiles), which need the table, and, of rankOrderVersion, either none (first
+// false), as production holds it, having never run that version though it ran versions after it,
+// or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
+// A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.
+// The store is a clone of the template at the version before rankOrderVersion
+// (openMigratedTestStore), to which it applies that set. The set leaves the baseline out, since it
+// drops and changes files the baseline covers (pgmigrate.WithoutBaselines). It fails t when the
+// embedded set holds no file of the migrations to leave out or replace, since a set made from it
+// would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
 	set := migrationsThrough(t, latestVersion)
@@ -75,11 +103,16 @@ func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	return database
 }
 
+// projectRowsAsStored is the row version (xmin) and every column of each project, as text, by the
+// project's key, in one JSON object: a statement that writes a row gives it another xmin, even
+// where it changes no column.
 func projectRowsAsStored(t *testing.T, database *Store) string {
 	t.Helper()
 	return readText(t, database, "select coalesce(jsonb_object_agg(p.key, p.xmin::text || ' ' || to_jsonb(p)::text), '{}')::text from projects p")
 }
 
+// rankOrdersStored is each row of project_rank_orders that holds a setting, the setting by the
+// project's key. It fails t when the table does not exist.
 func rankOrdersStored(t *testing.T, database *Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select project_key, rank_order from project_rank_orders where rank_order is not null`)
@@ -101,6 +134,8 @@ func rankOrdersStored(t *testing.T, database *Store) map[string]string {
 	return stored
 }
 
+// projectRankRows is each project's row of project_rank_orders, key=value in key order: null for a
+// row that holds none, none for a project with no row.
 func projectRankRows(t *testing.T, database *Store) string {
 	t.Helper()
 	return readText(t, database, `
@@ -108,6 +143,8 @@ func projectRankRows(t *testing.T, database *Store) string {
 		from projects p left join project_rank_orders r on r.project_key = p.key`)
 }
 
+// rankOrderDefault is the default of project_rank_orders.rank_order as the catalog prints it, ""
+// for none.
 func rankOrderDefault(t *testing.T, database *Store) string {
 	t.Helper()
 	return readText(t, database, `
@@ -116,11 +153,14 @@ func rankOrderDefault(t *testing.T, database *Store) string {
 		where a.attrelid = 'project_rank_orders'::regclass and a.attname = 'rank_order'`)
 }
 
+// storeRankOrder stores value in project's row of project_rank_orders and answers the database's
+// error.
 func storeRankOrder(database *Store, project, value string) error {
 	_, err := database.Pool.Exec(context.Background(), `update project_rank_orders set rank_order = $2 where project_key = $1`, project, value)
 	return err
 }
 
+// requireRankOrderRefused fails t unless err is the refusal of project_rank_orders' check.
 func requireRankOrderRefused(t *testing.T, err error, what string) {
 	t.Helper()
 	if refusal := ReadSQLState(err); !refusal.Is(pgerrcode.CheckViolation) || refusal.PgError().ConstraintName != "project_rank_orders_rank_order_check" {
@@ -128,6 +168,8 @@ func requireRankOrderRefused(t *testing.T, err error, what string) {
 	}
 }
 
+// projectsHaveRankOrder says whether projects has the column rank_order, which only the first text
+// of rankOrderVersion adds.
 func projectsHaveRankOrder(t *testing.T, database *Store) bool {
 	t.Helper()
 	var has bool
@@ -142,6 +184,8 @@ func projectsHaveRankOrder(t *testing.T, database *Store) bool {
 	return has
 }
 
+// requireRankOrderVersionsRecorded fails t unless schema_migrations records the three migrations
+// of the setting.
 func requireRankOrderVersionsRecorded(t *testing.T, database *Store) {
 	t.Helper()
 	want := []int64{rankOrderVersion, rankOrderCarryVersion, oneBoardOrderVersion}
@@ -155,6 +199,16 @@ func requireRankOrderVersionsRecorded(t *testing.T, database *Store) {
 	}
 }
 
+// requireRankOrderTableShape fails t unless project_rank_orders has the shape a project create of
+// this release writes its row into. Both creates of the table must give it that shape:
+// 20261201141645's on a database that never ran that version's first text, and 20261206233626's
+// `create table if not exists` on one that did. The catalog holds the table's columns as exactly
+// project_key (text, not null, the primary key) and rank_order (text, nullable, with no default),
+// so a create's row, which names only project_key, holds null. The check on rank_order admits
+// priority_first, board_rank_alone and null, admits one_board_order where widened says the
+// widening (oneBoardOrderVersion) has run and refuses it where it has not, and refuses any other
+// value with SQLSTATE 23514: each value is inserted under the key RANK, which the table must not
+// hold, in a savepoint rolled back, in a transaction rolled back.
 func requireRankOrderTableShape(t *testing.T, database *Store, widened bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -187,6 +241,9 @@ func requireRankOrderTableShape(t *testing.T, database *Store, widened bool) {
 		t.Errorf("project_rank_orders has the primary key %q, want %q", primaryKey, want)
 	}
 
+	// The check, by insert: each value goes in a savepoint that is rolled back, so each insert meets
+	// the table as the caller left it, and the transaction holding them is rolled back too, so none
+	// is stored.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the inserts into project_rank_orders: %v", err)
@@ -223,10 +280,18 @@ func requireRankOrderTableShape(t *testing.T, database *Store, widened bool) {
 	}
 }
 
+// 20261201141645 leaves a project that the release before it created as that release wrote it,
+// adds no column to projects, and creates project_rank_orders in the shape a project create of that
+// release writes its row into (requireRankOrderTableShape). On a database at the version before
+// it, a project inserted naming only the columns that release names keeps its row version and
+// every column once the migrations through it have run, projects has no rank_order, and
+// project_rank_orders exists and holds no row: the migration writes none for a project that exists
+// already, so the project reads priority_first.
 func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, rankOrderVersion-1)
+	// Name only the columns the previous release inserts on project creation.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('RANK', 'Ranked work', 'alice')
 	`); err != nil {
@@ -249,6 +314,14 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	requireRankOrderTableShape(t, database, false)
 }
 
+// The three migrations of the setting run beside a session that holds projects in EXCLUSIVE mode,
+// which conflicts with every lock mode but ACCESS SHARE, a reader's: none takes more than a read's
+// lock on projects, so none waits behind the reads of the release that still serves while this
+// one rolls, which hold projects almost always. The database is production's
+// (openBeforeTheRankOrderSetting, first false), holding projects; the holder takes its lock before
+// Migrate, as the next release's boot runs, and still holds it once Migrate has recorded the three
+// versions. The first text of 20261201141645, an ALTER TABLE of projects, waits on the holder
+// instead, and fails here, as would a widening of a check on projects.
 func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -260,6 +333,13 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	}
 	holder := holdLock(t, database, "projects", "exclusive")
 
+	// The runner gives up on a lock wait after pgmigrate.LockTimeout (5 s), or after
+	// pgmigrate.FirstLockTimeout (2 s) for its first lock on a table, and tries a migration again
+	// within pgmigrate.LockTimeoutRetryBudget (3 min), pausing 2 s, 4 s, 8 s and then 10 s between
+	// attempts: a migration that sets no lock_timeout of its own, as none of these does, and waits
+	// on projects fails the runner only after more than 2 min 50 s. The deadline is below that, so
+	// such a migration fails here on the test's own bound rather than on the runner's, and far above
+	// the time the three migrations take when nothing waits.
 	const deadline = 10 * time.Second
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -292,10 +372,21 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	}
 }
 
+// 20261206233626 carries each setting a database that ran the first text of 20261201141645 holds
+// in projects.rank_order into project_rank_orders, and leaves each project as that release stored
+// it. The database is one such a release left (openBeforeTheRankOrderSetting, first true), holding
+// a project set to board_rank_alone, one set to priority_first and one with no setting. Once
+// Migrate has run, as the next release's boot does, project_rank_orders has the shape
+// 20261201141645 gives it, its check widened by oneBoardOrderVersion (requireRankOrderTableShape),
+// and holds the two settings by their projects' keys and nothing for the third, each project
+// keeps its row version and every column, the old column is still there, and schema_migrations
+// records the three versions.
 func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openBeforeTheRankOrderSetting(t, true)
+	// The column's release wrote no setting through a route, so these rows set it in SQL, as a
+	// test or a live proof did there.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee, rank_order) values
 			('BOARD', 'Board ranked', 'alice', 'board_rank_alone'),
@@ -326,6 +417,10 @@ func TestTheProjectRankOrderCarryKeepsEachSettingTheColumnHolds(t *testing.T) {
 	requireRankOrderVersionsRecorded(t, database)
 }
 
+// The widening keeps every row of project_rank_orders as the release before stored it,
+// priority_first, board_rank_alone and null alike, and a project with no row keeps none; it
+// writes no project row; and it takes one_board_order from then on, which the table refused before
+// it, while any other value is still refused.
 func TestTheOneBoardOrderMigrationKeepsEveryRowAndTakesTheCutoversValue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -361,6 +456,15 @@ func TestTheOneBoardOrderMigrationKeepsEveryRowAndTakesTheCutoversValue(t *testi
 	requireRankOrderRefused(t, storeRankOrder(database, "FIRST", "by_project"), "another value after the migration")
 }
 
+// The rollback script, run by hand after the cutover, gives the release before a database it ranks
+// by board rank alone. Over the rows the cutover leaves (its default one_board_order, CUT's row
+// taking it, KEPT's priority_first stored by hand after the cutover, and ELDER, created before the
+// table, with no row), the cutover's one_board_order is board_rank_alone again, a value stored
+// otherwise is kept, a project with no row gets one holding board_rank_alone, and no project row
+// is written. The column has no default, so a project created next, which names only its key as
+// the release before's create does, holds null, and the check refuses one_board_order again. It
+// keeps the migration's version row, so the next migrate applies nothing and the check still
+// refuses the value: the rollback holds over a boot of this release.
 func TestTheOneBoardOrderDownMigrationRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

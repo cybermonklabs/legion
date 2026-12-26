@@ -37,6 +37,7 @@ func splitReceipt(t *testing.T, id int64, delivery string, epoch int64, rawSeq, 
 func TestDedicatedReceiptKeepsCopyCoordinates(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
+	// The raw sequence exceeds the receipt sequence; neither is an ordering bound for the other.
 	raw := splitReceipt(t, 91, "split-receipt", 700, 33, 1, 900)
 	results := applyCommitted(t, pool, NewRegistry(), raw)
 	if r := results[0]; r.Refused != "" || r.Parked != "" || len(r.Applied) != 1 {
@@ -152,7 +153,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		values ($1,0,$2,4,now(),now())`, bus.DispatchCIDurable, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
 	}
-	pass(0)
+	pass(0) // Receipt debt alone does not prove a raw loss.
 	if err := js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +167,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pass(0)
+	pass(0) // Raw loss is known, but the receipt durable and checkpoint are behind.
 	sub, err := js.PullSubscribe(cievidence.ReceiptsSubjects, "", natsgo.Bind(cievidence.ReceiptsStream, cievidence.ReceiptsDurable))
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +182,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	pass(0)
+	pass(0) // The broker has caught up, but the durable receipt checkpoint has not.
 	consumer, err := client.CIConsumerInfoOn(ctx, cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	if err != nil || consumer.AckFloorStreamSeq != 4 {
 		t.Fatalf("receipt durable before recording checkpoint: %+v, %v", consumer, err)
@@ -190,7 +191,7 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 		values ($1,0,$2,4,now(),now(),$3)`, cievidence.ReceiptsDurable, receiptInfo.Epoch, consumer.Created); err != nil {
 		t.Fatal(err)
 	}
-	pass(0)
+	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, bus.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
@@ -248,7 +249,7 @@ func TestRecordedPurgeRequiresLostCopyPrefix(t *testing.T) {
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
-	requireRanges(0)
+	requireRanges(0) // A committed operator gap does not prove the purge succeeded.
 	stream.FirstSeq = 8
 	if err := step.captureRecordedPurges(ctx, stream); err != nil {
 		t.Fatal(err)

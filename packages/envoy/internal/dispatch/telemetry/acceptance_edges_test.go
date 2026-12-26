@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
+// payloadOf is v, one of Dispatch's own payload types, as the map the fixture's dispatch takes, so
+// the fixture publishes the fields Dispatch writes under the names it writes them.
 func payloadOf(t *testing.T, v any) map[string]any {
 	t.Helper()
 	data, err := json.Marshal(v)
@@ -23,6 +25,18 @@ func payloadOf(t *testing.T, v any) map[string]any {
 	return payload
 }
 
+// The acceptance and edges fixture, in project TL, published through Dispatch's outbox, every time
+// set by hand on 2026-12-15 so each answer below is a hand count:
+//
+//   - TL-30's checks: r1 passes c-a (before_merge, version 2) at 10:00; r2 fails it at 10:10 and is
+//     retracted at 10:20; r3, recorded on TL-31, passes c-b (after_merge) at 11:00. Dispatch appends
+//     each on the check's issue, TL-30.
+//   - TL-30's deploys: worker at 1111… deployed 12:00 (announced 12:01), api at 3333… deployed
+//     12:30 (12:31), worker at 2222… deployed 13:00 by the delivery timeline's run (13:02); and its
+//     pull request 7, shipped by production run 555, whose job completed at 14:00 (14:05).
+//   - TL-21, stacked on TL-20's work: blocked by TL-20 from its creation at 09:00, written by its
+//     architect's session, until the architect took TL-20 out at 11:30, after TL-20 was done at
+//     11:00; then blocked by TL-22 and by PV-5, an issue of a project not marked public, from 12:00.
 func acceptanceEdgesIssues(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
@@ -63,8 +77,10 @@ func acceptanceEdgesIssues(t *testing.T) *timelineFixture {
 	return f
 }
 
+// acceptanceEdgesMigration is the migration of the views these tests read.
 const acceptanceEdgesMigration = "20261222070702_acceptance_edges.up.sql"
 
+// acceptanceEdgesStore is a migrated store holding the fixture above.
 func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
@@ -74,10 +90,12 @@ func acceptanceEdgesStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
+// acceptanceRefill is what an agent runs once on a store whose events.issue_facts held rows before
+// the migration (REFERENCE.md, "Acceptance results, deploys and blocked-by edges").
 var acceptanceRefill = []string{
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at\n" +
-		"FROM events.dispatch_events WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed')",
+		"FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed')",
 	"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)\n" +
 		"SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0\n" +
 		"FROM events.dispatch_events_history\n" +
@@ -85,10 +103,16 @@ var acceptanceRefill = []string{
 		"    AND event_id NOT IN (SELECT event_id FROM events.dispatch_events)",
 }
 
+// acceptanceColumns are the columns of events.issue_facts the migration adds.
 var acceptanceColumns = []string{"result_id", "result_issue", "result_check", "result_check_version", "result_when", "result_verdict",
 	"result_role", "result_commit", "result_retract_reason", "deploy_repo", "deploy_program", "deploy_commit", "deploy_at",
 	"deploy_source", "deploy_pull_request", "deploy_run_id"}
 
+// TL-30's check results against a hand count, as `dispatch results` lists them: three results of
+// two checks, one recorded on TL-31, and r2 retracted with its reason. Control: the view made again
+// with no retraction gives r2 standing. Then the rows stored before the migration's columns: with
+// the columns made again over stored rows, the view reads no result, and the agent's refill
+// (REFERENCE.md) gives them back.
 func TestTheCheckResultsOfAnIssue(t *testing.T) {
 	store := acceptanceEdgesStore(t)
 
@@ -114,6 +138,9 @@ func TestTheCheckResultsOfAnIssue(t *testing.T) {
 		drop[i] = "DROP COLUMN " + column
 	}
 	admin, schema := store.Client(telemetrytest.Admin), store.Client(telemetrytest.Schema)
+	// The check attempts' migration reads result_id through events.check_results_mv, which
+	// ClickHouse does not let a column drop leave behind: the view goes first and is made again,
+	// as that migration makes it, once the columns are back.
 	if err := admin.Exec(t.Context(), "DROP VIEW events.check_results_mv SYNC"); err != nil {
 		t.Fatalf("drop the check attempts' view of the migration's columns: %v", err)
 	}
@@ -139,6 +166,11 @@ func TestTheCheckResultsOfAnIssue(t *testing.T) {
 	}
 }
 
+// TL-30's deploys against a hand count: three builds announced on it, two of worker and one of api,
+// the newest of each program current, as `dispatch deploys --repo acme/widgets` prints worker at
+// 2222… and api at 3333…; and its pull request 7, shipped by run 555. The controls: the view made
+// again with no issue.deployed loses the shipped pull request, and one that takes the newest deploy
+// of the repository whatever its program gives api no current build.
 func TestTheDeploysAnnouncedOnAnIssue(t *testing.T) {
 	store := acceptanceEdgesStore(t)
 
@@ -167,6 +199,10 @@ func TestTheDeploysAnnouncedOnAnIssue(t *testing.T) {
 	}
 }
 
+// TL-21's blocked-by edges against a hand count: the stacked prerequisite TL-20, added by the
+// architect's session at TL-21's creation and taken out by it at 11:30 (an update at 10:00 that keeps
+// it changes nothing), and TL-22 and PV-5 from 12:00, still standing. Control: a reading of the
+// blocked_by set the issue holds now, as the old extraction read it, finds no edge to TL-20.
 func TestAStackedPrerequisiteIsABlockedByEdge(t *testing.T) {
 	store := acceptanceEdgesStore(t)
 
@@ -192,9 +228,13 @@ func TestAStackedPrerequisiteIsABlockedByEdge(t *testing.T) {
 	restore()
 }
 
+// legion_reader reads none of TL's results, deploys or edges until TL is marked public, and then
+// each _public view gives what its view gives, but for TL-21's edge to PV-5, an issue of a project
+// not marked public. Control: legion_dispatch_reader reads each view before.
 func TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone(t *testing.T) {
 	store := acceptanceEdgesStore(t)
 
+	// Each view's count of TL's rows, {suffix} standing for the view's suffix.
 	const counts = "SELECT (SELECT count() FROM events.issue_check_results{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.issue_deploys{suffix} WHERE project = 'TL'), " +
 		"(SELECT count() FROM events.issue_blocked_by_edges{suffix} WHERE project = 'TL')"

@@ -4,6 +4,7 @@
 ["TestBackfillMovesEveryRowItCanAndNamesTheRowsItCannot"]	300
 ["TestBackfillNamesARowWithNoHashAndMovesARowWithNoType"]	300
 ["TestBackfillPassesOverARowWhoseBytesDoNotMatchTheirHash"]	300
+["TestGCSAnswersNotFoundForAHashItDoesNotHold"]	300
 ["TestGCSHealthyNeedsOnlyObjectsGet"]	300
 ["TestGCSKeepsItsCredentialRule"]	300
 ["TestGCSReadsAMissingBucketAsAFailureNotAnAbsence"]	300

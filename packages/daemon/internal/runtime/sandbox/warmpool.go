@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -32,6 +33,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
+// A warm pod is a pod of runtime.kubernetes.sandbox.virtual.warm_pool: an issue pod of a virtual
+// workspace's shape for one repository, started with no issue, whose launcher waits on the
+// daemon's connection with no role's token until a new issue of that repository adopts it. Its
+// Sandbox, pod template, pod and pool Secret carry labelPool with the one value poolGuest, and its
+// Sandbox carries the repository, as GitHub names it, under annotationPoolRepo. It carries no tree
+// or issue label until adoption adds the issue's; the issue then keeps the Sandbox, and the pool
+// makes another warm pod in its place. A warm pod's own parts are its pool Secret, which holds
+// the token its launcher's pool hello carries (poolSecretName, mounted as poolTokenVolume), and
+// its store-token volume, a small memory volume where its launcher writes the git cache's token
+// and CA at adoption, which the vws sidecar and the launcher mount (storeTokenVolume,
+// storeTokenSize).
 const (
 	labelPool          = "legion.dev/pool"
 	poolGuest          = "guest"
@@ -41,22 +53,37 @@ const (
 	storeTokenSize     = "1Mi"
 )
 
+// adoptionRecordAnnotation is, on an adopted warm pod's provisioning Secret, what the daemon sends
+// its launcher at each adoption besides the secrets (adoptionRecord), so the refresh resends the
+// adoption with new secrets once a token changes (pushAdoptions), a restarted daemon's included.
 const adoptionRecordAnnotation = "legion.dev/adoption"
 
+// poolIssueIndex is the Sandbox store's index of adopted warm pods by their issue label
+// (poolIssueKeys), which every reader of an issue's Sandbox name asks (adoptedGuest).
 const poolIssueIndex = "pool-issue"
 
+// warmPoolInterval is how often keepWarmPool runs besides the run each adoption asks for.
 const warmPoolInterval = 15 * time.Second
 
+// poolNamePrefix starts every warm pod's Sandbox name (poolSandboxName) and no issue's or cache's.
 const poolNamePrefix = "pool-"
 
+// poolSecretName is a warm pod's pool Secret, which its Sandbox owns.
 func poolSecretName(sandbox string) string { return sandbox + "-pool" }
 
+// poolSandboxName is the Sandbox and pod name of the warm pod of repo in project with index: a DNS
+// label from the project and the repository, ending in the first eight hex digits of the sha256 of
+// the repository's lowercased name, as CacheSandboxName's does, so two repositories whose slugs
+// coincide still get two names, and then the index. It starts with `pool-`, which no issue's or
+// cache's name does, and is never parsed back: the repository is the annotation's.
 func poolSandboxName(project string, repo ghrepo.Repository, index int) string {
 	sum := sha256.Sum256([]byte(strings.ToLower(repo.String())))
 	suffix := "-" + hex.EncodeToString(sum[:])[:hashLength] + "-" + strconv.Itoa(index)
 	return dnsName(poolNamePrefix+project+"-"+repo.Owner()+"-"+repo.Name(), maxNameLength-len(suffix)) + suffix
 }
 
+// poolGuestSpec is whether spec is a warm pod's: its launcher runs --pool. An adopted warm pod's
+// pod keeps that spec for its life, as every pod keeps the spec it was made with.
 func poolGuestSpec(spec corev1.PodSpec) bool {
 	for _, c := range spec.Containers {
 		if slices.Contains(c.Command, "--"+launcher.PoolFlag) {
@@ -66,6 +93,9 @@ func poolGuestSpec(spec corev1.PodSpec) bool {
 	return false
 }
 
+// podIssue is the exact key of the issue pod serves: the key its workspace-init provisions
+// (provisionedIssue), or, for a warm pod an issue adopted, its issue label, which adoption writes
+// only for a key a label value holds whole (adopts).
 func podIssue(pod *corev1.Pod) (string, bool) {
 	if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
 		return issue, true
@@ -76,6 +106,8 @@ func podIssue(pod *corev1.Pod) (string, bool) {
 	return "", false
 }
 
+// poolIssueKeys indexes a Sandbox of the store under its issue label where it is an adopted warm
+// pod's, and under nothing otherwise.
 func poolIssueKeys(obj any) ([]string, error) {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
@@ -88,6 +120,10 @@ func poolIssueKeys(obj any) ([]string, error) {
 	return []string{labels[labelIssue]}, nil
 }
 
+// warmPool is the runtime's state of its warm pods: the pool launchers connected to it, by Sandbox
+// name; the warm pods a launch is adopting, which no keep pass deletes and no other launch takes;
+// the adoptions this runtime made that the Sandbox store may not show yet; and the signal that
+// runs the keep pass at once.
 type warmPool struct {
 	mu       sync.Mutex
 	sessions map[string]*poolSession
@@ -96,6 +132,7 @@ type warmPool struct {
 	kick     chan struct{}
 }
 
+// adoptedGuestRecord is one adoption this runtime made: the warm pod's Sandbox, by name and uid.
 type adoptedGuestRecord struct {
 	name string
 	uid  types.UID
@@ -105,6 +142,7 @@ func newWarmPool() *warmPool {
 	return &warmPool{sessions: map[string]*poolSession{}, reserved: map[string]bool{}, adopted: map[string]adoptedGuestRecord{}, kick: make(chan struct{}, 1)}
 }
 
+// refill asks the keep pass to run at once.
 func (p *warmPool) refill() {
 	select {
 	case p.kick <- struct{}{}:
@@ -112,6 +150,10 @@ func (p *warmPool) refill() {
 	}
 }
 
+// adoptedGuest is the warm pod's Sandbox the issue whose label is issueLabel adopted: the store's
+// index of adopted warm pods, or else an adoption of this runtime's whose label the store does not
+// show yet, as long as the store holds that Sandbox by its uid. A record the store shows, or whose
+// Sandbox is gone, is dropped.
 func (r *Runtime) adoptedGuest(issueLabel string) (string, bool) {
 	if r.pool == nil {
 		return "", false
@@ -148,6 +190,8 @@ func (r *Runtime) adoptedGuest(issueLabel string) (string, bool) {
 	return "", false
 }
 
+// sandboxOf is the Sandbox of token's claim: the warm pod its issue adopted (adoptedGuest), or
+// else the issue's own Sandbox, SandboxName's.
 func (r *Runtime) sandboxOf(token claim.Token) string {
 	if issue, ok := token.Issue(); ok {
 		if guest, adopted := r.adoptedGuest(labelValue(issue)); adopted {
@@ -157,6 +201,7 @@ func (r *Runtime) sandboxOf(token claim.Token) string {
 	return SandboxName(token)
 }
 
+// issueSandbox is the Sandbox of issue's pod: the warm pod it adopted, or else issueSandboxName's.
 func (r *Runtime) issueSandbox(issue string) (string, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
@@ -168,6 +213,8 @@ func (r *Runtime) issueSandbox(issue string) (string, error) {
 	return name, nil
 }
 
+// warmPoolSize is how many warm pods of repo the virtual block keeps, 0 for a repository it names
+// no pool of.
 func (r *Runtime) warmPoolSize(repo ghrepo.Repository) int {
 	v := r.sandboxConfig.Virtual
 	if v == nil {
@@ -181,6 +228,9 @@ func (r *Runtime) warmPoolSize(repo ghrepo.Repository) int {
 	return 0
 }
 
+// guestLaunch is the launch a warm pod of repo named name is built from (launch.pool): an issue
+// pod's kind in the microVM with the virtual block, for repo and no issue, with every issue role
+// and no plan's slot.
 func (r *Runtime) guestLaunch(repo ghrepo.Repository, name string) launch {
 	v := r.sandboxConfig.Virtual
 	return launch{
@@ -190,6 +240,8 @@ func (r *Runtime) guestLaunch(repo ghrepo.Repository, name string) launch {
 	}
 }
 
+// guestManifest is the Sandbox of the warm pod of repo named name, Suspended until its pool Secret
+// is written (makeGuest).
 func (r *Runtime) guestManifest(repo ghrepo.Repository, name string) sandbox {
 	l := r.guestLaunch(repo, name)
 	return sandbox{
@@ -200,6 +252,8 @@ func (r *Runtime) guestManifest(repo ghrepo.Repository, name string) sandbox {
 	}
 }
 
+// keepWarmPoolEvery runs keepWarmPool every interval, and at once whenever an adoption asks for it
+// (warmPool.refill), until ctx ends.
 func (r *Runtime) keepWarmPoolEvery(ctx context.Context, interval time.Duration) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -214,6 +268,8 @@ func (r *Runtime) keepWarmPoolEvery(ctx context.Context, interval time.Duration)
 	}
 }
 
+// storedGuests are the warm pods no issue has adopted that the Sandbox store holds and that are
+// not being deleted.
 func (r *Runtime) storedGuests() []*sandbox {
 	var guests []*sandbox
 	for _, obj := range r.sandboxes.GetStore().List() {
@@ -232,6 +288,15 @@ func (r *Runtime) storedGuests() []*sandbox {
 	return guests
 }
 
+// keepWarmPool brings the warm pods no issue has adopted to the virtual block's warm_pool: it
+// deletes each whose repository the block keeps no pool of, that a make which did not finish left
+// Suspended (makeGuest), whose template is not the one a warm pod of its repository is built from
+// now (an image or a setting changed since), whose pod has ended, or that is one more than its
+// repository's count, and then makes one with a free name for each its repository lacks. A warm
+// pod a launch is adopting is neither counted nor deleted. Each failure is logged, and the next
+// pass tries again: a warm pod holds no issue's data, so nothing is lost by deleting one, and an
+// issue that finds none ready gets a pod of its own. Passes never overlap (keepWarmPoolEvery), so
+// no pass sees another's make half done.
 func (r *Runtime) keepWarmPool(ctx context.Context) {
 	if !r.synced() {
 		return
@@ -251,6 +316,9 @@ func (r *Runtime) keepWarmPool(ctx context.Context) {
 			pools[strings.ToLower(named)] = &pool{repo: repo, size: size}
 		}
 	}
+	// A warm pod a launch is adopting, or one this runtime adopted whose label the store does not
+	// show yet, is no longer the pool's: it is neither counted, so its replacement is made at once,
+	// nor deleted.
 	r.pool.mu.Lock()
 	reserved := maps.Clone(r.pool.reserved)
 	for _, record := range r.pool.adopted {
@@ -281,6 +349,7 @@ func (r *Runtime) keepWarmPool(ctx context.Context) {
 		}
 		p.held = append(p.held, s)
 	}
+	// The names this pass makes, which the store may not show yet when the next make picks one.
 	taken := map[string]bool{}
 	for _, key := range slices.Sorted(maps.Keys(pools)) {
 		p := pools[key]
@@ -293,13 +362,19 @@ func (r *Runtime) keepWarmPool(ctx context.Context) {
 	}
 }
 
+// maxPoolIndex bounds the index sequence makeGuest tries names from: a pool of any size the loader
+// takes finds a free name long before it, and a store that refuses every name fails the make.
 const maxPoolIndex = 1000
 
+// guestEnded is whether the warm pod s's pod has ended: Failed or Succeeded, which a pod whose
+// restart policy is Always reaches only once Kubernetes gave it up.
 func (r *Runtime) guestEnded(s *sandbox) bool {
 	pod := r.storedPod(s.Name)
 	return ownedBy(pod, s.UID) && terminal(pod)
 }
 
+// deleteGuest deletes the warm pod s no issue has adopted, fenced to the object read, so a warm pod
+// an adoption labelled since is kept, and forgets its pool launcher's credential.
 func (r *Runtime) deleteGuest(ctx context.Context, s *sandbox, why string) {
 	uid, version := s.UID, s.ResourceVersion
 	deleting, cancel := call(ctx)
@@ -313,6 +388,13 @@ func (r *Runtime) deleteGuest(ctx context.Context, s *sandbox, why string) {
 	r.log.Info("sandbox runtime: deleted a warm pod", "sandbox", s.Name, "why", why)
 }
 
+// makeGuest makes one warm pod of repo under the first name of its index sequence that the stores
+// hold no Sandbox and no pod of and taken does not name, and adds that name to taken: its Sandbox,
+// Suspended, then its pool Secret with a fresh token, then the Running mode that starts its pod. A
+// name whose pod is still there, as the pod of a deleted warm pod is while it terminates, is
+// passed over: Agent Sandbox makes no pod for a Sandbox whose pod name another pod still holds, so
+// a warm pod made under it would not start until that pod had gone. A Sandbox a later step's
+// failure left Suspended is deleted by the next pass, which makes another.
 func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken map[string]bool) error {
 	name := ""
 	for index := 0; index < maxPoolIndex && name == ""; index++ {
@@ -353,6 +435,7 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 	}); err != nil {
 		return fmt.Errorf("write warm pod %s's pool Secret: %w", name, err)
 	}
+	// No annotation is named: a merge patch's null annotations would remove the repository's.
 	if _, err := r.mergePatch(creating, s, modeRunning, map[string]*string{}); err != nil {
 		return fmt.Errorf("start warm pod %s: %w", name, err)
 	}
@@ -360,6 +443,12 @@ func (r *Runtime) makeGuest(ctx context.Context, repo ghrepo.Repository, taken m
 	return nil
 }
 
+// adopts is whether launch l takes a warm pod rather than making its issue's own: an issue pod of
+// a virtual workspace in a microVM that keeps no volume (a kept volume is the issue's Sandbox's
+// own claim, which a warm pod's Sandbox does not own), of a repository the virtual block keeps a
+// warm pool of, for a key a label value holds whole (podIssue reads the key back from the label),
+// whose pod has exactly the roles a warm pod is built with (a plan that adds a slot needs a pod
+// built with it), and whose issue has adopted no warm pod yet (launch.name is its own Sandbox's).
 func (r *Runtime) adopts(l launch) bool {
 	_, issue := l.kind.(issuePod)
 	return issue && l.virtual != nil && l.microVM != nil && !l.keepsVolume() && r.warmPoolSize(l.spec.Repository) > 0 &&
@@ -367,6 +456,9 @@ func (r *Runtime) adopts(l launch) bool {
 		slices.Equal(l.roles, issuePod{}.roles(r.issueRoles))
 }
 
+// readyGuests are the warm pods of repo an issue may adopt now, in name order: no issue has
+// adopted one, no launch is adopting one, its Sandbox is Running, its pod is the Sandbox's own,
+// running and not being deleted, and its pool launcher is connected to this daemon from that pod.
 func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 	var ready []*sandbox
 	for _, s := range r.storedGuests() {
@@ -385,6 +477,14 @@ func (r *Runtime) readyGuests(repo ghrepo.Repository) []*sandbox {
 	return ready
 }
 
+// adoptGuest has launch l take a warm pod where it adopts one (adopts) and the issue has no
+// Sandbox of its own's name: it reserves a ready warm pod (readyGuests), takes its launch turn and
+// labels it for the issue (labelGuest), and points l at it. It answers the release of that launch
+// turn, which the launch holds to its end, or nil where l takes no warm pod: none was ready, or
+// each one tried was changed since the store read it, and the launch makes the issue's own pod. The
+// pool makes another warm pod in the adopted one's place (warmPool.refill). The adoption's other
+// half, the secrets and the launcher's adoption, is completeAdoption's, which every launch into an
+// adopted warm pod's live pod runs.
 func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
 	if !r.adopts(*l) {
 		return nil, nil
@@ -435,12 +535,18 @@ func (r *Runtime) adoptGuest(ctx context.Context, l *launch) (func(), error) {
 	return nil, nil
 }
 
+// unreserve gives back a warm pod a launch reserved and did not adopt.
 func (p *warmPool) unreserve(name string) {
 	p.mu.Lock()
 	delete(p.reserved, name)
 	p.mu.Unlock()
 }
 
+// adoptionLabelOps are the operations of the one JSON patch of a warm pod's Sandbox at its
+// adoption, after its uid's test (Runtime.patch): a test that it is still the object the adoption
+// read, then the issue's label on the Sandbox and on its pod template, from which Agent Sandbox's
+// controller labels any pod it makes again. No other field changes, so the patch is one the
+// namespace's admission policy of the issue label admits from this daemon alone.
 func adoptionLabelOps(resourceVersion, issue string) []jsonPatchOp {
 	return []jsonPatchOp{
 		{Op: "test", Path: "/metadata/resourceVersion", Value: resourceVersion},
@@ -449,6 +555,9 @@ func adoptionLabelOps(resourceVersion, issue string) []jsonPatchOp {
 	}
 }
 
+// adoptionPodOps are the operations of the one JSON patch of a warm pod's running pod at its
+// adoption: a test of the pod's uid, so a pod made again in between is never written, then the
+// issue's label. No other field changes.
 func adoptionPodOps(uid types.UID, issue string) []jsonPatchOp {
 	return []jsonPatchOp{
 		{Op: "test", Path: "/metadata/uid", Value: string(uid)},
@@ -456,6 +565,10 @@ func adoptionPodOps(uid types.UID, issue string) []jsonPatchOp {
 	}
 }
 
+// labelGuest labels the warm pod guest for issue: its Sandbox and pod template in one patch,
+// fenced to the object the store read, then its running pod. It answers the Sandbox as the patch
+// left it. A Sandbox changed since the read refuses the patch, which the caller reads as a warm pod
+// another writer took.
 func (r *Runtime) labelGuest(ctx context.Context, guest *sandbox, issue string) (*sandbox, error) {
 	pod := r.storedPod(guest.Name)
 	if !ownedBy(pod, guest.UID) {
@@ -473,6 +586,7 @@ func (r *Runtime) labelGuest(ctx context.Context, guest *sandbox, issue string) 
 	return labelled, nil
 }
 
+// labelGuestPod writes issue's label on the warm pod's running pod (adoptionPodOps).
 func (r *Runtime) labelGuestPod(ctx context.Context, pod *corev1.Pod, issue string) error {
 	body, err := json.Marshal(adoptionPodOps(pod.UID, issue))
 	if err != nil {
@@ -484,6 +598,17 @@ func (r *Runtime) labelGuestPod(ctx context.Context, pod *corev1.Pod, issue stri
 	return nil
 }
 
+// completeAdoption is what every launch into the live pod of an adopted warm pod does before it
+// waits for its role's launcher: the issue's label on the pod, where the adoption that labelled
+// the Sandbox did not land it; the pod's provisioning Secret and every role's Secret, as a launch
+// that makes an issue pod writes them (issuePod.provision, writeLauncherSecrets), bound to the pod,
+// where they are not yet; the gateway-class mark the issue's record asks for on the warm pod's
+// template, which Agent Sandbox copies onto the pod, as a launch that builds its pod settles it
+// (settleLaunchMark), since a warm pod is built before any issue's record is read; and then the
+// adoption sent to the pod's pool launcher with the secrets as they stand (pushAdoption), which
+// the launcher answers once its workspace is provisioned. The launcher writes nothing of another
+// issue's (warm pods are adopted once), so each launch sends it again freely: that is how a role's
+// gh files reach the pod after the launch rewrote its Secret.
 func (r *Runtime) completeAdoption(ctx context.Context, l *launch, s *sandbox, pod *corev1.Pod) error {
 	if pod.Labels[labelIssue] != labelValue(l.spec.Issue) {
 		patching, cancel := call(ctx)
@@ -517,6 +642,10 @@ func (r *Runtime) completeAdoption(ctx context.Context, l *launch, s *sandbox, p
 	return r.pushAdoption(ctx, s, pod)
 }
 
+// adoptionRecord is what an adoption tells a warm pod's launcher beside the secrets: the issue,
+// its repository and default branch, its workspace, and the workspace provision the launcher runs
+// as its child, the command and environment workspace-init would run with in an issue pod of the
+// same launch, each path in the container's view of the warm pod (poolInitEnv).
 type adoptionRecord struct {
 	Issue         string   `json:"issue"`
 	Repo          string   `json:"repo"`
@@ -526,6 +655,7 @@ type adoptionRecord struct {
 	InitEnv       []string `json:"initEnv"`
 }
 
+// adoptionRecordOf is l's adoptionRecord.
 func (r *Runtime) adoptionRecordOf(l launch) (adoptionRecord, error) {
 	workspace, err := VirtualWorkspaceDir(l.spec.Repository, l.spec.Issue)
 	if err != nil {
@@ -548,11 +678,20 @@ func (r *Runtime) adoptionRecordOf(l launch) (adoptionRecord, error) {
 	}, nil
 }
 
+// The warm pod's roles container's view of the paths workspace-init is told in an issue pod: the
+// store-token volume in place of the provisioning Secret's directory, and its own memory TMPDIR
+// for the init container's, with workspace-init's caches under it; the shared config home under
+// launcher.HomeMountsDir, where the roles container mounts it (homeMountsView).
 const (
 	poolStoreTokenDir = RolesDir + "/" + launcher.StoreTokenDirName
 	poolInitTempDir   = RolesDir + "/" + launcher.WorkspaceInitTempDirName
 )
 
+// poolInitEnv is env, workspace-init's environment in an issue pod, as the warm pod's launcher
+// passes it to the workspace provision it runs, `NAME=value` each: every path under ProvisionDir
+// moved into the store-token volume, TMPDIR to the provision's own memory volume, the config home
+// to the roles container's view of the shared one, and the cache, data and state homes under the
+// provision's memory volume.
 func poolInitEnv(env []corev1.EnvVar) []string {
 	moved := make([]string, 0, len(env))
 	for _, e := range env {
@@ -578,6 +717,8 @@ func poolInitEnv(env []corev1.EnvVar) []string {
 	return moved
 }
 
+// recordAdoption writes l's adoptionRecord on the adopted warm pod's provisioning Secret, which
+// the launch has just written (issuePod.provision).
 func (r *Runtime) recordAdoption(ctx context.Context, s *sandbox, l launch) error {
 	record, err := r.adoptionRecordOf(l)
 	if err != nil {
@@ -607,21 +748,13 @@ func (r *Runtime) recordAdoption(ctx context.Context, s *sandbox, l launch) erro
 	}
 }
 
+// adoptionFrame is the adoption of the warm pod s, whose pod is pod, as its Secrets hold it now:
+// the adoption record and the store-token files from its provisioning Secret, the git cache's CA
+// at both of the names the vws sidecar and workspace-init read, and each role's launcher token and
+// gh files from its role Secret, each gh file at the path the issue pod's gh volume projects it to
+// (ghItemsOf). Only the roles the pod runs are read, and only Secrets s owns.
 func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod) (shimwire.LauncherAdopt, error) {
-	secrets := r.kube.CoreV1().Secrets(r.namespace)
-	read := func(name string) (*corev1.Secret, error) {
-		reading, cancel := call(ctx)
-		defer cancel()
-		secret, err := secrets.Get(reading, name, metav1.GetOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", name, err)
-		}
-		if !ownedBySandbox(secret.OwnerReferences, s.UID) {
-			return nil, fmt.Errorf("read %s: it is not owned by Sandbox %s", name, s.Name)
-		}
-		return secret, nil
-	}
-	boot, err := read(secretName(s.Name))
+	boot, err := r.adoptionSecret(ctx, s.Name, s.UID, secretName(s.Name))
 	if err != nil {
 		return shimwire.LauncherAdopt{}, err
 	}
@@ -642,11 +775,10 @@ func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod
 		frame.Provision[gitCacheCAKey] = string(ca)
 	}
 	for _, role := range builtRoles(pod.Spec) {
-		secret, err := read(roleSecretName(s.Name, role))
+		secret, err := r.adoptionSecret(ctx, s.Name, s.UID, roleSecretName(s.Name, role))
 		if err != nil {
 			return shimwire.LauncherAdopt{}, err
 		}
-		files := shimwire.LauncherAdoptRole{LauncherToken: string(secret.Data[LauncherTokenFile]), GH: map[string]string{}}
 		var dirs []string
 		for key := range secret.Data {
 			if dir, ok := GitHubHostsDir(key); ok {
@@ -654,16 +786,40 @@ func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod
 			}
 		}
 		slices.Sort(dirs)
-		for _, item := range ghItemsOf(dirs) {
-			if value, ok := secret.Data[item.Key]; ok {
-				files.GH[item.Path] = string(value)
-			}
+		frame.Roles[string(role)] = shimwire.LauncherAdoptRole{
+			LauncherToken: string(secret.Data[LauncherTokenFile]), GH: secretGitHubFiles(secret, ghItemsOf(dirs)),
 		}
-		frame.Roles[string(role)] = files
 	}
 	return frame, nil
 }
 
+func (r *Runtime) adoptionSecret(ctx context.Context, sandbox string, uid types.UID, name string) (*corev1.Secret, error) {
+	reading, cancel := call(ctx)
+	defer cancel()
+	secret, err := r.kube.CoreV1().Secrets(r.namespace).Get(reading, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	if !ownedBySandbox(secret.OwnerReferences, uid) {
+		return nil, fmt.Errorf("read %s: it is not owned by Sandbox %s", name, sandbox)
+	}
+	return secret, nil
+}
+
+func secretGitHubFiles(secret *corev1.Secret, items []corev1.KeyToPath) map[string]string {
+	files := make(map[string]string, len(items))
+	for _, item := range items {
+		if value, ok := secret.Data[item.Key]; ok {
+			files[item.Path] = string(value)
+		}
+	}
+	return files
+}
+
+// pushAdoption sends the warm pod s's pool launcher, connected from pod, the adoption as its
+// Secrets hold it now (adoptionFrame), and waits for its answer, which comes once the files are
+// written and, at the first adoption, the workspace provisioned. A refusal is an error naming
+// what the launcher said.
 func (r *Runtime) pushAdoption(ctx context.Context, s *sandbox, pod *corev1.Pod) error {
 	frame, err := r.adoptionFrame(ctx, s, pod)
 	if err != nil {
@@ -683,6 +839,11 @@ func (r *Runtime) pushAdoption(ctx context.Context, s *sandbox, pod *corev1.Pod)
 	return nil
 }
 
+// pushAdoptions sends each adopted warm pod's pool launcher connected to this daemon the adoption
+// again, where its Secrets changed since the last adoption it took (adoptionFrame's digest): the
+// refresh writes a role's gh files and the git cache's token into those Secrets, which a warm pod
+// projects none of. A pod whose Secrets cannot be read, or whose launcher refuses, is logged and
+// tried again at the next refresh.
 func (r *Runtime) pushAdoptions(ctx context.Context) {
 	r.pool.mu.Lock()
 	sessions := make([]*poolSession, 0, len(r.pool.sessions))
@@ -718,8 +879,70 @@ func (r *Runtime) pushAdoptions(ctx context.Context) {
 			r.log.Warn("sandbox runtime: an adopted warm pod's launcher refused its refreshed secrets", "sandbox", s.Name, "reason", result.Error)
 		}
 	}
+	r.refreshSlotGitHub(ctx)
 }
 
+func (r *Runtime) refreshSlotGitHub(ctx context.Context) {
+	r.launchers.mu.Lock()
+	sessions := slices.Collect(maps.Values(r.launchers.sessions))
+	r.launchers.mu.Unlock()
+	for _, session := range sessions {
+		if session.issue == "" {
+			continue
+		}
+		pod := r.storedPod(r.sandboxOf(session.token))
+		if pod == nil || string(pod.UID) != session.podUID || !refreshable(pod) {
+			continue
+		}
+		slot, ok := session.token.Slot()
+		if !ok || slotSecretProjection(pod, launcherOf(slot)) == nil {
+			continue
+		}
+		if state, connected := r.launchers.state(session.token, session.podUID); !connected || state.Child == nil {
+			continue
+		}
+		commit := r.slotRefresh(slotKey{sandbox: pod.Name, slot: slot})
+		if commit == nil {
+			continue
+		}
+		sending, cancel := call(ctx)
+		err := commit(func() error { return r.pushSlotGitHub(sending, pod, session) })
+		cancel()
+		if err != nil && !errors.Is(err, errSlotLaunching) {
+			r.log.Warn("sandbox runtime: the running slot did not receive its refreshed credentials", "sandbox", pod.Name, "slot", slot, "err", err)
+		}
+	}
+}
+
+func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *launcherSession) error {
+	agent, _ := session.token.Slot()
+	slot := launcherOf(agent)
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil {
+		return fmt.Errorf("pod %s has no owning Sandbox", pod.Name)
+	}
+	name := roleSecretName(pod.Name, slot)
+	secret, err := r.adoptionSecret(ctx, pod.Name, owner.UID, name)
+	if err != nil {
+		return err
+	}
+	projected, _ := ghProjectionOf(pod, slot)
+	frame := shimwire.LauncherRefreshGitHub{ID: rand.Text(), GH: secretGitHubFiles(secret, ghItemsOf(projected.dirs))}
+	answer, _, err := r.launchers.requestSession(ctx, session, frame, frame.ID)
+	if err != nil {
+		return err
+	}
+	result, ok := answer.(shimwire.LauncherRefreshGitHubResult)
+	if !ok {
+		return fmt.Errorf("the slot's launcher answered its credential update with %T", answer)
+	}
+	if !result.OK {
+		return fmt.Errorf("the slot's launcher refused its credential update: %s", result.Error)
+	}
+	return nil
+}
+
+// frameDigest is the SHA-256 of frame's JSON with no id: two adoptions of the same files are one.
 func frameDigest(frame shimwire.LauncherAdopt) ([sha256.Size]byte, error) {
 	frame.ID = ""
 	encoded, err := json.Marshal(frame)
@@ -729,6 +952,9 @@ func frameDigest(frame shimwire.LauncherAdopt) ([sha256.Size]byte, error) {
 	return sha256.Sum256(encoded), nil
 }
 
+// poolSession is one warm pod's pool launcher connection: authenticated by the pod's pool token
+// from the pod the Sandbox owns now (poolHello), it carries the daemon's adoptions and the
+// launcher's answers.
 type poolSession struct {
 	pool   *warmPool
 	name   string
@@ -740,10 +966,13 @@ type poolSession struct {
 	write   *shimwire.Writer
 	waiters map[string]chan shimwire.LauncherAdoptResult
 	closed  bool
-	took    [sha256.Size]byte
+	// took is the digest of the last adoption the launcher answered OK on this connection.
+	took [sha256.Size]byte
+	// sending serializes adoptions on the connection: the launcher answers them one at a time.
 	sending sync.Mutex
 }
 
+// session is the pool launcher connected from the pod podUID of the warm pod name, nil for none.
 func (p *warmPool) session(name, podUID string) *poolSession {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -760,6 +989,8 @@ func (p *warmPool) session(name, podUID string) *poolSession {
 	return session
 }
 
+// accept registers a pool launcher's authenticated connection from the warm pod name; the newest
+// replaces any earlier one, which is closed so its waiters fail.
 func (p *warmPool) accept(name string, hello shimwire.LauncherHello) *poolSession {
 	session := &poolSession{pool: p, name: name, podUID: hello.PodUID, id: hello.LauncherID, waiters: map[string]chan shimwire.LauncherAdoptResult{}}
 	p.mu.Lock()
@@ -772,6 +1003,7 @@ func (p *warmPool) accept(name string, hello shimwire.LauncherHello) *poolSessio
 	return session
 }
 
+// ServeLauncher reads the launcher's answers until the connection ends; any other frame ends it.
 func (s *poolSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shimwire.Writer) {
 	s.mu.Lock()
 	s.conn, s.write = conn, writer
@@ -829,12 +1061,16 @@ func (s *poolSession) close() {
 	s.pool.mu.Unlock()
 }
 
+// tookDigest is whether the launcher's last OK answer on this connection was to an adoption of
+// digest.
 func (s *poolSession) tookDigest(digest [sha256.Size]byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.took == digest
 }
 
+// adopt sends frame under a fresh id and waits for the launcher's answer, until ctx ends or the
+// connection does.
 func (s *poolSession) adopt(ctx context.Context, frame shimwire.LauncherAdopt) (shimwire.LauncherAdoptResult, error) {
 	s.sending.Lock()
 	defer s.sending.Unlock()
@@ -881,6 +1117,11 @@ func (s *poolSession) adopt(ctx context.Context, frame shimwire.LauncherAdopt) (
 	}
 }
 
+// poolHello authenticates a pool launcher's hello (shimwire.LauncherHello.Pool): the Sandbox it
+// names is one of this project's warm pods, the pod it names is that Sandbox's own now, and its
+// token is the one the warm pod's pool Secret holds, read once and held as a launcher Secret's is
+// (secretCredential). It is accepted with an acknowledgement that hands the launcher nothing,
+// since a warm pod's launcher runs no guard or trimmer of its own before its adoption.
 func (r *Runtime) poolHello(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 	view, err := r.view(hello.Sandbox)
 	if err != nil || view.sandbox == nil || view.pod == nil || string(view.pod.UID) != hello.PodUID {
@@ -902,6 +1143,9 @@ func (r *Runtime) poolHello(hello shimwire.LauncherHello) (stream.LauncherHandle
 	return r.pool.accept(view.sandbox.Name, hello), shimwire.LauncherHelloAck{}, ""
 }
 
+// poolIssueIndexers are the Sandbox informer's indexers: poolIssueIndex alone. They are given at
+// the informer's construction, since an index added to a store built with none panics in
+// client-go's AddIndexers.
 func poolIssueIndexers() cache.Indexers {
 	return cache.Indexers{poolIssueIndex: poolIssueKeys}
 }

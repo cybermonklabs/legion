@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -20,6 +22,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// The intake journals each GitHub event of a window repository in merge_window_events (source
+// github) as route takes its envelope, with GitHub's own time and identity where the payload
+// carries them: a pull request's push (opened, synchronize; source_id the head), close, reopen,
+// draft change, label change and change of base branch at pull_request.updated_at; a queue entry
+// and exit at the createdAt of the pull request's newest timeline event of that move, read from
+// GitHub as the envelope arrives, and none where that read fails; an approval and a request for
+// changes, each at its review's submitted_at under its review id; a dismissal under its review id
+// at the time Dispatch recorded it, since the payload carries no time of the dismissal; and a push
+// to the default branch as number 0 under its sha at the payload's pushed_at. An edit that keeps
+// the base, a review that only comments and a push of another branch write none. The check runs of
+// a required check come from the CI intake (TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck).
+// Each event delivered again writes no second row, and the same event of a repository outside the
+// window writes none. It fails at the intake before the journal, which writes no row at all, where
+// a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
+// the time recorded.
 func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -235,6 +252,13 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 }
 
+// The CI intake journals the runs of each check a window repository requires at an open pull
+// request's current head as it records the window's view of the head (CIWindow.RecordHead,
+// journalWindowCheckRuns): the newest run of each such name that concluded, under its run id, at
+// the completed_at Dispatch's CI record holds, or at the time recorded where the record holds none.
+// A run of a check the repository does not require, a run with no conclusion, the bot's and the
+// window's own check by either name, a run at an older head and a run of a closed pull request
+// write none, and the same runs delivered again write no second row.
 func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -356,6 +380,11 @@ func windowLaneCompletedAt(t *testing.T, message contracts.Envelope, completedAt
 	return message
 }
 
+// The CI intake journals the newest run of each App of a required check (journalWindowCheckRuns),
+// as #11280 journals a settlement's runs by App: GitHub Actions' run of lint, which completes after
+// another App's newer run of lint, is journalled beside that run, at its own completed_at, and the
+// same run delivered again writes no second row. Mutant: the newest run across Apps alone
+// journalled (run 100's row missing; fails).
 func TestTheCIIntakeJournalsTheNewestRunOfEachApp(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -480,7 +509,7 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}

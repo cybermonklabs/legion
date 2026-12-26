@@ -15,6 +15,18 @@ import { nodeWords, type TreeNode } from "../issue-tree";
 import { PLAN_WORDS } from "../page-words";
 import { type GanttRow, neededIds } from "./plan-order";
 
+/**
+ * Pure adapters for the chart's rows. Plan tasks get estimates from their plan blocks and
+ * actual times from Legion's steps. Issue rows get estimates and starts from their caller.
+ * Neither adapter reads a clock or makes a request; planChart owns every layout rule.
+ */
+
+/**
+ * A `size` item's value as the blocks read gives a `minutes` item, a JSON number of minutes
+ * (`model.BlockAttributeValue`'s MarshalJSON), as whole minutes from 1 to `MINUTES_ATTRIBUTE_MAX`
+ * (10,000), the bound of a written estimate. The server also stores 0 and more than 10,000, up to
+ * the largest safe integer, which give no estimate, and so does any value that is not a number.
+ */
 export function estimateMinutes(
   value: BlockAttributeValue["value"] | undefined
 ): number | undefined {
@@ -26,6 +38,7 @@ export function estimateMinutes(
     : undefined;
 }
 
+/** The one written form for estimates: 45m, 2h, 1h30m. */
 export function estimateWords(minutes: number): string {
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
@@ -33,6 +46,8 @@ export function estimateWords(minutes: number): string {
   return rest === 0 ? `${hours}h` : `${hours}h${rest}m`;
 }
 
+/** The issue fields this adapter reads: the key, the title, `closed_at` and `blocked_by`. Any
+ *  other field of the issue read gives no dependency. */
 export interface GanttIssue {
   readonly blocked_by: readonly string[] | null;
   readonly closed_at: string | null;
@@ -64,13 +79,16 @@ export function issueRows(
 
 export interface PlanTaskReads {
   readonly issue: IssueDetails;
+  /** The plan's blocks read (artifactBlocksQuery); undefined while out or refused. */
   readonly blocks: readonly ArtifactBlock[] | undefined;
   readonly steps: IssueSteps | undefined;
+  /** The whole plan's tasks in writtenOrder, before the words filter. */
   readonly tasks: readonly TreeNode[];
 }
 
 export const DEFAULT_TASK = "default";
 
+/** The earliest start of a task's records, where one has started. */
 function startOf(task: StepTask): string | undefined {
   let earliest: string | undefined;
   for (const record of task.steps ?? []) {
@@ -82,6 +100,8 @@ function startOf(task: StepTask): string | undefined {
   return earliest;
 }
 
+/** The end of a stopped last record once another task started after it: the task's architect
+ *  replaced it there. Null otherwise. */
 function replacedAt(task: StepTask, read: readonly StepTask[]): string | null {
   const last = task.steps?.at(-1);
   const stopped = last?.result === "stopped" ? last.ended_at : null;
@@ -93,6 +113,9 @@ function replacedAt(task: StepTask, read: readonly StepTask[]): string | null {
   return replaced ? stopped : null;
 }
 
+/** The end of the task's newest passed merge, unless a step of the task started after it, which
+ *  puts the task back at work. A retro, before or after the merge, changes neither; a failed,
+ *  stopped or running merge is no end. Null where no merge ends the task. */
 function mergedAt(task: StepTask): string | null {
   let merged: string | null = null;
   for (const record of task.steps ?? []) {
@@ -111,6 +134,13 @@ function mergedAt(task: StepTask): string | null {
   return again ? null : end;
 }
 
+/**
+ * The earliest record starts the task. Its merge (`mergedAt`) or a replacement (`replacedAt`)
+ * ends it, and else the issue's close, once it has a record: one whose start never landed ends
+ * there too, with no start. A step record's own end never ends it (spec R7): on an open issue,
+ * with no merge and no replacement, it is open. Only a task with no record of its own never ran:
+ * on a closed issue it carries the close instead.
+ */
 function actualTimes(
   task: StepTask,
   read: readonly StepTask[],
@@ -126,6 +156,16 @@ function actualTimes(
   };
 }
 
+/**
+ * One row per plan task, then one per unmatched Legion task. Only a block of this issue's plan
+ * document matches an estimate or a Legion task. While the issue runs the default plan, tasks
+ * without their own Legion task plan from default's start and are marked ended once it ends. A
+ * replaced default carries none: the issue then runs an owner's plan, so such a task has not
+ * started and plans as any row with no start does. On a closed issue, a task that never ran -
+ * neither it nor a default that carries it has a record - carries the close, once the steps read
+ * has answered; while it stands refused, such a task is ended, with no time.
+ * None of them gets an actual bar.
+ */
 export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): readonly GanttRow[] {
   const read = steps?.tasks ?? [];
   const plan = roleDocument(issue, "plan");
@@ -134,6 +174,9 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
   const timesOf = (one: StepTask) => actualTimes(one, read, issue.closed_at);
   const carrier = read.find((one) => one.task === DEFAULT_TASK && replacedAt(one, read) === null);
   const closed = issue.closed_at === null ? undefined : Date.parse(issue.closed_at);
+  // With no default to carry them, the tasks carry what a default that never ran would: the
+  // close. Only an answered steps read says that nothing ran; while it stands refused, a task of
+  // a closed issue is ended, with no time.
   const carried: Pick<GanttRow, "closed" | "end" | "start"> =
     carrier !== undefined
       ? timesOf(carrier)

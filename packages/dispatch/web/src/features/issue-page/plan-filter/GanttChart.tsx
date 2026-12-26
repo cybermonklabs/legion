@@ -32,35 +32,137 @@ import { CHART_ROW, type DrawnPlace, useGanttKeys } from "./gantt-keys";
 import type { GanttAxis } from "./gantt-time";
 import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from "./plan-order";
 
+/**
+ * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as `planChart`
+ * (`plan-order.ts`) lays them out.
+ * The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). Its caller hands it
+ * the words of each row (`renderLabel`, `renderFacts`, `renderCycle` and `third`), the handlers
+ * of a row's focus and Enter (`onFocusRow`, `onEnterRow`), the landing on the row the address
+ * names (`land`, `onLand`). Its keys are `useGanttKeys` (`gantt-keys.ts`), and its axis's words
+ * and time marks are drawn by `GanttTimeMarks.tsx`.
+ *
+ * The chart draws its head row, then its rows in the layout's order, with the arrows over them.
+ * The head row's groups are, in this order: the heading over the rows' labels; the axis, with
+ * the words of each tick along its foot, "Due" and the date along its top, and "Now" under them;
+ * and the third column's heading, where the caller gives a third column. A row's groups are, in
+ * this order: its words, which are its label, its line of facts and the line of its times; its
+ * track; and the caller's third column, where it gives one. A cycle's row is one group, the
+ * caller's line for the rows that depend on each other.
+ *
+ * The track draws, on the chart's one axis: the planned bar, the step's tint inside a solid rule;
+ * the actual bar, solid in the step's colour; the overrun in the page's orange, from the planned
+ * end to now; the axis's lines, the now line and the due mark. Every shape is at least a few
+ * pixels wide (`spanStyle`). A row that draws no planned bar says why in its track, in muted
+ * words, in the order of `GanttReason`, which gives the conditions of each: "Waits on" and the
+ * label of the row it waits on; "Not run; the issue closed" and the close; "Ended" and its end,
+ * then "start not recorded"; "No estimate"; or "No time recorded for this task". Each arrow joins
+ * the end of the row depended on to the start of the dependent, measured from where the browser
+ * laid out the shapes it joins, in the page's orange and dashed where the actual times break its
+ * order. Each shape stands beside words, since the shapes are hidden from a screen reader and
+ * forced colours change their colours: under its facts a row says when its actual bar started and
+ * ended in the reader's time zone, that it is past its planned end where it draws an overrun,
+ * and the label of each row whose arrow into it warns, which it started before the end of. The
+ * head row names the axis's ticks in the reader's time zone - a tick at the start of a day by its
+ * date, each other by its hour - and "Now" and "Due" with the date at their lines, each ending at
+ * its line.
+ *
+ * Each shape carries what the checks read: `data-plan-bar`, `data-plan-actual` and
+ * `data-plan-overrun`, each with `data-from` and `data-to`; `data-plan-now`, `data-plan-due` and
+ * each tick's `data-plan-tick`, each with `data-at`; and each arrow `data-plan-link` (its two
+ * rows' keys), `data-from`, `data-to` and `data-plan-link-warning` where it is in the warning
+ * colour. Each row element carries `data-plan-bar-row` (its key, also on a row that draws no
+ * shape), `data-plan-end` where its end is known, and `data-plan-reason` (with
+ * `data-plan-waits-on`) where it draws no planned bar. Each time is an instant as
+ * `Date.prototype.toISOString` writes it.
+ *
+ * The chart measures its head row's axis column, and tells its caller how many ticks that column
+ * allows (`onAxisTicks`, `axisTicksFor`): one for each 48 px of it and never more than 12, and
+ * none to tell where no column is drawn, at 760 px and below.
+ *
+ * It is a tree, named as the outline is, and its rows are its items: the outline's own keys work
+ * it, under the ids the outline registers them with (`useTreeKeymap.ts`), so `?` names each once.
+ * Each takes the outline's label but `tree-link` and `tree-edit`, whose labels say what they do
+ * here. Tab from the page itself enters the chart at its one tab stop, the arrows and `j`/`k`
+ * reach the bar rows in order and pass over a cycle's row, Home and End the first and the last
+ * bar row, `f` steps through the focused row's links, Escape gives a row back from its link and
+ * leaves the chart from the row, and Enter is the caller's (`onEnterRow`). A focus anywhere inside
+ * a row - the row's own, or a link of it that a pointer went down on - is the focus on that row:
+ * the row takes the mark, the heavier arrows, the caller's `onFocusRow` and the Tab stop, and the
+ * keys, which find the row that holds the focus, move from there. The focus leaving the chart lets
+ * go of its row as the outline's rows do (`IssueTree.tsx`'s `useReleaseFocus`).
+ *
+ * A cycle's row takes the focus too, as a bar row does, and stands for one of its rows: the one
+ * the address names (`reveal`), else its first. The one Tab stop is the row the reader last stood
+ * on, else the row the address names, else the first bar row, else the first cycle's. Each row
+ * places itself on screen as an outline row does (`NodeRow.tsx`'s `useRowOnScreen`), so the keys
+ * move the focus without the browser's own scroll.
+ *
+ * At 761 px and above each group is a column of the chart (`CHART_COLUMNS`). At 760 px and below
+ * the head row and the arrows are not drawn, and each row is one card on which its groups wrap:
+ * from the top, the label on a line of its own, the track with its shapes and time marks, and then
+ * one line that holds the facts and the third column, whose entries wrap inside it where they
+ * must. Due words have their own band in the track so neither bar can cover them.
+ */
+
+/** The most ticks the axis allows on a column `width` px wide: one for each 48 px of it, and
+ *  never more than 12 (R4). */
 export function axisTicksFor(width: number): number {
   return Math.min(12, Math.floor(width / 48));
 }
 
+/** What the chart is drawn from: its layout, the words of its rows, and its caller's handlers. */
 export interface GanttChartProps {
+  /** Whether the chart draws the row of `key`: every row unless the caller says otherwise. A
+   *  cycle is drawn where any of its rows is. A row not drawn is still a row of the layout, so
+   *  a row that waits on it names it. */
   readonly draws?: (key: string) => boolean;
+  /** The heading over the rows' labels. */
   readonly heading: string;
+  /** Whether the page takes Escape from a row before the chart is left. */
   readonly holdsEscape: boolean;
+  /** The row the address names while it is the chart's to put the focus on. */
   readonly land: string | undefined;
+  /** `planChart`'s answer. */
   readonly layout: GanttLayout;
+  /** Tells the caller how many ticks the head row's axis column allows (`axisTicksFor`), and
+   *  `undefined` where no axis column is drawn. */
   readonly onAxisTicks: (ticks: number | undefined) => void;
+  /** Enter on a row, by the key of the row it stands for. */
   readonly onEnterRow: (key: string) => void;
+  /** A row taking the focus, by the key of the row it stands for. */
   readonly onFocusRow: (key: string) => void;
+  /** Lands on `row`, the element of the row the address names (`land`), by that row's key. */
   readonly onLand: (row: HTMLElement, key: string) => void;
+  /** A cycle's line, which its row draws in place of a label, facts and a track. */
   readonly renderCycle: (rows: readonly GanttRow[]) => ReactNode;
+  /** A row's line of facts. */
   readonly renderFacts: (row: GanttRow) => ReactNode;
+  /** A row's label, also drawn after "Waits on" in the track of a row that waits on it. */
   readonly renderLabel: (row: GanttRow) => ReactNode;
+  /** The row the address names: the row a cycle's row stands for where it is one of its own. */
   readonly reveal: string | undefined;
+  /** The marks a row's element spreads, by the key of the row it stands for. */
   readonly rowMarks: (key: string) => Readonly<Record<string, string>>;
+  /** A third column, with its heading. */
   readonly third?: {
     readonly heading: string;
     readonly render: (row: GanttRow) => ReactNode;
   };
+  /** The reader's time zone, which the ticks and the due mark name their times in. */
   readonly timeZone: string;
 }
 
+/** The chart's columns, as the prototype's `.prow` divides them: the row's label, the time, and
+ *  the third column where the caller gives one; at 1240 px and below the checkpoint's narrower
+ *  outer columns. At 760 px and below the head row is not drawn and each row is a card that lays
+ *  its parts out itself (`BarRow`, `.pitem`). "And below" is one pixel over the width: Tailwind
+ *  writes an arbitrary `max-[N]:` as `(width < N)`, so `max-[1241px]:` and `max-[761px]:` take
+ *  1240 px and 760 px themselves, as the header's `(max-width: 760px)` does (`NodeRow.tsx`'s
+ *  `NODE_ROW_LAYOUT`). */
 const CHART_COLUMNS =
   "grid min-w-0 grid-cols-[330px_minmax(0,1fr)_320px] max-[1241px]:grid-cols-[260px_minmax(0,1fr)_220px]";
 
+/** The chart's columns where the caller gives no third. */
 const CHART_COLUMNS_TWO =
   "grid min-w-0 grid-cols-[330px_minmax(0,1fr)] max-[1241px]:grid-cols-[260px_minmax(0,1fr)]";
 
@@ -69,13 +171,16 @@ const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQ
 const FOCUSED =
   "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] max-[761px]:bg-page-paper max-[761px]:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";
 
+/** The shapes an arrow may meet, in the order one is looked for where several meet it. */
 const SHAPES = ["data-plan-bar", "data-plan-overrun", "data-plan-actual"] as const;
 
+/** One arrow as the browser laid out the shapes it joins. */
 interface DrawnLink {
   readonly arrow: GanttArrow;
   readonly d: string;
 }
 
+/** The arrows over the rows, and the box they are drawn in. */
 interface DrawnLinks {
   readonly height: number;
   readonly paths: readonly DrawnLink[];
@@ -84,10 +189,14 @@ interface DrawnLinks {
 
 const NO_LINKS: DrawnLinks = { height: 0, paths: [], width: 0 };
 
+/** No rows: what a row that started before the end of none says. */
 const NO_ROWS: readonly GanttRow[] = [];
 
+/** The dash of an arrow whose actual times break its order, so its colour is not all that tells
+ *  it from the other arrows. */
 const WARNING_DASH = "5 3";
 
+/** The box of the first shape of `row` whose `side` is `at`, where one is drawn. */
 function shapeAt(
   row: HTMLElement | undefined,
   side: "data-from" | "data-to",
@@ -102,6 +211,7 @@ function shapeAt(
   return undefined;
 }
 
+/** Whether two arrows are drawn alike. */
 function sameArrow(one: GanttArrow, other: GanttArrow): boolean {
   return (
     one.from === other.from &&
@@ -133,6 +243,7 @@ export function GanttChart({
   const chart = useRef<HTMLDivElement | null>(null);
   const axisColumn = useRef<HTMLDivElement | null>(null);
   const columns = third === undefined ? CHART_COLUMNS_TWO : CHART_COLUMNS;
+  // The places the chart draws, in the layout's order.
   const places = useMemo(
     () =>
       layout.rows.flatMap((line): DrawnPlace[] => {
@@ -149,6 +260,7 @@ export function GanttChart({
       }),
     [draws, layout.rows, reveal]
   );
+  // Every row of the layout by its key, drawn or not, for the label of a row another waits on.
   const rowOf = useMemo(
     () =>
       new Map(
@@ -172,8 +284,11 @@ export function GanttChart({
     setStop(place.key);
     onFocusRow(place.stands);
   };
+  // The chart lets go of its focused row by its caller's rule: its mark and its heavier arrows go
+  // as the outline's row lets go of its look. A focus moving within the chart is no leave.
   const leave = useCallback(() => setFocused(undefined), []);
   const blur = useReleaseFocus({ editing: false, onLeave: leave });
+  // The row the address names takes the focus by the caller's landing, once it is drawn.
   useEffect(() => {
     if (land === undefined) return;
     const index = places.findIndex((place) => place.stands === land);
@@ -183,6 +298,9 @@ export function GanttChart({
     onLand(row, land);
   }, [land, onLand, places]);
 
+  // The ticks the head row's axis column allows, and the arrows, from where the browser laid the
+  // rows out, each read again whenever the chart's box changes. An arrow whose row is not drawn,
+  // or no shape of which meets its end, is not drawn.
   const [links, setLinks] = useState<DrawnLinks>(NO_LINKS);
   const tellTicks = useRef(onAxisTicks);
   tellTicks.current = onAxisTicks;
@@ -218,6 +336,7 @@ export function GanttChart({
           { arrow, d: `M${x1} ${y1} C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2 - 1} ${y2}` },
         ];
       });
+      // A pass that finds every arrow where it was keeps the arrows held, and draws nothing anew.
       setLinks((previous) =>
         previous.height === frame.height &&
         previous.width === frame.width &&
@@ -251,6 +370,7 @@ export function GanttChart({
           }).format(due - 1),
     [due, timeZone]
   );
+  // The instants a row's times are written in: the date and the hour in the reader's zone.
   const when = useMemo(() => {
     const format = new Intl.DateTimeFormat(undefined, {
       day: "numeric",
@@ -262,6 +382,7 @@ export function GanttChart({
     });
     return (at: number) => format.format(at);
   }, [timeZone]);
+  // The rows each row started before the end of: the rows of its warning arrows.
   const startedEarly = useMemo(() => {
     const early = new Map<string, GanttRow[]>();
     for (const arrow of layout.arrows) {
@@ -277,7 +398,10 @@ export function GanttChart({
       data-plan-chart=""
       ref={chart}
     >
-      {}
+      {/* The head row's columns are the rows' heading, the axis and the third column's heading:
+          the axis is drawn in a cell of its own, as tall as the row, which holds it as a row's
+          track holds its own, so the third heading stands over its column and every line of the
+          axis inside the time's column. */}
       <div className={`${columns} min-h-14 items-center max-[761px]:hidden`} data-plan-head="">
         <span className={`px-3.5 ${CAP}`} {...pageChrome}>
           {heading}
@@ -329,7 +453,10 @@ export function GanttChart({
           )
         )}
       </div>
-      {}
+      {/* Decoration over the rows: each row's facts and times say what it waits on and which row
+          it started before the end of. The arrows of the row the reader is on are drawn heavier
+          in the step's colour, an arrow whose actual times break its order in the page's orange
+          and dashed, and the rest in the quiet grey. */}
       <svg
         aria-hidden="true"
         className="pointer-events-none absolute top-0 left-0 overflow-visible max-[761px]:hidden"
@@ -361,6 +488,15 @@ export function GanttChart({
   );
 }
 
+/**
+ * One cycle's row of the chart: the caller's line for the rows that depend on each other, and a
+ * row the focus stands on as it does on a bar row. It stands for one of its rows - the one the
+ * address names where it is one of the cycle's, else its first - whose marks it spreads
+ * (`marks`), so the page's `[data-node-row]` readers reach it as any row.
+ * `data-plan-cycle-row` holds every row's key, one space between two (`cycleKey`). It places
+ * itself on screen as an outline row does (`useRowOnScreen`), and its focus is marked as a bar
+ * row's is, not by colour alone.
+ */
 function CycleRow({
   cycle,
   cycleKey,
@@ -399,6 +535,9 @@ function CycleRow({
   );
 }
 
+/** What a row that draws no planned bar says in its track (R2): "Waits on" and the label of the
+ *  row it waits on; its end and that its start is not recorded; that it never ran and when the
+ *  issue closed; that no time is recorded for it; or "No estimate". */
 function Reason({
   bars,
   renderLabel,
@@ -439,6 +578,12 @@ function Reason({
   );
 }
 
+/** What a row says of its shapes, which are hidden from a screen reader: when its actual bar
+ *  started and ended, that it is past its planned end where it draws an overrun, and the label of
+ *  each row it started before the end of; nothing where it has none of these. A row whose end is
+ *  known and whose start is not says its end in its track (`Reason`). At 760 px and below its
+ *  parts join the card's line after the facts. A space stands between two parts, so the row's
+ *  name reads them apart; the line's flex box draws no space of its own there. */
 function RowTimes({
   bars,
   renderLabel,
@@ -493,6 +638,27 @@ function RowTimes({
   );
 }
 
+/**
+ * One row of the chart (the prototype's `.prow`, and its `.pitem` card at 760 px and below): its
+ * words - its label, its line of facts and the line of its times - its track, and the third
+ * column. The row's name is what it draws, which begins with its label. The track draws the row's
+ * shapes on the chart's one axis, its reason where it draws no planned bar, the axis's lines, the
+ * now line and the due mark.
+ *
+ * At 761 px and above the row is the chart's columns. At 760 px and below it is one card that
+ * draws, from the top, the label, the track, and one line, wrapping where it must, with the facts
+ * and the third column. Each part is drawn once, in the order the row's name reads them: the card
+ * is a wrapping flex box, the columns' own boxes give their parts to it (`display: contents`),
+ * and the label and the track each take a line of their own ahead of the rest (`order`), so the
+ * track is the one part drawn out of the document's order. It stands 8 px under the label and over
+ * the line under it: 3 px of its own margin and the card's 5 px between two lines, which also
+ * separates the facts' lines where they wrap.
+ *
+ * A focus inside the row, on one of its links as well as on the row, takes the focus for it
+ * (`GanttChart`). The focused row places itself on screen, clear of the band that stays at the
+ * top, and a press on it is left where the reader pressed, as on an outline row
+ * (`NodeRow.tsx`'s `useRowOnScreen`).
+ */
 function BarRow({
   axis,
   bars,
@@ -522,10 +688,13 @@ function BarRow({
   onFocus: () => void;
   renderFacts: GanttChartProps["renderFacts"];
   renderLabel: GanttChartProps["renderLabel"];
+  /** The rows it started before the end of: the rows of its arrows in the warning colour. */
   startedEarly: readonly GanttRow[];
   tabStop: boolean;
   third: GanttChartProps["third"];
+  /** The row it waits on, where it draws no planned bar for want of that row's end. */
   waitsOn: GanttRow | undefined;
+  /** An instant in the words of the reader's zone. */
   when: (at: number) => string;
 }): ReactNode {
   const { actual, end, overrun, planned, reason, row } = bars;

@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:te
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -230,6 +230,8 @@ const PLAN_ARTIFACT = "artifact-plan";
 
 const ANSWERED: PlanReads = { state: "answered" };
 
+/** What the slot hands the body beside its tree (`slots/view-plan.tsx`): the issue's due date,
+ *  the steps read's answer and whether a words filter is on. */
 interface BodyGiven {
   readonly due?: string;
   readonly filtered?: boolean;
@@ -256,6 +258,7 @@ function renderBody(
     reads = ANSWERED,
     reveal,
     sizes,
+    wrap,
     written,
     ...beside
   }: BodyGiven & {
@@ -267,6 +270,8 @@ function renderBody(
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
     sizes?: Readonly<Record<string, number>>;
+    /** What the body is drawn inside, for a case that needs a Suspense boundary over it. */
+    wrap?: (drawn: ReactNode) => ReactNode;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -341,14 +346,23 @@ function renderBody(
       </MemoryRouter>
     </ReferenceNamesProvider>
   );
+  const drawn = (
+    shown: TreeNode,
+    held: PlanReads,
+    names: PublishedReferences,
+    given: BodyGiven
+  ): ReactNode => {
+    const body = draw(shown, held, names, given);
+    return wrap === undefined ? body : wrap(body);
+  };
   const view = render(
-    draw(root, reads, published ?? publishedFor(root), beside),
+    drawn(root, reads, published ?? publishedFor(root), beside),
     container === undefined ? {} : { container }
   );
   return {
     ...view,
     redraw: (shown, held, names, given) =>
-      view.rerender(draw(shown, held, names ?? publishedFor(shown), given ?? beside)),
+      view.rerender(drawn(shown, held, names ?? publishedFor(shown), given ?? beside)),
   };
 }
 
@@ -378,8 +392,12 @@ async function showSteps(view: RenderResult): Promise<void> {
 
 const MINUTE = 60_000;
 
+/** The clock of the cases that fix one: the moment v-plan reads the chart at. */
 const NOW = Date.parse("2026-11-24T19:00:00Z");
 
+/** One shape of a row as the chart marks it (`selector`: `[data-plan-bar]`, `[data-plan-actual]`
+ *  or `[data-plan-overrun]`), from and to in epoch milliseconds, or null where the row draws
+ *  none. */
 function shapeOf(row: Element, selector: string): { from: number; to: number } | null {
   const shape = row.querySelector(selector);
   if (shape === null) return null;
@@ -389,20 +407,28 @@ function shapeOf(row: Element, selector: string): { from: number; to: number } |
   };
 }
 
+/** Where a row's now line stands, in epoch milliseconds. */
 function nowOf(row: Element): number {
   return Date.parse(row.querySelector("[data-plan-now]")?.getAttribute("data-at") ?? "");
 }
 
+/** How long after now a row's planned bar starts, in milliseconds. */
 function sinceNow(row: Element): number {
   return (shapeOf(row, "[data-plan-bar]")?.from ?? Number.NaN) - nowOf(row);
 }
 
+/** What a row's facts say of its estimate: their first part. */
 function estimateOf(row: Element): string | undefined {
   return row.querySelector("[data-plan-facts] > span")?.textContent ?? undefined;
 }
 
+/** Every task of the three-task plans below holds a size of 30 minutes. */
 const HALF_HOURS = { t1: 30, t2: 30, t3: 30 } as const;
 
+// The Plan filter opens on the chart, and its one control switches to the ordered steps: one row
+// per task, its planned bar starting where every task it needs ends, each row labelled with the
+// task's first line and saying its estimate. Every task holds a size of 30 minutes in the plan's
+// blocks, so each has a known end and the arrows join two drawn bars.
 test("the plan opens on the chart: one bar per step, each after every step it needs", () => {
   setViewport(1440);
   const whole = issue([
@@ -421,6 +447,10 @@ test("the plan opens on the chart: one bar per step, each after every step it ne
       "false"
     );
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
+    // One planned bar per step, 30 minutes long, each starting where the step it needs ends:
+    // the first, which needs nothing and has no Legion task, at now. Its row says its estimate.
+    // The axis runs from now to the last bar's end, so the bars stand at its start, a third of
+    // the way along and two thirds.
     const bars = ["t1", "t3", "t2"].map((id) => shapeOf(rowOf(view, id), "[data-plan-bar]"));
     expect(bars.map((bar) => (bar === null ? null : bar.to - bar.from))).toEqual([
       30 * MINUTE,
@@ -703,6 +733,59 @@ test("an address naming a step puts the focus on its bar's row", async () => {
   }
 });
 
+// The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides this
+// page instead of taking it away. A Back drawn before that code arrives draws the same chart
+// again, with the state it already held: the browser dropped the focus of the row while the page
+// was hidden, and the chart lands the address's step again. The browser row that meets this is
+// "the Plan chart drawn again after the shell's fallback lands the address's step" in
+// `e2e/issue-page-k.e2e.ts`.
+test("the chart drawn again after the shell's fallback lands the address's step again", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const code = Promise.withResolvers<void>();
+  const held: { loading?: Promise<void> } = {};
+  const Hold = (): null => {
+    if (held.loading !== undefined) throw held.loading;
+    return null;
+  };
+  const view = renderBody(root, {
+    reveal: [root, named],
+    wrap: (drawn) => (
+      <Suspense fallback={<p>A page is loading</p>}>
+        <Hold />
+        {drawn}
+      </Suspense>
+    ),
+  });
+  try {
+    await waitFor(() => expect(focusedRow()).toBe(D("t2")));
+
+    held.loading = code.promise;
+    await act(async () => {
+      view.redraw(root, ANSWERED);
+    });
+    expect(
+      view.queryByText("A page is loading"),
+      "the page was taken away instead of hidden under the fallback"
+    ).not.toBeNull();
+    // The browser drops the focus of an element it no longer draws.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    held.loading = undefined;
+    await act(async () => {
+      code.resolve();
+      view.redraw(root, ANSWERED);
+    });
+    await waitFor(
+      () => expect(focusedRow(), "the chart drawn again landed on no step").toBe(D("t2")),
+      { timeout: 5_000 }
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an address opened before the reads answer lands on its step once they answer", async () => {
   setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
@@ -943,6 +1026,8 @@ function issueRead(verification?: Artifact): IssueDetails {
   };
 }
 
+/** A plan task's block, as the plan document's blocks read holds it, with its `size` item, of kind
+ *  `minutes`, as the server answers it, a JSON number of minutes, where a case gives one. */
 function taskBlock(id: string, size?: number): ArtifactBlock {
   return {
     attributes: size === undefined ? [] : [{ kind: "minutes", name: "size", value: size }],
@@ -955,6 +1040,7 @@ function taskBlock(id: string, size?: number): ArtifactBlock {
   };
 }
 
+/** The issue's steps read with no Legion task, as the read answers an issue Legion never ran. */
 const NO_STEPS: IssueSteps = { issue: KEY, tasks: [] };
 
 function slotClient({
@@ -1608,6 +1694,7 @@ test("tasks that need each other are one line at their place, and rows at that p
     second,
     task("t1", { parentLine: serves("r1", "The page draws the conversation") }),
   ]);
+  // The address names the cycle's second task. Every task holds 30 minutes.
   const view = renderBody(root, {
     reveal: [root, second],
     sizes: { t1: 30, t4: 30, t5: 30, t6: 30 },
@@ -1719,6 +1806,7 @@ test("a task whose needs names a task the plan does not hold keeps the plan's ow
   );
   try {
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1")]);
+    // Both plan from now, and the need of a task the plan does not hold makes t2 wait on nothing.
     expect(
       ["t2", "t1"].map((id) => [
         sinceNow(rowOf(view, id)),
@@ -1847,10 +1935,21 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
   }
 });
 
+// The Gantt chart: the shapes it draws, what a row says where it draws no
+// planned bar, the axis and its clock, the due mark, the keys and the kinds of row; and through the
+// slot, what it draws while each of its reads is out, refused or moved by a refresh (check
+// v-reads).
+
+// R4: the chart allows one tick for each 48 px of its axis column, and never more than 12: no tick
+// on a column too narrow for one label, one tick below 96 px and two from 96 px, four on the
+// column a 1024 px window draws beside the Contents pane, and 12 from 576 px up.
 test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
   expect([47, 95, 96, 228, 624, 700].map(axisTicksFor)).toEqual([0, 1, 2, 4, 12, 12]);
 });
 
+/** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
+ *  zone, with no handler of the page's: for the shapes of rows given as the chart's own type
+ *  rather than made from a plan. */
 function renderChart(
   rows: readonly GanttRow[],
   { due, now }: { due?: string; now: number }
@@ -1877,12 +1976,15 @@ function renderChart(
   );
 }
 
+/** The drawn row of `key` in a chart, whatever kind of row it is. */
 function chartRow(view: RenderResult, key: string): HTMLElement {
   const row = view.container.querySelector<HTMLElement>(`[data-plan-bar-row="${CSS.escape(key)}"]`);
   if (row === null) throw new Error(`the chart draws no row of ${key}`);
   return row;
 }
 
+// R3: an arrow is marked as in the warning colour only where the actual times break its order: X
+// started while Y, which X is blocked by, had not ended. Z, blocked by Y too and not started, is not.
 test("only the arrow whose actual times break its order carries `data-plan-link-warning`", () => {
   const view = renderChart(
     [
@@ -1916,6 +2018,7 @@ test("only the arrow whose actual times break its order carries `data-plan-link-
   }
 });
 
+/** The instants a row's times are written in, as the chart writes them in the reader's zone. */
 function rowTimes(): Intl.DateTimeFormat {
   return new Intl.DateTimeFormat(undefined, {
     day: "numeric",
@@ -1927,12 +2030,20 @@ function rowTimes(): Intl.DateTimeFormat {
   });
 }
 
+/** A row's name: its label, then its words, matched as they are written. */
 function named(label: string, words: string): RegExp {
   return new RegExp(
     `^${label}${words === "" ? "" : `\\s*${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`}$`
   );
 }
 
+// R6539 M2: the actual bar, the overrun and the arrows are hidden from a screen reader, so each row
+// says in words what they show, and its name reads them. Y, which ran from 17:00 to 18:30, says when
+// it started and ended. X, which started at 18:00 while Y was open and is past its planned end of
+// 18:30, says when it started, that it is past its planned end and that it started before the end
+// of Y. Z, which has not started and is not past its planned end, says none of these. The arrow
+// from Y to X, in the warning colour, is dashed, so its colour is not all that tells it apart; the
+// arrow from Y to Z is not.
 test("a row's name says when it ran, that it is past its planned end and which row it started before the end of, and its warning arrow is dashed", () => {
   const view = renderChart(
     [
@@ -1972,6 +2083,11 @@ test("a row's name says when it ran, that it is past its planned end and which r
   }
 });
 
+// TD6539 N2, as the plan owner ruled. S, a finished task whose end landed at 18:30 and whose
+// start never did, draws no bar and says in its track "Ended" and its end, then that its start is
+// not recorded; its name says its end once. N, a task that never ran on an issue closed at 18:50,
+// draws no bar and says it did not run and when the issue closed. C, a task a default that has
+// ended carries, with no record of its own, draws no bar and says no time is recorded for it.
 test("a finished task with no start says when it ended and that its start is not recorded, a task that never ran says when the issue closed, and a carried task with no record says no time is recorded", () => {
   const view = renderChart(
     [
@@ -2002,6 +2118,8 @@ test("a finished task with no start says when it ended and that its start is not
     ]);
     expect(ended).toBe(`Ended ${format.format(NOW - 30 * MINUTE)}; start not recorded`);
     expect(notRun).toBe(`Not run; the issue closed ${format.format(NOW - 10 * MINUTE)}`);
+    // The name says S's end once, and the words after it. The test's DOM parts two sibling spans
+    // with a space when it computes a name, so it reads one between the time and those words.
     expect(chartRow(view, "S")).toHaveAccessibleName(
       new RegExp(`^S\\s*${endedAt}\\s?${PLAN_WORDS.start_not_recorded}$`)
     );
@@ -2011,6 +2129,10 @@ test("a finished task with no start says when it ended and that its start is not
   }
 });
 
+// TD6539 F2: an actual bar whose end `planChart` holds at its start - here a step the server
+// started 3 minutes after the browser's now - has no length; it is drawn from its start at the
+// narrowest width a shape takes. A shape of no length at the axis's end grows to the left from
+// there, so it stays inside the column.
 test("an actual bar with no length is drawn from its start at the narrowest width, inside its column", () => {
   const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   const started = NOW + 3 * MINUTE;
@@ -2060,6 +2182,9 @@ test("ticks follow the reader's clock across local midnight", () => {
   }
 });
 
+// R2, R6: a row that draws no planned bar says why in its track, in muted words: a task with no
+// size says "No estimate", and a task that waits on a row whose end is not known says "Waits on"
+// and that row's label, the task's own line.
 test("a row with no planned bar says why in its track: Waits on and a label, or No estimate", () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
@@ -2089,6 +2214,9 @@ test("a row with no planned bar says why in its track: Waits on and a label, or 
   }
 });
 
+// R4: the chart takes now again each minute (`useMinute`), so a minute later the now line, the
+// overrun of a task open past its planned end and that task's end, which is now while it is open,
+// each stand one minute on. The task's Legion task started an hour ago, and it holds 30 minutes.
 test("the now line, the overrun and an open row's end move when a minute passes", async () => {
   setViewport(1440);
   await onFakeClock(async () => {
@@ -2134,6 +2262,7 @@ test("the now line, the overrun and an open row's end move when a minute passes"
   });
 });
 
+/** Each fact a row's body draws under Steps (`NodeFacts`), as its label and its value. */
 function stepFactsOf(row: HTMLElement): [string, string][] {
   return [...row.querySelectorAll("[data-node-body] dt")].map((term) => [
     term.textContent ?? "",
@@ -2141,6 +2270,8 @@ function stepFactsOf(row: HTMLElement): [string, string][] {
   ]);
 }
 
+// Under Steps a task's row says its estimate as its row in the chart does, and a task that holds
+// no size says "No estimate": a fact of the row's body, which the focused row draws.
 test("under Steps a task says its estimate, and a task with no size says No estimate", async () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1"), task("t2")]), { sizes: { t1: 45 } });
@@ -2157,6 +2288,9 @@ test("under Steps a task says its estimate, and a task with no size says No esti
   }
 });
 
+// R8: the chart registers the outline's keys under the ids the outline registers them with, each
+// once, so `?` names each once: its one tab stop's key, and j, Down, k, Up, Home, End, f, Enter
+// and Escape.
 test("the chart registers its one tab stop and the outline's nine keys under the outline's ids", () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1")]), { sizes: { t1: 30 } });
@@ -2191,6 +2325,11 @@ test("the chart registers its one tab stop and the outline's nine keys under the
   }
 });
 
+// R6, R8: each kind of row's key, label, what the focus on it puts in Details, where Enter on it
+// goes, and whether it is a row under Steps and under a words filter. A Legion task that no plan
+// task stands behind - Legion's run and another - puts nothing in Details, so the issue's own
+// facts come back; Enter on it goes nowhere, and it is no row under Steps or under a words
+// filter. A cycle's row stands for the task the address names, else its first.
 test("each kind of row takes the focus, Details and Enter as its kind says", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -2232,6 +2371,8 @@ test("each kind of row takes the focus, Details and Enter as its kind says", asy
       cycle?.querySelector("[data-plan-cycle]")?.textContent?.startsWith(PLAN_WORDS.cycle),
     ]).toEqual([`${D("t5")} ${D("t6")}`, D("t5"), true]);
 
+    // A task's row and the cycle's put their task in Details, and Enter goes to it in the
+    // conversation; every other row puts the issue's own facts back, and Enter goes nowhere.
     const entered: [string, string | null | undefined, string | null | undefined][] = [];
     for (const [key, row] of [
       [D("t1"), chartRow(view, D("t1"))],
@@ -2251,12 +2392,15 @@ test("each kind of row takes the focus, Details and Enter as its kind says", asy
       ["spike", "", "nowhere"],
       ["cycle", D("t5"), conversationPath(first)],
     ]);
+    // Under Steps the tasks are rows and the cycle the line above them; no other row is drawn.
     await showSteps(view);
     expect(rowIds(view.container)).toEqual([D("t1"), D("t5"), D("t6")]);
     expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(1);
   } finally {
     view.unmount();
   }
+  // Under a words filter that leaves the own task alone, the chart draws it and no row that no
+  // task stands behind.
   const filtered = renderBody(
     { ...root, children: [own], held: 1 },
     { filtered: true, plan: root.children, sizes, stepsRead }
@@ -2268,14 +2412,20 @@ test("each kind of row takes the focus, Details and Enter as its kind says", asy
   }
 });
 
+/** The view's empty tree: busy while a read is out. */
 function emptyTree(view: RenderResult): Element | null {
   return view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`);
 }
 
+/** The page's names read, answered with no name, which every case through the slot sends. */
 function spyNames() {
   return spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
 }
 
+// Check v-reads: while the plan's blocks read is out, no row says "No estimate"; once it answers,
+// each task whose size is a number from 1 to 10,000 minutes, as the server answers it, shows its
+// estimate as `estimateWords` writes it, its planned bar as long, and the tasks with 0, with
+// 10,001 and with no size say "No estimate" and draw no planned bar.
 test("while the plan's blocks read is out no row says No estimate, and once it answers each size reads as `estimateWords` writes it", async () => {
   setViewport(1440);
   const planAnswer = Promise.withResolvers<ArtifactBlock[]>();
@@ -2329,6 +2479,8 @@ test("while the plan's blocks read is out no row says No estimate, and once it a
   }
 });
 
+// With both documents' blocks answered and the steps read out, the view draws no row - no task
+// drawn as one Legion never ran before Legion's runs are in - and its tree reads busy.
 test("with the blocks answered and the steps read out, the view draws no row and its tree is busy", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
@@ -2347,6 +2499,7 @@ test("with the blocks answered and the steps read out, the view draws no row and
   }
 });
 
+/** The steps read of Legion's run and of t1, each still running for the last hour. */
 function runningSteps(): IssueSteps {
   const started = new Date(Date.now() - 60 * MINUTE).toISOString();
   return {
@@ -2370,6 +2523,11 @@ function runningSteps(): IssueSteps {
   };
 }
 
+// Check v-reads, R6: the steps read refused before it first answered draws a failed line of its
+// own, "Could not load Legion's runs.", with a Retry, over the chart; both documents' blocks have
+// answered, so it hides no row, and no row has an actual bar. Its Retry asks the steps read alone
+// again, and once that read answers the line leaves, and the actual bars and Legion's run are
+// drawn.
 test("a refused steps read draws its own line over the chart with no actual bar, and its Retry asks the steps read alone again", async () => {
   setViewport(1440);
   const again = Promise.withResolvers<IssueSteps>();
@@ -2433,6 +2591,9 @@ test("a refused steps read draws its own line over the chart with no actual bar,
   }
 });
 
+// R6: a refused steps read's line stands beside the failed lines of the plan's and the spec's
+// reads. The plan's blocks read and the steps read refused together draw both lines, each with its
+// own Retry; the view draws the plan's first.
 test("a refused steps read draws its line after a refused plan read's line, each with its own Retry", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockRejectedValue(new Error("refused"));
@@ -2465,6 +2626,8 @@ test("a refused steps read draws its line after a refused plan read's line, each
   }
 });
 
+// Check v-reads: an issue that runs the default plan, with no plan task and a steps read that
+// holds Legion's task `default` alone, draws the switch and one row, Legion's run.
 test("an issue whose steps read holds only the task default draws the switch and one row, Legion's run", async () => {
   setViewport(1440);
   const names = spyNames();
@@ -2504,6 +2667,8 @@ test("an issue whose steps read holds only the task default draws the switch and
   }
 });
 
+// An issue with no plan task and a steps read with no task draws the empty line and no switch,
+// after the one steps read the view sends.
 test("an issue with no plan task and no Legion task draws the empty line and no switch, after one steps read", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2520,6 +2685,9 @@ test("an issue with no plan task and no Legion task draws the empty line and no 
   }
 });
 
+// An address that names a task, with the steps read out: no row, and the view tells the stage
+// nothing; once the steps read answers, the rows are drawn, the task's row takes the focus, and
+// the view tells the stage it draws the task only then, with the task's row drawn.
 test("an address naming a task lands on its row once the steps read answers, and the view tells the stage only then", async () => {
   setViewport(1440);
   const steps = Promise.withResolvers<IssueSteps>();
@@ -2550,6 +2718,9 @@ test("an address naming a task lands on its row once the steps read answers, and
   }
 });
 
+// Check v-reads, R4: the slot hands the body the issue's due date (`due_date`), which draws the
+// due mark at the end of that day on the reader's clock; an issue read with no due date draws
+// none.
 test("the issue's due date draws the due mark, and an issue with no due date draws none", async () => {
   setViewport(1440);
   const names = spyNames();
@@ -2575,6 +2746,9 @@ test("the issue's due date draws the due mark, and an issue with no due date dra
   }
 });
 
+// A refresh that reaches the steps read - here one that names it exactly, as an event of the
+// issue that comes with a phase moving does (`changesSteps`) - starts the Steps tab's catch-up: a
+// read at once and again at 2 s. The view mounted over a steps read its cache holds sent none.
 test("a refresh that reaches the steps read asks it again at once, and again at the catch-up's 2 s", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2598,6 +2772,9 @@ test("a refresh that reaches the steps read asks it again at once, and again at 
   }
 });
 
+// The view's reads follow events, never the age of an answer: mounted again past the steps
+// read's 30 s of freshness with no event between, it sends no steps read and draws its rows as
+// before; nor does it read at 2, 5 or 15 s after the mount.
 test("the view mounted again past 30 s with no event between sends no steps read", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2634,6 +2811,8 @@ test("the view mounted again past 30 s with no event between sends no steps read
   }
 });
 
+// A refresh marked the steps read stale while the view was not mounted; the view mounted reads it
+// once, and starts no catch-up: no read at 2, 5 or 15 s after it.
 test("a steps read a refresh marked stale while the view was not mounted is read once as it mounts, with no catch-up", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);

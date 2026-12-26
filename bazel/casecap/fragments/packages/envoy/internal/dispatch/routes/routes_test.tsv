@@ -18,6 +18,7 @@
 ["TestAnUnknownAPIPathWritesOneAccessLogLine"]	300
 ["TestAnUnlinkDefeatsACompletionWhoseCodeExchangeIsHeld"]	300
 ["TestAssetCacheKeepsAtMostItsLimitEvictingTheLeastRecentlyUsed"]	300
+["TestAssetTestsGiveTheLogPackageItsOutputBack"]	300
 ["TestAuthAndOriginRefusalsCarryACode"]	300
 ["TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential"]	300
 ["TestAuthStartAsksGoogleForOfflineAccessInTheDomain"]	300
@@ -51,6 +52,7 @@
 ["TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog"]	300
 ["TestDomainSignInUnderAnotherSubjectEndsTheAddressSessions"]	300
 ["TestDomainSignInUnderTheSameSubjectKeepsItsOtherSessions"]	300
+["TestEachPackageMountsOnTheRouterExactlyItsRows"]	300
 ["TestEveryMountOutsideTheTableSaysWhatItAnswersWithoutACredential"]	300
 ["TestEveryPageAndFileCarriesItsSecurityHeaders"]	300
 ["TestGitHubProxyServesPeopleOnlyAndOnlyReads"]	300
@@ -113,7 +115,6 @@
 ["TestStaticHandlerServesBuiltAssets"]	300
 ["TestStaticHandlerServesDistDirectorySpelledThroughDotDot"]	300
 ["TestStaticHandlerServesFaviconIcoAsSvg"]	300
-["TestStaticHandlerServesIndexAtRoot"]	300
 ["TestStaticHandlerServesSpaShellForBrowserDeepLink"]	300
 ["TestStaticHandlerServesSpaShellForUnknownRoute"]	300
 ["TestStaticHandlerWritesNoResponseWhenTheClientCancelsWhileQueuedForTheMemoryCap"]	300

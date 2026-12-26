@@ -105,6 +105,12 @@ func (r *backfillRig) recordSnapshot() string {
 	return snapshot.String()
 }
 
+// The five heads of the plan's backfill step: B1, an open head with no row; B2, one whose record
+// holds a row and a gap; B3, an open pull request's current head whole but for one status context
+// that reads incomplete after a recorded lane gap; B4, a whole head; B5, the head of a pull request
+// merged 31 days before. The backfill reads B1, B2 and B3, never B4 or B5, takes statuses from the
+// commit's status list, each context's newest status, paces its calls, counts them as GitHub
+// sees them by its User-Agent, and a second run stores nothing new.
 func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -211,6 +217,17 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	}
 }
 
+// After a recorded gap, --statuses-only reads the status lists of the open pull requests' current
+// heads whose record holds a row and reads not whole, clears each context it saw, and reads neither
+// a current head the gap left whole (it lost the head's only status, so the head holds no context),
+// nor a former head, nor a merge-group head the gap left incomplete, nor an open head the record
+// holds no row of: a gap may have lost every event of that head, and its statuses alone would make
+// it read whole with its check runs, suites and workflow runs never read. A second gap and a second
+// run clear the contexts again: the run's start is in each message's id, so the second run's
+// answers are not the first run's duplicates. Then a third gap makes two of the heads incomplete
+// again, and the full run reads them and the head with no row, and never the merge-group head,
+// which is no pull request's head.
+// Mutant: --statuses-only lists the heads with no row (fails).
 func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -321,6 +338,11 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	}
 }
 
+// The backfill publishes each context's newest status alone, the first status of it the list
+// names. A held context seen on page 1 of a 2-page list stops the read there; a list read to its
+// end, whose ci/a has three statuses (900 the newest, then 899, then 100 on page 2), still
+// publishes one status of ci/a: four statuses in all, ci/a and ci/other at each head. Mutant: every
+// status of a context published (more than four; fails).
 func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -399,6 +421,9 @@ func statusPages(requests []backfillRequest, sha string) []string {
 	return pages
 }
 
+// A head whose record holds a context on page 3 of its 250-status list alone: the list is read to
+// page 3 and the context is cleared. With page 3 failing, that context stays incomplete and is
+// counted in <u>, while the contexts of pages 1 and 2 are cleared each on its own.
 func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 	for _, failing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("page 3 failing %v", failing), func(t *testing.T) {
@@ -446,6 +471,9 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 	}
 }
 
+// A cold-start head, whose record holds no row and so no context, has its status list read to the
+// end: three pages, with contexts found only on pages 2 and 3 published too. A list of 12 pages
+// is read to its 10th and counted in <p>.
 func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	for _, c := range []struct {
 		name              string
@@ -476,6 +504,9 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	}
 }
 
+// With a limit of 100 and a reading of 34, acme's allowance is 6: over 10 heads, no 60 minutes
+// hold more than 6 of its calls, they go at most one a second, and an answer at 60 % of the limit
+// still holds the next call until its reset.
 func TestTheBackfillKeepsItsOwnCallsInAnySixtyMinutesWithinItsAllowance(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	acme := rig.github.installation("acme", 7, 100)
@@ -517,6 +548,9 @@ func TestTheBackfillKeepsItsOwnCallsInAnySixtyMinutesWithinItsAllowance(t *testi
 	}
 }
 
+// With both limits 100, acme's reading of 40 leaves it no allowance: the backfill asks nothing for
+// acme beyond its token and GET /rate_limit, says so naming the reading and the limit, reads beta's
+// heads, and its last line names the window and both installations' readings and allowances.
 func TestTheBackfillRefusesAnInstallationWithNoAllowance(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 100)
@@ -555,6 +589,8 @@ func TestTheBackfillRefusesAnInstallationWithNoAllowance(t *testing.T) {
 	}
 }
 
+// With --hours 00-06 and the clock at 05:59, the backfill sends nothing from 06:00 to 23:59, reads on
+// from 00:00 the next day, and ends; its last line names the window.
 func TestTheBackfillSendsNoRequestOutsideItsWindow(t *testing.T) {
 	rig := newBackfillRig(t, time.Date(2026, 12, 20, 5, 59, 0, 0, time.UTC))
 	rig.github.installation("acme", 7, 15000)
@@ -584,6 +620,8 @@ func TestTheBackfillSendsNoRequestOutsideItsWindow(t *testing.T) {
 	}
 }
 
+// An answer to acme's token without X-RateLimit-Remaining, or without X-RateLimit-Limit, stops the
+// run for acme, naming the header, and the run goes on for beta.
 func TestTheBackfillStopsOnAMissingRateLimitHeader(t *testing.T) {
 	for _, header := range []string{"Remaining", "Limit"} {
 		t.Run(header, func(t *testing.T) {
@@ -622,6 +660,9 @@ func TestTheBackfillStopsOnAMissingRateLimitHeader(t *testing.T) {
 	}
 }
 
+// Three heads listed at the start: one made whole before the backfill reaches it is skipped, said
+// and counted, and no request names it; a head that loses its wholeness after the start is not
+// added.
 func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
@@ -668,6 +709,9 @@ func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 	}
 }
 
+// Every request the backfill sends carries its User-Agent: the installation lookup and the token
+// mint its App JWT signs as much as each read; and its last line's call count is the fake's count of
+// those requests, GET /rate_limit left out.
 func TestTheBackfillMarksEveryRequestWithItsUserAgent(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
@@ -722,6 +766,8 @@ func (c *callerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return c.base.RoundTrip(req)
 }
 
+// Every call the backfill makes to GitHub counts under the caller kind ci_backfill, and its last
+// line's call count is those calls, GET /rate_limit left out.
 func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
@@ -751,6 +797,9 @@ func TestTheBackfillsCallsCountUnderCIBackfill(t *testing.T) {
 	}
 }
 
+// The backfill publishes a listed status's id, state, context, times and texts, and no creator
+// (INFRA-7179's spec v29 dropped it), though GitHub's list names one. Mutant: the list's creator kept
+// in the body (fails).
 func TestTheBackfillsStatusAnswerNamesNoCreator(t *testing.T) {
 	var status github.RepoStatus
 	listed := `{"id":900,"state":"success","context":"ci/a","created_at":"2026-12-20T00:00:00Z",` +

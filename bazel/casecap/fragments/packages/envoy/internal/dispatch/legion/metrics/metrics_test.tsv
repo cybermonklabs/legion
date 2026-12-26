@@ -10,6 +10,7 @@
 ["TestAHandoffStartsTheNextPhaseAndLeavesNoHourBetweenThem"]	300
 ["TestAMedianInterpolatesBetweenTheClosestRanks"]	300
 ["TestAMergedIssuesWaitForItsChecksIsAPartOfItsOwn"]	300
+["TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline"]	300
 ["TestAMoveOutOfEachSendBackPhaseToImplementingIsASendBack"]	300
 ["TestANullPhaseMarkEndsNoPhase"]	300
 ["TestANullPhaseMarkEndsNoWaitOnAPerson"]	300
@@ -65,7 +66,6 @@
 ["TestFoldIdleTimeAnswersEachRoleItsPartsHold"]	300
 ["TestFoldSlotWaitMergesTheDaysSamplesOfItsCut"]	300
 ["TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOutOfATurn"]	300
-["TestInsertCostQuantiles"]	300
 ["TestKeptForgetsTheIssuesUsedLongestAgo"]	300
 ["TestNoQueueOrParkedHourEntersTheWorkTime"]	300
 ["TestOnlyAnAskOpenedByASessionOfTheIssuesOwnTreeMakesItWaitOnAPerson"]	300

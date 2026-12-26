@@ -18,8 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// poolRoles are the roles the tests' warm pod runs.
 var poolRoles = []string{"architect", "tester"}
 
+// poolRolesDir is a warm pod's roles directory as its roles container mounts it: each role's
+// launcher, gh, private and state directories, the pool token's directory and the store-token
+// directory, every one empty but the pool token.
 func poolRolesDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -41,6 +45,9 @@ func poolRolesDir(t *testing.T) string {
 	return dir
 }
 
+// testAdoption is an adoption of issue for the warm pod whose roles directory is dir: its
+// provision writes `provisioned <issue>` to dir/provisioned, and every secret it carries names
+// the issue, so a file one adoption wrote is told from another's.
 func testAdoption(dir, issue string) shimwire.LauncherAdopt {
 	roles := map[string]shimwire.LauncherAdoptRole{}
 	for _, role := range poolRoles {
@@ -59,6 +66,7 @@ func testAdoption(dir, issue string) shimwire.LauncherAdopt {
 	}
 }
 
+// filesUnder is every regular file under dir, by its path relative to dir, with what it holds.
 func filesUnder(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	files := map[string]string{}
@@ -89,6 +97,12 @@ func newTestPoolLink(t *testing.T, dir string) *poolLink {
 	return link
 }
 
+// The pool launcher writes the git cache's token and CA into the store-token directory under the
+// roles directory, where the vws sidecar's mount of the same volume reads them, each role's
+// launcher token and gh files under that role's own directory, every file owner-only, and runs the
+// workspace provision once with the environment the adoption names. A second adoption of the same
+// issue writes each file anew and provisions nothing again. The control: before the adoption the
+// directories hold the pool token alone, so the files read afterwards are the adoption's.
 func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -151,6 +165,11 @@ func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 	}
 }
 
+// A pool launcher adopted for one issue refuses an adoption of another, writing nothing: every
+// file under the roles directory is the first issue's afterwards, and the provision does not run
+// again. It refuses too, writing nothing, an adoption whose roles are not the roles the pod runs,
+// and one Validate refuses. The control is the same launcher's adoption of its own issue again,
+// which does write, so the comparison sees a write where there is one.
 func TestPoolLauncherWritesNoSecretOfAnotherIssue(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -184,6 +203,11 @@ func TestPoolLauncherWritesNoSecretOfAnotherIssue(t *testing.T) {
 	}
 }
 
+// The adoption's workspace provision runs within a bound, workspace.ProvisionBound in a pod: one
+// that runs past it is stopped, its process group with it, and the adoption is refused with the
+// bound named, the pod staying adopted for its issue and serving no role, so the daemon's next
+// adoption runs the provision again. The control is a provision that ends within the same short
+// bound, which the next adoption runs and the launcher answers OK.
 func TestPoolLauncherBoundsTheProvision(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -213,6 +237,8 @@ func TestPoolLauncherBoundsTheProvision(t *testing.T) {
 	}
 }
 
+// A provision that fails leaves the pod adopted for its issue and serving no role, and the next
+// adoption of the issue runs it again; the control is that second run, which succeeds.
 func TestPoolLauncherRetriesAFailedProvision(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -239,6 +265,8 @@ func TestPoolLauncherRetriesAFailedProvision(t *testing.T) {
 	<-link.ready
 }
 
+// fakePoolDaemon is the daemon's side of a warm pod's launcher stream for Run: it answers every
+// hello, sends the pool hello's connection one adoption, and keeps each role hello's token.
 type fakePoolDaemon struct {
 	listener net.Listener
 	adoption shimwire.LauncherAdopt
@@ -298,6 +326,10 @@ func (d *fakePoolDaemon) serve(conn net.Conn) {
 	}
 }
 
+// A warm pod's launcher run as `legion launcher --pool` says hello with the pod's pool token and
+// no role, serves no role until the daemon adopts the pod, and then says hello for each role with
+// the launcher token the adoption carried, after the provision ran. The control is the order: no
+// role's hello arrives before the adoption's answer.
 func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -353,6 +385,7 @@ func TestPoolLauncherServesRolesAfterAdoption(t *testing.T) {
 	}
 }
 
+// A launcher in --pool mode needs the roles-dir form and names no workspace of its own.
 func TestPoolLauncherConfigRefusals(t *testing.T) {
 	t.Parallel()
 	base := Config{Connect: "tcp://127.0.0.1:1", Sandbox: "pool-x-0", PodUID: "uid", RolesDir: "/roles", Roles: poolRoles, Pool: true}
@@ -367,5 +400,89 @@ func TestPoolLauncherConfigRefusals(t *testing.T) {
 	told.Workspace = "/vws/workspaces/acme/widgets/acme-7"
 	if err := told.validate(); err == nil || !strings.Contains(err.Error(), "--"+WorkspaceFlag) {
 		t.Errorf("a pool launcher told a workspace = %v, want a refusal naming --%s", err, WorkspaceFlag)
+	}
+}
+
+func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	projection := filepath.Join(dir, RoleCredentialsDir)
+	for _, role := range poolRoles {
+		for _, path := range []string{RoleLauncherDir, filepath.Join(RoleGHDir, "owner")} {
+			if err := os.MkdirAll(filepath.Join(projection, "..version", role, path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(filepath.Join("..data", role), filepath.Join(projection, role)); err != nil {
+			t.Fatal(err)
+		}
+		for path, value := range map[string]string{
+			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role,
+			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
+		} {
+			if err := os.WriteFile(filepath.Join(projection, "..version", role, path), []byte(value), 0o440); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Symlink("..version", filepath.Join(projection, "..data")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := prepareRoleFiles(Config{RolesDir: dir, Roles: poolRoles}, filepath.Join(dir, "absent-broker-token")); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range poolRoles {
+		want := map[string]string{
+			filepath.Join(RoleLauncherDir, LauncherTokenFile): "launcher-" + role + "\n",
+			filepath.Join(RoleGHDir, "owner", "hosts.yml"):    "gh-" + role,
+		}
+		if files := filesUnder(t, filepath.Join(dir, role)); !maps.Equal(files, want) {
+			t.Fatalf("slot %s has files %v, want only %v", role, files, want)
+		}
+	}
+}
+
+func TestStartupMakesEachSlotsBrokerKeyDirOnlyWithAToken(t *testing.T) {
+	t.Parallel()
+	for _, mounted := range []bool{true, false} {
+		name := "without token"
+		if mounted {
+			name = "with token"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			roles := t.TempDir()
+			token := filepath.Join(t.TempDir(), "token")
+			if mounted {
+				if err := os.WriteFile(token, []byte("broker-test-token"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, role := range poolRoles {
+				dir := filepath.Join(roles, RoleCredentialsDir, role, RoleLauncherDir)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, LauncherTokenFile), []byte(role+"-launcher"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := prepareRoleFiles(Config{RolesDir: roles, Roles: poolRoles}, token); err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range poolRoles {
+				dir := filepath.Join(roles, ".broker-keys", role)
+				if !mounted {
+					if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("unenrolled %s: Stat(%s) = %v, want not found", role, dir, err)
+					}
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, "enrollment"), []byte(role), 0o600); err != nil {
+					t.Errorf("enrolled %s cannot write its broker key directory: %v", role, err)
+				}
+			}
+		})
 	}
 }

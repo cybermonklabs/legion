@@ -58,15 +58,18 @@
 ["TestCoverageReadsTheSameRowsAtTwiceTheCorpus"]	900
 ["TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes"]	900
 ["TestEnqueueNotifiesOnlyWhenItWritesARow"]	900
+["TestEveryCountedTableCarriesItsCountingTrigger"]	900
 ["TestEveryWriteKeepsTheCounts"]	900
 ["TestFillFailedTellsATimeoutFromAStoppedLoop"]	900
 ["TestForeignRowsAnswersWhatMainsStatementAnswers"]	900
 ["TestForeignRowsReadsEmbeddingsThroughTheModelIndexes"]	900
 ["TestMergeBisectResultsCopiesIntoFreshSlicesNotTheSharedBackingArray"]	900
 ["TestNoBedrockCallCarriesMoreThanItsByteBudget"]	900
+["TestNoOtherIndexCanReadTheWindowKinds"]	900
 ["TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered"]	900
 ["TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds"]	900
 ["TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder"]	900
+["TestProcessBatchACanaryThatFailsMarksNothing"]	900
 ["TestProcessBatchACanaryThatIsItselfThrottledNeverConfirmsAndPropagatesThrottled"]	900
 ["TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters"]	900
 ["TestProcessBatchALonePoisonedRowWithNoBatchSiblingsStillDeadLetters"]	900
@@ -76,6 +79,7 @@
 ["TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow"]	900
 ["TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms"]	900
 ["TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued"]	900
+["TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs"]	900
 ["TestProcessBatchNeverDeadLettersAUniformNonThrottledFailureHoweverManyTimesItRecurs"]	900
 ["TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection"]	900
 ["TestProcessBatchRefusesToMarkStaleContentEmbedded"]	900
@@ -93,6 +97,7 @@
 ["TestSettlingSkipsARowAWriteIsChanging"]	900
 ["TestTheCountsFollowEachEditOfAnIssuesInputsByTheNextRecount"]	900
 ["TestTheCountsLoopRecountsAtLeastEveryElevenMinutes"]	900
+["TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows"]	900
 ["TestTheCoverageReadScansNoTableWithoutAnIndexCondition"]	900
 ["TestTheCoverageRouteSendsNoStatementOfMains"]	900
 ["TestTheFillBacksOffExponentiallyWithFullJitter"]	900

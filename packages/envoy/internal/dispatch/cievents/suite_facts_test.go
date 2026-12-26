@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,12 +18,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// Dispatch's record and the listener's (#6932's cistore.SuiteFacts) keep the same facts of a suite's
+// workflow run from the same workflow_run deliveries, whatever order they arrive in: the workflow
+// file cut to 1,000 bytes on a UTF-8 boundary, the event, the run's id, and each attempt with the
+// first start any delivery gave it: attempt 1's completion, delivered first, gives the start its
+// later requested delivery does not move, as the listener's suite facts keep it. Mutant: the first
+// start overwritten in Dispatch's handler (attempt 1 reads the requested delivery's start; fails).
 func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour))
+	listener, err := cistore.Open(ctx, bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}

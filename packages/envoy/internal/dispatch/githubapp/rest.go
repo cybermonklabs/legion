@@ -56,9 +56,12 @@ type restAnswer struct {
 	primary  bool
 }
 
+// QuotaBodySnapshot reports whether the buffered bytes ended at a real EOF.
 func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.complete }
 func (*restAnswer) Close() error                        { return nil }
 
+// ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
+// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
 type ResponseReadError struct {
 	Status int
 	err    error
@@ -78,6 +81,8 @@ func (e *restPermitRefusal) Unwrap() error { return e.error }
 
 type restRequestPermitKey struct{}
 
+// WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
+// including retries, redirects and token requests. A refused permit sends nothing.
 func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
 }
@@ -310,6 +315,8 @@ type noAnswerError struct{ error }
 
 func (e *noAnswerError) Unwrap() error { return e.error }
 
+// NoAnswer reports whether a REST request failed before receiving a response or while reading
+// a successful response body. It does not report status errors, body size limits or decode errors.
 func NoAnswer(err error) bool {
 	var noAnswer *noAnswerError
 	return errors.As(err, &noAnswer)
