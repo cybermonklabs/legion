@@ -1,0 +1,16 @@
+Control mm-vproduction-severity-ignored of marks-v-production (2): a read that leaves the alert policies' severity unchecked.
+It must fail TestJudgeFailsEachFault, its severity row, then TestMarksVProduction2:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -385,9 +385,6 @@
+ 			if p.Validity != "" {
+ 				problems = append(problems, p.Name+" has a validity error: "+p.Validity)
+ 			}
+-			if p.Severity != policySeverity {
+-				problems = append(problems, fmt.Sprintf("%s has the severity %q, want %s", p.Name, p.Severity, policySeverity))
+-			}
+ 			if judgeForm {
+ 				problems = append(problems, j.condition(p, forms[displayName], formsErr)...)
+ 			}

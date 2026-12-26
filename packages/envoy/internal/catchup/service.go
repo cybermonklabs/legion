@@ -159,6 +159,9 @@ type Service struct {
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
+	// retentionSkew and retentionStepBack are S and clockStepBack in the retention rule's margins:
+	// clockSkew and clockStepBack, or a test build's smaller ones (SetCopyTTL).
+	retentionSkew, retentionStepBack time.Duration
 	// pinnedRenewBefore is how long before the expiry of the token the pinned connection
 	// presented the replica ends it and dials its replacement: natscred.ServiceRenewBefore, or a
 	// test's (hooks.pinnedRenewBefore).
@@ -296,13 +299,16 @@ func New(cfg Config) (*Service, error) {
 		clockSkew = *cfg.hooks.clockSkew
 	}
 	pinnedRenewBefore := cmp.Or(cfg.hooks.pinnedRenewBefore, natscred.ServiceRenewBefore)
-	retentionTTL := cfg.hooks.retentionTTL
-	if retentionTTL == 0 {
-		ttl, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
-		if err != nil {
-			return nil, fmt.Errorf("read a session copy's TTL: %w", err)
-		}
-		retentionTTL = ttl
+	copyTTL, err := serviceboot.ParseDuration("native.FanoutCopyTTL", native.FanoutCopyTTL, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read a session copy's TTL: %w", err)
+	}
+	retentionTTL := cmp.Or(cfg.hooks.retentionTTL, copyTTL)
+	retentionSkew, retentionStepBack := clockSkew, clockStepBack
+	if cfg.hooks.retentionMarginsScaled {
+		ratio := float64(retentionTTL) / float64(copyTTL)
+		retentionSkew = time.Duration(float64(clockSkew) * ratio)
+		retentionStepBack = time.Duration(float64(clockStepBack) * ratio)
 	}
 	replyPrefix, err := catchupReplyPrefix(cfg.Settings.Identity)
 	if err != nil {
@@ -323,6 +329,8 @@ func New(cfg Config) (*Service, error) {
 		step:              cfg.Step,
 		ownership:         cfg.Ownership,
 		retentionTTL:      retentionTTL,
+		retentionSkew:     retentionSkew,
+		retentionStepBack: retentionStepBack,
 		clockSkew:         clockSkew,
 		pinnedRenewBefore: pinnedRenewBefore,
 		passEvery:         collectionEvery,

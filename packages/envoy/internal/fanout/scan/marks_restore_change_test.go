@@ -1,0 +1,49 @@
+package scan
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func TestTheReconcileChangeDecisionTable(t *testing.T) {
+	t.Parallel()
+	const marks, oldMarks, fanout, oldFanout = "MARKS2", "MARKS1", "FANOUT2", "FANOUT1"
+	now := native.MarkIdentities{Marks: marks, Fanout: fanout}
+	for _, row := range []struct {
+		name        string
+		recorded    native.MarkIdentities
+		fanoutUnder string
+		want        string
+	}{
+		{"both records name the current identities: no change", native.MarkIdentities{Marks: marks, Fanout: fanout}, "", ""},
+		{"marks-identity differs: envoy_session_marks alone", native.MarkIdentities{Marks: oldMarks, Fanout: fanout}, "", native.MarkHeldChangeMarks},
+		{"fanout-identity differs: envoy_fanout alone", native.MarkIdentities{Marks: marks, Fanout: oldFanout}, "", native.MarkHeldChangeFanout},
+		{"both records differ: both", native.MarkIdentities{Marks: oldMarks, Fanout: oldFanout}, "", native.MarkHeldChangeBoth},
+		{"both records missing, as at a first start: both", native.MarkIdentities{}, "", native.MarkHeldChangeBoth},
+		{"marks-identity missing beside a current fanout-identity: both", native.MarkIdentities{Fanout: fanout}, "", native.MarkHeldChangeBoth},
+		{"fanout-identity missing alone: envoy_fanout alone", native.MarkIdentities{Marks: marks}, "", native.MarkHeldChangeFanout},
+
+		{"CR75: fanout-identity written under the current marks identity beside a differing marks-identity and fanout-identity: envoy_fanout alone",
+			native.MarkIdentities{Marks: oldMarks, Fanout: oldFanout}, marks, native.MarkHeldChangeFanout},
+		{"fanout-identity written under the current marks identity beside a differing marks-identity, fanout-identity current: no change",
+			native.MarkIdentities{Marks: oldMarks, Fanout: fanout}, marks, ""},
+		{"fanout-identity written under an old marks identity beside a differing marks-identity: both, as today",
+			native.MarkIdentities{Marks: oldMarks, Fanout: oldFanout}, oldMarks, native.MarkHeldChangeBoth},
+		{"fanout-identity written under an old marks identity beside a differing marks-identity, fanout-identity current: envoy_session_marks alone, as today",
+			native.MarkIdentities{Marks: oldMarks, Fanout: fanout}, oldMarks, native.MarkHeldChangeMarks},
+		{"fanout-identity of an older release, naming no marks identity, beside a differing marks-identity: both, as today",
+			native.MarkIdentities{Marks: oldMarks, Fanout: oldFanout}, "", native.MarkHeldChangeBoth},
+		{"marks-identity missing, as on the purge path, beside fanout-identity written under the current marks identity: both",
+			native.MarkIdentities{Fanout: fanout}, marks, native.MarkHeldChangeBoth},
+		{"marks-identity missing beside a differing fanout-identity written under the current marks identity: both",
+			native.MarkIdentities{Fanout: oldFanout}, marks, native.MarkHeldChangeBoth},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ids := identities{now: now, recorded: row.recorded, fanoutUnder: row.fanoutUnder}
+			if got := ids.changed(); got != row.want {
+				t.Errorf("changed() = %q, want %q", got, row.want)
+			}
+		})
+	}
+}

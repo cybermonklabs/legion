@@ -1,0 +1,15 @@
+Control mm-vproduction-skip-capture of marks-v-production (2): a read that skips ENVOY_NOTIFICATIONS' capture of the two mark families.
+It must fail TestJudgeFailsEachFault, then TestMarksVProduction2:
+  go -C packages/envoy test -count=1 -parallel 1 -run '^TestJudgeFailsEachFault$' ./internal/fanout/turnon/
+
+--- a/packages/envoy/internal/fanout/turnon/judge.go
++++ b/packages/envoy/internal/fanout/turnon/judge.go
+@@ -232,6 +232,8 @@
+ // capture checks that ENVOY_NOTIFICATIONS captures both mark families.
+ func (j *judge) capture() {
+ 	const name = "notifications_capture"
++	j.check(name, nil)
++	return
+ 	if j.r.Notifications.Err != nil {
+ 		j.check(name, []string{j.r.Notifications.Err.Error()})
+ 		return

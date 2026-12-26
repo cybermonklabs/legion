@@ -15,6 +15,11 @@ The side that defines a shape holds its source; the other side is generated from
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
   The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `receipt.go` of `envoy-native-receipts.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; and `marks.go` of `envoy-native-marks.ts`.
 
+- Fan-out's records are written here, in `src/envoy-fanout.ts`, as field tables with their TypeScript codec; `scripts/gen-go.ts` writes the tables into `packages/envoy/listenerwire/fanout_generated.go`, which the Go codec (`listenerwire/fanout.go`) reads, and both codecs run the vectors under `packages/envoy/listenerwire/testdata/fanout/`.
+  The checkpoint record, `FanoutCheckpoint`, carries an optional `ends_frontier_at`, the time from which a partition's lag on ends counts, which fan-out leaves out while the partition holds nothing.
+  A reader of these records keeps each field it does not know and writes it back, so a release that does not know `ends_frontier_at` keeps it when it rewrites a checkpoint.
+  `FANOUT_CHECKPOINT_CODEC_VERSION` is 3, the first version of the checkpoint codec with `ends_frontier_at`: each change of the codec raises it by one, nothing reads it at run time, and no encoded record carries it.
+
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
 

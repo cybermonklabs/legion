@@ -12,7 +12,6 @@ import {
   IDENTITY_RECORD_MAX_BYTES,
   LANE_MESSAGE_KINDS,
   LANE_MESSAGE_MAX_BYTES,
-  LANE_MSG_ID_KINDS,
   MARK_ACTOR_MAX_BYTES,
   MARK_ACTOR_PATTERN,
   MARK_COPY_KEY_PREFIX,
@@ -74,8 +73,7 @@ const WORDS = {
   MARK_KEYED_END_CASES: ["MarkEndCase", "markKeyedEndCases", false, MARK_KEYED_END_CASES],
   MARK_UNKEYED_END_CASES: ["MarkEndCase", "markUnkeyedEndCases", false, MARK_UNKEYED_END_CASES],
   MARK_REFUSAL_REASONS: ["MarkRefusal", "markRefusalReasons", true, MARK_REFUSAL_REASONS],
-  LANE_MSG_ID_KINDS: ["LaneKind", "laneMsgIDKinds", true, LANE_MSG_ID_KINDS],
-  LANE_MESSAGE_KINDS: ["LaneKind", "laneMessageKinds", false, LANE_MESSAGE_KINDS],
+  LANE_MESSAGE_KINDS: ["LaneKind", "laneMessageKinds", true, LANE_MESSAGE_KINDS],
   MARK_FANOUT_RECORDS: ["MarkFanoutRecord", "markFanoutRecords", true, MARK_FANOUT_RECORDS],
   MARK_HELD_CHANGES: ["MarkHeldChange", "markHeldChanges", true, MARK_HELD_CHANGES],
   MARK_RESTORED_BUCKETS: ["", "markRestoredBuckets", false, MARK_RESTORED_BUCKETS],
@@ -214,12 +212,8 @@ ${words("MARK_UNKEYED_END_CASES")}
 // The reasons fan-out refuses a mark. Generated from MARK_REFUSAL_REASONS.
 ${words("MARK_REFUSAL_REASONS")}
 
-// The words that begin the Nats-Msg-Id of a message fan-out stores on an owner lane, and the kinds
-// of message among them: a re-store is stored as a marked_mail message, and its id takes the word
-// marked_mail_rewake, since its inputs have the form of a copy wake's. Generated from
-// LANE_MSG_ID_KINDS and LANE_MESSAGE_KINDS.
-${words("LANE_MSG_ID_KINDS")}
-
+// The kinds of message fan-out stores on an owner lane, each the first part of its Nats-Msg-Id.
+// Generated from LANE_MESSAGE_KINDS.
 ${words("LANE_MESSAGE_KINDS")}
 
 // What a reconcile after a new identity of envoy_fanout alone found of the session's record.

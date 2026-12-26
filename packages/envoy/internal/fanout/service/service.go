@@ -112,6 +112,7 @@ func ProgramOptions(values Values, pinned *store.PinnedClient, logger *slog.Logg
 		Marks: &MarksOptions{
 			RewakeInterval:       protocol.RewakeInterval,
 			EndKeyKeep:           scan.DefaultEndKeyKeep,
+			EndedStreamAge:       scan.DefaultEndedStreamAge,
 			TombstoneKeep:        scan.DefaultTombstoneKeep,
 			UnreadablePurgeAfter: scan.DefaultUnreadablePurgeAfter,
 			RestoredRecordWindow: topology.RestoredRecordWindow,

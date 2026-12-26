@@ -344,7 +344,7 @@ type keyWatch struct {
 }
 
 // watchKeys watches keys of bucket from now on, through an ordered consumer of the bucket's stream.
-func (w *zeroWorld) watchKeys(t *testing.T, kw *keyWatch, bucket string, keys ...string) {
+func (w *marksWorld) watchKeys(t *testing.T, kw *keyWatch, bucket string, keys ...string) {
 	t.Helper()
 	stream := "KV_" + bucket
 	var filters []string

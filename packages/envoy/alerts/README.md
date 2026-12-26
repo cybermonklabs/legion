@@ -25,25 +25,36 @@ The file holds one list, `rules`, and each rule has every one of these fields bu
 | --- | --- |
 | `name` | The alert's name |
 | `summary` | One line a person reads when the alert fires |
-| `expr` | A PromQL expression with a placeholder `${<parameter>}` for each threshold, where `<parameter>` is a key of the rule's `params`; any other `$`, a regular expression's `$` anchor or `label_replace`'s `$1`, stays as written |
+| `expr` | A PromQL expression with `${<parameter>}` for thresholds and the reserved stack placeholders `${project_id}`, `${cluster}`, `${namespace}` and `${catchup_deployment}`; other dollars, such as `$1` or a regular expression's end anchor, stay as written |
 | `for` | How long the expression must hold before the alert fires, as a Prometheus duration; `0s` fires at the first evaluation that holds |
 | `params` | Each parameter by its name, with `value`, its production value, a number, and `reason`, why production uses that value |
 | `owner` | The owner whose runbook answers the alert, rendered as the `owner` annotation; left out where no owner is named, and never blank |
 
 The file is one YAML document.
-`alertrules` refuses a file in which a placeholder names no parameter of its rule, a parameter is used by no placeholder of its rule, a parameter's `reason` is empty, a parameter is named `for`, or an `owner` is present but blank, and a file with anything after its one document.
+`alertrules` refuses unknown placeholders, unused parameters, reserved stack names used as parameters, empty parameter reasons, and content after the one document.
+It also refuses a parameter named `for` and an `owner` that is present but blank.
 
 Every expression aggregates away the labels of the scrape's target (`pod`, `instance`), so one alert stands for the whole fleet.
 A rule on the probe reads a stopped probe in a way that holds with staleness, as a plain Prometheus and promtool mark a series that is gone, and without it, as a managed Prometheus that keeps the last sample for its lookback reads one.
 
 ## The render
 
-`alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each placeholder replaced by its parameter's value, `for` its `for`, `summary` an annotation, and `owner`, where the rule names one, an annotation too.
+`alertrules` renders the file as one Prometheus rule group, `envoy_delivery`, each rule an alerting rule: `alert` is the rule's `name`, `expr` its expression with each parameter placeholder replaced by its parameter's value, `for` its `for`, `summary` an annotation, and `owner`, where the rule names one, an annotation too.
 It renders with the production values, or with a caller's values for some parameters, `alertrules.Values` keyed by rule name and then by parameter name, since two rules name a parameter `count`.
 A caller's `Values` also sets a rule's `for` under the key `alertrules.For`, in seconds, so a test configuration shortens a rule's hour as it shortens a threshold; it renders as a Prometheus duration in hours, minutes, seconds and milliseconds, and no parameter may be named `for`.
 It refuses a value for a rule or a parameter the file does not have, so a value for one rule's parameter never sets another's, and a `for` that is negative or no whole number of milliseconds.
-The render with the production values is committed beside the file as `delivery.rules.rendered.yaml`.
-`TestTheCommittedRenderIsAFreshRender` (`packages/envoy/alertrules`) holds it equal to a fresh render, so a change to the rules file commits its render in the same change; `go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update`, from `packages/envoy`, writes it.
+`File.Render(alertrules.Values)` substitutes threshold values and preserves all four stack placeholders.
+`File.RenderForStack(alertrules.Values, alertrules.Stack)` also fills those placeholders.
+Stack values must be nonempty literal quoted label values, without quotes, backslashes, controls or placeholder syntax.
+
+The production render is `delivery.rules.rendered.yaml`, with threshold values filled and stack placeholders intact.
+The promtool render is `delivery.rules.test-stack.yaml`, with `test-project`, `test-cluster`, `test-namespace` and `test-catchup`.
+`TestTheCommittedRenderIsAFreshRender` holds both equal to fresh renders.
+From the repository root, this command writes both:
+
+```bash
+go -C packages/envoy test -count=1 -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update
+```
 
 ## The rules and their production values
 
@@ -76,6 +87,9 @@ The other probe rule needs no selector: `other`'s overdue counter stays at 0, so
 ### The mark rules
 
 Each mark rule carries the annotation `owner: marks`, and its runbook is below ("Runbooks of the mark rules").
+Every selector of each mark rule, each guard's and each of `envoy_marks_fanout_lag`'s terms included, selects `project_id="${project_id}"`, `cluster="${cluster}"` and `namespace="${namespace}"` by `=`, and the rules name no other stack placeholder.
+So a stack's policy reads its own fan-out's series alone: another namespace's or project's series neither fire it nor keep a guard of it quiet.
+The forms in the table above and below leave these matchers out for reading.
 Each rule but `envoy_marks_fanout_lag` reads each of its series X with its own guard term, `max(absent_over_time(X[10m]) and on () count_over_time(X[20h]))`: it fires where X has had no sample for 10 minutes, twenty of fan-out's 30-second scrapes, and stood within the last 20 hours, since an absent series is unknown, never 0, and stays quiet where X never stood.
 The guard has no number to compare, and its `and` is under an aggregation, as `TestEveryRuleAggregatesAwayTargetLabels` requires.
 The guard holds for the rule's `for` as its comparison does.
@@ -137,8 +151,8 @@ An own-retirement end (c) that fan-out has not reached before catch-up collects 
 
 ## The rule tests
 
-`delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the listener's every 60 s and fan-out's every 30 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+`delivery.rules.test.yaml` names `delivery.rules.test-stack.yaml` in `rule_files` and runs under `promtool test rules`, from this directory.
+Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the listener's every 60 s and fan-out's every 30 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`, and each of fan-out's carries the test stack's `project_id`, `cluster` and `namespace`, but where a group gives another stack's series beside it.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, and a last send 150 s and 120 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
@@ -147,17 +161,25 @@ That last group also serves `other` at 0 beside the two healthy paths, and requi
 
 For each of the four guarded mark rules it gives an input past the threshold, which fires, and one at it, which does not; a series that stood and went, whose guard fires the alert 10 minutes after its last sample and the rule's `for` later; and, in one group, series that never stood, which fire nothing.
 For `envoy_marks_reconcile_held` it fires on each series alone, with the other absent, and stays quiet for a hold and a held session under the hour.
-`envoy_marks_fanout_lag`'s groups are the rule tests at production values that `marks-v-long-stop` states, each its own group, after the comment line that opens them.
+For each of them it also gives our series that stood and went beside another namespace's series past the threshold, and beside another project's: the other stack's series neither fire the alert before our guard does nor keep our guard quiet, so the alert fires when it fires for ours alone.
+Two groups give another namespace's and another project's series of all four rules, past each threshold and then gone, beside ours that never stood: neither their values nor their history within 20 hours fire an alert.
+`envoy_marks_fanout_lag`'s groups are the rule tests at production values that `marks-v-long-stop` states, each its own group, and the groups of ours beside another stack, after the comment line that opens them.
 `TestTheLagRuleTestsAreAFreshGeneration` (`packages/envoy/alertrules`) writes them from its table under `-update` and holds them equal to a fresh generation without it, as `TestTheCommittedRenderIsAFreshRender` holds the render: `go test -run '^TestTheLagRuleTestsAreAFreshGeneration$' ./alertrules/ -update`, from `packages/envoy`.
 A group that fires lists an empty alert list at every 30-second evaluation before it, 2,181 of them for a fan-out stopped 18 hours and 2,900 for one stopped 24 hours.
 They give a reporting partition at 49 hours of lag, which fires, at exactly 48 hours and at 47 hours, which do not; a fan-out that stops at 30 hours of lag, which fires at the first evaluation past 18 hours after its last report and not at exactly 18 hours or at 17; one that stops at 0 lag with every fan-out series, which fires 24 hours after its last report and not at 23, and still fires at 30 and at 48 hours; one partition silent at 0 lag while the other reports, which fires the same way; a takeover whose old owner's last report gave 49 hours and whose new owner's gives 1 hour, which does not fire once the new report is the newest; a finished takeover at lag 0, which does not fire at 24.5 or 30 hours; a partition at 0 lag and a lag on ends of 49 hours, which fires, of exactly 48 and of 47, which do not; one that reports a lag on ends of 30 hours and stops, which fires at the first evaluation past 18 hours later; and an old owner's last lag on ends of 49 hours after which the new owner reports 0, which does not fire.
+Beside another namespace's fan-out, and beside another project's, they give ours stopped at a last report of 49 hours of lag while the other reports partition 0 at 0 lag on, its report the newer from 11 minutes, and partition 1 at 49 hours of lag and of lag on ends under a partition count of 2: our partition 0 fires from the first evaluation and on past 11 minutes, alone.
+The absence term's alert carries the test stack's `project_id`, `cluster` and `namespace` in promtool, which `absent_over_time` takes from its selector's equality matchers.
+Beside another namespace's fan-out that reports, and beside another project's, they give ours stopped at 0 lag with every series, whose absence fires the alert at 24h10m, and our partition 1 silent while our partition 0 reports, beside the other's partition 1 that reports under a partition count of 3, whose silence fires it at 24h10m: the other stack's series neither quiet our absence or silence term nor fire the silence term before.
+`delivery.rules.test-horizon.yaml` holds the groups that check the rule far past their start, also written by `TestTheLagRuleTestsAreAFreshGeneration`: there one partition silent at 0 lag while the other reports still fires at 30 and at 48 hours, while its 30-second group holds the alert to 24h10m and not 23h10m.
+Its `evaluation_interval` is 5 minutes, and its series are stepped at 5 minutes: a rule whose `for` is 0s fires at an evaluation whatever the evaluations before it, so a check 48 hours on needs 579 evaluations, not 5,781.
+The rule, its ranges and its threshold are those of the test stack's render; only the test's cadence differs, and the check module's group checks read `delivery.rules.test.yaml` alone.
 The groups at exactly 48 hours of a reporting partition list whole minutes, where the subquery reads the newest report at its own time.
 
 ### The parts
 
 promtool evaluates the rules every 30 s from 0 to a group's last evaluation, and each evaluation of `envoy_marks_fanout_lag` runs its six subqueries of 24 hours 55 minutes, so a lag group's time follows its span, from under a second for one of 10 minutes to the most for the groups that run to 48 hours.
-So the rule tests run in parts, each a Bazel target of its own: `rule-test-parts.txt` names each part and the regular expression of promtool's `--run` (promtool 3.16.0) that selects its groups by name.
-Part `rules`, every group of the listener, the probe and the four guarded mark rules, runs in `//packages/envoy/alerts:test_rules`, and each other part, the lag rule's groups, in `:test_rules_<part>`, its name in `BUILD.bazel`'s `RULE_TEST_PARTS`.
+So the rule tests run in parts, each a Bazel target of its own: `rule-test-parts.txt` names each part, its rule-test file, and the regular expression of promtool's `--run` (promtool 3.16.0) that selects its groups of that file by name.
+Part `rules`, every group of the listener, the probe and the four guarded mark rules but those of ours beside another stack, runs in `//packages/envoy/alerts:test_rules`, and each other part in `:test_rules_<part>`, its name in `BUILD.bazel`'s `RULE_TEST_PARTS`: the lag rule's groups, and `guarded_beside_other_stack`, the four guarded rules' groups whose case starts "our", ours beside another stack's series, which run up to 80 minutes each and would add about half again to `test_rules`' promtool time.
 `TestEveryRuleTestGroupRunsInOnePart` holds each group to exactly one part, and `test_rules` fails where `RULE_TEST_PARTS` and the file name other parts, so a new group or part needs its line, and a new part its target.
 
 ## promtool
@@ -170,7 +192,7 @@ The expression test parses with the PromQL parser of the same release (below), a
 ## The check module
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
-Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
+Its tests read the rules file and render it afresh with `alertrules` for the test stack, `alertrules.RenderForStack` with the stack of `delivery.rules.test-stack.yaml`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
 They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that each program serves, by its list in `programs` with its scrape interval: the listener's and the probe's (`cmd/listener/testdata/served-series.txt` and `cmd/envoy-probe/testdata/served-series.txt`, which `TestTheListenerServesEverySeriesOfItsList` and `TestTheProbeServesEverySeriesOfItsList` write under `-update`) and fan-out's, scraped every 30 s (`internal/fanout/service/testdata/served-series.txt`, which `TestTheServiceServesEverySeriesOfItsList` writes), by their paths in the tree.
 A series a rule reads that its program does not serve yet is listed in `waitingSeries` with the piece it waits on: INFRA-8633's `envoy_fanout_partition_lag_seconds`, read as fan-out's.
 The tests are:
@@ -179,7 +201,7 @@ The tests are:
 
 - `TestEveryRuleAggregatesAwayTargetLabels`: no result of an expression keeps `pod` or `instance`. It reads only the forms the rules write (`sum`, `min`, `max`, `avg`, `count` or `group` by labels that name neither, whatever they aggregate, `absent` and `absent_over_time` of a selector, `time()` and numbers, and an operation of two operands that each keep neither label: `or`, `and on ()`, a comparison of two aggregations, and an operation of a vector with a scalar), and refuses any other form as one it cannot show to drop them. A row for each form the mark rules write, and one beside it where a target label survives, shows what it reads and refuses.
 
-- `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot`: the rule tests above, each group of one program's series at that program's interval; for each threshold a `promql_expr_test` of the compared expression past the production value where the alert fires, after an empty alert list at every evaluation before, and one at the production value where the alert list is empty.
+- `TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot`: the rule tests above, on the test stack's render, each group of one program's series at that program's interval; for each threshold a `promql_expr_test` of the compared expression past the production value where the alert fires, after an empty alert list at every evaluation before, and one at the production value where the alert list is empty.
 
 - `TestThePromQLParserIsTheReleaseOfThePromtoolRow`: the parser the test binary links is the release of the promtool row's version.
 
@@ -192,10 +214,11 @@ It is in no `go.work`, so its commands run with `GOWORK=off`.
 
 ## Running the checks
 
-From the repository root, `bash packages/envoy/alerts/test-rules.sh` runs every check: it checks the committed render and the lag rule's generated groups, runs the check module's five tests by name, then runs `promtool check rules` on the render and `promtool test rules` on every group of the rule tests.
+From the repository root, `bash packages/envoy/alerts/test-rules.sh` runs every check: it checks the committed renders and the lag rule's generated groups, runs the check module's five tests by name, then runs `promtool check rules` on both renders and `promtool test rules` on every group of the rule tests.
 With arguments it runs what a Bazel target runs: `--checks` the checks before `promtool test rules`, `--part <part>` the groups of one part, and `--targets <part>,...` refuses parts that are not those of `rule-test-parts.txt`.
 It runs the `promtool` on `PATH` where that promtool answers exactly version 3.16.0, the script's `PROMTOOL_VERSION`.
 Otherwise it fetches the archive into a directory of its own under `$TMPDIR`, checks its SHA-256 against `PROMTOOL_SHA256` before it takes anything out of it, runs the promtool inside, and removes that directory when it ends; that archive is built for linux-amd64, so another machine needs the pinned promtool on `PATH`.
+The owner and stack tests of `alertrules` run with that package's other tests, `go -C packages/envoy test -count=1 ./alertrules/`.
 The check module's tests alone run with:
 
 ```bash

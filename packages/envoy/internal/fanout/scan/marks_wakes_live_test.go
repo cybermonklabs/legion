@@ -303,6 +303,34 @@ func TestTheWakeIsStoredOnTheCopysStore(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a copy wake while wake-key does not read waits for the key", func(t *testing.T) {
+		w := startMarksWorld(t, fanouttest.Options{})
+		sid := w.sessionIn(t, "ses_cr49", 0)
+		w.plantRecord(t, sid, w.standingOf(1))
+		c := w.owned(t, sid, ctxN(1), 1)
+		fake := clocktest.New(time.Now())
+		w.markedOwner(t, "fanout-a", fake, 0, nil)
+		w.awaitRegistered(t, c)
+		fanouttest.HeldPurge(t, w.ops, "$KV."+native.FanoutBucket+"."+native.WakeKeyKey)
+
+		mail := w.directMail(t, sid)
+		w.awaitFirstCopy(t, fake, c)
+		requireNever(t, 3*time.Second, "a wake of "+sid+" stored while wake-key does not read", func() (string, bool) {
+			fake.Advance(10 * time.Millisecond)
+			wakes := w.wakesOf(t, sid)
+			return fmt.Sprintf("the owner's lane holds the wakes %+v", wakes), len(wakes) != 0
+		})
+		key := w.plantWakeKey(t)
+		want := marks.WakeID(key, sid, ownerLane, 1, mail)
+		wake := w.awaitWakeID(t, fake, 10*time.Millisecond, "the held copy wake of "+sid+" under the key once it reads", want)
+		time.Sleep(500 * time.Millisecond)
+		if wakes := w.wakesOf(t, sid); len(wakes) != 1 || wakes[0].id != want {
+			t.Fatalf("the owner's lane holds the wakes %+v of %s, want the copy wake alone under the stored key, %s", wakes, sid, want)
+		}
+		if wake.mail.Session != sid || !wake.mail.OldestWaitingAt.Equal(w.storedAt(t, mail)) {
+			t.Errorf("the wake %s names %+v, want %s and the copy's source's stored time", wake.id, wake.mail, sid)
+		}
+	})
 	t.Run("100 marked sessions, 67 of them with session mail", func(t *testing.T) {
 		w := startMarksWorld(t, fanouttest.Options{})
 		sessions := make([]string, 100)
