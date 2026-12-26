@@ -47,26 +47,15 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 		}
 	}
 
-	t.Run("a record an adoption parked at done takes the plan, and its release runs it", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		parkedAtDone(t, a, "in_progress")
-		waits(t, a)
-		if release := a.release(key); release.Code != http.StatusOK {
-			t.Fatalf("release of %s = %d %s, want released", key, release.Code, release.Body)
-		}
-		runs(t, a)
-	})
-
-	t.Run("a child a person parked in the backlog takes the plan, and rerun_child runs it", func(t *testing.T) {
-		a := newAdoptionHarness(t, 2)
-		parkedAtDone(t, a, "backlog")
-		waits(t, a)
-		if rerun := a.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": a.architect.grant(t), "issue": key}, nil); rerun.Code != http.StatusOK {
-			t.Fatalf("rerun_child of %s = %d %s, want it run again", key, rerun.Code, rerun.Body)
-		}
-		settleOwedPasses(t, a.store.Pool(), a.rankHandlers...)
-		runs(t, a)
-	})
+	for _, status := range []string{"in_progress", "backlog"} {
+		t.Run(status, func(t *testing.T) {
+			a := newAdoptionHarness(t, 2)
+			parkedAtDone(t, a, status)
+			waits(t, a)
+			a.applyTodo(key)
+			runs(t, a)
+		})
+	}
 
 	t.Run("a record at done whose pull request merged keeps its refusal", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)

@@ -12,6 +12,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
+  A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
+  The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
+  A completion without that identity goes to the daemon, as do production checks, retros and merge reports.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 

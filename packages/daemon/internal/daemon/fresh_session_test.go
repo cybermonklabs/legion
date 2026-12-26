@@ -88,7 +88,7 @@ func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig
 	}).Handler
 	rig.implementer = mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: rig.implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
 	}

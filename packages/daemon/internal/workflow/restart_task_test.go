@@ -55,22 +55,30 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 
 func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	t.Parallel()
-	t.Run("a task stopped at testing starts again at step 1", func(t *testing.T) {
+	restart := func(t *testing.T, session string) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
 		root := stoppedAtTesting(t, pool, engine)
+		if session == "ses" {
+			seedPhaseWorker(t, pool, root.Key, claim.RoleArchitect, "")
+		}
 		stopped := taskOf(t, pool, engine, root.Key)
 		entry := roleEntryOf(t, pool, engine, root.Key, claim.RoleImplementer).Entry.Entry
 		writes, statuses, prompts := len(stepWrites(t, pool, root.Key)), len(statusWrites(t, pool, root.Key)), len(hookPrompts(t, pool))
 		logged.Reset()
 
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
+		todo := personsTodo(root.Key)
+		todo.ActorSession, todo.StatusChanged = session, session != ""
+		if result := applyFacts(t, pool, engine)("todo", todo); result.Refusal != nil {
 			t.Fatalf("the todo was refused: %+v", result.Refusal)
 		}
 
 		issue := issueOf(t, pool, engine, root.Key)
 		if issue.Phase != phase.Implementing || issue.Hold != nil {
 			t.Fatalf("%s after the todo stands in %s with hold %+v, want implementing, the phase of step 1, with no hold", root.Key, issue.Phase, issue.Hold)
+		}
+		if issue.Generation != root.Generation {
+			t.Fatalf("%s restarted at generation %d, want the original generation %d", root.Key, issue.Generation, root.Generation)
 		}
 		if issue.Status != "in_progress" || issue.DispatchStatus != "todo" || issue.LastDispatchSeq != 2 {
 			t.Fatalf("%s after the todo has status %q, Dispatch at %q and sequence %d, want in_progress, todo and 2", root.Key, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq)
@@ -117,7 +125,16 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			!strings.Contains(line, "the issue was set to todo while its task was stopped") || strings.Contains(line, "workflow: a held phase is released") {
 			t.Fatalf("the log of the todo = %q, want one line of the task restarted, act task_restarted, naming the todo, and no release of a held phase", line)
 		}
-	})
+	}
+	for _, tc := range []struct {
+		name, session string
+	}{
+		{name: "a task stopped at testing starts again at step 1"},
+		{name: "an accepted todo from the root's architect session starts again at step 1", session: "ses"},
+		{name: "an accepted todo from another session starts again at step 1", session: "ses-outsider"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { restart(t, tc.session) })
+	}
 
 	for _, tc := range []struct {
 		name, status string

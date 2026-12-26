@@ -333,6 +333,9 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 	})
 }
 
+const testChildCloseAdvice = "Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask the project controller (escalate) or a person to set it to done in Dispatch."
+const testChildStatusDeliveryAdvice = "Check read_record before you rely on Legion having applied that status."
+
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -369,10 +372,13 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
 			if !strings.Contains(text, record.EndChildRule) {
-				t.Errorf("the %s text does not include the child ending clause: %q", tc.name, text)
+				t.Errorf("the %s text omits the end-child instructions: %q", tc.name, text)
 			}
-			if got := strings.Contains(text, record.StatusNotTakenYet); got != tc.lag {
-				t.Errorf("the %s text includes the status lag clause: %t, want %t: %q", tc.name, got, tc.lag, text)
+			if !strings.Contains(text, testChildCloseAdvice) {
+				t.Errorf("the %s text does not direct the child's architect to stop tasks and ask a person to close it: %q", tc.name, text)
+			}
+			if got := strings.Contains(text, testChildStatusDeliveryAdvice); got != tc.lag {
+				t.Errorf("the %s text has status delivery advice = %t, want %t: %q", tc.name, got, tc.lag, text)
 			}
 		})
 	}

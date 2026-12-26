@@ -207,7 +207,7 @@ func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-450", PodUID: releasePodUID, Container: runtime.IssuePodContainer, Generation: 1},
 	}})
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: releaseIssue, Issue: releaseIssue,
-		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+		Role: claim.RoleTester, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}

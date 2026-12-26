@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -239,21 +238,6 @@ func (r *admissionIssuesLive) registerArchitectOf(root, session string) *admissi
 	return &admissionIssuesArchitect{session: session, secret: registered.Secret}
 }
 
-func (r *admissionIssuesLive) grant() string {
-	t := r.t
-	t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: r.architect.session, Secret: r.architect.secret, Tree: r.root, Issue: r.root}, false)
-	if status != http.StatusOK {
-		t.Fatalf("the architect's grant = %d %s, want 200", status, body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		t.Fatalf("decode the architect's grant: %v", err)
-	}
-	return granted.GrantID
-}
-
 func (r *admissionIssuesLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
@@ -339,14 +323,8 @@ func (r *admissionIssuesLive) liveTreesHoldNoSlot() {
 
 func (r *admissionIssuesLive) childrenHoldTheSlots() {
 	t := r.t
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.grant(), Issues: []string{r.childOne, r.childTwo}}, false)
-	if status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s = %d %s, want 200", r.childOne, r.childTwo, status, body)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s, %s} by %s's architect: %d %s", r.childOne, r.childTwo, r.root, status, body)
 	for _, child := range []string{r.childOne, r.childTwo} {
-		r.publishStatus(child, "todo", r.root, dispatch.DaemonSession(child))
+		r.publishStatus(child, "todo", r.root, r.architect.session)
 	}
 
 	state := r.waitForState("both children holding a slot", func(state api.State) bool {
@@ -438,6 +416,7 @@ func (r *admissionIssuesLive) publishStatus(key, status, parent, session string)
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parent, "rank": "M",
 			"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+			"changed": []string{"status"},
 		},
 	})
 	r.note("drove Dispatch's own event of that write: %s is %s under %s, actor %s", key, status, parent, session)

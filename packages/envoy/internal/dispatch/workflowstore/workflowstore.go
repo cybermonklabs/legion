@@ -137,6 +137,7 @@ const (
 	AttributeProfile      = "profile"
 	AttributeAnswers      = "answers"
 	AttributeStartedAt    = "started_at"
+	AttributeStartOrdinal = "start_ordinal"
 	AttributeEndedAt      = "ended_at"
 	AttributeResult       = "result"
 	AttributeReturnedTo   = "returned_to"
@@ -160,13 +161,16 @@ const (
 	AttributeArtifactID = "artifact_id"
 	AttributeVersion    = "version"
 	AttributeTasks      = "tasks"
+	AttributePlanGroup  = "plan_group"
 )
 
 // RecordFields are the names of set, the attributes PutStep or PutPlan answers it set, that its
 // record carries, each the JSON name of a field of model.StepRecord or model.PlanRecord: every one
-// but AttributeProject, which only the node holds.
+// but AttributeProject and AttributeStartOrdinal, which only the node holds.
 func RecordFields(set []string) []string {
-	return slices.DeleteFunc(slices.Clone(set), func(name string) bool { return name == AttributeProject })
+	return slices.DeleteFunc(slices.Clone(set), func(name string) bool {
+		return name == AttributeProject || name == AttributeStartOrdinal
+	})
 }
 
 // The two sources of a plan: the owner's document, or the default steps of an issue whose owner
@@ -229,6 +233,7 @@ type Step struct {
 	StartedAt, EndedAt                                                                                   *time.Time
 	MadeAt                                                                                               time.Time
 	MadeBy                                                                                               model.Actor
+	StartOrdinal                                                                                         *int64
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -286,6 +291,7 @@ type StepWrite struct {
 	PullRequest                                                                               *StepPullRequest
 	Answers                                                                                   *[]StepAnswer
 	StartedAt, EndedAt                                                                        *time.Time
+	StartOrdinal                                                                              *int64
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of
@@ -295,25 +301,22 @@ type StepRead struct {
 	Attempt int
 }
 
-// PlanTask is one task of a plan: its id, a slug unique in the plan, and its steps in order, each
-// word a role or `role:key` (`acceptance:owner`), or such steps joined by StepJoin, which run
-// together (`tester+reviewer`), and which every reader reads as its steps (JoinedSteps). It has
-// the fields of model.PlanTask and of the plan write's body, which the route converts between, so
-// a field added to one alone fails the build.
+// PlanTask stores the task's definition in the issue's selected plan.
 type PlanTask struct {
-	ID      string   `json:"id"`
-	BlockID string   `json:"block_id,omitempty"`
-	Steps   []string `json:"steps"`
-	// Needs are the tasks of the plan this task needs, each by its id, as the daemon resolved
-	// them when it took the plan; [] for a task that needs none, and nil where the write carried
-	// no needs (a daemon of the release before), which stores no member and reads as not recorded.
-	// A Dispatch of the release before ignores the member, so a node it stored reads the same.
-	Needs *[]string `json:"needs,omitempty"`
-	// Attesters are the steps of the plan whose attested inputs hold this task, each its task and
-	// its place in that task, as the daemon's engine computes them when it takes the plan; [] for a
-	// task the plan requires no attestation of, and nil where the daemon does not record
-	// attesters. A reader that needs attesters must not treat an omitted list as none required.
-	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs,omitempty"`
+	Attesters   *[]PlanAttester `json:"attesters,omitempty"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
@@ -325,6 +328,7 @@ type PlanAttester = model.PlanAttester
 // document (nil for the source default) and its tasks.
 type Plan struct {
 	ID, Issue, Project, Source string
+	Group                      string
 	Generation                 int64
 	Document                   *PlanDocument
 	Tasks                      []PlanTask
@@ -345,6 +349,7 @@ type PlanDocument struct {
 // required.
 type PlanWrite struct {
 	ID, Issue       string
+	Group           string
 	Project, Source *string
 	Generation      *int64
 	Document        PlanDocument

@@ -52,8 +52,8 @@ func TestAnOperatorVolumeOfASlotsFormIsTakenAndOneOfARolesSlotRefused(t *testing
 		if err := check(name); err != nil {
 			t.Errorf("CheckPod of an operator volume %s = %v, want it taken: it collides with no slot of a role", name, err)
 		}
-		want := []string{"runtime.kubernetes.pod.volumes[0].name " + name + " has the form " + slot[0] + "-<slot> of a volume Legion gives each slot of a pod, and collides with the " +
-			slot[0] + " volume of the slot of an agent named " + slot[1] + " wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume"}
+		want := []string{"runtime.kubernetes.pod.volumes[0].name " + name + " uses the " + slot[0] +
+			"-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of " + slot[1] + ": rename the volume"}
 		if got := PodVolumeWarnings(operatorVolumePod(name), roles); !slices.Equal(got, want) {
 			t.Errorf("PodVolumeWarnings of an operator volume %s = %q, want %q", name, got, want)
 		}
@@ -161,15 +161,19 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
 		t.Errorf("the pod's slots = %v, want %v (the launcher's command %q)", got, want, command)
 	}
-	for _, volume := range []string{roleVolume(claim.SlotVolumeLauncher, "implementer-2"), roleVolume(claim.SlotVolumePrivate, "implementer-2"),
-		roleVolume(claim.SlotVolumeState, "implementer-2"), roleVolume(claim.SlotVolumeGH, "implementer-2")} {
-		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
-			t.Errorf("the pod has no volume %s", volume)
-		}
+	const tokenPath = "implementer-2/launcher/LAUNCHER_TOKEN"
+	secretName := roleSecretName(name, "implementer-2")
+	if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Projected != nil && slices.ContainsFunc(v.Projected.Sources, func(src corev1.VolumeProjection) bool {
+			return src.Secret != nil && src.Secret.Name == secretName &&
+				slices.Contains(src.Secret.Items, corev1.KeyToPath{Key: "LAUNCHER_TOKEN", Path: tokenPath})
+		})
+	}) {
+		t.Fatalf("the pod does not project %s's launcher token at %s", secretName, tokenPath)
 	}
-	secret := g.secret(roleSecretName(name, "implementer-2"))
+	secret := g.secret(secretName)
 	if secret == nil {
-		t.Fatalf("the Sandbox has no Secret %s", roleSecretName(name, "implementer-2"))
+		t.Fatalf("the Sandbox has no Secret %s", secretName)
 	}
 	if !slices.ContainsFunc(secret.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == g.sandbox(name).UID }) {
 		t.Errorf("the Secret %s is not the Sandbox's", secret.Name)

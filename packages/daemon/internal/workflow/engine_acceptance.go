@@ -16,11 +16,11 @@ func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
 
-const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
+const endChildWords = record.EndChildRule + " " + record.StatusNotTakenYet
 
-const childrenLeave = otherProjectChild + " A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
+const childrenLeave = otherProjectChild + " " + record.EndChildRule
 
-const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+const otherProjectChild = "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
 const (

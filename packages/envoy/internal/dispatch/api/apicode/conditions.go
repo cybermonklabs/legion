@@ -31,6 +31,10 @@ var (
 	CommentMissing           = Condition{"comment missing"}
 	MessageMissing           = Condition{"message missing"}
 	HandoffMissing           = Condition{"handoff missing"}
+	RunReportInputInvalid    = Condition{"run report input invalid"}
+	RunReportCallerWrong     = Condition{"caller is not the issue daemon or the launch's worker as required"}
+	RunReportAbsent          = Condition{"run, launch binding, or report receipt missing"}
+	RunReportDoesNotStand    = Condition{"launch is stale or the receipt state does not permit this write"}
 	BroadcastMissing         = Condition{"broadcast missing"}
 	PriorityMissing          = Condition{"priority missing"}
 	ResultMissing            = Condition{"result missing"}
@@ -370,6 +374,8 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRecorderRowNotGranted is a deploy-only credential writing outside its assigned rows.
+	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.

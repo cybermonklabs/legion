@@ -180,11 +180,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			})
 			r.reattach(r.worker(claim.RoleArchitect))
 
-			status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-				api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
-			if status != http.StatusOK {
-				t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
-			}
+			r.moveChildToTodo(child)
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {
@@ -249,6 +245,13 @@ func (r *ownerStepsRig) childInBacklog() string {
 		"parent": r.key}, http.StatusCreated, &created)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	return created.Key
+}
+
+func (r *ownerStepsRig) moveChildToTodo(child string) {
+	r.t.Helper()
+	var moved createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, &moved)
+	r.relayIssueEvent(child, "todo", "issue.updated", moved)
 }
 
 func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.StoredPlan {

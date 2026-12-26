@@ -102,7 +102,6 @@ type overrides struct {
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
-	statusWriteRead         func(ctx context.Context, route, issue string)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
 	supervising             func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
@@ -152,6 +151,8 @@ type plan struct {
 	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
 	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
+	retireBoundReports      func(context.Context, supervise.Claim) (bool, error)
 	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
@@ -220,7 +221,6 @@ type plan struct {
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
 	gateRegistrationRead    func(ctx context.Context, issue string)
-	statusWriteRead         func(ctx context.Context, route, issue string)
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -317,7 +317,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched:  o.beforeServingLatched,
 		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,

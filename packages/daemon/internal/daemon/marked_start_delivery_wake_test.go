@@ -535,7 +535,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		}
 		second := own.Claim()
 		second.Token = token
-		if _, _, err := createPinnedForTest(t, r.sup, t.Context(), second, ""); err != nil {
+		if _, _, err := createPinnedForTest(t, r.sup, t.Context(), second); err != nil {
 			t.Fatal(err)
 		}
 		runDelivery(r, queueDelivery(r, key, token), false)
@@ -564,7 +564,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 		}
 		m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 			Role: claim.RoleMerger, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Locator: &locator,
-			Session: "ses-merger", SessionFile: "/sessions/merger.jsonl", PluginContract: r.sup.deps.PluginContract}, "")
+			Session: "ses-merger", SessionFile: "/sessions/merger.jsonl", PluginContract: r.sup.deps.PluginContract})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -230,28 +229,10 @@ func liveTreeWithDoneChild(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return admission
 }
 
-func rerunChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-	t.Helper()
-	ownTodoOnChild(t, pool, admission, "rerun")
-}
-
-func ownTodoOnChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, route string) {
-	t.Helper()
-	parent := pathsRoot
-	written := dispatch.Issue{Key: pathsChild, Project: testProject, Title: "child", Status: "todo", Parent: &parent, Rank: "B",
-		LastSeq: 3, ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written, "", "")
-	fact := intake.ObservedIssue(written)
-	fact.Delivered = &event
-	if _, err := applyRankedFact(t, context.Background(), pool, "api", "status/own-write/"+route, fact, admission.engine, admission); err != nil {
-		t.Fatalf("apply the %s of %s: %v", route, pathsChild, err)
-	}
-}
-
-func personsTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+func dispatchChildTodo(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B"}, admission.engine)
+		Status: "todo", Title: "child", Parent: pathsRoot, Rank: "B", ActorSession: "ses-architect"}, admission.engine)
 }
 
 func assertChildStarted(t *testing.T, pool *pgxpool.Pool, first phase.Phase) {
@@ -357,39 +338,30 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
-	childPaths := []struct {
-		name string
-		open func(*testing.T, *pgxpool.Pool, *Admission)
-	}{
-		{"a rerun of a child", rerunChild},
-		{"a person's move of a done child to todo", personsTodo},
-	}
-	for _, path := range childPaths {
-		t.Run(path.name+" takes its owner's newest plan from its start", func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			admission := liveTreeWithDoneChild(t, pool)
-			old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
+	t.Run("Dispatch todo on a done child takes the owner's newest plan from its start", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		admission := liveTreeWithDoneChild(t, pool)
+		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Counts: record.ReturnCounts{Pass: 1}})
 
-			path.open(t, pool, admission)
+		dispatchChildTodo(t, pool, admission)
 
-			assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
-			assertPlanUnchanged(t, pool, pathsChild, 1, old)
-			assertChildStarted(t, pool, phase.Implementing)
-		})
-		t.Run(path.name+", control: a child whose last run took the default steps starts planning on them", func(t *testing.T) {
-			t.Parallel()
-			pool := migratedPool(t)
-			admission := liveTreeWithDoneChild(t, pool)
-			seedDefaultPlan(t, pool, pathsChild, 1)
+		assertTakesOwnersPlan(t, pool, pathsChild, pathsRoot, 2)
+		assertPlanUnchanged(t, pool, pathsChild, 1, old)
+		assertChildStarted(t, pool, phase.Implementing)
+	})
+	t.Run("Dispatch todo on a done child without an owner's plan starts the default steps", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		admission := liveTreeWithDoneChild(t, pool)
+		seedDefaultPlan(t, pool, pathsChild, 1)
 
-			path.open(t, pool, admission)
+		dispatchChildTodo(t, pool, admission)
 
-			assertTakesDefaultSteps(t, pool, pathsChild, 2)
-			assertChildStarted(t, pool, phase.Planning)
-		})
-	}
+		assertTakesDefaultSteps(t, pool, pathsChild, 2)
+		assertChildStarted(t, pool, phase.Planning)
+	})
 
 	t.Run("a re-admission of a root, not carried, takes its owner's newest plan from its start", func(t *testing.T) {
 		t.Parallel()
@@ -563,7 +535,7 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 				t.Fatalf("%s is recorded before its release, want it unrecorded", pathsChild)
 			}
 
-			ownTodoOnChild(t, pool, admission, "release")
+			dispatchChildTodo(t, pool, admission)
 
 			if !tc.given {
 				assertTakesDefaultSteps(t, pool, pathsChild, 2)

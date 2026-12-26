@@ -82,7 +82,7 @@ func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status strin
 	return envelope
 }
 
-func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
+func TestARetainedSessionBacklogIsAppliedWithoutAReversal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -133,8 +133,9 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				repo := "acme/widgets"
 				resolved = &repo
 			}
+			const eventID = 102
 			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
-				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, eventID, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +154,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				}
 			})
 			var position intake.DispatchConsumerPosition
-			testwait.Eventually(t, "the event is applied", func() bool {
+			testwait.Eventually(t, "the Dispatch consumer to become idle", func() bool {
 				var err error
 				position, err = consumers.DispatchPosition(ctx)
 				return err == nil && position.Idle
@@ -162,15 +163,31 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got *record.Issue
+			var reversals map[string]bool
+			var replayed bool
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				got, err = records.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				replayed, err = records.Processed(ctx, tx, "dispatch", intake.DispatchEventID(eventID))
+				if err != nil {
+					return err
+				}
+				reversals, err = record.ReassertedStatuses(ctx, records, tx, root.Key)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if got.Status != root.Status || got.Phase != root.Phase || got.LingerUntil != nil || got.Repo != "acme/widgets" {
-				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want the root running on acme/widgets",
+			if !replayed {
+				t.Fatal("the retained Dispatch event has no applied receipt; the boot summary alone cannot prove replay")
+			}
+			if len(reversals) != 0 {
+				t.Fatalf("after the session's backlog: queued status reversals %v, want none", reversals)
+			}
+			if got.Status != "backlog" || got.Phase != phase.Done || got.LingerUntil == nil || got.Repo != "acme/widgets" {
+				t.Fatalf("after the session's backlog: status %s, phase %s, linger %v, repo %s; want backlog, done, a linger deadline and acme/widgets",
 					got.Status, got.Phase, got.LingerUntil, got.Repo)
 			}
 			if reads := client.readCount(); reads != 0 {

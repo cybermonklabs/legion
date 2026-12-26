@@ -314,25 +314,9 @@ func (r *ncwRig) outcome(key string, mark int64) changeMoveOutcome {
 		queued: r.queuedSince(mark)}
 }
 
-func childTodo(seq int64, daemon bool) intake.DispatchIssue {
-	fact := intake.DispatchIssue{Key: ncwChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: ncwChild, Parent: ncwRoot, Rank: "B1",
-		ResolvedRepo: "acme/widgets", ClaimKnown: true}
-	if daemon {
-		fact.DaemonActor = true
-	} else {
-		fact.PersonActor = "a-person"
-	}
-	return fact
-}
-
-func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
-	parent := ncwRoot
-	written := dispatch.Issue{Key: ncwChild, Project: testProject, Title: ncwChild, Status: "todo", Parent: &parent, Rank: "B1", LastSeq: seq,
-		ResolvedRepo: "acme/widgets"}
-	event := intake.OwnStatusWrite(written, requester, "")
-	fact := intake.ObservedIssue(written)
-	fact.Delivered = &event
-	return fact
+func childTodo(seq int64) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: ncwChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: ncwChild, Parent: ncwRoot, Rank: "B1",
+		ResolvedRepo: "acme/widgets", ClaimKnown: true, PersonActor: "a-person"}
 }
 
 func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcome {
@@ -387,26 +371,13 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 		kept  bool
 	}{
 		{name: "person-todo", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4, false)) }, kept: true},
-		{name: "set-status fact then event", key: ncwChild, setup: promotedChild,
+			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4)) }, kept: true},
+		{name: "session-todo-delivered-twice", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) {
-				r.apply("api", routeTodo(4, claim.RoleController))
-				r.apply("dispatch", childTodo(4, true))
-			}, kept: true},
-		{name: "set-status event then fact", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("dispatch", childTodo(4, true))
-				r.apply("api", routeTodo(4, claim.RoleController))
-			}, kept: true},
-		{name: "rerun-child fact then event", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
-				r.apply("dispatch", childTodo(4, true))
-			}, kept: true},
-		{name: "rerun-child event then fact", key: ncwChild, setup: promotedChild,
-			move: func(r *ncwRig) {
-				r.apply("dispatch", childTodo(4, true))
-				r.apply("api", routeTodo(4, claim.RoleArchitect))
+				fact := childTodo(4)
+				fact.PersonActor, fact.ActorSession = "", "ses-architect"
+				r.apply("dispatch", fact)
+				r.apply("dispatch", fact)
 			}, kept: true},
 		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
 			r.childOnChange()

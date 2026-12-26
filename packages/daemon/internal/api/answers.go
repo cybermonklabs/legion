@@ -34,7 +34,6 @@ const (
 	AnswerFreshSession       AnswerID = "fresh-session"
 	AnswerCompact            AnswerID = "compact"
 	AnswerTurnOutcome        AnswerID = "turn-outcome"
-	AnswerWaveRelease        AnswerID = "wave-release"
 	AnswerRefusal            AnswerID = "refusal"
 	AnswerProjectPause       AnswerID = "project-pause"
 	AnswerProjectResume      AnswerID = "project-resume"
@@ -67,6 +66,28 @@ var frozenTypedSettings = []TypedSetting{
 
 func Answers() []Answer { return registry().answers }
 
+func withoutRemovedAnswerRoutes(answers []Answer, removed func(string) bool) []Answer {
+	var active []Answer
+	for i, answer := range answers {
+		if slices.ContainsFunc(answer.Routes, removed) {
+			if active == nil {
+				active = append(make([]Answer, 0, len(answers)), answers[:i]...)
+			}
+			answer.Routes = slices.DeleteFunc(slices.Clone(answer.Routes), removed)
+			if len(answer.Routes) == 0 {
+				continue
+			}
+		}
+		if active != nil {
+			active = append(active, answer)
+		}
+	}
+	if active == nil {
+		return answers
+	}
+	return active
+}
+
 var frozenAnswers = []Answer{
 	{ID: AnswerState, Routes: []string{"GET /legion/v1/state"}, Since: ServingFloor, TypedSettings: frozenTypedSettings},
 	{ID: AnswerIssueRecord, Routes: []string{"GET /legion/v1/issues/{key}/record"}, Since: shapedAnswersContract},
@@ -95,7 +116,7 @@ var frozenAnswers = []Answer{
 	{ID: AnswerFreshSession, Routes: []string{"POST /legion/v1/claims/fresh-session"}, Since: 59},
 	{ID: AnswerCompact, Routes: []string{"POST /legion/v1/claims/compact"}, Since: 59},
 	{ID: AnswerTurnOutcome, Routes: []string{"POST /legion/v1/claims/turn-outcome"}, Since: stateMachineContract},
-	{ID: AnswerWaveRelease, Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
+	{ID: "wave-release", Routes: []string{"POST /legion/v1/waves/release"}, Since: ServingFloor},
 	{ID: AnswerRefusal, Routes: []string{}, Since: ServingFloor},
 	{ID: AnswerProjectPause, Routes: []string{"POST /legion/v1/project/pause"}, Since: pauseContract},
 	{ID: AnswerProjectResume, Routes: []string{"POST /legion/v1/project/resume"}, Since: pauseContract},

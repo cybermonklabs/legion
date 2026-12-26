@@ -811,7 +811,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
-		if !record.RunsAgain(member) {
+		if !record.RunsAgain(member) && (status == record.DoneStatus || member.Phase == phase.Done) {
 			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
 			if err != nil {
 				return err

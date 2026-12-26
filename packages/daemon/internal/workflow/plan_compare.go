@@ -18,10 +18,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		return nil, err
 	}
 	judged := given.issue
-	if given.released {
-		released := *judged
-		released.Tree = fact.Adopting
-		judged = &released
+	if given.adopting {
+		future := *judged
+		future.Tree = fact.Adopting
+		judged = &future
 	}
 	if given.stored != nil && judged != nil && (!given.recorded || beforeItsWork(*judged)) {
 		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *judged)
@@ -71,6 +71,10 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if refusal, err := e.firstPlanRefusal(ctx, tx, fact, judged, &work); err != nil || refusal != nil {
 			return refusal, err
 		}
+	}
+	var spared map[string]bool
+	if fact.Plan, spared, err = e.prepareRestated(ctx, tx, given.stored, fact.Plan); err != nil {
+		return nil, err
 	}
 	held := heldPlan(given.stored, fact.Held)
 	var keepErr error
@@ -128,7 +132,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		refused = append(refused, e.startedTasksMoved(*fact, *given, refused)...)
 	}
 	previousMerge, _ := given.stored.MergingTask()
-	refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed, previousMerge)...)
+	refused = append(refused, slices.DeleteFunc(plan.PreparationRefusals(fact.Plan, given.changed, previousMerge), func(r plan.Refusal) bool {
+		return spared[r.Task]
+	})...)
 	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}

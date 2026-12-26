@@ -93,21 +93,7 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	}
 	assertWaiting(t, pool, nil)
 
-	if refusal := releaseInto(t, pool, admission, "release", liveTree,
-		intake.AdoptedChild{Issue: closedMember, Parent: liveTree}); refusal != nil {
-		t.Fatalf("the release of %s = %#v, want it accepted", closedMember, refusal)
-	}
-	if got := issue(t, pool, closedMember); got.Tree != liveTree || got.Phase != phase.Admitted || got.Generation != before[closedMember].Generation+1 {
-		t.Fatalf("%s = %#v, want it admitted in the tree of %s at generation %d", closedMember, got, liveTree, before[closedMember].Generation+1)
-	}
-	for _, key := range []string{parkedMember, labelOffRoot, labelOffMember} {
-		if got := issue(t, pool, key); !reflect.DeepEqual(got, before[key]) {
-			t.Fatalf("%s after the release = %#v, want it as it stood, %#v", key, got, before[key])
-		}
-	}
-	assertHeld(t, pool, admission, record.HeldTreeParked, parkedMember)
-	assertHeld(t, pool, admission, record.HeldLabelOff, labelOffRoot)
 	if writes := dispatchWrites(t, pool); writes != 0 {
-		t.Fatalf("Dispatch writes = %d, want none: C5 writes no status for a held issue, and the adoption writes the record alone", writes)
+		t.Fatalf("Dispatch writes after the pass = %d, want none for held issues", writes)
 	}
 }

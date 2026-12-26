@@ -25,7 +25,6 @@ import {
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
-  LegionWaveReleaseRequest,
 } from "@legion/contracts/legion-api";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type ZodSafeParseResult, z } from "zod";
@@ -626,8 +625,6 @@ function ownerBody(
       return parseBody("LegionPhaseBackwardRequest", LegionPhaseBackwardRequest.safeParse(body));
     case "/legion/v1/tasks/stop":
       return parseBody("LegionTaskStopRequest", LegionTaskStopRequest.safeParse(body));
-    case "/legion/v1/waves/release":
-      return parseBody("LegionWaveReleaseRequest", LegionWaveReleaseRequest.safeParse(body));
     case "/legion/v1/gates/register":
       return parseBody("LegionGateRegisterRequest", LegionGateRegisterRequest.safeParse(body));
     default:

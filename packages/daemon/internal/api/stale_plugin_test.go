@@ -421,12 +421,8 @@ func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *t
 
 	grant := controllerGrant(t, h)
 
-	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
-		GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7,
-	}, nil)
-	if recorder.Code == http.StatusConflict {
-		t.Fatalf("operator-bearer grant redeem = 409, want no stale refusal; body %s", recorder.Body)
-	}
+	refused(t, h.request(http.MethodPost, "/legion/v1/issues/pod-update",
+		PodUpdateRequest{GrantID: grant.GrantID, Issue: "LEGION-208"}, nil), http.StatusNotFound, "NO_POD")
 
 	sessionRecorder := h.controllerSessionGrant("ses_operator", registration.Secret)
 	refusedSaying(t, sessionRecorder, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StaleControllerContract(stale, DaemonAPIVersion()).Message)

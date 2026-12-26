@@ -600,7 +600,7 @@
       ],
       "outcome": "result",
       "text": [
-        "DSP-1: claimed by you since 2026-01-02T03:04:05Z. Its status is todo; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. A person's answers, comments and messages on DSP-1 now reach you directly."
+        "DSP-1: claimed by you since 2026-01-02T03:04:05Z. Its status is todo; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. On DSP-1, Dispatch can notify you directly of a person's answers, comments and messages with no named recipient. You do not need a subscription."
       ]
     },
     {

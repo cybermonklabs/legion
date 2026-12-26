@@ -267,25 +267,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			assertSlots(t, pool, []record.Slot{{Issue: work, Index: 0, AdmittedAt: fixedNow}})
 			assertBindingEndsStart(t, pool, work, phase.Retro, true)
 		})
-		t.Run("the task does not carry", func(t *testing.T) {
-			pool, admission, binding, _ := setup(t, false, true)
-			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.LingerExpired{Issue: pathsRoot, Generation: 1})
-			child := issue(t, pool, work)
-			child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"
-			putIssue(t, pool, child)
-			assertLiveApproval(t, pool, work, binding)
-			const target = "LEGION-400"
-			slotlessRoot(t, pool, target, phase.Accepting, "needs_review", "A")
-			pwApplied(t, pool, admission, "api", "adopt-without-task", intake.ChildAdoption{Tree: target,
-				Children: []intake.AdoptedChild{{Issue: work, Parent: target, Seq: 2}}})
-			if got := issue(t, pool, work); got.Tree != target || got.Generation != 2 || got.Phase != phase.Done {
-				t.Fatalf("adopted member = tree %s, generation %d, phase %s; want %s, generation 2 parked at done",
-					got.Tree, got.Generation, got.Phase, target)
-			}
-			assertEndedApproval(t, pool, work, "the member joined another tree without its old task")
-			takesSlot(t, pool)
-		})
 	})
 }
 

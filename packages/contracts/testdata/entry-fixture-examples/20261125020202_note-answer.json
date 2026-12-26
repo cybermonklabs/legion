@@ -9,9 +9,13 @@
       "addKeyPaths": ["kind", "note"],
       "addValues": { "kind": ["plain", "urgent"] }
     },
-    { "answer": "state", "removeValues": { "issues.*.role": ["architect", "tester"] } }
+    { "answer": "state", "removeValues": { "issues.*.role": ["architect", "tester"] } },
+    { "answer": "wave-release", "change": "remove" }
   ],
-  "routes": [{ "route": "POST /legion/v1/children/park", "change": "remove" }],
+  "routes": [
+    { "route": "POST /legion/v1/children/park", "change": "remove" },
+    { "route": "POST /legion/v1/waves/release", "change": "remove" }
+  ],
   "answerRows": [
     { "id": "health", "routes": ["GET /legion/v1/health"], "noBody": false },
     { "id": "note", "routes": ["POST /legion/v1/issues/note"], "noBody": false }

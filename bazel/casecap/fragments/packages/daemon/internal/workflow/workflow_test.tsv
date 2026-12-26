@@ -212,8 +212,6 @@
 ["TestAHeldCompletionEndsWhenItsPullRequestMergesOrCloses"]	300
 ["TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead"]	300
 ["TestAHeldIssueThatLeavesEndsItsHeldStep"]	300
-["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks"]	300
-["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass"]	300
 ["TestAHeldMoveCountsAsTodayAndFiresNoHook"]	300
 ["TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen"]	300
 ["TestAHeldStartIsReleasedOnlyByTheCoresSettle"]	300
@@ -274,7 +272,6 @@
 ["TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead"]	300
 ["TestALaterRoundNamesTheCommitOfTheReviewersNewestDecidingReview"]	300
 ["TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID"]	300
-["TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn"]	300
 ["TestALaterVersionAddsChangesAndRemovesTasks"]	300
 ["TestALaterVersionCannotRemoveATaskStoppedInMerging"]	300
 ["TestALaterVersionChangesAWaitingOrStoppedTask"]	300
@@ -393,7 +390,6 @@
 ["TestANextChangeEndsWhenItsLastReasonIsWithdrawn"]	300
 ["TestANextChangeFollowsTheMergeByRepositoryAndNumber"]	300
 ["TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes"]	300
-["TestANextChangeInAClosedTreeIsNotAdopted"]	300
 ["TestANextChangeKeepsTheNewestMergeOfTheSetAsItsSnapshot"]	300
 ["TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow"]	300
 ["TestANextChangeNamesADefectAnEarlierReturnCarriedOnce"]	300
@@ -735,7 +731,6 @@
 ["TestASendWritesTheWorkingCopyLineUpToItsLineBreak"]	300
 ["TestASessionHandingTheLastQuestionToTheAgentAnswersTheWait"]	300
 ["TestASessionStoreFaultIsToldOnTheIssueAndToTheController"]	300
-["TestASessionsTodoOnAHeldRootKeepsTheHold"]	300
 ["TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying"]	300
 ["TestASettlementMovesNothingAndTellsTheThreeRoles"]	300
 ["TestASettlementNamesAHeldBackSuiteSkipped"]	300
@@ -923,7 +918,6 @@
 ["TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters"]	300
 ["TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons"]	300
 ["TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit"]	300
-["TestAWorkersDoneLeavesAHeldMergedChildHeld"]	300
 ["TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns"]	300
 ["TestAWorkersReadyReadsTheIssuesPhasesRowsOnce"]	300
 ["TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns"]	300
@@ -936,8 +930,6 @@
 ["TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt"]	300
 ["TestAnActAlreadyRecordedTellsTheArchitectInPlace"]	300
 ["TestAnActiveChangeWithdrawalRequestsItsOwnRead"]	300
-["TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalSuperseded"]	300
-["TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands"]	300
 ["TestAnAdoptedMemberEndsItsOldRun"]	300
 ["TestAnAdoptedTodoMemberKeepsItsOwnPriority"]	300
 ["TestAnAdoptionQueuesTheOldTreesStopOfEachClaimItLeavesThere"]	300
@@ -966,18 +958,8 @@
 ["TestAnArchitectClosesItsRootThatWaitsOnAPerson"]	300
 ["TestAnArchitectGetsNoBackstop"]	300
 ["TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"]	300
-["TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn"]	300
-["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskAwaitsItsAttestation"]	300
-["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld"]	300
-["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen"]	300
 ["TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt"]	300
-["TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack"]	300
-["TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack"]	300
-["TestAnArchitectsDoneOnAMergedChildIsSetBack"]	300
 ["TestAnArchitectsDoneOnAnUnmergedChildDropsIt"]	300
-["TestAnArchitectsDoneStandsAHeldMergedChildInVerifying"]	300
-["TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsAsMerged"]	300
-["TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying"]	300
 ["TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads"]	300
 ["TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads"]	300
 ["TestAnAskOfUnknownKindIsMirroredWithNoKind"]	300
@@ -1224,7 +1206,6 @@
 ["TestNewsToAPlannerEndsWithThePlannersAnswer"]	300
 ["TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer"]	300
 ["TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks"]	300
-["TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild"]	300
 ["TestNoCheckTaskNamesADeployWakeOrTellsItsReaderToWait"]	300
 ["TestNoCountGatesTheWork"]	300
 ["TestNoGateAfterTheSignOff"]	300
@@ -1375,7 +1356,6 @@
 ["TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree"]	300
 ["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]	300
 ["TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs"]	300
-["TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld"]	300
 ["TestTheClaimOnTheReviewersStepDecidesTheRoundByItsOwnClaim"]	300
 ["TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge"]	300
 ["TestTheCloseLingersOnceAndExpiryStopsTreeAndRemovesEveryWorkspace"]	300
@@ -1400,7 +1380,6 @@
 ["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]	300
 ["TestTheEchoOfANextChangesTodoReentersNothing"]	300
 ["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]	300
-["TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere"]	300
 ["TestTheEndNamesTheModelThatAnswered"]	300
 ["TestTheEndNamesThePullRequestItsEndCommitWasReadFrom"]	300
 ["TestTheEndOfAChildsRetroKeepsTheRootsPodWhileTheOlderOfItsTwoChecksIsOpen"]	300

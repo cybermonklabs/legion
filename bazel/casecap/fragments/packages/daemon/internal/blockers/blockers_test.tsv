@@ -10,7 +10,6 @@
 ["TestMirrorWritesEveryRowAControllerTickObserved"]	300
 ["TestMirrorWritesTheClaimAnIssueEventShows"]	300
 ["TestMirrorWritesTheClaimOfAClaimEvent"]	300
-["TestMirrorWritesTheParentAnAdoptionRead"]	300
 ["TestMirrorWritesTheRowOfADispatchIssueFact"]	300
 ["TestOnlyAReadingOfDispatchWritesTheCopy"]	300
 ["TestProvisionalAcceptanceEndsWhenBlockerMirrorRowIsMissing"]	300

@@ -405,7 +405,6 @@
 ["TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading"]	300
 ["TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem"]	300
 ["TestOwnersNewestPlanReadsOnlyAnOwnersGift"]	300
-["TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations"]	300
 ["TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites"]	300
 ["TestPauseDueIndexMatchesPauseHolds"]	300
 ["TestPauseHeldRowsNamesAKeyedClaim"]	300

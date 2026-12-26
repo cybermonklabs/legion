@@ -366,8 +366,6 @@
 ["TestALostMergeEventIsRecordedFromTheNextRead"]	120
 ["TestALostMessageReplyPostsOnce"]	120
 ["TestALostRoundTripOfAClosedChildReachesTheListingsProof"]	120
-["TestALostSessionBacklogIsSetBackAsItsEventIs"]	120
-["TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept"]	120
 ["TestAMachineInADecisionAtTheTeardownsViewsKeepsThePod"]	120
 ["TestAMarkTheLaunchCouldNotWriteStaysDue"]	120
 ["TestAMarkWrittenMidTurnEndsNoTurn"]	120
@@ -567,24 +565,16 @@
 ["TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod"]	120
 ["TestARecordingReadsOnlyItsOwnProjectsKeptReviews"]	120
 ["TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem"]	120
-["TestARecoveryBoundThatPassesWhileAnotherJobRunsIsCheckedWhenTheJobEnds"]	120
-["TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce"]	120
-["TestARecoveryHeldWithReleaseWaitsIsToldAtItsBoundNotItsBackoff"]	120
 ["TestARecoveryListedBeforeGitHubAnswersRecordsTheIssueWhereItResolvesAfter"]	120
 ["TestARecoveryRecordsAnIssueOnAPairsFromThatItsRecordedToAnswersFor"]	120
 ["TestARecoveryRecordsAnIssueOnTheNameAnotherReadsRedirectRecorded"]	120
 ["TestARecoveryRecordsChildrenParentsFirst"]	120
-["TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded"]	120
-["TestARecoveryWhoseListingFailsPastItsBoundWaitsItsBackoff"]	120
-["TestARecoveryWhoseNoticeFailsPastItsBoundWaitsItsBackoff"]	120
 ["TestARefreshAskedWhileTheLinksAreReadIsKept"]	120
 ["TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot"]	120
 ["TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost"]	120
 ["TestARefusedClaimWriteIsToldOnce"]	120
 ["TestARefusedCloseRootReopensItsDispatchChild"]	120
 ["TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot"]	120
-["TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch"]	120
-["TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch"]	120
 ["TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart"]	120
 ["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
@@ -642,7 +632,6 @@
 ["TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce"]	120
 ["TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking"]	120
 ["TestAResumeWaitsForAStopTransactionUnderWay"]	120
-["TestARetainedEventKeepsTheSessionFenceOfItsActor"]	120
 ["TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames"]	120
 ["TestARetireLookRowMatchesBeforeAndAfterEviction"]	120
 ["TestARetireTaskRowMatchesBeforeAndAfterEviction"]	120
@@ -862,7 +851,6 @@
 ["TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering"]	120
 ["TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers"]	120
 ["TestAgentModelRefusalReadsTheProbesAnswer"]	120
-["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
 ["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]	120
 ["TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied"]	120
 ["TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"]	120
@@ -905,7 +893,6 @@
 ["TestAnExchangeIdentityDriftBreaksThePodOnlyWhereALaunchIntoItIsRefused"]	120
 ["TestAnExitWakeStillStartsTheRootArchitectTheProjectReleaseStopped"]	120
 ["TestAnExperimentReachesOnlyTheRolesItNames"]	120
-["TestAnExpiredKeysFreshRefusalKeepsTheOriginalRequestAgainstScratchDispatch"]	120
 ["TestAnHourAfterTheNewestPushAHeadReadNamingAnotherCommitIsLearned"]	120
 ["TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest"]	120
 ["TestAnIdleReleaseAtAStepReadsThroughTheRoleOfTheStep"]	120
@@ -937,7 +924,6 @@
 ["TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce"]	120
 ["TestAnOrdinaryCatchUpAndAHandOversAreNotDelayed"]	120
 ["TestAnOrdinaryFailedReadIsStillRetriedHourly"]	120
-["TestAnOutboxFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
 ["TestAnOutboxStartTheReleaseRefusesAtTheRuntimeLogsNoError"]	120
 ["TestAnOutboxWaitWithAFaultJoinedToTheReleasesWaitWarns"]	120
 ["TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading"]	120
@@ -1090,7 +1076,6 @@
 ["TestKubeClientCallsTheExecCommandOfItsUser"]	120
 ["TestLaunchesThatAskWhileTheGateRunsShareTheNextRun"]	120
 ["TestLeftPodCloseDeletesAfterCompatibleFallback"]	120
-["TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord"]	120
 ["TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest"]	120
 ["TestLinkedWebhookBootDoesNotMemoizeFailedLookupForSameRepository"]	120
 ["TestLinkedWebhookBootRetriesSavedRefusalsUntilLookupRecovers"]	120
@@ -1384,7 +1369,6 @@
 ["TestStartFailureRetryDoesNotBlockANewerLaunch"]	120
 ["TestStartWaitsDecidesEachWait"]	120
 ["TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence"]	120
-["TestStatusRoutesAgainstScratchDispatch"]	120
 ["TestStepStandsAnswersFromTheClaimsCustomStep"]	120
 ["TestSuperviseStartKeyedClaimStartsItsOwnClaim"]	120
 ["TestSupervisedReadersRaceWithNoAdd"]	120
@@ -1621,7 +1605,6 @@
 ["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]	120
 ["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120
 ["TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging"]	120
-["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]	120
 ["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120
 ["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120
 ["TestTheStallBackstopCountsALaunchFailureChargedOnTheWayToARelaunch"]	120

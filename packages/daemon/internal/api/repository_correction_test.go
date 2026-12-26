@@ -1,19 +1,17 @@
 package api
 
 import (
-	"net/http"
-	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
-func TestRepositoryCorrectionFollowsRerunChild(t *testing.T) {
+func TestRepositoryCorrectionFollowsTheChildsDispatchTodo(t *testing.T) {
 	t.Parallel()
 	h, handlers, statuses := statusHarness(t)
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+	dispatchStatusMove(t, h, handlers, statuses, statusChild, "backlog")
 	if out := recordedChild(t, h, statusChild); out.Repo != "acme/widgets" {
 		t.Fatalf("the child out of the workflow = %#v, want it on acme/widgets, the repository Dispatch resolved it to then", out)
 	}
@@ -22,10 +20,19 @@ func TestRepositoryCorrectionFollowsRerunChild(t *testing.T) {
 	moved.ResolvedRepo = "sjawhar/legion"
 	statuses.issues[statusChild] = moved
 
-	recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
-	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
-		t.Fatalf("rerun = %d %s, want 200 {}", recorder.Code, recorder.Body)
+	statuses.moved(statusChild, "todo")
+	todo := intake.ObservedIssue(statuses.issues[statusChild])
+	todo.Observed, todo.Type, todo.PersonActor, todo.StatusChanged = false, "issue.updated", "fixture-owner", true
+	todo.PreparedAgainst = "acme/widgets"
+	prepared, err := testRepositories.prepare(t.Context(), todo)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if applied, err := intake.ApplyFact(t.Context(), h.store.Pool(), "dispatch", "corrected-todo", prepared, handlers...); err != nil || applied.Refusal != nil {
+		t.Fatalf("the prepared todo = %+v, %v", applied, err)
+	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
+	testrank.Drain(t, h.store.Pool(), handlers...)
 
 	rerun := recordedChild(t, h, statusChild)
 	if rerun == nil {
@@ -42,6 +49,6 @@ func TestRepositoryCorrectionFollowsRerunChild(t *testing.T) {
 		t.Fatalf("the waiting change after the rerun = %+v, want none: Legion serves the repository, so the correction applied it", rerun.RepoChange)
 	}
 	if rerun.Generation != 2 || rerun.Phase != phase.Planning {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) planning on the corrected repository", rerun)
+		t.Fatalf("the child's record after its Dispatch todo = %#v, want its next run (generation 2) planning on the corrected repository", rerun)
 	}
 }

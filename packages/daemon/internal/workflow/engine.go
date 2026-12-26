@@ -53,6 +53,8 @@ type Config struct {
 	FollowIssue          func(key string)
 	ReadMergeState       func(pr PullRequestKey)
 	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
+	HeadContains         func(ctx context.Context, repo, head string, inputs map[string]string) (bool, error)
+	OpenPullRequestOn    func(ctx context.Context, repo, branch string) (*record.PullRequest, error)
 	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
 	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)
@@ -64,6 +66,7 @@ type Config struct {
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
 	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
+	FinalWriteStarted    func(record.LaunchKey) bool
 	WorkspaceDir         WorkspaceDir
 }
 
@@ -320,6 +323,6 @@ var acceptanceHolds = map[string]holdTexts{
 		close: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
 	},
 	signOffChildOpen: {
-		close: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
+		close: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that never reached todo holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
 	},
 }

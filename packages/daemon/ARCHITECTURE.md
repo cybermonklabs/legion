@@ -79,14 +79,15 @@ A fact passes through one pipeline:
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases through its operations, among them `sign_off`, `release_children`, `rerun_child`, `close_root` and, from accepting, `request_backward_move`; so do a person's Dispatch status write and the controller's `set_status`, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `close_root` and, from accepting, `request_backward_move`; so does a Dispatch status write, and the workflow acts on GitHub's review and merge events.
 
-- The daemon sets back a session's Dispatch status write on a running root, and a tree session's write on its issue apart from an owning architect's narrow exceptions on a child (`sessionStatusWrite`, `internal/workflow/engine_dispatch.go`).
+- A caller moves an issue's status in Dispatch, which decides who may write the move.
+  The daemon follows child status events without asking which session owns the child.
   A controller may park merged verification and resume it without dropping checks.
-  Neither a session nor a controller can close it with a status write.
+  Neither a session nor a controller can close, with a status write, a root that waits for verification.
   A person's manual close does not record a check pass.
 
-- Only an architect grant may `release_children`, `rerun_child`, `sign_off` or `close_root`; the first two reach only issues below that architect's own.
+- Only an architect grant may `sign_off` or `close_root`.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
@@ -96,8 +97,11 @@ A fact passes through one pipeline:
   The daemon publishes each unfinished issue's tree gate state to Dispatch, an unknown state when its tree root is unavailable, and retries the publication through the outbox, except where Dispatch answers that it has no such issue (`permanentRefusal` in `internal/daemon/outbox.go`).
 
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
-  A worker's `handoff_complete` carries its report, and the completion route writes the record itself, under the session the claim registered and keyed by the completion, before it applies the fact:
-  a retry after a lost answer advances nothing twice, and a retry with another report of a completion the workflow took is refused.
+  A task message with a Dispatch binding gives its worker the exact run and launch to report, even while the daemon is down.
+  The legacy completion route remains for unbound tasks; a bound legacy completion and a direct report use one Dispatch receipt and one workflow transition.
+  For unbound completions, the daemon writes the handoff using the completion's key and refuses a retry that changes the report (`HANDOFF_RETRY_CHANGED`).
+  A first delivery does not wait on Dispatch, but a bound replacement waits until Dispatch can retire the old launch or provide its report.
+  A temporary evidence outage leaves the report accepted, and a refusal the worker can address returns it to that same session.
 
 - The plan is the document of the issue that `register_plan` names, or else the project's default steps, as `selectFirstPlan` in `internal/workflow/plan_task_work.go` chooses.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
@@ -133,6 +137,8 @@ A fact passes through one pipeline:
   The default pull request base is the issue's default branch, but the implementation handoff does not refuse another base.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
+  The same check applies before a run's first step, including plans waiting for a parked child to restart or for a queued root to join a live tree.
+  The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
   Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
   Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
 
@@ -212,7 +218,10 @@ A fact passes through one pipeline:
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch:
   the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
-  The daemon's delivery of a task changes no working copy, except that a launch can provision the issue's working copy first: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
+  In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
+  The daemon's delivery of a task changes no working copy.
+  Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
+  A replacement issue pod restores the working copy of each running task with a branch on origin before its role starts.
   The daemon queues no standalone issue-branch creation or reset.
   The implementer can run `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory.
   The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
@@ -231,6 +240,10 @@ A fact passes through one pipeline:
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   A pod's home and `/tmp` go with the pod.
   Where the pod's launcher runs watchman as jj's file monitor for the issue's workspace, it runs it for the pod's life, in namespaces that cover every directory a role's namespace covers: any client of watchman's socket can have it run a command, and every role reaches the socket.
+
+- A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
+  Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.
+  Stopping a run does not save the working copy or change its pull request's place in the merge queue.
 
 - Idle release ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch.
@@ -264,8 +277,8 @@ A fact passes through one pipeline:
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, resume or compact an agent, or give it a fresh session.
-  Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
+  Its `replace_pod` replaces a pod only when no unpushed work remains.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox can retry the notice until it is delivered or a rule ends it, such as one of `deliverNotice` in `internal/daemon/outbox.go` or of `internal/daemon/notice_exceptions.go`, and a later wake can resume a released claim, as `resumeByRule` in `internal/supervise/table.go` decides.
 
@@ -281,7 +294,7 @@ A fact passes through one pipeline:
 ## Build and deploy
 
 `legion` builds under the root `go.work` and Bazel; a merge to `main` releases it through `.github/workflows/release.yaml`, tagged `legion-v<version>`, when `.github/scripts/release-plan.sh` finds a new version in the commits since the last public release, from their Changie fragments or from those of them on Legion's paths, by their types and the patch paths they touch.
-`docker/worker.Dockerfile` builds `ghcr.io/cybermonklabs/legion-worker` in `release.yaml` for production and `worker-image-build.yaml` for tests.
+`release.yaml` builds the same worker image for pushes to `main` and for manual test runs on other refs.
 An issue's agents run as tmux panes on one host (`docs/deployment.md`) or in one Agent Sandbox pod per issue (`docs/kubernetes/kubernetes-runtime-the-go-daemon-on-agent-sandbox.md`).
 
 ## Where to start

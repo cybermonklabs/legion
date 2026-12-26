@@ -21,7 +21,6 @@ import {
   LegionActivityRequest,
   LegionAgentActionResponse,
   LegionCapabilityReport,
-  LegionChildRequest,
   LegionClaimRequest,
   LegionClaimTaskRequest,
   LegionClaimTaskResponse,
@@ -52,7 +51,6 @@ import {
   LegionIntakeReplayRequest,
   LegionIntakeReplayResponse,
   LegionIssueRecordResponse,
-  LegionIssueStatusRequest,
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
@@ -94,13 +92,22 @@ import {
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
   legionStateMessage,
   legionWorkerMessage,
 } from "./legion-api";
 import { LEGION_ROLES } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
+
+test("the daemon contract exports no schemas for Dispatch status writes", () => {
+  expect(legionApi).toHaveProperty("LegionPodUpdateRequest");
+  const retired = [
+    "LegionIssueStatusRequest",
+    "LegionChildRequest",
+    "LegionWaveReleaseRequest",
+    "LegionWaveReleaseResponse",
+  ];
+  expect(retired.filter((name) => Object.hasOwn(legionApi, name))).toEqual([]);
+});
 
 test("a look's report names its check and carries no step's record or commit", () => {
   const report = {
@@ -304,7 +311,6 @@ const schemas: Record<string, z.ZodType> = {
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
   "review-submit.json": LegionReviewSubmitResponse,
-  "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
   "agent-stop.json": LegionAgentActionResponse,
@@ -313,11 +319,9 @@ const schemas: Record<string, z.ZodType> = {
   "agent-resume.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
   "gate-register.json": LegionEmptyResponse,
-  "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
-  "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
   "plan-register.json": LegionPlanRegisterResponse,
   "task-stop.json": LegionEmptyResponse,
@@ -585,7 +589,6 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
-  "wave-release": [LegionWaveReleaseResponse],
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
   "project-resume": [LegionProjectResumeResponse],
@@ -1492,11 +1495,6 @@ test("every request the plugin sends parses and names its required fields", () =
       { grantId: "grant-208", event: "approve", body: "" },
     ],
     [
-      "issue status",
-      LegionIssueStatusRequest,
-      { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
-    ],
-    [
       "project pause",
       LegionProjectPauseRequest,
       { grantId: "controller-grant-1", reason: "the model provider is refusing every turn" },
@@ -1562,7 +1560,6 @@ test("every request the plugin sends parses and names its required fields", () =
         version: 7,
       },
     ],
-    ["wave release", LegionWaveReleaseRequest, { grantId: "grant-208", issues: ["LEGION-209"] }],
     [
       "phase backward",
       LegionPhaseBackwardRequest,
@@ -1588,7 +1585,6 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionRootCloseRequest,
       { grantId: "grant-208", issue: "LEGION-208", reason: "no change" },
     ],
-    ["child", LegionChildRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
       "review assignment",
       LegionReviewAssignRequest,

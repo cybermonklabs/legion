@@ -1,17 +1,29 @@
 package daemon
 
 import (
+	"context"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHandoverRig, pendingRun, scratchEvent) {
 	t.Helper()
 	r := newPersonHandoverRig(t, 16)
-	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
+	r.tune = func(o *overrides) {
+		o.holdOutbox = held.holds
+		o.dropConsumedEvent = func(fact intake.Fact) bool {
+			move, ok := fact.(intake.DispatchIssue)
+			return ok && move.ActorSession != "" && move.Status == "retro"
+		}
+	}
 	r.boot()
 	recordOutboxWrites(t, r.pool)
 	run := r.pendingWorld(names, pendingOptions{place: ancestorLive})
@@ -24,9 +36,26 @@ func heldSetBackWorld(t *testing.T, held *outboxHold, names []string) (*personHa
 	r.patch(run.parent.Key, asSession, map[string]any{"status": "retro"})
 	retro := r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" && e.Actor.Kind == "session" })
 	r.applied(retro)
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set dispatch_status = 'retro', last_dispatch_seq = $2 where key = $1`,
+			run.parent.Key, retro.Seq); err != nil {
+			return err
+		}
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: run.parent.Key, Project: r.cfg.Project, Seq: retro.Seq,
+			Status: record.Carry("retro"), Applied: true}); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(run.parent.Key, record.ReassertStatusWrite("in_progress", "retro", retro.Seq), time.Now())
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("seed the previously queued set-back: %v", err)
+	}
 	if setBacks := r.setBacksAt(run.parent.Key, retro.Seq); len(setBacks) != 1 || setBacks[0].ObservedStatus != "retro" {
-		t.Fatalf("the set-backs of %s observed at the session's retro (seq %d) = %+v, want one over retro: the daemon sets that write back",
-			run.parent.Key, retro.Seq, r.statusRows(run.parent.Key))
+		t.Fatalf("the held set-backs of %s at seq %d = %+v, want the seeded set-back over retro", run.parent.Key, retro.Seq, setBacks)
 	}
 	r.dispatchRowsDone(run.root.Key)
 	r.stillPending(run, "the session's retro of "+run.parent.Key)

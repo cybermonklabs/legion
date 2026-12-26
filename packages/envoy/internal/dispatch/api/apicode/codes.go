@@ -184,6 +184,7 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
@@ -1029,6 +1030,11 @@ var (
 	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
+
+	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -12,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -59,7 +57,7 @@ func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRec
 	return h, handlers, statuses, logs
 }
 
-func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
+func TestChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 	t.Parallel()
 	h, handlers, statuses, logs := unstartedChildHarness(t)
 	ctx := context.Background()
@@ -93,18 +91,15 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, no longer lingering", root)
 	}
 
-	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
-	if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
-		t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
-	}
+	dispatchStatusMove(t, h, handlers, statuses, statusChild, "backlog")
+	dispatchStatusMove(t, h, handlers, statuses, statusChild, "todo")
 
 	child := recordedChild(t, h, statusChild)
 	if child == nil || child.Status != "todo" || child.Phase != phase.Admitted || child.Tree != statusRoot {
 		t.Errorf("the reran child = %#v, want it todo at admitted in %s's tree", child, statusRoot)
 	}
 	if got := backlogWrites(t, h, statusChild); got != 0 {
-		t.Errorf("backlog writes queued for %s = %d, want none: its rerun is the architect's, not a hand-over of a closed tree arriving late", statusChild, got)
+		t.Errorf("backlog writes queued for %s = %d, want none: its todo is not a hand-over of a closed tree arriving late", statusChild, got)
 	}
 	if strings.Contains(logs.String(), "rejected stale hand-over event") {
 		t.Errorf("the rerun of %s was read as a stale hand-over event of its closed tree", statusChild)

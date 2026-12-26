@@ -13,7 +13,7 @@ The five legs are `rebuilt`, `rebuilt-replace`, `rebuilt-overlay`, `rebuilt-no-r
 Every role runs Oh My Pi, so ordinary-session controls and negative-control mutations are `role-profile-tmux.sh`'s.
 The driver's bound is 300 minutes (`-test.timeout`).
 The daemon boots its own Sandbox runtime factory and each role uses the checkout's worker image by digest.
-Use `LEGION_E2E_IMAGE` to specify a different digest or dispatch `worker-image-build.yaml` if the checkout's image is absent.
+If the checkout's image is absent, set `LEGION_E2E_IMAGE` to a digest or dispatch `release.yaml` on a non-main ref at that commit and wait for its test image publisher.
 The driver runs as a static binary in a container on the kind network, every service of its own bound on that container's address, which the pods reach, beside a Postgres container that holds the daemon's store and the pods' session database.
 The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
 The driver provisions its own NATS through the same server's loopback address and port before starting the listener.

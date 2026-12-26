@@ -1,0 +1,7 @@
+kind: Removed
+body: >-
+  `@legion/contracts/legion-api` no longer exports `LegionIssueStatusRequest`, `LegionChildRequest`,
+  `LegionWaveReleaseRequest`, or `LegionWaveReleaseResponse`. Use Dispatch for issue status changes.
+time: 2026-12-22T23:53:26Z
+custom:
+  Issue: INFRA-3570

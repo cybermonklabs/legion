@@ -90,11 +90,10 @@ type Options struct {
 	Pool                    *store.Pool
 	Handlers                []intake.Handler
 	PrepareRepository       func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	RepositoryUnread        func(resolved string) bool
-	AwaitRecovery           func(repo, tree, child, parent string) bool
 	Record                  record.Store
 	Dispatch                dispatch.Client
 	ClaimReady              func(c supervise.Claim)
+	ClaimRegistered         func(c supervise.Claim)
 	HandoffCompleted        func(issue, task string)
 	ConfirmReportedMerge    func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	WorkingCopyArg          func(issue record.Issue, branch string) string
@@ -110,7 +109,6 @@ type Options struct {
 	ClaimTasks              ClaimTaskReader
 	Completions             workflowcore.CompletionRunner
 	IssueLocks              *issuelock.Locks
-	StatusWriteRead         func(ctx context.Context, route, issue string)
 	Pause                   PauseService
 	P0BoundConfigured       *int
 	PodReleases             PodReleaseConfirmer
@@ -183,11 +181,10 @@ type server struct {
 	pool                      *store.Pool
 	handlers                  []intake.Handler
 	prepare                   func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
-	unread                    func(resolved string) bool
-	await                     func(repo, tree, child, parent string) bool
 	records                   record.Store
 	dispatch                  dispatch.Client
 	claimReady                func(c supervise.Claim)
+	claimRegistered           func(c supervise.Claim)
 	handoffCompleted          func(issue, task string)
 	confirmReportedMerge      func(context.Context, record.PullRequest, string, string) (bool, error)
 	workingCopyArg            func(issue record.Issue, branch string) string
@@ -198,7 +195,6 @@ type server struct {
 	claimActivity             ClaimActivityStore
 	gateRead                  func(ctx context.Context, issue string)
 	signOffWritten            func(ctx context.Context, issue string)
-	statusWriteRead           func(ctx context.Context, route, issue string)
 	acceptanceRetryWait       time.Duration
 	acceptance                AcceptanceJudge
 	claimTasks                ClaimTaskReader
@@ -222,6 +218,20 @@ type server struct {
 }
 
 func NewServer(bind string, port int, opts Options) *http.Server {
+	s := newServer(opts)
+	mux := http.NewServeMux()
+	for _, route := range s.routes() {
+		mux.HandleFunc(route.pattern, route.handler)
+	}
+	handler := trackTransactions(noteRequesters(mux))
+	return &http.Server{
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+		Handler:           statingContract{handler: handler},
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+}
+
+func newServer(opts Options) *server {
 	serving := opts.Serving
 	if serving == nil {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
@@ -278,11 +288,10 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
 		prepare:                  opts.PrepareRepository,
-		unread:                   opts.RepositoryUnread,
-		await:                    opts.AwaitRecovery,
 		records:                  opts.Record,
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
+		claimRegistered:          opts.ClaimRegistered,
 		handoffCompleted:         opts.HandoffCompleted,
 		confirmReportedMerge:     opts.ConfirmReportedMerge,
 		workingCopyArg:           workingCopyArg,
@@ -293,7 +302,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
 		signOffWritten:           opts.AfterSignOffStatusWrite,
-		statusWriteRead:          opts.StatusWriteRead,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
@@ -345,16 +353,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		s.decisions = NewRouteDecisions()
 	}
 
-	mux := http.NewServeMux()
-	for _, route := range s.routes() {
-		mux.HandleFunc(route.pattern, route.handler)
-	}
-	handler := trackTransactions(noteRequesters(mux))
-	return &http.Server{
-		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: handler},
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
+	return s
 }
 
 const daemonContractHeader = dispatch.DaemonContractHeader
@@ -398,7 +397,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
-		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},
 		{"POST /legion/v1/claims/compact", s.claimCompact},
@@ -409,7 +407,6 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
-		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
@@ -419,7 +416,9 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
-		{"POST /legion/v1/children/rerun", s.rerunChild},
+		{"POST /legion/v1/issues/status", s.removedStatusRoute},
+		{"POST /legion/v1/waves/release", s.removedWaveReleaseRoute},
+		{"POST /legion/v1/children/rerun", s.removedChildRerunRoute},
 		{"POST /legion/v1/reviews/assign", s.reviewAssign},
 		{"POST /legion/v1/intake/replay", s.intakeReplay},
 		{"POST /legion/v1/intake/discard", s.intakeDiscard},

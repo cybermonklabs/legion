@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -140,19 +139,8 @@ func (r *subArchitectLive) releaseStep() {
 	r.board.place(c, "triage", r.tree, false)
 	r.board.place(s, "triage", r.tree, false)
 	r.note("the Dispatch stand-in shows %s and %s in triage under %s; the daemon records neither", c, s, r.tree)
-	if status, failure := r.release(r.root, c, s); status != http.StatusOK {
-		t.Fatalf("release_children of %s and %s by %s's architect = %d %s %s, want 200", c, s, r.tree, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s, %s} with a grant of %s's architect: 200", c, s, r.tree)
 	for _, key := range []string{c, s} {
-		if !r.board.wrote(key, "todo") {
-			t.Fatalf("the release wrote no todo of %s to the Dispatch stand-in; writes %+v", key, r.board.writes())
-		}
-		r.echo(key)
-	}
-	r.note("read back: the stand-in took the release's PATCH of %s and of %s to todo; drove each write's own event, actor %s",
-		c, s, dispatch.DaemonSession(c))
-	for _, key := range []string{c, s} {
+		r.sessionWrite(r.root, key, "todo")
 		r.startsWithItsArchitect(key)
 	}
 	r.childArchitect = r.register(c, claim.RoleArchitect, "ses_c_architect", 0)
@@ -179,15 +167,7 @@ func (r *subArchitectLive) grandchildStep() {
 	c, g := r.child, r.grandchild
 	r.board.place(g, "triage", c, false)
 	r.note("C's architect files %s: the Dispatch stand-in shows it in triage under %s", g, c)
-	if status, failure := r.release(r.childArchitect, g); status != http.StatusOK {
-		t.Fatalf("release_children of %s by %s's architect = %d %s %s, want 200", g, c, status, failure.Code, failure.Error)
-	}
-	r.note("drove POST /legion/v1/waves/release {%s} with a grant of %s's architect: 200", g, c)
-	if !r.board.wrote(g, "todo") {
-		t.Fatalf("the release wrote no todo of %s to the Dispatch stand-in; writes %+v", g, r.board.writes())
-	}
-	r.echo(g)
-	r.note("read back: the stand-in took the release's PATCH of %s to todo; drove that write's own event", g)
+	r.sessionWrite(r.childArchitect, g, "todo")
 	r.startsWithItsArchitect(g)
 	if recorded := r.recorded(g); recorded == nil || recorded.Parent == nil || *recorded.Parent != c || recorded.Tree != r.tree {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
@@ -207,48 +187,24 @@ func (r *subArchitectLive) grandchildStep() {
 
 func (r *subArchitectLive) ownershipStep() {
 	t := r.t
-	for _, key := range []string{r.sibling, r.tree} {
-		writes := len(r.board.writes())
-		status, failure := r.rerun(r.childArchitect, key)
-		if status != http.StatusForbidden || failure.Code != "ISSUE_NOT_OWNED" {
-			t.Fatalf("rerun_child of %s by %s's architect = %d %s %s, want 403 ISSUE_NOT_OWNED", key, r.child, status, failure.Code, failure.Error)
-		}
-		if !strings.Contains(failure.Error, key) || !strings.Contains(failure.Error, r.child) {
-			t.Fatalf("the refusal of %s's rerun by %s's architect says %q, want it to name %s and %s", key, r.child, failure.Error, key, r.child)
-		}
-		if wrote := r.board.writes()[writes:]; len(wrote) != 0 {
-			t.Fatalf("the refused rerun of %s wrote %+v to Dispatch, want nothing", key, wrote)
-		}
-		r.note("drove POST /legion/v1/children/rerun of %s with a grant of %s's architect: %d %s — %s; the stand-in took no write",
-			key, r.child, status, failure.Code, failure.Error)
-	}
-	for _, key := range []string{r.sibling, r.tree} {
-		before := r.issue(key)
-		writes := len(r.board.writes())
-		r.sessionWrite(r.childArchitect, key, "backlog")
-		r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, key, r.childArchitect.session)
-		setBack := liveDispatchWrite{Issue: key, Status: before.Status}
-		testwait.Eventually(t, fmt.Sprintf("the daemon's write of %s back to %s over the backlog of %s's architect", key, before.Status, r.child), func() bool {
-			return slices.Contains(r.board.writes()[writes:], setBack)
-		})
-		if got := r.issue(key); got.Phase != before.Phase || got.Status != before.Status {
-			t.Fatalf("%s after the backlog of %s's architect = phase %s, status %s; want it set back, still phase %s, status %s",
-				key, r.child, got.Phase, got.Status, before.Phase, before.Status)
-		}
-		r.note("read back: the stand-in took the daemon's PATCH of %s back to %s, and %s is still %s", key, before.Status, key, before.Phase)
-	}
 	g := r.grandchild
+	writes := len(r.board.writes())
 	r.sessionWrite(r.childArchitect, g, "backlog")
 	r.note("drove %s's architect's own write of %s to backlog: an issue.updated envelope, actor %s", r.child, g, r.childArchitect.session)
 	got := r.waitFor(g+" out of the workflow in backlog", g, func(got api.Issue) bool {
 		return got.Phase == phase.Done && got.Status == "backlog" && got.Slot == nil
 	})
+	for _, written := range r.board.writes()[writes:] {
+		if written.Issue == g && written.Status != "" && written.Status != "backlog" {
+			t.Fatalf("the daemon wrote %s over the accepted backlog of %s", written.Status, g)
+		}
+	}
 	r.note("read back: after that write's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
 }
 
 func (r *subArchitectLive) todoStep() {
 	d := r.todoChild
-	r.publishIssue(d, "todo", r.tree, nil, false)
+	r.publishIssue(d, "todo", r.tree, nil)
 	r.note("drove a person's move of %s to todo under %s: a notifications.dispatch.issue.%s.issue.updated envelope, actor operator", d, r.tree, d)
 	r.startsWithItsArchitect(d)
 	r.todoArchitect = r.register(d, claim.RoleArchitect, "ses_d_architect", 0)
@@ -259,9 +215,9 @@ func (r *subArchitectLive) todoStep() {
 func (r *subArchitectLive) blockerStep() {
 	t := r.t
 	b, e := r.blocker, r.heldChild
-	r.waitProcessedEvent(r.publishIssue(b, "in_progress", "", nil, false))
+	r.waitProcessedEvent(r.publishIssue(b, "in_progress", "", nil))
 	r.note("drove %s in progress with no parent and no Legion label: an issue.updated envelope, which the daemon took", b)
-	r.publishIssue(e, "todo", r.tree, []string{b}, false)
+	r.publishIssue(e, "todo", r.tree, []string{b})
 	r.note("drove a person's move of %s to todo under %s, blocked_by %s: an issue.updated envelope", e, r.tree, b)
 	held := r.waitFor(e+" recorded and admitted, blocked on "+b, e, func(got api.Issue) bool {
 		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
@@ -276,7 +232,7 @@ func (r *subArchitectLive) blockerStep() {
 	}
 	r.note("read back over %s: %s stays %s with no architect entry and no launch of %s; why: %s — %s",
 		liveSettle, e, phase.Admitted, architect, held.Why.State, held.Why.Reason)
-	r.publishIssue(b, "done", "", nil, false)
+	r.publishIssue(b, "done", "", nil)
 	r.note("drove a person's close of %s: an issue.updated envelope, status done", b)
 	r.startsWithItsArchitect(e)
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
@@ -422,14 +378,7 @@ func (r *subArchitectLive) rerunStep() {
 	r.note("read back: %s is done; %s is %s by %s with its session %s kept, its process suspended once", d, architect, suspended.State, suspended.SuspendedBy, suspended.Session)
 
 	mark = len(r.rt.Calls())
-	if status, failure := r.rerun(r.root, d); status != http.StatusOK {
-		t.Fatalf("rerun_child of %s by %s's architect = %d %s %s, want 200", d, r.tree, status, failure.Code, failure.Error)
-	}
-	if !r.board.wrote(d, "todo") {
-		t.Fatalf("the rerun wrote no todo of %s to the Dispatch stand-in; writes %+v", d, r.board.writes())
-	}
-	r.echo(d)
-	r.note("drove POST /legion/v1/children/rerun of %s with a grant of %s's architect: 200, and that write's own event", d, r.tree)
+	r.publishIssue(d, "todo", r.tree, r.links.of(d))
 	again := r.waitFor(d+" planning again", d, func(got api.Issue) bool {
 		return planning(got) && got.Generation > started.Generation && got.Architect != nil
 	})
@@ -633,16 +582,6 @@ func (r *subArchitectLive) waitProcessedEvent(eventID string) {
 	})
 }
 
-func (r *subArchitectLive) release(by *subArchitectSession, keys ...string) (int, api.Failure) {
-	r.t.Helper()
-	return r.answer(r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: by.grant(), Issues: keys}, false))
-}
-
-func (r *subArchitectLive) rerun(by *subArchitectSession, key string) (int, api.Failure) {
-	r.t.Helper()
-	return r.answer(r.d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: by.grant(), Issue: key}, false))
-}
-
 func (r *subArchitectLive) answer(status int, body []byte) (int, api.Failure) {
 	r.t.Helper()
 	var failure api.Failure
@@ -654,14 +593,6 @@ func (r *subArchitectLive) answer(status int, body []byte) (int, api.Failure) {
 	return status, failure
 }
 
-func (r *subArchitectLive) echo(key string) {
-	r.t.Helper()
-	r.board.mu.Lock()
-	issue := r.board.issues[key]
-	r.board.mu.Unlock()
-	r.publishIssue(key, issue.status, issue.parent, r.links.of(key), true)
-}
-
 func (r *subArchitectLive) sessionWrite(by *subArchitectSession, key, status string) string {
 	r.t.Helper()
 	r.board.mu.Lock()
@@ -670,13 +601,9 @@ func (r *subArchitectLive) sessionWrite(by *subArchitectSession, key, status str
 	return r.publishIssueBy(map[string]string{"kind": "session", "id": by.session}, key, status, issue.parent, r.links.of(key))
 }
 
-func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []string, daemon bool) string {
+func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []string) string {
 	r.t.Helper()
-	actor := map[string]string{"kind": "user", "id": "operator"}
-	if daemon {
-		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
-	}
-	return r.publishIssueBy(actor, key, status, parent, blockers)
+	return r.publishIssueBy(map[string]string{"kind": "user", "id": "operator"}, key, status, parent, blockers)
 }
 
 func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, parent string, blockers []string) string {
@@ -691,6 +618,7 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 	issue := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"changed": []string{"status"},
 	}
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers

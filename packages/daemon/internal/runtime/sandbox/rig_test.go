@@ -419,6 +419,10 @@ func (s *fakeStore) PlanAgents(_ context.Context, _, issue string) (map[claim.Ag
 	return maps.Clone(s.agents[issue]), nil
 }
 
+func (*fakeStore) RunningTaskBranches(context.Context, string, string) ([]string, error) {
+	return nil, nil
+}
+
 func (s *fakeStore) planReadCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -664,6 +668,7 @@ type rig struct {
 	readsWorkspace        bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
+	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	marks                 *markTransport
 }
@@ -738,6 +743,10 @@ func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWo
 
 func withHeldStops(release <-chan struct{}) rigOption {
 	return func(g *rig, _ *Options) { g.heldStops = release }
+}
+
+func withLauncherStops(stopped func(claim.Token, shimwire.LauncherStop)) rigOption {
+	return func(g *rig, _ *Options) { g.launcherStops = stopped }
 }
 
 func testLaunchers() *launchers { return volumeLaunchers(nil) }
@@ -1759,6 +1768,8 @@ func answerGeneration(command shimwire.Frame, running *uint64) (answers []shimwi
 			state.LastExit = &shimwire.LauncherExit{Generation: stopped, Code: 143, Signal: "terminated"}
 		}
 		return []shimwire.Frame{shimwire.LauncherStopResult{ID: command.ID, OK: true}, state}, false
+	case shimwire.LauncherRefreshGitHub:
+		return []shimwire.Frame{shimwire.LauncherRefreshGitHubResult{ID: command.ID, OK: true}}, false
 	}
 	return nil, false
 }
@@ -1807,7 +1818,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
-			case shimwire.LauncherStart, shimwire.LauncherStop:
+			case shimwire.LauncherStart, shimwire.LauncherStop, shimwire.LauncherRefreshGitHub:
 				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
 					select {
 					case <-holdStart:
@@ -1817,6 +1828,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
+				}
+				if stop, ok := frame.(shimwire.LauncherStop); ok && g.launcherStops != nil {
+					g.launcherStops(token, stop)
 				}
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

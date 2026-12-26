@@ -24,7 +24,7 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	}
 	owned, err := record.ArchitectOfTree(ctx, e.store, tx, call.By, *issue)
 	if err == nil && !owned {
-		owned, err = e.ownsByItsRelease(ctx, tx, call, *issue)
+		owned, err = e.ownsPlanBeforeAdoption(ctx, tx, call, *issue)
 	}
 	if err != nil {
 		return nil, err
@@ -59,7 +59,7 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	return nil, nil
 }
 
-func (e *Engine) ownsByItsRelease(ctx context.Context, tx pgx.Tx, call intake.Request, issue record.Issue) (bool, error) {
+func (e *Engine) ownsPlanBeforeAdoption(ctx context.Context, tx pgx.Tx, call intake.Request, issue record.Issue) (bool, error) {
 	if call.Generation != 0 || call.Adopting == "" || issue.Tree == call.Adopting {
 		return false, nil
 	}
@@ -67,5 +67,5 @@ func (e *Engine) ownsByItsRelease(ctx context.Context, tx pgx.Tx, call intake.Re
 	if err != nil || !architect {
 		return false, err
 	}
-	return e.releasedToFirstStep(ctx, tx, issue, call.Adopting)
+	return e.planAwaitsAdoption(ctx, tx, issue, call.Adopting)
 }

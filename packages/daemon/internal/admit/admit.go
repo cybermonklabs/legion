@@ -175,7 +175,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	} else if err := op.observeRankFact(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	released, refusal, err := op.applyFact(ctx, tx, fact)
+	released, err := op.applyFact(ctx, tx, fact)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -199,7 +199,7 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		return intake.Result{}, err
 	}
 	op.endFact(ctx)
-	return intake.Result{Refusal: refusal}, nil
+	return intake.Result{}, nil
 }
 
 func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, tick, block bool) error {
@@ -335,83 +335,78 @@ func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
+func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
 	if owed, ok := fact.(intake.OwedPass); ok {
-		released, err := a.applyOwedPass(ctx, tx, owed)
-		return released, nil, err
-	}
-	if adoption, ok := fact.(intake.ChildAdoption); ok {
-		return a.adoptChildren(ctx, tx, adoption)
+		return a.applyOwedPass(ctx, tx, owed)
 	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
-		released, err := a.release(ctx, tx, position)
-		return released, nil, err
+		return a.release(ctx, tx, position)
 	}
 	if _, ok := fact.(intake.EntrySweep); ok {
-		return nil, nil, a.convergeEntries(ctx, tx)
+		return nil, a.convergeEntries(ctx, tx)
 	}
 	if _, ok := fact.(intake.LingerDeadline); ok {
-		return nil, nil, nil
+		return nil, nil
 	}
 	if _, ok := fact.(intake.ControllerTick); ok {
 		_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassTick)
-		return returned, nil, err
+		return returned, err
 	}
 	if handover, ok := fact.(intake.Handover); ok {
 		if err := a.consumeHandover(ctx, tx, handover); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
+		return returned, err
 	}
 	if changed, ok := fact.(intake.P0BoundChanged); ok {
 		if err := a.recordP0BoundChange(ctx, tx, changed.Change); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		_, returned, err := a.promote(ctx, tx)
-		return returned, nil, err
+		return returned, err
 	}
 
 	if read, ok := fact.(intake.MergeRead); ok {
 		if err := a.applyMergeRead(ctx, tx, read); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		_, returned, err := a.promoteWritten(ctx, tx)
-		return returned, nil, err
+		return returned, err
 	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
 		if _, deadline := fact.(intake.SignalDeadline); deadline {
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
-			return returned, nil, err
+			return returned, err
 		}
 		if passFact(fact) {
 			_, returned, err := a.promote(ctx, tx)
-			return returned, nil, err
+			return returned, err
 		}
 		if _, confirmed := fact.(intake.TaskConfirmed); confirmed {
 			a.fact.owes = true
-			return nil, nil, nil
+			return nil, nil
 		}
 		a.oweWritten(ctx)
-		return nil, nil, nil
+		return nil, nil
 	}
 	if err := a.applyReread(ctx, tx, observation.Reread); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	stored, err := a.store.Issue(ctx, tx, observation.Key)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read admission issue %s: %w", observation.Key, err)
+		return nil, fmt.Errorf("read admission issue %s: %w", observation.Key, err)
 	}
 	if observation, err = workflow.SettleRetainedRepository(observation, stored); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	reparents := len(observation.Reread) > 0 || workflow.DispatchParentChangedInFact(ctx)
 	if stored != nil {
 		reparents = reparents || !stored.Outdates(record.EventSeq, observation.Seq) && !sameParent(stored.Parent, record.ParentOf(observation.Parent))
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		return a.issuePass(ctx, tx, reparents)
 	}
@@ -422,10 +417,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.LabelledTriageRoot() {
 		if observation.LabelSetByPerson() {
 			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	switch {
@@ -438,18 +433,18 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		now := a.now()
 		if !reparents {
 			a.fact.owes, a.fact.wrote = true, record.RecordsWritten(ctx)
-			return nil, nil, a.holdTodoWake(ctx, tx, observation.Key, now)
+			return nil, a.holdTodoWake(ctx, tx, observation.Key, now)
 		}
 		_, released, err := a.promoteWritten(ctx, tx)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		judged, err := a.finalJudgement(ctx, tx)
 		if err != nil || !a.slotFree(judged) {
-			return released, nil, err
+			return released, err
 		}
 		_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TodoNotice}, observation.Key, now.Add(todoWakeDelay))
-		return released, nil, err
+		return released, err
 	}
 	a.mu.Lock()
 	hold, held := a.pending[observation.Key]
@@ -458,18 +453,18 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return a.issuePass(ctx, tx, reparents)
 	}
 	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
 }
 
-func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, *intake.Refusal, error) {
+func (a *operation) issuePass(ctx context.Context, tx pgx.Tx, reparents bool) ([]string, error) {
 	if !reparents {
 		a.oweWritten(ctx)
-		return nil, nil, nil
+		return nil, nil
 	}
 	_, released, err := a.promoteWritten(ctx, tx)
-	return released, nil, err
+	return released, err
 }
 
 func (a *operation) oweWritten(ctx context.Context) {
@@ -1161,7 +1156,6 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
 			if stored.Behind(summary.Seq) {
-				o.Status = stored.Status
 				return a.recordObservation(ctx, tx, *stored, o)
 			}
 			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {

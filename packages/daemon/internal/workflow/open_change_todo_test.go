@@ -62,7 +62,12 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 			if got := rig.reassertions(waitChild, tc.status); got != 0 {
 				t.Fatalf("%s holds %d re-assertions of %s before the todo, want none", waitChild, got, tc.status)
 			}
-			rig.fact(todoBy(tc.asker, before.LastDispatchSeq+1))
+			todo := todoBy(tc.asker, before.LastDispatchSeq+1)
+			if tc.asker == "controller" {
+				todo.ActorSession, todo.StatusChanged = "session-controller", true
+				todo.DaemonActor, todo.StatusMoveSeq = false, 0
+			}
+			rig.fact(todo)
 			got := rig.issue(waitChild)
 			if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != 1 || got.Phase != tc.at ||
 				got.Status != tc.status || got.DispatchStatus != "todo" || got.LastDispatchSeq != before.LastDispatchSeq+1 {

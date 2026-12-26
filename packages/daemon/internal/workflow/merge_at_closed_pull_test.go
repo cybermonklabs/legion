@@ -276,7 +276,7 @@ func TestABackfilledOwnMergeFromBeforeTheRunIsAMergeOfTheLeave(t *testing.T) {
 	}
 }
 
-func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack(t *testing.T) {
+func TestAnArchitectsDoneChecksTheChildsOwnMergeRatherThanItsEarlierSnapshot(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"
 	r := newRetroRig(t)
@@ -308,16 +308,10 @@ func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsI
 	}
 	r.at(3 * time.Hour)
 	r.owner(t, child, record.DoneStatus)
-	if got := issueAt(t, r.pool, child); got != phase.Reviewing {
-		t.Fatalf("after the owning architect's done on %s it stands in %s, want reviewing: its own merge counts at the door as at the leave",
-			child, got)
+	if got := issueAt(t, r.pool, child); got != phase.Done {
+		t.Fatalf("after the accepted done, %s stands in %s, want done", child, got)
 	}
-	setBack := func(n record.Notice) bool {
-		return strings.Contains(n.Reason, "The daemon set your done on "+child+" back.")
-	}
-	if told := noticesOf(t, r.pool, "LEGION-208", "close-waits"); !slices.ContainsFunc(told, setBack) {
-		t.Fatalf("the close-waits notices of LEGION-208 are %+v, want one that tells its architect its done on %s was set back", told, child)
-	}
+	checkOf43(t, r, "the accepted close with #41 still in the snapshot")
 }
 
 func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullRequest, func(string, intake.Fact) intake.Result) {

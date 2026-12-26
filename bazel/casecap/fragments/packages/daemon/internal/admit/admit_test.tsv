@@ -3,7 +3,6 @@
 ["TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked"]	300
 ["TestABlockerAddedToAWaitingRootStopsItAndTakenOffLetsItThrough"]	300
 ["TestABlockerThatIsNotDoneHoldsTheRoot"]	300
-["TestABootListingOfASetBackBacklogLeavesTheTreeRunning"]	300
 ["TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing"]	300
 ["TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached"]	300
 ["TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared"]	300
@@ -34,12 +33,10 @@
 ["TestAChildOfAnAncestryHeldRootWaitsWithIt"]	300
 ["TestAChildPromotedByALaterPassTellsDispatchItIsInProgress"]	300
 ["TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun"]	300
-["TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack"]	300
 ["TestAChildsReadmissionPastItsTreesLingerQueuesTheClose"]	300
 ["TestAClosedGateDoesNotReleaseASlotWhileATreeMemberIsMidPhase"]	300
 ["TestAClosedRegisteredGateKeepsItsRootsRowWhileTheNextRootWaits"]	300
 ["TestAClosedRootFreesItsSlotForTheNextWaitingRoot"]	300
-["TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt"]	300
 ["TestACompletionThatWritesItsPhaseRowAloneOwesThePass"]	300
 ["TestAConflictKeepsPhaseAndTakesNoSlot"]	300
 ["TestADaemonBuiltFactLeavesTheCopy"]	300
@@ -149,7 +146,6 @@
 ["TestAParentWaitingOnlyOnAChildOfAnotherProjectIsNoStall"]	300
 ["TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld"]	300
 ["TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain"]	300
-["TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt"]	300
 ["TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase"]	300
 ["TestAPassOwedAtAStopIsRunByTheBootsOwnPasses"]	300
 ["TestAPassThatMovesASlotWritesOneRecordLine"]	300
@@ -276,7 +272,6 @@
 ["TestASeededChangesRequestAnswersAWaitAndClosesAGateARaceOpened"]	300
 ["TestASendBackFromRetroOrMergingKeepsItsSlot"]	300
 ["TestASessionsCloseOfTheAwaitedAskMovesTheWait"]	300
-["TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack"]	300
 ["TestASettingChangeOfAnotherProjectMakesTheDecisionStale"]	300
 ["TestASignalDeadlineFactRunsOnlyThePass"]	300
 ["TestASignalOverItsLimitTakesNoSlotBack"]	300
@@ -293,13 +288,11 @@
 ["TestAStartOwedBeforeAParkIsFinishedRatherThanCarriedAcrossIt"]	300
 ["TestAStartedIssueThatGaveItsSlotBackForAWaitIsAWaitByDesign"]	300
 ["TestAStartedRootSetBackToTodoHoldingItsRowIsNotPromotedAgain"]	300
-["TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect"]	300
 ["TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion"]	300
 ["TestAStoredDecisionStaysCurrentUntilALaterRevision"]	300
 ["TestAStrandedChildsChangeCarriesTheRequestItsDoorTook"]	300
 ["TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge"]	300
 ["TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState"]	300
-["TestASubArchitectsDoneOnAnIssueUnderItsOwnStands"]	300
 ["TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent"]	300
 ["TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep"]	300
 ["TestATickKeepsOnlyTheQueuedStartOfTheSelectedTaskAndOpenRun"]	300
@@ -328,7 +321,6 @@
 ["TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone"]	300
 ["TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow"]	300
 ["TestAWorkersPendingTaskKeepsItsOwnPhaseWhileAnotherTaskRuns"]	300
-["TestAWorkersStatusOnAChildIsSetBack"]	300
 ["TestAWorkingTreeIsNeverReportedStalled"]	300
 ["TestAcceptingRetroAndMergingRunWithNoSlot"]	300
 ["TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode"]	300
@@ -352,7 +344,6 @@
 ["TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow"]	300
 ["TestAnArchitectWakeIsNotRaisedForARootThatCannotHearItsEntry"]	300
 ["TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson"]	300
-["TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack"]	300
 ["TestAnArtifactEventChangesNoGateWhenTheDesignGateIsOff"]	300
 ["TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow"]	300
 ["TestAnEarlierLingerCannotCloseAReopenedTree"]	300
@@ -364,10 +355,8 @@
 ["TestAnIssueInVerifyingHoldsNoAdmissionSlot"]	300
 ["TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine"]	300
 ["TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange"]	300
-["TestAnIssueUnderTheChildRunsOnAfterTheOwningArchitectsDone"]	300
 ["TestAnIssueWithNoEvidenceWaitsUnread"]	300
 ["TestAnOlderEventLeavesEachReadsResolvedPriority"]	300
-["TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing"]	300
 ["TestAnOlderReviewAppliedLateLeavesTheNewerWaitUnanswered"]	300
 ["TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt"]	300
 ["TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow"]	300
@@ -375,7 +364,6 @@
 ["TestAnOrphanAdmittedByAPersonLeavesItsSiblingsFences"]	300
 ["TestAnOrphanedParkedChildTakesTheDecisionKeptOnIt"]	300
 ["TestAnOutOfOrderQuestionIsListedAtTheResume"]	300
-["TestAnOutsideSessionsWriteWhereNoTreeRunsIsAPersonsMove"]	300
 ["TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass"]	300
 ["TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest"]	300
 ["TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe"]	300
@@ -486,7 +474,6 @@
 ["TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition"]	300
 ["TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus"]	300
 ["TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor"]	300
-["TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfWorkflowWrite"]	300
 ["TestReconcileNeverReadmitsAChildAsARoot"]	300
 ["TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage"]	300
 ["TestReconcileReadmitsALingeringRootSetBackToTodo"]	300
@@ -571,13 +558,6 @@
 ["TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch"]	300
 ["TestTheOwedPassPromotesAndJudgesTheBlockOnce"]	300
 ["TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree"]	300
-["TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims"]	300
-["TestTheOwningArchitectsBacklogThenDoneEndsAtDone"]	300
-["TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow"]	300
-["TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack"]	300
-["TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor"]	300
-["TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove"]	300
-["TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove"]	300
 ["TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot"]	300
 ["TestTheRecordKeepsWhenAnIssueLastMoved"]	300
 ["TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose"]	300
@@ -593,7 +573,6 @@
 ["TestTheReturnStartsTheHeldPhaseOrTesting"]	300
 ["TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty"]	300
 ["TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent"]	300
-["TestTheRootArchitectsDoneOnAGrandchildUnderARunningSubArchitectStands"]	300
 ["TestTheRootIsAdmittedOnItsLastBlockersCloseExactlyAsAnUnblockedOneIs"]	300
 ["TestTheSameEventsInAnyOrderGiveTheArchitectTheSameTask"]	300
 ["TestTheSignalReaderReadsThroughThePassTransaction"]	300
@@ -625,7 +604,6 @@
 ["TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent"]	300
 ["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300
 ["TestUnregisteredStepHoldsTheWorkAndRaisesNoWait"]	300
-["TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow"]	300
 ["TestWithNoBoundEveryP0IssueStarts"]	300
 ["TestWithNoResolvedPriorityOnlyAnIssuesOwnP0StartsIt"]	300
 ["TestWorkPastReviewAtTheReleaseKeepsItsOldRule"]	300

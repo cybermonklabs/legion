@@ -1149,6 +1149,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		return nil
 	}
 	prompt := m.composePrompt(d)
+	if m.deps.ReportTaskText != nil {
+		prompt += m.deps.ReportTaskText(ctx, m.claim, d)
+	}
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	var workerEvent workerevent.Event
 	if recordsPrompt {

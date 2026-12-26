@@ -150,6 +150,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -1995,11 +1996,12 @@ type CheckStateChangedEventPayload struct {
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
 	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 }
 
-// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
 // reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
 func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	type encoded CheckStateChangedEventPayload
@@ -4220,21 +4222,22 @@ type IssueSteps struct {
 	Tasks []StepTask `json:"tasks"`
 }
 
-// PlanTask is one task of a plan: its id, a slug unique in the plan (`default` for the one task of
-// an issue whose owner gave no plan, or whose experiment's group takes none from its owner), its
-// steps in order, each a role or `role:key` or such steps joined by `+`, which run together
-// (`tester+reviewer`), and the tasks of the plan it needs, each by its id, []
-// for a task that needs none and null where the write that recorded the plan carried no needs.
-// Attesters are the steps of the plan that attest this task's work, each its task and its place in
-// that task: [] where the plan requires no attestation of it, and null where the write that recorded
-// the plan carried none, which no check reads as none required. It has the fields of
-// workflowstore.PlanTask, which the route converts it from.
+// PlanTask describes either a role and its attested tasks or a list of positional steps.
 type PlanTask struct {
-	ID        string          `json:"id"`
-	BlockID   string          `json:"block_id,omitempty"`
-	Steps     []string        `json:"steps"`
-	Needs     *[]string       `json:"needs"`
-	Attesters *[]PlanAttester `json:"attesters"`
+	ID          string          `json:"id"`
+	BlockID     string          `json:"block_id,omitempty"`
+	Steps       []string        `json:"steps,omitempty"`
+	Needs       *[]string       `json:"needs"`
+	Attesters   *[]PlanAttester `json:"attesters"`
+	Role        string          `json:"role,omitempty"`
+	Type        string          `json:"type,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Model       string          `json:"model,omitempty"`
+	Attests     []string        `json:"attests,omitempty"`
+	Workspace   *string         `json:"workspace,omitempty" enum:"issue,worktree,pod"`
+	Merges      *bool           `json:"merges,omitempty"`
+	Repository  string          `json:"repository,omitempty"`
+	PullRequest int             `json:"pull_request,omitempty"`
 }
 
 // PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
@@ -4256,6 +4259,7 @@ type PlanRecord struct {
 	Issue      string     `json:"issue"`
 	Generation int64      `json:"generation"`
 	Source     string     `json:"source" enum:"default,owner"`
+	PlanGroup  string     `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
 	ArtifactID *string    `json:"artifact_id"`
 	Version    *int       `json:"version"`
 	Tasks      []PlanTask `json:"tasks"`

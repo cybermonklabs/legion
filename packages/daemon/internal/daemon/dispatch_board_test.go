@@ -67,7 +67,6 @@ type liveDispatch struct {
 	retained          map[string][]liveDispatchEvent
 	retainedWrites    map[string]bool
 	results           map[string]dispatch.IssueResults
-	replyHolds        map[string]*liveStatusReplyHold
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -171,7 +170,7 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
-		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
+		results: map[string]dispatch.IssueResults{}}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
 	t.Cleanup(server.Close)
 	b.url = server.URL

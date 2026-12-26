@@ -36,17 +36,6 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		if err := m.store.PutDispatchClaim(ctx, tx, fact.Key, fact.ClaimedBy, fact.Seq); err != nil {
 			return intake.Result{}, err
 		}
-	case intake.ChildAdoption:
-		for _, child := range fact.Children {
-			if child.Seq == 0 {
-				continue
-			}
-			reading := record.DispatchReading{Key: child.Issue, Project: m.project, Seq: child.Seq,
-				Status: record.Carry(child.Status), Parent: record.Carry(child.Parent), Blockers: record.Carry(child.BlockedBy)}
-			if err := m.put(ctx, tx, reading); err != nil {
-				return intake.Result{}, fmt.Errorf("mirror the release's read of %s: %w", child.Issue, err)
-			}
-		}
 	case intake.ControllerTick:
 		for _, observed := range fact.Observed {
 			if err := m.put(ctx, tx, readingOf(observed)); err != nil {

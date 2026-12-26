@@ -37,6 +37,7 @@ export const issueFieldWrites = ({
   [
     {
       name: "dispatch_issue",
+      order: 100,
       example: { project: "DSP", title: "Native workspace" },
       description:
         "Create a native Dispatch issue for newly tracked work. Search first with dispatch search; if potentially duplicate issues exist, this returns 409 POSSIBLE_DUPLICATE unless --force is set after reading them, or, when the refusal cannot be recorded, creates the issue and names the near copy to read in the result. " +
@@ -141,6 +142,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_update",
+      order: 200,
       example: {
         issue: "DSP-1",
         priority: 1,
@@ -376,6 +378,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_add",
+      order: 300,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Add the named blocked-by links to an issue; it changes only those links, and every other " +
@@ -401,6 +404,7 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_issue_blocker_remove",
+      order: 400,
       example: { issue: "DSP-1", blocked_by: ["DSP-2"] },
       description:
         "Remove the named blocked-by links from an issue; it changes only those links, and every " +
@@ -424,31 +428,33 @@ export const issueFieldWrites = ({
     },
     {
       name: "dispatch_claim",
+      order: 500,
       example: { issue: "DSP-1" },
       description:
-        "Claim a Dispatch issue before you start implementing it, so no other session takes the same work, " +
-        "and release it when you stop. Pass the issue alone to claim it, or --release to give it up. " +
+        "Claim the issue before you start implementing it. Release the claim when you stop. " +
+        "Pass the issue to claim it. To release the claim, pass the issue with release: true (--release on the command line). " +
         "Your claim records your own session and shows on every read of the issue: the dashboard header, the " +
-        "issue list and board, dispatch read, and dispatch issues. While you hold it, a person's answers, " +
-        "comments and messages on the issue reach your session directly (a new comment that mentions you " +
+        "issue list and board, dispatch read, and dispatch issues. While you hold the claim, Dispatch can notify your " +
+        "session directly of a person's answers, comments and messages with no named recipient on the issue " +
+        "(a new comment that mentions you " +
         "arrives once, as the mention, when the mention reached you; when the mention's send fails, the " +
         "comment still reaches you directly; a mention whose receipt timed out can arrive twice, and the " +
-        "second copy is the same comment); an agent's events and every other change on the issue still " +
-        "need a subscription to it, except in an ask you follow: anyone else's answer, hand-back, " +
+        "second copy is the same comment). You can subscribe to the issue for other updates. " +
+        "In an ask you follow, anyone else's answer, hand-back, " +
         "resolution or edit of it (other than a quiet one), and every reply there (new, edited, resolved " +
         "or reopened), reach you " +
         "as its follower. Claiming is refused with 409 ISSUE_CLAIMED " +
         "when another session holds the issue and is still running; the refusal names that session, so talk to " +
         "it instead of working the same issue in parallel. When a human holds the claim the refusal names the " +
         "person, not a session: there is nothing running to message, so ask them on the issue rather than " +
-        "taking it. 409 CLAIM_CONTENDED means the issue changed " +
-        "hands twice while your call ran, so nothing was applied and nobody's liveness was checked: read " +
-        "the issue and decide again. A claim whose session is no longer running may be " +
-        "taken: the takeover is recorded on the issue and the session that lost it is told. A claim is not the " +
-        "issue's status — claiming moves nothing, and the result names who moves the status: you, with " +
-        "dispatch issue-update, or Legion's daemon on an issue it runs, which undoes a status that " +
-        "anyone else writes there. A claim is released by its holder or any human, and by " +
-        "any agent once the holder's session is no longer running. " +
+        "taking it. 409 CLAIM_CONTENDED: The claim holder changed during both attempts. Dispatch did not change " +
+        "the claim. Read the issue and retry. You can take another session's claim if Envoy reports the session " +
+        "gone or not found. You can also take it if Envoy reports the session unresponsive and last saw it more " +
+        "than 20 minutes ago. Dispatch records the takeover and routes a notification to the previous session. " +
+        "Claiming or releasing does not change the issue's status. Use dispatch issue-update for a separate status " +
+        "change. Dispatch decides whether to allow it. While Legion runs an issue, the daemon can update its " +
+        "status to match the current phase. The claim holder or a caller with the person permission can release " +
+        "it. An agent can also release it under the same session conditions that allow a takeover. " +
         ISSUE_REFERENCE,
       arguments: (z) => ({
         issue: z.string().describe(ISSUE_REFERENCE),
@@ -473,6 +479,7 @@ export const askFollowerWrites = ({
   [
     {
       name: "dispatch_follow",
+      order: 1200,
       example: { ask: "01234567-0000-4000-8000-000000000001" },
       description:
         "Follow an ask or a comment thread, so what is written in it reaches this session directly. " +
@@ -489,6 +496,7 @@ export const askFollowerWrites = ({
     },
     {
       name: "dispatch_unfollow",
+      order: 1300,
       example: { comment: "01234567-0000-4000-8000-000000000001" },
       description:
         "Unfollow an ask, or leave a comment thread. " +

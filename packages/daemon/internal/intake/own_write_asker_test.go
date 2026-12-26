@@ -169,26 +169,26 @@ func TestAnEventTakesTheAskerOfTheWriteItIsTheEventOf(t *testing.T) {
 
 func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	t.Parallel()
-	written := dispatch.Issue{Key: ownWriteIssue, Status: "todo", LastSeq: 5, ResolvedRepo: "acme/widgets"}
-	own := OwnStatusWrite(written, record.RequesterPerson, "operator")
+	written := dispatch.Issue{Key: ownWriteIssue, Status: "needs_review", LastSeq: 5, ResolvedRepo: "acme/widgets"}
+	own := OwnStatusWrite(written, claim.RoleArchitect)
 
 	rig := newOwnWriteRig(t)
-	rig.record(routeWrite(4, "todo", record.RequesterPerson, "operator"))
-	echo := rig.apply(echoOf(5, "todo"))
+	rig.record(routeWrite(4, "needs_review", claim.RoleArchitect, ""))
+	echo := rig.apply(echoOf(5, "needs_review"))
 	if echo.Requester != own.Requester || echo.PersonActor != own.PersonActor || echo.StatusMoveSeq != own.StatusMoveSeq || echo.DaemonActor != own.DaemonActor ||
 		echo.Seq != own.Seq || echo.Status != own.Status {
 		t.Fatalf("the echo reached the handlers as %+v, want the asker, person, move, actor, sequence and status of the route's own fact %+v", echo, own)
 	}
 
 	rig = newOwnWriteRig(t)
-	rig.record(routeWrite(4, "todo", record.RequesterPerson, "operator"))
-	if got := rig.apply(own); got.Requester != record.RequesterPerson || got.PersonActor != "operator" {
+	rig.record(routeWrite(4, "needs_review", claim.RoleArchitect, ""))
+	if got := rig.apply(own); got.Requester != claim.RoleArchitect || got.PersonActor != "" {
 		t.Fatalf("the route's own fact reached the handlers as %+v, want its own asker", got)
 	}
 	if left := rig.rows(); len(left) != 0 {
 		t.Fatalf("the rows after the route's own fact = %q, want none: it took its write's row", left)
 	}
-	if got := rig.apply(echoOf(5, "todo")); got.Requester != "" || got.StatusMoveSeq != 0 {
+	if got := rig.apply(echoOf(5, "needs_review")); got.Requester != "" || got.StatusMoveSeq != 0 {
 		t.Fatalf("the echo after the route's own fact reached the handlers as %+v, want no asker of a row it no longer finds", got)
 	}
 }

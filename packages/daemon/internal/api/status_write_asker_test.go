@@ -2,35 +2,31 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-func askerRows(t *testing.T, h *harness, issue string) []string {
-	t.Helper()
-	return askerRowsOf(t, h, issue, `row(reading_seq, status, requester, person)::text`)
-}
-
-func askerRowsWhole(t *testing.T, h *harness, issue string) []string {
-	t.Helper()
-	return askerRowsOf(t, h, issue, `row(reading_seq, status, requester, person, operation)::text`)
-}
 
 func askerRowsOf(t *testing.T, h *harness, issue, selected string) []string {
 	t.Helper()
@@ -43,6 +39,11 @@ func askerRowsOf(t *testing.T, h *harness, issue, selected string) []string {
 		t.Fatalf("read the askers of %s: %v", issue, err)
 	}
 	return held
+}
+
+func askerRowsWhole(t *testing.T, h *harness, issue string) []string {
+	t.Helper()
+	return askerRowsOf(t, h, issue, `row(reading_seq, status, requester, person, operation)::text`)
 }
 
 func standingAsker(t *testing.T, h *harness, asker record.OwnWriteAsker) {
@@ -69,360 +70,6 @@ func applyEcho(t *testing.T, h *harness, id string, echo intake.DispatchIssue) i
 		t.Fatalf("the handlers saw %d facts for the echo %s, want one", len(facts), id)
 	}
 	return facts[0].(intake.DispatchIssue)
-}
-
-func setStatusOfChild(h *harness, grant, status string, sequence int64) *httptest.ResponseRecorder {
-	return h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
-		"grantId": grant, "issue": statusChild, "status": status, "expectedSequence": sequence,
-	}, nil)
-}
-
-func TestARoutesOwnStatusWriteRecordsWhoAskedBeforeItsWrite(t *testing.T) {
-	t.Parallel()
-	asked := map[string]string{
-		"set_status under a controller session's grant": `controller,""`,
-		"set_status under the operator's grant":         "person,operator",
-		"release_children":                              `architect,""`,
-		"rerun_child":                                   `architect,""`,
-	}
-	for _, row := range statusRoutes {
-		t.Run(row.name, func(t *testing.T) {
-			h, handlers, statuses := statusHarness(t)
-			during := map[string][]string{}
-			statuses.before = map[string]func(){}
-			for _, key := range []string{statusChild, firstReleased} {
-				statuses.before[key] = func() { during[key] = askerRows(t, h, key) }
-			}
-			call := row.call(t, h, handlers, statuses)
-			if call.answer.Code != http.StatusOK {
-				t.Fatalf("%s = %d %s, want 200", call.route, call.answer.Code, call.answer.Body)
-			}
-			if want := []string{fmt.Sprintf("(%d,%s,%s)", call.sequence, call.status, asked[row.name])}; !slices.Equal(during[call.issue], want) {
-				t.Fatalf("the askers of %s while its write went to Dispatch = %q, want %q: the route records who asked before it writes",
-					call.issue, during[call.issue], want)
-			}
-			if left := askerRows(t, h, call.issue); len(left) != 0 {
-				t.Fatalf("the askers of %s after the route answered = %q, want none: the route's own fact took the row", call.issue, left)
-			}
-		})
-	}
-}
-
-func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
-	t.Parallel()
-	reading := dispatch.Issue{Key: statusChild, LastSeq: 4}
-	for _, tc := range []struct {
-		name   string
-		refuse func(statuses *statusRecorder)
-		status int
-		code   string
-		cause  string
-	}{
-		{name: "ISSUE_CHANGED", refuse: func(statuses *statusRecorder) { statuses.moved(statusChild, "backlog") },
-			status: http.StatusConflict, code: "ISSUE_CHANGED", cause: setStatusRoute.changed(reading)},
-		{name: "NOT_FOUND", refuse: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
-		}, status: http.StatusBadGateway, code: "NOT_FOUND", cause: "Dispatch refused the status write of " + statusChild + " to todo: issue not found"},
-	} {
-		t.Run("Dispatch refuses the write "+tc.name, func(t *testing.T) {
-			h, _, statuses := statusHarness(t)
-			grant := h.controllerSession()
-			var during []string
-			statuses.before = map[string]func(){statusChild: func() {
-				during = askerRows(t, h, statusChild)
-				tc.refuse(statuses)
-			}}
-			if cause := refused(t, setStatusOfChild(h, grant, "todo", 4), tc.status, tc.code); cause != tc.cause {
-				t.Fatalf("the refused write's answer says %q, want %q", cause, tc.cause)
-			}
-			if want := []string{`(4,todo,controller,"")`}; !slices.Equal(during, want) {
-				t.Fatalf("the askers of %s while its write went to Dispatch = %q, want %q", statusChild, during, want)
-			}
-			if left := askerRows(t, h, statusChild); len(left) != 0 {
-				t.Fatalf("the askers of %s after Dispatch refused the write = %q, want none", statusChild, left)
-			}
-			todo := applyEcho(t, h, "todo-after-refusal", statusEcho(6, "todo"))
-			request := workflow.RequestOf(todo)
-			if todo.Requester != "" || todo.PersonActor != "" || request.Requester != record.RequesterPerson || request.Person != "" {
-				t.Fatalf("the todo past the reading reached the handlers as %+v, its request %+v; want no asker of its own, a person's request that names nobody",
-					todo, request)
-			}
-		})
-	}
-}
-
-func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
-	t.Parallel()
-	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild + ":standing"}
-
-	t.Run("another write's asker at the reading refuses the write", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		grant := h.controllerSession()
-		standingAsker(t, h, standing)
-		before := askerRowsWhole(t, h, statusChild)
-		refused(t, setStatusOfChild(h, grant, "backlog", 4), http.StatusConflict, "ISSUE_CHANGED")
-		if len(statuses.writes) != 0 || len(statuses.statusKeys) != 0 {
-			t.Fatalf("Dispatch was sent %v and took the writes %+v, want no status request", statuses.statusKeys, statuses.writes)
-		}
-		if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
-			t.Fatalf("the askers of %s after the refused write = %q, want the standing one as it was, %q", statusChild, after, before)
-		}
-		if line := oneStatusLine(t, h, statusNotWrittenLine); line["code"] != "ISSUE_CHANGED" || line["route"] != "set_status" || line["sequence"] != "4" {
-			t.Fatalf("the line of the refused write = %v, want set_status's ISSUE_CHANGED at sequence 4", line)
-		}
-		if want := []string{"PostComment " + statusChild}; !slices.Equal(statuses.taken, want) {
-			t.Fatalf("Dispatch's other writes = %q, want only the standing write's fence message, %q", statuses.taken, want)
-		}
-	})
-
-	t.Run("an asker is never written over, and its write's late event keeps it", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		standingAsker(t, h, standing)
-		before := askerRowsWhole(t, h, statusChild)
-		refused(t, setStatusOfChild(h, h.controllerSession(), "backlog", 4), http.StatusConflict, "ISSUE_CHANGED")
-		refused(t, setStatusOfChild(h, controllerGrant(t, h).GrantID, "icebox", 4), http.StatusConflict, "ISSUE_CHANGED")
-		if len(statuses.writes) != 0 || len(statuses.statusKeys) != 0 {
-			t.Fatalf("Dispatch was sent %v and took %+v, want nothing: no write may land over a standing one's asker", statuses.statusKeys, statuses.writes)
-		}
-		if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
-			t.Fatalf("the askers of %s after the two refused writes = %q, want the standing one as it was, %q", statusChild, after, before)
-		}
-		echo := applyEcho(t, h, "standing-echo", statusEcho(5, "icebox"))
-		if echo.Requester != claim.RoleArchitect || echo.PersonActor != "" || echo.StatusMoveSeq != echo.Seq {
-			t.Fatalf("the standing write's late event reached the handlers as %+v, want the architect's request and its move", echo)
-		}
-		if left := askerRows(t, h, statusChild); len(left) != 0 {
-			t.Fatalf("the askers of %s after the event = %q, want none", statusChild, left)
-		}
-	})
-
-	t.Run("the daemon's own write holds its reading, and its event takes no asker", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		standingAsker(t, h, record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "backlog", Operation: "legion:outbox:9"})
-		refused(t, setStatusOfChild(h, h.controllerSession(), "backlog", 4), http.StatusConflict, "ISSUE_CHANGED")
-		if len(statuses.writes) != 0 || len(statuses.statusKeys) != 0 {
-			t.Fatalf("Dispatch was sent %v and took %+v, want nothing", statuses.statusKeys, statuses.writes)
-		}
-		if echo := applyEcho(t, h, "outbox-echo", statusEcho(5, "backlog")); echo.Requester != "" || echo.StatusMoveSeq != 0 {
-			t.Fatalf("the daemon's own write's event reached the handlers as %+v, want no asker", echo)
-		}
-		if left := askerRows(t, h, statusChild); len(left) != 0 {
-			t.Fatalf("the askers of %s after the event = %q, want none", statusChild, left)
-		}
-	})
-}
-
-func TestADelayedEchoAfterALostAnswerKeepsItsAsker(t *testing.T) {
-	t.Parallel()
-	h, _, statuses := statusHarness(t)
-	controller := h.controllerSession()
-	statuses.lostStatusAnswer = errors.New("read the answer of PATCH /api/v1/issues/" + statusChild + ": unexpected EOF")
-	refused(t, setStatusOfChild(h, controller, "todo", 4), http.StatusBadGateway, "DISPATCH_FAILED")
-	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 4}}; !slices.Equal(statuses.writes, want) {
-		t.Fatalf("Dispatch took the writes %+v, want the one todo at sequence 4 whose answer was lost", statuses.writes)
-	}
-	before := askerRowsWhole(t, h, statusChild)
-	if got := askerRows(t, h, statusChild); !slices.Equal(got, []string{`(4,todo,controller,"")`}) {
-		t.Fatalf("the askers of %s after the lost answer = %q, want the controller's kept", statusChild, got)
-	}
-	statuses.lostStatusAnswer = nil
-	refused(t, setStatusOfChild(h, controllerGrant(t, h).GrantID, "todo", 4), http.StatusConflict, "ISSUE_CHANGED")
-	refused(t, setStatusOfChild(h, controller, "todo", 4), http.StatusConflict, "ISSUE_CHANGED")
-	if len(statuses.writes) != 1 {
-		t.Fatalf("Dispatch took the writes %+v, want only the first", statuses.writes)
-	}
-	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
-		t.Fatalf("the askers of %s after the stale requests = %q, want the controller's as it stood, %q", statusChild, after, before)
-	}
-	echo := applyEcho(t, h, "late-echo", statusEcho(5, "todo"))
-	if echo.Requester != claim.RoleController || echo.PersonActor != "" || echo.StatusMoveSeq != echo.Seq {
-		t.Fatalf("the late event reached the handlers as %+v, want the controller's request and its move", echo)
-	}
-	if left := askerRows(t, h, statusChild); len(left) != 0 {
-		t.Fatalf("the askers of %s after the event = %q, want none", statusChild, left)
-	}
-}
-
-func TestAnUnsettledWriteIsSentAgainUnderItsOwnKey(t *testing.T) {
-	t.Parallel()
-	remote := &retryingWriteFence{}
-	h, _, statuses := statusHarnessOver(t, func(fake *statusRecorder) dispatch.Client {
-		remote.Client = fake
-		return remote
-	})
-	controller := h.controllerSession()
-	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
-	remote.err = statuses.err
-	refused(t, setStatusOfChild(h, controller, "todo", 4), http.StatusBadGateway, "UNAVAILABLE")
-	if len(statuses.statusKeys) != 1 || len(statuses.writes) != 0 {
-		t.Fatalf("Dispatch was sent %v and took %+v, want one request and no write", statuses.statusKeys, statuses.writes)
-	}
-	key := statuses.statusKeys[0]
-	held := askerRowsWhole(t, h, statusChild)
-	if want := []string{fmt.Sprintf(`(4,todo,controller,"",%s)`, key)}; !slices.Equal(held, want) {
-		t.Fatalf("the askers of %s after the 5xx = %q, want the controller's under its key, %q", statusChild, held, want)
-	}
-
-	refused(t, setStatusOfChild(h, controllerGrant(t, h).GrantID, "todo", 4), http.StatusConflict, "ISSUE_CHANGED")
-	if len(statuses.statusKeys) != 1 {
-		t.Fatalf("Dispatch was sent %v, want nothing of the competing request", statuses.statusKeys)
-	}
-	fence := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController, Operation: key}.Fence()
-	if want := []string{fence}; !slices.Equal(remote.fences, want) || len(statuses.taken) != 0 {
-		t.Fatalf("the competing request tried the fences %q and Dispatch took %q, want the held write's fence tried once and failed, %q",
-			remote.fences, statuses.taken, want)
-	}
-	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, held) {
-		t.Fatalf("the askers of %s after the competing request's failed fence = %q, want %q", statusChild, after, held)
-	}
-	statuses.err = errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
-	remote.err = statuses.err
-	refused(t, setStatusOfChild(h, controller, "todo", 4), http.StatusBadGateway, "DISPATCH_FAILED")
-	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, held) {
-		t.Fatalf("the askers of %s after the competing request and the refused connection = %q, want %q", statusChild, after, held)
-	}
-	statuses.err, remote.err = nil, nil
-	if answer := setStatusOfChild(h, controller, "todo", 4); answer.Code != http.StatusOK {
-		t.Fatalf("set_status asked again = %d %s, want 200", answer.Code, answer.Body)
-	}
-	if want := []string{key, key, key}; !slices.Equal(statuses.statusKeys, want) {
-		t.Fatalf("Dispatch was sent the keys %v, want the first write's key each time, %v", statuses.statusKeys, want)
-	}
-	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 4}}; !slices.Equal(statuses.writes, want) {
-		t.Fatalf("Dispatch took the writes %+v, want the one todo at sequence 4", statuses.writes)
-	}
-	if left := askerRows(t, h, statusChild); len(left) != 0 {
-		t.Fatalf("the askers of %s after the write landed = %q, want none: the route's own fact took the row", statusChild, left)
-	}
-	if len(remote.fences) != 1 || len(statuses.taken) != 0 {
-		t.Fatalf("the fences tried = %q and Dispatch took %q, want only the competing request's failed fence: the same write's retries post none",
-			remote.fences, statuses.taken)
-	}
-}
-
-func TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		waits bool
-	}{
-		{"the first call's row committed before the second call", false},
-		{"the first call's row committed while the second call's insert waits on it", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, _, statuses := statusHarness(t)
-			controller := h.controllerSession()
-			first := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
-				Operation: "legion:set_status:" + statusChild + ":first"}
-			ctx := testwait.Context(t)
-			tx, err := h.store.Pool().BeginTx(ctx, pgx.TxOptions{})
-			if err != nil {
-				t.Fatalf("begin the first call's record of its row: %v", err)
-			}
-			defer func() { _ = tx.Rollback(context.Background()) }()
-			var holder int32
-			if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&holder); err != nil {
-				t.Fatalf("read the first call's backend: %v", err)
-			}
-			if _, recorded, err := record.NewStore().RecordOwnWriteAsker(ctx, tx, first); err != nil || !recorded {
-				t.Fatalf("record the first call's row = %t, %v; want it recorded", recorded, err)
-			}
-			commit := func() {
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatalf("commit the first call's row: %v", err)
-				}
-			}
-			if !tc.waits {
-				commit()
-			}
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
-				answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/issues/status", map[string]any{
-					"grantId": controller, "issue": statusChild, "status": "todo", "expectedSequence": 4,
-				}, nil)
-			}()
-			if tc.waits {
-				testwait.Eventually(t, "the second call's insert to wait on the first call's uncommitted row", func() bool {
-					var waiting bool
-					err := h.store.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`,
-						holder).Scan(&waiting)
-					return err == nil && waiting
-				})
-				commit()
-			}
-			if answer := testwait.Receive(t, "the second call's answer", answered); answer.Code != http.StatusOK {
-				t.Fatalf("the second set_status = %d %s, want 200: the row at its reading is the first call's, of the same write", answer.Code, answer.Body)
-			}
-			if want := []string{first.Operation}; !slices.Equal(statuses.statusKeys, want) {
-				t.Fatalf("Dispatch was sent the keys %v, want the first call's key alone, %v", statuses.statusKeys, want)
-			}
-			if want := []statusWrite{{issue: statusChild, status: "todo", seq: 4}}; !slices.Equal(statuses.writes, want) {
-				t.Fatalf("Dispatch took the writes %+v, want the one todo at sequence 4", statuses.writes)
-			}
-			if left := askerRows(t, h, statusChild); len(left) != 0 {
-				t.Fatalf("the askers of %s after the write landed = %q, want none: the route's own fact took the row", statusChild, left)
-			}
-		})
-	}
-}
-
-func TestOnlyARefusalThatSettlesTheWriteDropsItsRow(t *testing.T) {
-	t.Parallel()
-	earlier := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
-		Operation: "legion:set_status:" + statusChild + ":earlier"}
-
-	t.Run("Dispatch's refusal of the request that recorded the row drops that row alone", func(t *testing.T) {
-		h, _, statuses := statusHarness(t)
-		standingAsker(t, h, record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 2, Status: "todo", Requester: claim.RoleController,
-			Operation: "legion:set_status:" + statusChild + ":old"})
-		standingAsker(t, h, record.OwnWriteAsker{Issue: statusRoot, ReadingSeq: 3, Status: "backlog", Operation: "legion:outbox:5"})
-		statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
-		refused(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), http.StatusBadGateway, "NOT_FOUND")
-		if got, want := askerRowsWhole(t, h, statusChild), []string{`(2,todo,controller,"",legion:set_status:LEGION-209:old)`}; !slices.Equal(got, want) {
-			t.Fatalf("the askers of %s after the refusal = %q, want only the other operation's, %q", statusChild, got, want)
-		}
-		if got, want := askerRowsWhole(t, h, statusRoot), []string{`(3,backlog,"","",legion:outbox:5)`}; !slices.Equal(got, want) {
-			t.Fatalf("the askers of %s after the refusal = %q, want them untouched, %q", statusRoot, got, want)
-		}
-	})
-
-	for _, tc := range []struct {
-		name   string
-		stored *dispatch.Error
-		err    error
-		status int
-		code   string
-		kept   bool
-	}{
-		{name: "a fresh refusal of a write asked for again keeps its row", err: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
-			Message: "the parent's status forbids it"}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict, kept: true},
-		{name: "a refusal its key's stored answer replays drops the row", stored: &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
-			Message: "the issue changed since the sequence you read", Echoed: true}, status: http.StatusConflict, code: "ISSUE_CHANGED"},
-		{name: "KEY_REUSED keeps the row", stored: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
-			Message: "the key names another request", Echoed: true}, status: http.StatusBadGateway, code: dispatch.IdempotencyKeyReused, kept: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, _, statuses := statusHarness(t)
-			standingAsker(t, h, earlier)
-			if tc.stored != nil {
-				statuses.keys = map[string]keyedAnswer{earlier.Operation: {err: tc.stored}}
-			}
-			statuses.err = tc.err
-			before := askerRowsWhole(t, h, statusChild)
-			refused(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), tc.status, tc.code)
-			if want := []string{earlier.Operation}; !slices.Equal(statuses.statusKeys, want) {
-				t.Fatalf("Dispatch was sent the keys %v, want the standing write's own, %v", statuses.statusKeys, want)
-			}
-			after := askerRowsWhole(t, h, statusChild)
-			if tc.kept && !slices.Equal(after, before) {
-				t.Fatalf("the askers of %s after %s = %q, want the standing one kept, %q", statusChild, tc.code, after, before)
-			}
-			if !tc.kept && len(after) != 0 {
-				t.Fatalf("the askers of %s after the replayed refusal = %q, want none", statusChild, after)
-			}
-		})
-	}
 }
 
 func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
@@ -459,146 +106,191 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 	}
 }
 
-func TestARefusedRouteLeavesAnInFlightWriteUnfenced(t *testing.T) {
+const writeBackIssue = "LEGION-208"
+
+func TestOnlyARefusalThatSettlesTheWriteBackDropsItsRow(t *testing.T) {
 	t.Parallel()
-	h, _, statuses := statusHarness(t)
-	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild}
-	done := h.store.Pool().InFlight().Begin(standing.Operation)
-	t.Cleanup(done)
-	standingAsker(t, h, standing)
-	before := askerRowsWhole(t, h, statusChild)
-	refused(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), http.StatusConflict, "ISSUE_CHANGED")
-	if len(statuses.statusKeys) != 0 || len(statuses.writes) != 0 || len(statuses.taken) != 0 {
-		t.Fatalf("the refused call sent status keys %q, wrote %+v and posted %q, want none while the first writer is in flight",
-			statuses.statusKeys, statuses.writes, statuses.taken)
-	}
-	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
-		t.Fatalf("the in-flight write's row after the refusal = %q, want it unchanged, %q", after, before)
-	}
-	var requests int
-	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from defects where issue = $1 and kind = 'request'`, statusChild).Scan(&requests); err != nil {
-		t.Fatal(err)
-	}
-	if requests != 0 {
-		t.Fatalf("the refused call recorded %d requests, want none", requests)
-	}
-}
-
-type retryingWriteFence struct {
-	dispatch.Client
-	err    error
-	fences []string
-}
-
-func (d *retryingWriteFence) PostComment(ctx context.Context, key, body, idempotencyKey string) error {
-	d.fences = append(d.fences, body)
-	if d.err != nil {
-		return d.err
-	}
-	return d.Client.PostComment(ctx, key, body, idempotencyKey)
-}
-
-func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T) {
-	t.Parallel()
-	remote := &retryingWriteFence{err: errors.New("the fence message failed")}
-	h, _, statuses := statusHarnessOver(t, func(fake *statusRecorder) dispatch.Client {
-		remote.Client = fake
-		return remote
-	})
-	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild}
-	standingAsker(t, h, standing)
-	before := askerRowsWhole(t, h, statusChild)
-	grant := h.controllerSession()
-	refused(t, setStatusOfChild(h, grant, "todo", 4), http.StatusConflict, "ISSUE_CHANGED")
-	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
-		t.Fatalf("the held write's row after its fence failed = %q, want it unchanged, %q", after, before)
-	}
-	if len(statuses.statusKeys) != 0 || len(statuses.writes) != 0 || len(statuses.taken) != 0 {
-		t.Fatalf("the refused call sent status keys %q, wrote %+v and posted %q, want none after the failed fence",
-			statuses.statusKeys, statuses.writes, statuses.taken)
-	}
-	lines := statusLines(t, h, "api: could not post the fence of a status write that holds a refused route's reading; the next call at that reading posts it again")
-	if len(lines) != 1 || lines[0]["level"] != "WARN" || !strings.Contains(lines[0]["error"], remote.err.Error()) {
-		t.Fatalf("the failed fence's log lines = %v, want one warning with the post's error", lines)
-	}
-	remote.err = nil
-	refused(t, setStatusOfChild(h, grant, "todo", 4), http.StatusConflict, "ISSUE_CHANGED")
-	if want := []string{standing.Fence(), standing.Fence()}; !slices.Equal(remote.fences, want) {
-		t.Fatalf("the attempted fences = %q, want the held write's fence twice, %q", remote.fences, want)
-	}
-	if len(statuses.statusKeys) != 0 || len(statuses.writes) != 0 || !slices.Equal(statuses.taken, []string{"PostComment " + statusChild}) {
-		t.Fatalf("the refused calls sent status keys %q, wrote %+v and posted %q, want only the retried fence message",
-			statuses.statusKeys, statuses.writes, statuses.taken)
-	}
-	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
-		t.Fatalf("the held write's row after the retried fence = %q, want it unchanged, %q", after, before)
-	}
-	var requests int
-	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from defects where issue = $1 and kind = 'request'`, statusChild).Scan(&requests); err != nil {
-		t.Fatal(err)
-	}
-	if requests != 0 {
-		t.Fatalf("the refused calls recorded %d requests, want none", requests)
-	}
-	if echo := applyEcho(t, h, "held-echo-after-retried-fence", statusEcho(5, "icebox")); echo.Requester != claim.RoleArchitect || echo.StatusMoveSeq != echo.Seq {
-		t.Fatalf("the held write's late event = %+v, want the original architect's asker and move", echo)
-	}
-}
-
-func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
-	t.Parallel()
-	h, _, statuses := statusHarness(t)
-	earlier := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
-		Operation: "legion:set_status:" + statusChild + ":earlier"}
-	standingAsker(t, h, earlier)
-	before := askerRowsWhole(t, h, statusChild)
-	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
-	want := "Dispatch answered the status write of " + statusChild + " to todo KEY_COMMITTED: an earlier request under its key committed, " +
-		"which alone does not show whether the status was written: the request under this key already ran. " +
-		"Read " + statusChild + " again before you decide again; the same set_status call at the same reading, where Dispatch still shows that reading, sends the same write again under its key."
-	refusedSaying(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), http.StatusBadGateway, dispatch.IdempotencyKeyCommitted, want)
-	if sent := []string{earlier.Operation}; !slices.Equal(statuses.statusKeys, sent) {
-		t.Fatalf("Dispatch was sent the keys %v, want the standing write's own, %v", statuses.statusKeys, sent)
-	}
-	if after := askerRowsWhole(t, h, statusChild); !slices.Equal(after, before) {
-		t.Fatalf("the askers of %s after KEY_COMMITTED = %q, want the standing one kept, %q", statusChild, after, before)
-	}
-}
-
-func TestALandedWriteWhoseRecordCannotBePreparedIsADispatchFailure(t *testing.T) {
-	t.Parallel()
+	const priorKey = "legion:write_back:LEGION-208:earlier"
 	for _, tc := range []struct {
-		name   string
-		err    error
-		status int
-		code   string
+		name                  string
+		status                int
+		code                  string
+		retry, replay, noEcho bool
+		keep                  bool
 	}{
-		{name: "an event log the catch-up cannot read", err: errors.New("read the events of " + statusChild +
-			" after 4 to apply a status write it asked for before a later fact: UNAVAILABLE: Dispatch is starting"),
-			status: http.StatusBadGateway, code: "DISPATCH_FAILED"},
-		{name: "a repository read that failed", err: errors.New("read the repository Dispatch resolves for " + statusChild + ": GitHub answered 502"),
-			status: http.StatusBadGateway, code: "DISPATCH_FAILED"},
-		{name: "a preparation to retry later", err: &intake.RetryLater{After: time.Second, Waiting: true, Err: errors.New("an earlier write's event is not applied yet")},
-			status: http.StatusConflict, code: "STATUS_APPLY_BACKOFF"},
+		{name: "first refusal", status: http.StatusNotFound, code: "NOT_FOUND"},
+		{name: "new refusal of a retried write", status: http.StatusConflict, code: dispatch.ParentStatusConflict, retry: true, keep: true},
+		{name: "replayed refusal of a retried write", status: http.StatusConflict, code: dispatch.ParentStatusConflict, retry: true, replay: true},
+		{name: "key names another request", status: http.StatusUnprocessableEntity, code: dispatch.IdempotencyKeyReused, keep: true},
+		{name: "refusal does not echo the key", status: http.StatusNotFound, code: "NOT_FOUND", noEcho: true, keep: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _, statuses := statusHarness(t, func(opts *Options) {
-				opts.PrepareRepository = func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error) {
-					return intake.DispatchIssue{}, tc.err
+			h, remote := newSignOffWriteBackHarness(t, func(w http.ResponseWriter, r *http.Request) {
+				if key := r.Header.Get(dispatch.IdempotencyKeyHeader); tc.retry && key != priorKey {
+					t.Errorf("the rollback uses key %q, want the standing write's key %q", key, priorKey)
 				}
-			})
-			cause := refused(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), tc.status, tc.code)
-			if want := fmt.Sprintf("Dispatch shows %s todo, but the daemon could not prepare its record: %v; retry", statusChild, tc.err); tc.code == "DISPATCH_FAILED" && cause != want {
-				t.Fatalf("the answer says %q, want %q", cause, want)
+				if tc.noEcho {
+					w.Header().Del(dispatch.IdempotencyKeyHeader)
+				}
+				if tc.replay {
+					w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprintf(w, `{"code":%q,"error":"Dispatch could not restore the status"}`, tc.code)
+			}, nil)
+			standingAsker(t, h, record.OwnWriteAsker{Issue: writeBackIssue, ReadingSeq: 4, Status: "backlog", Requester: claim.RoleController,
+				Operation: "legion:outbox:4"})
+			standingAsker(t, h, record.OwnWriteAsker{Issue: "LEGION-207", ReadingSeq: 3, Status: "backlog", Operation: "legion:outbox:3"})
+			if tc.retry {
+				standingAsker(t, h, record.OwnWriteAsker{Issue: writeBackIssue, ReadingSeq: 8, Status: "needs_review", Requester: claim.RoleArchitect,
+					Operation: priorKey})
 			}
-			if want := []statusWrite{{issue: statusChild, status: "todo", seq: 4}}; !slices.Equal(statuses.writes, want) {
-				t.Fatalf("Dispatch took the writes %+v, want the one todo at sequence 4", statuses.writes)
+
+			message := refused(t, signOffOf(t, h), http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
+			want := "writing needs_review back failed"
+			if tc.keep {
+				want = "it may have landed"
 			}
-			if got, want := askerRows(t, h, statusChild), []string{`(4,todo,controller,"")`}; !slices.Equal(got, want) {
-				t.Fatalf("the askers of %s after the failed preparation = %q, want the write's own kept, %q", statusChild, got, want)
+			if !strings.Contains(message, want) || !strings.Contains(message, tc.code) {
+				t.Errorf("the sign-off's refusal = %q, want %q and %s", message, want, tc.code)
+			}
+			setBackQueued(t, h, writeBackIssue, "retro", "needs_review", 7)
+			if issue, err := remote.IssueRow(t.Context(), writeBackIssue); err != nil || issue.Status != "retro" || issue.LastSeq != 8 {
+				t.Fatalf("Dispatch shows %s at %d (%v), want the sign-off's retro at 8", issue.Status, issue.LastSeq, err)
+			}
+			wantRows := []string{`(4,backlog,controller)`, `(7,retro,"")`}
+			if tc.keep {
+				wantRows = append(wantRows, `(8,needs_review,architect)`)
+			}
+			if got := askerRowsOf(t, h, writeBackIssue, `row(reading_seq, status, requester)::text`); !slices.Equal(got, wantRows) {
+				t.Fatalf("the status writes of %s = %q, want %q", writeBackIssue, got, wantRows)
+			}
+			if tc.retry && tc.keep {
+				if got := askerRowsOf(t, h, writeBackIssue, `row(reading_seq, operation)::text`); !slices.Contains(got, "(8,"+priorKey+")") {
+					t.Errorf("the retried write's key is missing after the fresh refusal: %q", got)
+				}
+			}
+			if got, want := askerRowsOf(t, h, "LEGION-207", `row(reading_seq, status, operation)::text`), []string{`(3,backlog,legion:outbox:3)`}; !slices.Equal(got, want) {
+				t.Errorf("another issue's status writes = %q, want %q", got, want)
 			}
 		})
 	}
+}
+
+func TestALandedWriteBackReportsItsRecordPreparationFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{name: "event log read fails", err: errors.New("read Dispatch events: Dispatch is starting"), code: "DISPATCH_FAILED"},
+		{name: "repository read fails", err: errors.New("read the repository: GitHub answered 502"), code: "DISPATCH_FAILED"},
+		{name: "preparation asks to retry later", err: &intake.RetryLater{After: time.Second, Waiting: true,
+			Err: errors.New("an earlier write's event is not applied yet")}, code: "STATUS_APPLY_BACKOFF"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, remote := newSignOffWriteBackHarness(t, nil, func(_ context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
+				if fact.Key != writeBackIssue || fact.Status != "needs_review" || fact.Seq != 9 ||
+					fact.Delivered == nil || fact.Delivered.Seq != 9 || !fact.Delivered.DaemonActor {
+					t.Errorf("preparation received %+v (event %+v), want the daemon's restored needs_review at 9", fact, fact.Delivered)
+				}
+				return fact, tc.err
+			})
+			refused(t, signOffOf(t, h), http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
+			if issue, err := remote.IssueRow(t.Context(), writeBackIssue); err != nil || issue.Status != "needs_review" || issue.LastSeq != 9 {
+				t.Fatalf("Dispatch shows %s at %d (%v), want needs_review restored at 9", issue.Status, issue.LastSeq, err)
+			}
+			line := oneStatusLine(t, h, "api: an acceptance's status was written back in Dispatch, but the record did not take the write; the event of the acceptance's own write may still reach it")
+			wantLineNames(t, line, map[string]string{"level": "WARN", "issue": writeBackIssue, "act": "sign_off", "status": "needs_review", "code": tc.code})
+			if !strings.Contains(line["reason"], tc.err.Error()) {
+				t.Errorf("the rollback warning's reason = %q, want the preparation error %q", line["reason"], tc.err)
+			}
+			if got, want := askerRowsOf(t, h, writeBackIssue, `row(reading_seq, status, requester, landed_seq)::text`),
+				[]string{`(7,retro,"",0)`, `(8,needs_review,architect,9)`}; !slices.Equal(got, want) {
+				t.Errorf("the sign-off's status writes = %q, want the landed rollback kept for its Dispatch event: %q", got, want)
+			}
+			var recordedSeq int64
+			if err := h.store.Pool().QueryRow(t.Context(), "select last_dispatch_seq from issues where key = $1", writeBackIssue).Scan(&recordedSeq); err != nil || recordedSeq != 7 {
+				t.Errorf("the daemon last took Dispatch at %d (%v), want 7: preparation failed before applying the rollback", recordedSeq, err)
+			}
+			if rows := outboxRowsOf(t, h, writeBackIssue); rows != 0 {
+				t.Errorf("the outbox holds %d rows after the rollback landed, want none", rows)
+			}
+		})
+	}
+}
+
+func newSignOffWriteBackHarness(t *testing.T, refuseRollback http.HandlerFunc, prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error)) (*harness, *dispatch.HTTPClient) {
+	t.Helper()
+	h := newHarness(t)
+	var mu sync.Mutex
+	issue := struct {
+		Key     string `json:"key"`
+		Status  string `json:"status"`
+		LastSeq int64  `json:"last_seq"`
+	}{Key: writeBackIssue, Status: "needs_review", LastSeq: 7}
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+writeBackIssue && r.URL.RawQuery == "exclude=artifacts":
+		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+writeBackIssue:
+			var patch struct {
+				Status        string `json:"status"`
+				Sequence      int64  `json:"expected_sequence"`
+				CheckChildren bool   `json:"refuse_open_foreign_children"`
+			}
+			key := r.Header.Get(dispatch.IdempotencyKeyHeader)
+			if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || patch.Sequence != issue.LastSeq || key == "" ||
+				!(issue.Status == "needs_review" && patch.Status == "retro" && patch.CheckChildren ||
+					issue.Status == "retro" && patch.Status == "needs_review" && !patch.CheckChildren) {
+				t.Errorf("unexpected Dispatch status PATCH: %+v, key %q, when the issue shows %+v (%v)", patch, key, issue, err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+			if patch.Status == "needs_review" {
+				var storedKey string
+				err := h.store.Pool().QueryRow(r.Context(),
+					"select operation from own_write_askers where issue = $1 and reading_seq = $2", writeBackIssue, patch.Sequence).Scan(&storedKey)
+				if err != nil || storedKey != key {
+					t.Errorf("the rollback's recorded key at send = %q (%v), want its request key %q", storedKey, err, key)
+				}
+				if refuseRollback != nil {
+					refuseRollback(w, r)
+					return
+				}
+			}
+			issue.Status = patch.Status
+			issue.LastSeq++
+		default:
+			t.Errorf("unexpected Dispatch call %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(issue); err != nil {
+			t.Errorf("send the Dispatch issue: %v", err)
+		}
+	}))
+	t.Cleanup(remote.Close)
+
+	client := dispatch.New(remote.URL, DaemonAPIVersion(), remote.Client().Transport)
+	log := slog.New(slog.NewTextHandler(h.serverLog, nil))
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject}, log, workflowtest.Core)
+	seedTree(t, h, writeBackIssue)
+	setIssue(t, h, writeBackIssue, func(issue *record.Issue) { issue.Phase = phase.Accepting })
+	recordSaw(t, h, writeBackIssue, "needs_review", "needs_review", 7)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records, Handlers: []intake.Handler{engine}, Dispatch: client,
+		Acceptance: engine, PrepareRepository: prepare, Log: log,
+		AfterSignOffStatusWrite: func(_ context.Context, parent string) {
+			recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: parent, Project: testProject, Title: "LEGION-209", Parent: &parent, Generation: 1, Status: "in_progress"}, phase.Planning)
+		},
+	}).Handler
+	return h, client
 }

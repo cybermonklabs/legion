@@ -183,7 +183,9 @@ func (a *Admission) HoldReasonOf(key string) string {
 	return ""
 }
 
-// ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
+// ChildStartHistory distinguishes an issue that never ran, filed in Triage and perhaps moved to
+// Backlog before anyone asked for its work, from one that started, and from one that was set to
+// todo and then stopped or paused: paused is true once the issue's status was ever todo.
 func ChildStartHistory(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, project, key string, inFlight []string) (started, paused bool, err error) {
@@ -194,8 +196,8 @@ func ChildStartHistory(ctx context.Context, q interface {
 		select from legion_observations where project = $2 and issue_key = $1 and field = $4
 		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
 	), exists (
-		select from events where issue_key = $1 and type = 'issue.updated'
-		and payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('triage', 'backlog', 'icebox')
+		select from events where issue_key = $1 and type in ('issue.created', 'issue.updated')
+		and payload->>'status' = 'todo'
 	)`, key, project, inFlight, FieldPhase, []string{PhaseAdmitted, PhaseHeld, PhaseUnrecorded}).Scan(&started, &paused)
 	return started, paused, err
 }

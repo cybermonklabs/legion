@@ -37,11 +37,7 @@ func holdsTextThen(t *testing.T, who, task, want, then, was string) {
 func (r *ownerStepsRig) childHoldsTheRoot() string {
 	r.t.Helper()
 	child := r.childInBacklog()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-		api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
-	}
+	r.moveChildToTodo(child)
 	r.waitPhase(phase.AwaitingChildren)
 	return child
 }

@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch client submits a report for a specific Legion run and launch without going through the daemon and returns the matching receipt, including any write recipients.
+time: 2026-12-24T21:12:39Z
+custom:
+  Issue: INFRA-3570
