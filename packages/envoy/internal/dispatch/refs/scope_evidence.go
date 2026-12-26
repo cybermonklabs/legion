@@ -67,4 +67,3 @@ func ScopeEvidenceByKind(kind, id string, viewer ...string) string {
 		return `concat_ws('|', ` + sourceEvidence(scoped) + `, ` + ScopeAccessEvidence("'"+scoped+"'", "scope_source.id", reader) + `)`
 	})
 }
-

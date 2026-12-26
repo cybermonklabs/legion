@@ -89,7 +89,7 @@ func TestAWorkerRetiresOnlyItsSnapshotFactsDuringNewRegistration(t *testing.T) {
 	}
 	// A separate issue's deferred watermark can commit while this registration remains open.
 	sibling := createThreadComment(t, f.server.handler, f.issue, map[string]any{"body": "A committed sibling."}, "alice")
-	target := "/api/v1/issues/"+f.issue+"/comments"
+	target := "/api/v1/issues/" + f.issue + "/comments"
 	seedExec(t, f.server.database, "the sibling's selected session target", `update comments set anchor=jsonb_build_object('artifact_id',$2::text) where id=$1::uuid`, sibling.ID, f.document)
 	requirePendingScope(t, f, target, sibling.ID, f.document, "")
 	drainScopeCache(t, f.server.database)
@@ -132,7 +132,7 @@ func TestAPartialScopeFanoutKeepsItsRootPending(t *testing.T) {
 	if !rootPending {
 		t.Fatal("a partial fanout retired its root before the next keyset page")
 	}
-	target := "/api/v1/issues/"+f.issue+"/comments"
+	target := "/api/v1/issues/" + f.issue + "/comments"
 	if len(ids) != 140 {
 		t.Fatalf("partial-fanout fixture holds %d added rows, want 140", len(ids))
 	}
@@ -258,11 +258,11 @@ func TestALateDeferredPrivateProjectWriteLeavesACommittedSessionFact(t *testing.
 	var reached, pending bool
 	if err := f.server.database.Pool.QueryRow(t.Context(), `select
 		exists(select from session_reached_projects where session_id=$1 and project_key='LATE'),
-		exists(select from scope_cache_pending where kind='session' and key=$1)`, dynamicScopeSession).Scan(&reached,&pending); err != nil {
+		exists(select from scope_cache_pending where kind='session' and key=$1)`, dynamicScopeSession).Scan(&reached, &pending); err != nil {
 		t.Fatal(err)
 	}
 	if !reached || !pending {
-		t.Fatalf("late deferred write: reached=%t pending=%t", reached,pending)
+		t.Fatalf("late deferred write: reached=%t pending=%t", reached, pending)
 	}
 	f.requireChanged(t, tags, "")
 }
@@ -271,14 +271,14 @@ func TestAReplicaWriterWithNoSetPrivilegeStillAppendsAccessFacts(t *testing.T) {
 	t.Parallel()
 	f := newDynamicScopeFixture(t)
 	tags := f.warm(t, f.document)
-	role := "scope_writer_"+strings.ReplaceAll(uuid.NewString(),"-","")
+	role := "scope_writer_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	ctx := context.Background()
 	if _, err := f.server.database.Pool.Exec(ctx, `create role `+role+` nologin nosuperuser nocreaterole`); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
 		if _, err := f.server.database.Pool.Exec(ctx, `drop owned by `+role+`; drop role `+role); err != nil {
-			t.Errorf("remove replica proof role: %v",err)
+			t.Errorf("remove replica proof role: %v", err)
 		}
 	}()
 	if _, err := f.server.database.Pool.Exec(ctx, `grant usage on schema public to `+role+`;
@@ -301,38 +301,38 @@ func TestAReplicaWriterWithNoSetPrivilegeStillAppendsAccessFacts(t *testing.T) {
 	if canSet {
 		t.Fatal("the effective replica writer can SET session_replication_role; no-SET case was not exercised")
 	}
-	if _, err := tx.Exec(ctx, `insert into access_group_members(group_name,person) values('scope-evidence-group',$1)`,dynamicScopeOwner); err != nil {
+	if _, err := tx.Exec(ctx, `insert into access_group_members(group_name,person) values('scope-evidence-group',$1)`, dynamicScopeOwner); err != nil {
 		t.Fatal(err)
 	}
 	var mode string
-	if err := tx.QueryRow(ctx, `show session_replication_role`).Scan(&mode); err != nil || mode!="replica" {
-		t.Fatalf("replica write changed its inherited mode: %q %v",mode,err)
+	if err := tx.QueryRow(ctx, `show session_replication_role`).Scan(&mode); err != nil || mode != "replica" {
+		t.Fatalf("replica write changed its inherited mode: %q %v", mode, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	f.requireChanged(t,tags,"")
+	f.requireChanged(t, tags, "")
 }
 
 func TestScopeProjectionResetRecoversWithoutRestart(t *testing.T) {
 	t.Parallel()
-	for _, change := range []struct{name,sql string}{
+	for _, change := range []struct{ name, sql string }{
 		{"direct rows", `delete from scope_cache_reach where source_kind='comment'`},
 		{"truncate", `truncate scope_cache_reach`},
 		{"disabled trigger", `alter table access_group_members disable trigger scope_cache_access_group_members`},
 		{"rewritten table", `alter table scope_cache_reach set (fillfactor=80); cluster scope_cache_reach using scope_cache_reach_pkey`},
 	} {
-		t.Run(change.name,func(t *testing.T) {
-			f:=newDynamicScopeFixture(t)
-			tags:=f.warm(t,f.document)
-			seedExec(t,f.server.database,"a projection continuity loss",change.sql)
-			scopeGrant(t,f)
-			f.requireChanged(t,tags,"")
-			if change.name=="disabled trigger" {
-				seedExec(t,f.server.database,"restore the authentic tracking trigger",`alter table access_group_members enable always trigger scope_cache_access_group_members`)
+		t.Run(change.name, func(t *testing.T) {
+			f := newDynamicScopeFixture(t)
+			tags := f.warm(t, f.document)
+			seedExec(t, f.server.database, "a projection continuity loss", change.sql)
+			scopeGrant(t, f)
+			f.requireChanged(t, tags, "")
+			if change.name == "disabled trigger" {
+				seedExec(t, f.server.database, "restore the authentic tracking trigger", `alter table access_group_members enable always trigger scope_cache_access_group_members`)
 			}
-			drainScopeCache(t,f.server.database)
-			f.warm(t,"")
+			drainScopeCache(t, f.server.database)
+			f.warm(t, "")
 		})
 	}
 }
@@ -364,8 +364,8 @@ func TestAScopeDefinitionChangeCannotBeBlessedByRefill(t *testing.T) {
 
 func TestPendingScopeProofControlsObserveStaleResponses(t *testing.T) {
 	t.Parallel()
-	for _, fault:=range []string{"omit access fact","omit topology reach","retire root early","delete unrelated facts","omit temporal phase","reuse saved quoted scope"} {
-		t.Run(fault,func(t *testing.T) { pendingScopeControl(t,fault) })
+	for _, fault := range []string{"omit access fact", "omit topology reach", "retire root early", "delete unrelated facts", "omit temporal phase", "reuse saved quoted scope"} {
+		t.Run(fault, func(t *testing.T) { pendingScopeControl(t, fault) })
 	}
 }
 
@@ -391,49 +391,51 @@ func scopeFunctionMutation(t *testing.T, f dynamicScopeFixture, signature, old, 
 	}
 }
 
-func pendingScopeControl(t *testing.T,fault string) {
+func pendingScopeControl(t *testing.T, fault string) {
 	t.Helper()
-	f:=newDynamicScopeFixture(t)
-	target:="/api/v1/issues/"+f.issue+"/comments"
+	f := newDynamicScopeFixture(t)
+	target := "/api/v1/issues/" + f.issue + "/comments"
 	manifest := ""
 	var restore func()
 	switch fault {
 	case "omit access fact":
-		manifest, restore = scopeFunctionMutation(t,f,"public.scope_cache_access_written()","if tg_table_name = 'route_roster_session_projects' then","if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
+		manifest, restore = scopeFunctionMutation(t, f, "public.scope_cache_access_written()", "if tg_table_name = 'route_roster_session_projects' then", "if tg_table_name='access_group_members' then return null; end if;\n  if tg_table_name = 'route_roster_session_projects' then")
 	case "omit topology reach":
 		pendingTopologyControl(t, f)
 		return
 	case "retire root early":
-		manifest, restore = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","last_kind:=fact.after_kind;","delete from public.scope_cache_pending where id=p_id; return;\n  last_kind:=fact.after_kind;")
+		manifest, restore = scopeFunctionMutation(t, f, "public.scope_cache_process(bigint,bigint,integer)", "last_kind:=fact.after_kind;", "delete from public.scope_cache_pending where id=p_id; return;\n  last_kind:=fact.after_kind;")
 	case "delete unrelated facts":
-		manifest, restore = scopeFunctionMutation(t,f,"public.scope_cache_process(bigint,bigint,integer)","if fact.origin<>0 then","if fact.origin<>0 then if fact.origin=1 then delete from public.scope_cache_pending where id<>p_id; end if;")
+		manifest, restore = scopeFunctionMutation(t, f, "public.scope_cache_process(bigint,bigint,integer)", "if fact.origin<>0 then", "if fact.origin<>0 then if fact.origin=1 then delete from public.scope_cache_pending where id<>p_id; end if;")
 	}
-	if fault=="omit access fact" || fault=="retire root early" || fault=="delete unrelated facts" {
-		drainScopeCache(t,f.server.database,manifest)
+	if fault == "omit access fact" || fault == "retire root early" || fault == "delete unrelated facts" {
+		drainScopeCache(t, f.server.database, manifest)
 	}
-	if fault=="omit temporal phase" || fault=="reuse saved quoted scope" {
-		if fault=="reuse saved quoted scope" {
-			seedExec(t,f.server.database,"a quoted holder's session distinct from its reply's own scope",`
-				update comments set reply_to=null,anchor=jsonb_build_object('artifact_id',(select id::text from artifacts where issue_key=$2 and is_primary)) where id=$1::uuid`,f.quoted,f.issue)
+	if fault == "omit temporal phase" || fault == "reuse saved quoted scope" {
+		if fault == "reuse saved quoted scope" {
+			seedExec(t, f.server.database, "a quoted holder's session distinct from its reply's own scope", `
+				update comments set reply_to=null,anchor=jsonb_build_object('artifact_id',(select id::text from artifacts where issue_key=$2 and is_primary)) where id=$1::uuid`, f.quoted, f.issue)
 		}
 		scopeGrant(t, f)
-		seedExec(t,f.server.database,"the expiry control roster",`
-			insert into route_roster(answered,sessions,sent_at,expires_at) values(true,jsonb_build_array(jsonb_build_object('session_id',$1::text,'projects',jsonb_build_array('DYN'))),now(),now()+interval '1 hour')`,dynamicScopeSession)
-		drainScopeCache(t,f.server.database)
-		if fault=="omit temporal phase" {
-			scopeCacheWrite(t,f.server.database,`update scope_cache_sessions set listed=false`)
+		seedExec(t, f.server.database, "the expiry control roster", `
+			insert into route_roster(answered,sessions,sent_at,expires_at) values(true,jsonb_build_array(jsonb_build_object('session_id',$1::text,'projects',jsonb_build_array('DYN'))),now(),now()+interval '1 hour')`, dynamicScopeSession)
+		drainScopeCache(t, f.server.database)
+		if fault == "omit temporal phase" {
+			scopeCacheWrite(t, f.server.database, `update scope_cache_sessions set listed=false`)
 		}
-		tags:=f.warm(t,f.document)
-		if fault=="reuse saved quoted scope" {
-			scopeCacheWrite(t,f.server.database,`delete from scope_cache_sessions where source_kind='comment' and source_key=$1`,f.quoted)
+		tags := f.warm(t, f.document)
+		if fault == "reuse saved quoted scope" {
+			scopeCacheWrite(t, f.server.database, `delete from scope_cache_sessions where source_kind='comment' and source_key=$1`, f.quoted)
 		}
-		seedExec(t,f.server.database,"the expired control roster",`update route_roster set expires_at=now()-interval '1 second'`)
-		response,_:=f.server.pollPath(t,"bob",target,tags[target])
-		if fault=="omit temporal phase" {
-			if response.Code!=http.StatusNotModified { t.Fatalf("phase-removal control did not keep the stale response: %d %s",response.Code,response.Body.String()) }
+		seedExec(t, f.server.database, "the expired control roster", `update route_roster set expires_at=now()-interval '1 second'`)
+		response, _ := f.server.pollPath(t, "bob", target, tags[target])
+		if fault == "omit temporal phase" {
+			if response.Code != http.StatusNotModified {
+				t.Fatalf("phase-removal control did not keep the stale response: %d %s", response.Code, response.Body.String())
+			}
 		} else {
-			if response.Code!=http.StatusOK || replyBlockDocumentOf(t,response.Body.Bytes(),f.quoted,target)!=scopedWanted(f.document) {
-				t.Fatalf("saved-block control did not expose the stale quoted response: %d %s",response.Code,response.Body.String())
+			if response.Code != http.StatusOK || replyBlockDocumentOf(t, response.Body.Bytes(), f.quoted, target) != scopedWanted(f.document) {
+				t.Fatalf("saved-block control did not expose the stale quoted response: %d %s", response.Code, response.Body.String())
 			}
 		}
 		seedExec(t, f.server.database, "restore the temporal projection through authentic recovery", `update scope_cache_state set complete=false where id=true`)
@@ -445,26 +447,26 @@ func pendingScopeControl(t *testing.T,fault string) {
 		f.warm(t, "")
 		return
 	}
-	tags:=f.warm(t,f.document)
-	if fault=="delete unrelated facts" {
-		seedExec(t,f.server.database,"an earlier dependent work item",`insert into scope_cache_pending(kind,key,origin) values('comment',$1,1)`,f.untouched)
+	tags := f.warm(t, f.document)
+	if fault == "delete unrelated facts" {
+		seedExec(t, f.server.database, "an earlier dependent work item", `insert into scope_cache_pending(kind,key,origin) values('comment',$1,1)`, f.untouched)
 	}
-	scopeGrant(t,f)
-	if fault=="retire root early" || fault=="delete unrelated facts" {
-		drainScopeCache(t,f.server.database,manifest)
+	scopeGrant(t, f)
+	if fault == "retire root early" || fault == "delete unrelated facts" {
+		drainScopeCache(t, f.server.database, manifest)
 	}
-	response,_:=f.server.pollPath(t,"bob",target,tags[target])
-	if fault=="delete unrelated facts" {
-		if response.Code!=http.StatusOK {
-			t.Fatalf("unrelated-fact deletion control: %d %s",response.Code,response.Body.String())
+	response, _ := f.server.pollPath(t, "bob", target, tags[target])
+	if fault == "delete unrelated facts" {
+		if response.Code != http.StatusOK {
+			t.Fatalf("unrelated-fact deletion control: %d %s", response.Code, response.Body.String())
 		}
-		requireScopeDependencyText(t,scopeDependencyRoute{texts:scopedArrayOfComments},response.Body.Bytes(),scopeDependency{},"comment",f.root,f.document,target)
-	} else if response.Code!=http.StatusNotModified {
-		t.Fatalf("%s control did not expose a stale conditional response: %d %s",fault,response.Code,response.Body.String())
+		requireScopeDependencyText(t, scopeDependencyRoute{texts: scopedArrayOfComments}, response.Body.Bytes(), scopeDependency{}, "comment", f.root, f.document, target)
+	} else if response.Code != http.StatusNotModified {
+		t.Fatalf("%s control did not expose a stale conditional response: %d %s", fault, response.Code, response.Body.String())
 	}
-	freshMap,_:=f.server.poll(t,"bob","comment",f.root)
-	if freshMap.Code!=http.StatusNotFound {
-		t.Fatalf("%s control had no real denied source: %d %s",fault,freshMap.Code,freshMap.Body.String())
+	freshMap, _ := f.server.poll(t, "bob", "comment", f.root)
+	if freshMap.Code != http.StatusNotFound {
+		t.Fatalf("%s control had no real denied source: %d %s", fault, freshMap.Code, freshMap.Body.String())
 	}
 	restore()
 	drainScopeCache(t, f.server.database)
@@ -477,26 +479,25 @@ func pendingTopologyControl(t *testing.T, f dynamicScopeFixture) {
 	var ask string
 	if err := f.server.database.Pool.QueryRow(t.Context(), `insert into asks(issue_key,author,question,block_artifact_id,block_id)
 		values($1,'{"kind":"user","id":"alice"}','A control intermediary',$2::uuid,'q1') returning id::text`,
-		f.issue,f.document).Scan(&ask); err != nil {
+		f.issue, f.document).Scan(&ask); err != nil {
 		t.Fatal(err)
 	}
-	seedExec(t,f.server.database,"the control's required intermediary",`update comments set anchor=null,ask_id=$2::uuid where id=$1::uuid`,f.root,ask)
-	drainScopeCache(t,f.server.database)
-	scopeCacheWrite(t,f.server.database,`delete from scope_cache_reach where dependency_kind='ask' and dependency_key=$1`,ask)
-	seedExec(t,f.server.database,"the unrecorded intermediary move",`update asks set block_artifact_id=$2::uuid where id=$1::uuid`,ask,second)
-	provisional:=f.warm(t,second)
-	seedExec(t,f.server.database,"access beyond the stale topology",`insert into session_reached_projects(session_id,project_key) values('topology-control-session','DYNHIDDEN')`)
-	target:="/api/v1/issues/"+f.issue+"/comments"
-	response,_:=f.server.pollPath(t,"bob",target,provisional[target])
-	if response.Code!=http.StatusNotModified {
-		t.Fatalf("topology-removal control did not expose stale provisional reuse: %d %s",response.Code,response.Body.String())
+	seedExec(t, f.server.database, "the control's required intermediary", `update comments set anchor=null,ask_id=$2::uuid where id=$1::uuid`, f.root, ask)
+	drainScopeCache(t, f.server.database)
+	scopeCacheWrite(t, f.server.database, `delete from scope_cache_reach where dependency_kind='ask' and dependency_key=$1`, ask)
+	seedExec(t, f.server.database, "the unrecorded intermediary move", `update asks set block_artifact_id=$2::uuid where id=$1::uuid`, ask, second)
+	provisional := f.warm(t, second)
+	seedExec(t, f.server.database, "access beyond the stale topology", `insert into session_reached_projects(session_id,project_key) values('topology-control-session','DYNHIDDEN')`)
+	target := "/api/v1/issues/" + f.issue + "/comments"
+	response, _ := f.server.pollPath(t, "bob", target, provisional[target])
+	if response.Code != http.StatusNotModified {
+		t.Fatalf("topology-removal control did not expose stale provisional reuse: %d %s", response.Code, response.Body.String())
 	}
-	denied,_:=f.server.poll(t,"bob","comment",f.root)
-	if denied.Code!=http.StatusNotFound {
-		t.Fatalf("topology control has no real denied map: %d %s",denied.Code,denied.Body.String())
+	denied, _ := f.server.poll(t, "bob", "comment", f.root)
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("topology control has no real denied map: %d %s", denied.Code, denied.Body.String())
 	}
 	seedExec(t, f.server.database, "rebuild the removed topology through authentic recovery", `update scope_cache_state set complete=false where id=true`)
 	drainScopeCache(t, f.server.database)
 	f.requireChanged(t, provisional, "")
 }
-

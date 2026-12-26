@@ -178,4 +178,3 @@ func TestTheQuestionMapCensusRefusesAMissingPendingTrigger(t *testing.T) {
 	}
 	t.Logf("removed pending trigger: census refuses %v", missing)
 }
-

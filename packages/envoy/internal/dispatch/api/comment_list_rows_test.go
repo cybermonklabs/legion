@@ -508,6 +508,7 @@ var commentListTriggers = append([]struct{ table, name string }{
 	{"issues", "issues_scope_access_marks_delete"},
 	{"issues", "issues_scope_access_marks_update"},
 }, scopeCacheRestoreTriggers()...)
+
 func scopeCacheRestoreTriggers() []struct{ table, name string } {
 	triggers := make([]struct{ table, name string }, len(store.ScopeCacheTriggers))
 	for i, trigger := range store.ScopeCacheTriggers {

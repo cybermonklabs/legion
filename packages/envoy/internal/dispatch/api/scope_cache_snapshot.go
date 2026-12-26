@@ -87,15 +87,21 @@ func (s *server) beginCommentListSnapshot(ctx context.Context, owner owner) (con
 func cacheViewerArgument(ctx context.Context) ([]byte, error) {
 	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
 		if lazy.held || (lazy.read.Load() && lazy.err == nil && ctx.Value(scopeCacheSnapshotKey{}) != nil) {
-			return json.Marshal(struct{ Viewer json.RawMessage `json:"viewer"` }{access.VisibilityArgument(lazy.viewer)})
+			return json.Marshal(struct {
+				Viewer json.RawMessage `json:"viewer"`
+			}{access.VisibilityArgument(lazy.viewer)})
 		}
 		credential, err := access.CredentialArgument(lazy.caller)
 		if err != nil {
 			return nil, err
 		}
-		return json.Marshal(struct{ Credential json.RawMessage `json:"credential"` }{credential})
+		return json.Marshal(struct {
+			Credential json.RawMessage `json:"credential"`
+		}{credential})
 	}
-	return json.Marshal(struct{ Viewer json.RawMessage `json:"viewer"` }{access.VisibilityArgument(*model.ServerViewer)})
+	return json.Marshal(struct {
+		Viewer json.RawMessage `json:"viewer"`
+	}{access.VisibilityArgument(*model.ServerViewer)})
 }
 
 func cacheViewerSQL(parameter string) string {
@@ -107,16 +113,20 @@ func cacheViewerContext(ctx context.Context, raw []byte) (context.Context, error
 		return ctx, nil
 	}
 	var value struct {
-		Person, Session *string
+		Person, Session    *string
 		Open, All, Private bool
-		Sees, Lists []string
+		Sees, Lists        []string
 	}
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return ctx, err
 	}
 	viewer := model.Viewer{Open: value.Open, All: value.All, AnyPrivate: value.Private, Restricted: !value.Open, Sees: value.Sees, Lists: value.Lists}
-	if value.Person != nil { viewer.Person = *value.Person }
-	if value.Session != nil { viewer.Session = *value.Session }
+	if value.Person != nil {
+		viewer.Person = *value.Person
+	}
+	if value.Session != nil {
+		viewer.Session = *value.Session
+	}
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
 		return ctx, nil

@@ -247,7 +247,7 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 	}
 	var rows []struct {
 		Kind, Key string
-		Rev int64
+		Rev       int64
 	}
 	if err := json.Unmarshal(encoded, &rows); err != nil {
 		return "", false, err

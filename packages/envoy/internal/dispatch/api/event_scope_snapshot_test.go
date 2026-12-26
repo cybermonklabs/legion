@@ -15,10 +15,10 @@ import (
 type eventBasisReadKey struct{}
 
 type aroundEventBasis struct {
-	armed atomic.Bool
-	ran atomic.Bool
+	armed  atomic.Bool
+	ran    atomic.Bool
 	before bool
-	act func()
+	act    func()
 }
 
 func (h *aroundEventBasis) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -54,7 +54,7 @@ func TestAnEventPageBindsItsInitialAndMissViewerAtomically(t *testing.T) {
 			requireTaken(t, "link the child whose event visibility changes",
 				rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": parent}), http.StatusOK)
 			awaitBackgroundWrites(t, rig.served)
-			target := "/api/"+version+"/issues/"+parent+"/events"
+			target := "/api/" + version + "/issues/" + parent + "/events"
 			read := func(tag string) *httptest.ResponseRecorder {
 				request := withPerson(brokerRequest(t, http.MethodGet, target, nil, "", ""), snapshotReader)
 				if tag != "" {

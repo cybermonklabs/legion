@@ -45,15 +45,15 @@ var ScopeCacheManifestSQL = func() string {
 	for _, trigger := range ScopeCacheTriggers {
 		triggers = append(triggers, `(`+QuoteLiterals([]string{trigger.Table, trigger.Name})+`)`)
 	}
-	named := `(t.tgrelid,t.tgname) in (select to_regclass(kept.rel)::oid,kept.name::name from (values `+strings.Join(triggers, ",")+`) kept(rel,name))`
+	named := `(t.tgrelid,t.tgname) in (select to_regclass(kept.rel)::oid,kept.name::name from (values ` + strings.Join(triggers, ",") + `) kept(rel,name))`
 	return `select coalesce(md5(string_agg(definition,E'\n' order by definition)),'') from (
-		select pg_get_triggerdef(t.oid) as definition from pg_trigger t where `+named+`
+		select pg_get_triggerdef(t.oid) as definition from pg_trigger t where ` + named + `
 		union all
 		select pg_get_functiondef(p.oid) from pg_proc p
-		where p.oid in (select t.tgfoid from pg_trigger t where `+named+`)
-			or p.oid in (select to_regprocedure(kept.signature) from unnest(array[`+QuoteLiterals(scopeCacheFunctions)+`]) kept(signature))
+		where p.oid in (select t.tgfoid from pg_trigger t where ` + named + `)
+			or p.oid in (select to_regprocedure(kept.signature) from unnest(array[` + QuoteLiterals(scopeCacheFunctions) + `]) kept(signature))
 		union all
-		select pg_get_indexdef(to_regclass(kept.name)) from unnest(array[`+QuoteLiterals(scopeCacheIndexes)+`]) kept(name)
+		select pg_get_indexdef(to_regclass(kept.name)) from unnest(array[` + QuoteLiterals(scopeCacheIndexes) + `]) kept(name)
 	) manifest`
 }()
 
@@ -61,9 +61,9 @@ var ScopeCacheStorageSQL = StorageIdentity{
 	Tables: []string{"scope_cache_pending", "scope_cache_state", "scope_cache_sources", "scope_cache_reach", "scope_cache_sessions", "scope_cache_retired",
 		"comments", "asks", "messages", "artifacts", "issues", "graph_nodes", "session_projects", "session_reached_projects", "session_owners",
 		"session_projects_filled", "people", "projects", "project_access", "access_group_members", "route_roster", "route_roster_session_projects"},
-	Triggers: ScopeCacheTriggers,
+	Triggers:  ScopeCacheTriggers,
 	Functions: scopeCacheFunctions,
-	Parts: []string{scopeCacheIndexesSQL()},
+	Parts:     []string{scopeCacheIndexesSQL()},
 }.SQL()
 
 func scopeCacheIndexesSQL() string {
@@ -96,7 +96,6 @@ func ScopeCacheSourceDirtySQL(kind, key string) string {
 			and scope_edge.generation=(select generation from scope_trust)
 			and exists(select from scope_pending scope_fact where scope_fact.kind=scope_edge.dependency_kind and scope_fact.key=scope_edge.dependency_key)))`
 }
-
 
 func ScopeCacheOwnerAffectedSQL(kind, key string) string {
 	return `select p.key from scope_pending p where p.kind='comment' and p.owner_kind=` + kind + ` and p.owner_key=(` + key + `)::text

@@ -206,7 +206,6 @@ func (s *server) issueEventBasis(ctx context.Context, page string, arguments []a
 	return basis, nil
 }
 
-
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok {

@@ -145,7 +145,7 @@ func (b commentListBasis) keeps() bool {
 }
 
 var (
-	issueCommentListBasisQuery = commentListBasisSQL("issue")
+	issueCommentListBasisQuery    = commentListBasisSQL("issue")
 	artifactCommentListBasisQuery = commentListBasisSQL("artifact")
 )
 

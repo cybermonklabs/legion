@@ -14,7 +14,7 @@ import (
 )
 
 type dynamicScopeFixture struct {
-	server                                 conditionalQuestionMapServer
+	server                                   conditionalQuestionMapServer
 	issue, document, root, quoted, untouched string
 }
 
@@ -191,7 +191,7 @@ func TestASessionOwnersGroupChangeRefreshesOnlyItsDependentScopes(t *testing.T) 
 	}
 	for name, who := range map[string]model.Actor{
 		"the session itself": {Kind: "session", ID: dynamicScopeSession, Viewer: &model.Viewer{Session: dynamicScopeSession, Open: true, AnyPrivate: true, Sees: []string{"DYN"}}},
-		"the server": model.ServerReader,
+		"the server":         model.ServerReader,
 	} {
 		scope, err := refs.ScopeOf(context.Background(), f.server.database.Pool, who, "comment", f.root)
 		if err != nil || scope.Document != f.document {
@@ -269,14 +269,26 @@ func TestADirectAndReplicaAccessWriterRefreshesActualConditionalAnswers(t *testi
 			tags := f.warm(t, f.document)
 			ctx := context.Background()
 			tx, err := f.server.database.Pool.Begin(ctx)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if _, err := tx.Exec(ctx, `select set_config('session_replication_role',$1,true)`, role); err != nil { t.Fatal(err) }
-			if _, err := tx.Exec(ctx, `insert into access_group_members(group_name,person) values('scope-evidence-group',$1)`, dynamicScopeOwner); err != nil { t.Fatal(err) }
+			if _, err := tx.Exec(ctx, `select set_config('session_replication_role',$1,true)`, role); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, `insert into access_group_members(group_name,person) values('scope-evidence-group',$1)`, dynamicScopeOwner); err != nil {
+				t.Fatal(err)
+			}
 			var retained string
-			if err := tx.QueryRow(ctx, `show session_replication_role`).Scan(&retained); err != nil { t.Fatal(err) }
-			if retained != role { t.Fatalf("access writer changed replication role to %q, want %q", retained, role) }
-			if err := tx.Commit(ctx); err != nil { t.Fatal(err) }
+			if err := tx.QueryRow(ctx, `show session_replication_role`).Scan(&retained); err != nil {
+				t.Fatal(err)
+			}
+			if retained != role {
+				t.Fatalf("access writer changed replication role to %q, want %q", retained, role)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
 			f.requireChanged(t, tags, "")
 		})
 	}
@@ -346,26 +358,38 @@ func TestAMissingRequiredCommentNeverUsesItsReadableDescendantsSpec(t *testing.T
 	tags := f.warm(t, f.document)
 	ctx := context.Background()
 	removed, err := f.server.database.Pool.Begin(ctx)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer func() { _ = removed.Rollback(ctx) }()
-	if _, err := removed.Exec(ctx, `set local session_replication_role=replica`); err != nil { t.Fatal(err) }
-	if _, err := removed.Exec(ctx, `delete from comments where id=$1::uuid`, f.root); err != nil { t.Fatal(err) }
-	if err := removed.Commit(ctx); err != nil { t.Fatal(err) }
-	target := "/api/v1/issues/"+f.issue+"/comments"
+	if _, err := removed.Exec(ctx, `set local session_replication_role=replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := removed.Exec(ctx, `delete from comments where id=$1::uuid`, f.root); err != nil {
+		t.Fatal(err)
+	}
+	if err := removed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	target := "/api/v1/issues/" + f.issue + "/comments"
 	response, _ := f.server.pollPath(t, "bob", target, tags[target])
-	if response.Code != http.StatusOK { t.Fatalf("missing ancestor: %d %s", response.Code, response.Body.String()) }
+	if response.Code != http.StatusOK {
+		t.Fatalf("missing ancestor: %d %s", response.Code, response.Body.String())
+	}
 	requireScopeDependencyText(t, scopeDependencyRoute{texts: scopedArrayOfComments}, response.Body.Bytes(), scopeDependency{}, "comment", f.quoted, "", target)
 	seedExec(t, f.server.database, "reinsertion of the ancestor identity", `insert into comments(id,issue_key,author,body,anchor)
 		values($1::uuid,$2,'{"kind":"user","id":"alice"}','Alpha. Beta.',jsonb_build_object('artifact_id',$3::text))`, f.root, f.issue, f.document)
 	restored, _ := f.server.pollPath(t, "bob", target, response.Header().Get("ETag"))
-	if restored.Code != http.StatusOK { t.Fatalf("restored ancestor: %d %s", restored.Code, restored.Body.String()) }
+	if restored.Code != http.StatusOK {
+		t.Fatalf("restored ancestor: %d %s", restored.Code, restored.Body.String())
+	}
 	requireScopeDependencyText(t, scopeDependencyRoute{texts: scopedArrayOfComments}, restored.Body.Bytes(), scopeDependency{}, "comment", f.quoted, f.document, target)
 }
 
 func TestEqualProjectSightDoesNotShareAnAuthorsReservedScope(t *testing.T) {
 	t.Parallel()
 	f := newDynamicScopeFixture(t)
-	target := "/api/v1/issues/"+f.issue+"/comments"
+	target := "/api/v1/issues/" + f.issue + "/comments"
 	seedExec(t, f.server.database, "equal project sight for both authors", `
 		insert into project_access(project_key,principal_kind,principal,added_by)
 		values('DYNHIDDEN','person','bob','{"kind":"user","id":"alice"}')`)
