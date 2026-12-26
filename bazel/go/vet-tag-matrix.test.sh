@@ -21,6 +21,7 @@
 # | token-block | a directive-looking line inside a `/* ... */` block is read as a directive |
 # | token-decoy | a line that only looks like the directive hides the real one below it |
 # | separators | the source is split on more than a line feed (`str.splitlines`) |
+# | carriage | the source is read in Python's text mode, which turns a lone `\r` into a `\n` |
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
 scanner=${LEGION_VET_TAG_MATRIX:-$script_dir/vet_tag_matrix.py}
@@ -159,6 +160,16 @@ token token-decoy "//go:buildable goexperiment.regabiargs\n//go:build $payload\n
 # separators: a comment holding the characters Python ends a line at and Go does not — U+2028,
 # U+2029, U+0085, a form feed and a vertical tab — is one comment line to the go command, so the
 # directive below it is still in the header.
+# carriage: a bare carriage return inside a comment, a `\r\n` ending and a lone `\r` at the end of
+# the comment. The go command keeps a lone carriage return inside its line, so the directive below
+# the comment is still in the header; a text-mode read would turn each into a line feed and end
+# the header at the half that is no comment.
+printf '// a comment with a bare \r carriage return and a \r at its end\r\n//go:build (amd64 || arm64) || goexperiment.regabiargs\r\n\r\npackage x\r\n' > "$work/carriage.go"
+mkdir -p "$work/carriage" && mv "$work/carriage.go" "$work/carriage/file.go"
+check carriage \
+  "REFUSED: names an undecidable built-in" \
+  "$(matrix "$work/carriage" smoke)"
+
 token separators \
   "// a comment \u2028 with \u2029 the \u0085 separators \f and \v inside it\n//go:build $payload\n\npackage x\n" \
   "REFUSED: names an undecidable built-in"
@@ -202,6 +213,7 @@ mutate token-decoy 'text.replace("    if rest and rest[0] not in (\" \", \"\\t\"
 mutate token-space 'text.replace("    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]", "    line = \"//\" + line[2:].strip() if line.startswith(\"//\") else line\n    if not line.startswith(_DIRECTIVE):\n        return None\n    rest = line[len(_DIRECTIVE):]")'
 mutate token-block 'text.replace("        if not in_block:\n            if line.startswith(\"//\"):\n                out.append(line)", "        if True:\n            if line.startswith(\"//\"):\n                out.append(line)")'
 mutate separators 'text.replace("    return [line[:-1] if line.endswith(\"\\r\") else line for line in text.split(\"\\n\")]", "    return text.splitlines()")'
+mutate carriage 'text.replace("    text = path.read_bytes().decode(\"utf-8\", errors=\"replace\")\n    return text[1:] if text.startswith(\"\\ufeff\") else text", "    return path.read_text(encoding=\"utf-8-sig\", errors=\"replace\")")'
 mutate plain 'text.replace("    if \".\" not in name:\n        return True", "    if \".\" not in name:\n        return name in tags")'
 
 exit "$status"

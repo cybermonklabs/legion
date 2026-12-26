@@ -283,6 +283,17 @@ def suffix_platform(path: Path, goos: str, goarch: str) -> bool:
     return True
 
 
+def source(path: Path) -> str:
+    """The file's text, with no line ending translated.
+
+    Python's text mode turns `\r\n` and a lone `\r` into `\n` as it reads, before any split of
+    ours sees the bytes, and the go command does neither: a lone carriage return inside a comment
+    stays in its line. So the bytes are read and decoded here, and a byte-order mark is dropped as
+    go/build drops one."""
+    text = path.read_bytes().decode("utf-8", errors="replace")
+    return text[1:] if text.startswith("\ufeff") else text
+
+
 def lines(text: str) -> list:
     """`text` as the Go scanner reads its lines: a line ends at a line feed, and a carriage
     return before that feed belongs to the line ending, not to the line. Python's splitlines()
@@ -344,7 +355,7 @@ def constraint(path: Path):
     """The file's whole constraint, as go/build reads its header: its `//go:build` line where it
     has one, else its `// +build` lines anded, and no constraint at all where it has neither."""
     new, olds = None, []
-    for line in header_lines(path.read_text(encoding="utf-8-sig", errors="replace")):
+    for line in header_lines(source(path)):
         expression = build_expression(line)
         if expression is not None:
             if new is None:
