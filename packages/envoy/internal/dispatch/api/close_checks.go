@@ -245,7 +245,6 @@ func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBas
 	if inputs.artifact == "" {
 		return read, nil
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
 	results, reader, err := s.discoverIssueChecksView(ctx, key, noCommitNamed, nil, nil, resultsView{})
 	if reader != nil && len(reader.wholeReads) > 0 {
 		flushErr := func() error {
