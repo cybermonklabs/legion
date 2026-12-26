@@ -22,6 +22,9 @@ func (s *Service) evictDeletedRoom(ctx context.Context, room string, live *crdt.
 		if live == nil || target.Doc() != live {
 			return nil
 		}
+		if err := s.refuseRoomClose(ctx, room); err != nil {
+			return err
+		}
 		eviction, owned := s.invalidateForEviction(room, target)
 		if !owned {
 			return nil
