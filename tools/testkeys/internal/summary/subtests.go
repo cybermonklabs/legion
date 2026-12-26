@@ -40,8 +40,10 @@ type scope struct {
 	t    types.Object
 }
 
+// subtests analyses the scope of a declaration that takes a test, a method of a value among them:
+// a helper registers under the test it is given, whoever declares it.
 func (a *analysis) subtests(fs *fileScan, from token.Pos, d *ast.FuncDecl, id string) ([]Item, bool) {
-	if d.Recv != nil || d.Body == nil {
+	if d.Body == nil {
 		return nil, false
 	}
 	return a.scope(scope{fs: fs, from: from, decl: d, id: id, node: d, body: d.Body, t: a.testingT(d.Type)})

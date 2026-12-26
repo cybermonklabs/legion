@@ -766,6 +766,14 @@ func (fixture) Query(t *testing.T, name string) {
 		}
 	})
 }
+
+func (fixture) Check(t *testing.T) {
+	t.Run("one", func(t *testing.T) {
+		if inner() != 1 {
+			t.Fatal("check")
+		}
+	})
+}
 `,
 		"subs/subs_test.go": `package subs
 
@@ -780,22 +788,31 @@ func TestGate(t *testing.T) {
 }
 
 func TestMethod(t *testing.T) {
-	New().Query(t, "one")
+	New().Query(t, "runtime")
+	New().Check(t)
 	t.Run("sub", func(t *testing.T) {})
 }
 `,
 	})
 	c.pkg = "./subs"
-	// The method registers "one" and the walk does not read that name, so the key of each name
-	// the test writes itself holds the method's code.
-	c.steps([]string{"TestGate", "TestGate/second", "TestGate/x", "TestMethod", "TestMethod/sub"}, []step{
+	// The method registering a constant name gives TestMethod/one, and the one registering a name
+	// its caller decides gives none, as a loop does.
+	c.steps([]string{"TestGate", "TestGate/second", "TestGate/x",
+		"TestMethod", "TestMethod/one", "TestMethod/sub"}, []step{
 		{"the closure a helper registers before the code reads the test",
 			func() { c.edit("subs/subs.go", `t.Fatal("inner")`, `t.Fatal("deep")`) },
 			[]string{"TestGate", "TestGate/second", "TestGate/x"}},
-		{"the closure a method of a fixture registers",
+		{"the closure a method of a fixture registers under a name its caller decides",
 			func() { c.edit("subs/subs.go", `t.Fatal("query")`, `t.Fatal("asked")`) },
-			[]string{"TestMethod", "TestMethod/sub"}},
+			[]string{"TestMethod", "TestMethod/one", "TestMethod/sub"}},
+		{"the closure a method of a fixture registers under a constant name",
+			func() { c.edit("subs/subs.go", `t.Fatal("check")`, `t.Fatal("read")`) },
+			[]string{"TestMethod", "TestMethod/one", "TestMethod/sub"}},
 	})
+	if got, want := slices.Compact(ranNames(t, c)), []string{"TestGate", "TestGate/second", "TestGate/x",
+		"TestMethod", "TestMethod/one", "TestMethod/runtime", "TestMethod/sub"}; !slices.Equal(got, want) {
+		t.Errorf("a run of the package reports %v, want %v", got, want)
+	}
 }
 
 func TestTheCodeAfterASubtestCanReadHowItWent(t *testing.T) {
