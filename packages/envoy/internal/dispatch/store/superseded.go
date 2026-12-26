@@ -71,7 +71,7 @@ func (s *Store) supersededByVersion() map[int]SupersededMigration {
 	return byVersion
 }
 
-func (s *Store) recordSupersededMigration(ctx context.Context, run pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, entry SupersededMigration) error {
+func (s *Store) recordSupersededMigration(ctx context.Context, run pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, entry SupersededMigration) (bool, error) {
 	var fixes []pgmigrate.Fix
 	var wrote bool
 	err := run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
@@ -99,11 +99,11 @@ func (s *Store) recordSupersededMigration(ctx context.Context, run pgmigrate.Loc
 		})
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
 	if wrote {
 		slog.Info("dispatch: recorded a superseded migration without running it", "migration", migration.Name, "by", entry.By)
 	}
-	return nil
+	return wrote, nil
 }

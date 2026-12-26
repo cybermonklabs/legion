@@ -107,6 +107,15 @@ func legSetup(job string) []Check {
 	}
 }
 
+var commonSingleJobChecks = []Check{
+	notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
+	notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
+	notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
+	notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
+	notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
+	notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true),
+}
+
 var RequiredChecks = func() []Check {
 	checks := []Check{
 		setup("targets", "uses actions/checkout"),
@@ -209,22 +218,23 @@ var RequiredChecks = func() []Check {
 		setup("test-browser", "Set up Bazel"))
 	checks = append(checks, legChecks("test-browser", false)...)
 
-	return append(checks,
+	checks = append(checks,
 		notNeeded("rerun", contracts.CIOKJob, "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
 		setup(contracts.CIOKJob, "uses actions/checkout"),
 		setup(contracts.CIOKJob, "uses ./.github/actions/setup-bun"),
 		owed("browser-rows", contracts.CIOKJob, "Account for every browser target's rows", true, recorded("browser-rows")),
 		owed("untouched", contracts.CIOKJob, "Judge the failed test legs against the group's change", false, recorded("untouched")),
 		notNeeded("held", contracts.CIOKJob, "Withhold the verdict of a group the queue no longer holds", heldReason, true),
-		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge),
-
-		notNeeded("setup", contracts.CIJob, "uses actions/checkout", singleJobReason, true),
-		notNeeded("base", contracts.CIJob, "Find the comparison base", singleJobReason, true),
-		notNeeded("setup", contracts.CIJob, "uses ./.github/actions/setup-bazel", singleJobReason, true),
-		notNeeded("selection", contracts.CIJob, "Select affected targets with bazel-diff", singleJobReason, true),
-		notNeeded("build-and-test", contracts.CIJob, BazelBuildStep, singleJobReason, true),
-		notNeeded("failed-targets", contracts.CIJob, "Collect failed test reports", singleJobReason, true),
-		notNeeded("evidence", contracts.CIJob, "uses actions/upload-artifact", singleJobReason, true))
+		owed("judge", contracts.CIOKJob, "Judge every job of this run", true, runnerJudge))
+	checks = append(checks, commonSingleJobChecks...)
+	return append(checks,
+		notNeeded("setup", contracts.CIJob, "Free disk space", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Stage the base files used by sandboxed tests", singleJobReason, true),
+		notNeeded("inventory", contracts.CIJob, "Check test inventory against the comparison base", singleJobReason, true),
+		notNeeded("setup", contracts.CIJob, "Locate Bazel test reports", singleJobReason, true),
+		notNeeded("service", contracts.CIJob, "Start isolated test Docker", singleJobReason, true),
+		notNeeded("service", contracts.CIJob, "Stop isolated test Docker", singleJobReason, true),
+		notNeeded("evidence", contracts.CIJob, "Collect test reports", singleJobReason, true))
 }()
 
 type Workflow struct {

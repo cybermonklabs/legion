@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -99,37 +100,104 @@ func templateSetNeedsIsolation(t *testing.T, set fs.FS) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, migration := range migrations {
-		statements, err := pgmigrate.ReadStatements(migration.SQL)
-		if err != nil {
-			t.Fatal(err)
+	return templateMigrationsNeedIsolation(t, migrations)
+}
+
+func addedSetNeedsIsolation(t *testing.T, base, executable []pgmigrate.Migration) bool {
+	t.Helper()
+	present := make(map[int]string, len(base))
+	for _, migration := range base {
+		present[migration.Version] = migration.SQL
+	}
+	var calls *callLookup
+	for _, migration := range executable {
+		if text, ok := present[migration.Version]; ok && text == migration.SQL {
+			continue
 		}
-		for _, statement := range statements {
-			switch s := statement.(type) {
-			case pgmigrate.NoTable:
-				switch s.Head {
-				case "create role", "create user", "create group", "alter role", "alter user", "alter group",
-					"drop role", "drop user", "drop group":
+		reading, err := pgmigrate.ReadPieces(migration.SQL)
+		if err != nil {
+			return true
+		}
+		for _, piece := range reading.Pieces {
+			if piece.Err != nil {
+				return true
+			}
+			for _, placed := range piece.Placed {
+				if clusterRoleStatement(placed.Statement) {
 					return true
 				}
-				if strings.HasPrefix(s.Head, "grant ") || strings.HasPrefix(s.Head, "revoke ") ||
-					s.Head == "alter default" || s.Head == "alter schema" || s.Head == "alter database" ||
-					s.Head == "alter function" || s.Head == "alter procedure" || s.Head == "alter routine" ||
-					s.Head == "alter sequence" || s.Head == "alter type" || s.Head == "alter view" ||
-					s.Head == "reassign owned" || s.Head == "drop owned" {
+			}
+			if len(piece.Calls) == 0 {
+				continue
+			}
+			if calls == nil {
+				calls = newCallLookup(executable)
+			}
+			followed, err := calls.follow(piece.Calls, migration.Version)
+			if err != nil {
+				return true
+			}
+			for _, statement := range followed {
+				if clusterRoleStatement(statement) {
 					return true
 				}
-			case pgmigrate.TableStatement:
-				switch s.Kind {
-				case pgmigrate.TablePolicy, pgmigrate.TableGrant, pgmigrate.TableRevoke:
-					return true
-				case pgmigrate.TableSafeAlter:
-					if s.Column == "" && s.Index == (pgmigrate.RelationName{}) && s.Detached == (pgmigrate.RelationName{}) && !s.DropsColumn {
+			}
+		}
+	}
+	return false
+}
+
+func clusterRoleStatement(statement pgmigrate.Statement) bool {
+	s, ok := statement.(pgmigrate.NoTable)
+	if !ok {
+		return false
+	}
+	switch s.Head {
+	case "create role", "create user", "create group", "alter role", "alter user", "alter group",
+		"drop role", "drop user", "drop group", "reassign owned", "drop owned", "alter database":
+		return true
+	}
+	return strings.HasPrefix(s.Head, "grant ") || strings.HasPrefix(s.Head, "revoke ")
+}
+
+func templateMigrationsNeedIsolation(t *testing.T, migrations []pgmigrate.Migration) bool {
+	t.Helper()
+	for _, migration := range migrations {
+		reading, err := pgmigrate.ReadPieces(migration.SQL)
+		if err != nil {
+			return true
+		}
+		for _, piece := range reading.Pieces {
+			if piece.Err != nil {
+				return true
+			}
+			for _, placed := range piece.Placed {
+				switch s := placed.Statement.(type) {
+				case pgmigrate.NoTable:
+					switch s.Head {
+					case "create role", "create user", "create group", "alter role", "alter user", "alter group",
+						"drop role", "drop user", "drop group":
 						return true
 					}
+					if strings.HasPrefix(s.Head, "grant ") || strings.HasPrefix(s.Head, "revoke ") ||
+						s.Head == "alter default" || s.Head == "alter schema" || s.Head == "alter database" ||
+						s.Head == "alter function" || s.Head == "alter procedure" || s.Head == "alter routine" ||
+						s.Head == "alter sequence" || s.Head == "alter type" || s.Head == "alter view" ||
+						s.Head == "reassign owned" || s.Head == "drop owned" {
+						return true
+					}
+				case pgmigrate.TableStatement:
+					switch s.Kind {
+					case pgmigrate.TablePolicy, pgmigrate.TableGrant, pgmigrate.TableRevoke:
+						return true
+					case pgmigrate.TableSafeAlter:
+						if s.Column == "" && s.Index == (pgmigrate.RelationName{}) && s.Detached == (pgmigrate.RelationName{}) && !s.DropsColumn {
+							return true
+						}
+					}
+				case pgmigrate.AlterFunction, pgmigrate.AlterDomain, pgmigrate.AlterIndexOther:
+					return true
 				}
-			case pgmigrate.AlterFunction, pgmigrate.AlterDomain, pgmigrate.AlterIndexOther:
-				return true
 			}
 		}
 	}
@@ -365,7 +433,7 @@ func testRolePolicyTemplateRestore(t *testing.T) {
 	if _, err := conn.Exec(ctx, "create role "+templateExistingRole+" login connection limit 7"); err != nil {
 		t.Fatal(err)
 	}
-	dropRolesAtEnd(t, templateExistingRole)
+	dropRolesAtEnd(t, admin, templateExistingRole)
 	existingBefore := templateRoleState(t, conn, templateExistingRole)
 	missing := testdb.DatabaseOn(t, admin.String(), "", "dispatch_test")
 	if err := restoreDumpError(t, missing, dump); err == nil || !strings.Contains(err.Error(), `role "`+templateReaderRole+`" does not exist`) {
@@ -378,7 +446,7 @@ func testRolePolicyTemplateRestore(t *testing.T) {
 		for i := range restored {
 			t.Run(fmt.Sprintf("copy %d", i+1), func(t *testing.T) {
 				t.Parallel()
-				template := seededTemplateOf(t, "the role/policy fixture", set, rolePolicySeededTemplate)
+				template := seededTemplateOf(t, "the role/policy fixture", set, rolePolicySeededTemplate, nil)
 				store := openCountingCopy(t, template.admin, template.name)
 				restored[i] = factsOf(t, store, template.made)
 				requireTemplatePolicySemantics(t, store)
@@ -638,5 +706,140 @@ func TestAddedMigrationsCountingCopyPreservesCatalogDefaults(t *testing.T) {
 		if got != setting.want {
 			t.Errorf("a counting-copy session starts %s at %q, want %q", setting.name, got, setting.want)
 		}
+	}
+}
+
+func TestAddedMigrationsIsolateEachRoleMutatingConsumer(t *testing.T) {
+	t.Parallel()
+	admin := adminDatabaseURL(t)
+	conn, err := pgx.Connect(t.Context(), admin.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	var login string
+	if err := conn.QueryRow(t.Context(), "select current_user::text").Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	loginBefore := templateRoleState(t, conn, login)
+	base := newFixtureBase(t, craftedSet(map[string]string{
+		"0001_t.up.sql": "create table t (c int primary key);\ninsert into t values (1);\n",
+	}), nil)
+	for _, route := range []string{"crafted rows", "seeded templates"} {
+		for _, body := range []string{"top level", "do body", "called function"} {
+			t.Run(route+"/"+body, func(t *testing.T) {
+				role := "ib_consumer_" + randomDatabaseSuffix(t)
+				if _, err := conn.Exec(t.Context(), "create role "+role+" nologin connection limit 7"); err != nil {
+					t.Fatal(err)
+				}
+				dropRolesAtEnd(t, admin, role)
+				before := templateRoleState(t, conn, role)
+				applied := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+				t.Run("concurrent consumers", func(t *testing.T) {
+					for i := range applied {
+						t.Run(fmt.Sprintf("consumer %d", i+1), func(t *testing.T) {
+							t.Parallel()
+							ready := sync.OnceFunc(func() { close(applied[i]) })
+							defer ready()
+							limit := 3 + i
+							create := "create role " + role + " nologin;\n"
+							if body != "top level" {
+								create = "if not exists (select from pg_roles where rolname = '" + role + "') then " + create + " end if;\n"
+							}
+							statements := create + "alter role " + role + " connection limit " + fmt.Sprint(limit) + ";\n" +
+								"grant " + role + " to current_user with set true, inherit false;\n"
+							switch body {
+							case "do body":
+								statements = "do $$ begin " + statements + " end $$;\n"
+							case "called function":
+								statements = "create function ib_role() returns void language plpgsql as $$ begin " + statements + " end $$;\nselect ib_role();\n"
+							}
+							row := addedRow{name: body, added: one(statements)}
+							var store *Store
+							if route == "crafted rows" {
+								store = requireAddedRow(t, base, row)
+							} else {
+								head, err := pgmigrate.LoadBuilt(craftedSet(fsFiles(base.files), row.added), "migrations")
+								if err != nil {
+									t.Fatal(err)
+								}
+								template := seededTemplateOf(t, "a role-free base with role-mutating additions", base.files, "", head)
+								store = openCountingCopy(t, template.admin, template.name)
+								if run := runAdded(t, t.Context(), store, head); len(run.refusals) != 0 {
+									t.Fatalf("the role-mutating addition was refused: %v", run.refusals)
+								}
+							}
+							ready()
+							testwait.Receive(t, "the other role-mutating consumer to finish applying", applied[1-i])
+							var faithful bool
+							if err := store.Pool.QueryRow(t.Context(), `select
+								exists (select from pg_roles where rolname = $1 and rolconnlimit = $2 and not rolcanlogin)
+								and exists (select from pg_auth_members m join pg_roles r on r.oid = m.roleid
+									where r.rolname = $1 and m.member = (select oid from pg_roles where rolname = current_user)
+									and m.grantor = (select oid from pg_roles where rolname = current_user)
+									and m.set_option and not m.inherit_option and not m.admin_option)`, role, limit).Scan(&faithful); err != nil {
+								t.Fatal(err)
+							}
+							if !faithful {
+								t.Errorf("consumer %d lost its private role attributes or canonical current_user membership", i+1)
+							}
+						})
+					}
+				})
+				if after := templateRoleState(t, conn, role); after != before {
+					t.Error("a role-mutating consumer changed the pre-existing shared role")
+				}
+			})
+		}
+	}
+	if after := templateRoleState(t, conn, login); after != loginBefore {
+		t.Error("a role-mutating consumer changed the shared login's authority or settings")
+	}
+}
+
+func TestAddedMigrationsReuseRoleFreeSeededTemplates(t *testing.T) {
+	t.Parallel()
+	probe := "ib_cached_" + randomDatabaseSuffix(t)
+	set := craftedSet(map[string]string{
+		"0001_t.up.sql": "create table " + probe + " (c int);\ninsert into " + probe + " values (1);\n",
+	})
+	first := seededTemplateOf(t, "a role-free cache probe", set, "", nil)
+	adminExec(t, first.admin, "alter database "+first.name+" with allow_connections true")
+	conn, err := pgx.Connect(t.Context(), databaseOn(first.admin, first.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(t.Context(), "insert into "+probe+" values (2)"); err != nil {
+		_ = conn.Close(context.Background())
+		t.Fatal(err)
+	}
+	_ = conn.Close(context.Background())
+	adminExec(t, first.admin, "alter database "+first.name+" with allow_connections false")
+	second := seededTemplateOf(t, "the same role-free cache probe", set, "", nil)
+	store := openCountingCopy(t, second.admin, second.name)
+	var got []int32
+	if err := store.Pool.QueryRow(t.Context(), "select array_agg(c order by c) from "+probe).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []int32{1, 2}) {
+		t.Errorf("the next safe consumer did not reuse the seeded base: rows %v, want [1 2]", got)
+	}
+}
+
+func TestAddedMigrationsIsolationFollowsRoleChangesInABaseFunction(t *testing.T) {
+	t.Parallel()
+	base := craftedSet(map[string]string{
+		"0001_f.up.sql": "create function ib_make_role() returns void language plpgsql as $$ begin create role ib_called nologin; grant ib_called to current_user with set true, inherit false; end $$;\n",
+	})
+	baseSet, err := pgmigrate.LoadBuilt(base, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, err := pgmigrate.LoadBuilt(craftedSet(fsFiles(base), one("select ib_make_role();\n")), "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !addedSetNeedsIsolation(t, baseSet, head) {
+		t.Error("a call into the base's role-mutating function selected the shared cluster")
 	}
 }

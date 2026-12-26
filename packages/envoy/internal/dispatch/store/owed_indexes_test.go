@@ -1282,8 +1282,12 @@ func TestASupersededMigrationIsRecordedWithoutRunning(t *testing.T) {
 		t.Fatalf("the refused run left schema_migrations at %v, want [1 2]", got)
 	}
 	store.superseded = []SupersededMigration{{Version: 3, By: 4}}
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate with 0003 superseded by 0004: %v", err)
+	applied, err := store.MigrateVersions(ctx, nil, nil)
+	if err != nil || !slices.Equal(applied, []int{3, 4}) {
+		t.Fatalf("MigrateVersions with 0003 superseded by 0004 recorded %v, %v; want [3 4]", applied, err)
+	}
+	if applied, err := store.MigrateVersions(ctx, nil, nil); err != nil || len(applied) != 0 {
+		t.Fatalf("the second MigrateVersions recorded %v, %v; want no newly recorded version", applied, err)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3 4]", got)

@@ -276,7 +276,7 @@ func TestAddedMigrationsRestoredTemplateEqualsOneMigratedTheSlowWay(t *testing.T
 	t.Run("both ways", func(t *testing.T) {
 		t.Run("restored", func(t *testing.T) {
 			t.Parallel()
-			template := seededEmbeddedTemplate(t)
+			template := seededEmbeddedTemplate(t, nil)
 			copied := openTemplateCopy(t, template.admin, template.name)
 			restored = factsOf(t, copied, template.made)
 			missing := maps.Clone(template.made)

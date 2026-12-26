@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net/url"
@@ -55,7 +54,7 @@ func runAdded(t *testing.T, ctx context.Context, store *Store, head []pgmigrate.
 		}
 		return len(refusals) > 0
 	}
-	if err := store.applyPending(ctx, head, func(version int) bool { return !recorded[version] }); err != nil {
+	if _, err := store.applyPending(ctx, head, func(version int) bool { return !recorded[version] }); err != nil {
 		noted := note(err)
 		var failures []string
 		applied := recordedVersions(t, store)
@@ -63,7 +62,7 @@ func runAdded(t *testing.T, ctx context.Context, store *Store, head []pgmigrate.
 			if refused[migration.Name] || slices.Contains(applied, migration.Version) {
 				continue
 			}
-			if err := store.applyPending(ctx, head, func(version int) bool { return version == migration.Version }); err != nil && !note(err) {
+			if _, err := store.applyPending(ctx, head, func(version int) bool { return version == migration.Version }); err != nil && !note(err) {
 				failures = append(failures, fmt.Sprintf("%s does not apply over the database migrated from the base with the added migrations before it that apply: %v", migration.Name, err))
 			}
 		}
@@ -150,12 +149,12 @@ func seedStore(ctx context.Context, store *Store, logf func(format string, args 
 }
 
 type seededTemplate struct {
-	built  chan struct{}
-	failed bool
-	name   string
-	admin  url.URL
-	server *templateServer
-	made   map[uint32]string
+	built    chan struct{}
+	failed   bool
+	name     string
+	admin    url.URL
+	made     map[uint32]string
+	isolated bool
 }
 
 var seededTemplates = struct {
@@ -163,24 +162,10 @@ var seededTemplates = struct {
 	sets map[string]*seededTemplate
 }{sets: map[string]*seededTemplate{}}
 
-func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string) seededTemplate {
+func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string, executable []pgmigrate.Migration) seededTemplate {
 	t.Helper()
 	key := migrationSetDigest(t, set)
-	seededTemplates.Lock()
-	if made, ok := seededTemplates.sets[key]; ok {
-		seededTemplates.Unlock()
-		testwait.Receive(t, "the build of the seeded template of "+what, made.built)
-		if made.failed {
-			t.Fatalf("the build of the seeded template of %s (%s) failed in the test that started it", what, key)
-		}
-		return *made
-	}
-	template := &seededTemplate{built: make(chan struct{}), failed: true, name: "dispatch_template_" + randomDatabaseSuffix(t)}
-	seededTemplates.sets[key] = template
-	seededTemplates.Unlock()
-	defer close(template.built)
 	dump := runfilesPath(t, dumpVariable)
-	template.admin = adminDatabaseURL(t)
 	isolated := false
 	if dump != "" {
 		written := readSeededTemplateMade(t, dump)
@@ -191,18 +176,46 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string)
 	} else {
 		isolated = templateSetNeedsIsolation(t, set)
 	}
-	if isolated {
-		template.server = startTemplateServer(t)
-		template.admin = template.server.admin
+	if !isolated {
+		base, err := pgmigrate.LoadBuilt(set, "migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		isolated = addedSetNeedsIsolation(t, base, executable)
 	}
+	if isolated {
+		template := seededTemplate{name: "dispatch_template_" + randomDatabaseSuffix(t), admin: isolatedTemplateAdmin(t), isolated: true}
+		buildSeededTemplate(t, &template, what, set, key, dump)
+		return template
+	}
+	seededTemplates.Lock()
+	if made, ok := seededTemplates.sets[key]; ok {
+		seededTemplates.Unlock()
+		testwait.Receive(t, "the build of the seeded template of "+what, made.built)
+		if made.failed {
+			t.Fatalf("the build of the seeded template of %s (%s) failed in the test that started it", what, key)
+		}
+		return *made
+	}
+	template := &seededTemplate{built: make(chan struct{}), failed: true, name: "dispatch_template_" + randomDatabaseSuffix(t), admin: adminDatabaseURL(t)}
+	seededTemplates.sets[key] = template
+	seededTemplates.Unlock()
+	defer close(template.built)
+	buildSeededTemplate(t, template, what, set, key, dump)
+	template.failed = false
+	return *template
+}
+
+func buildSeededTemplate(t *testing.T, template *seededTemplate, what string, set fs.FS, key, dump string) {
+	t.Helper()
 	adminExec(t, template.admin, "create database "+template.name+" strategy file_copy")
-	if template.server == nil {
+	if !template.isolated {
 		migratedTemplates.mu.Lock()
 		migratedTemplates.made = append(migratedTemplates.made, template.name)
 		migratedTemplates.mu.Unlock()
 	}
 	adminExec(t, template.admin, testdb.WithoutJIT(template.name))
-	if dump != "" && !isolated {
+	if dump != "" && !readSeededTemplateMade(t, dump).Isolated {
 		start := time.Now()
 		var migrated, seeded time.Duration
 		template.made, migrated, seeded = restoreSeededTemplate(t, template.admin, template.name, set, dump)
@@ -217,42 +230,29 @@ func seededTemplateOf(t *testing.T, what string, set fs.FS, dumpVariable string)
 		defer store.Pool.Close()
 		var migrated, seeded time.Duration
 		template.made, migrated, seeded = migrateAndSeed(t, ctx, store, set)
-		t.Logf("added migrations: the seeded template of %s (%s): its migration took %v, its seed %v; isolated=%t", what, key, migrated, seeded, isolated)
+		t.Logf("added migrations: the seeded template of %s (%s): its migration took %v, its seed %v; isolated=%t", what, key, migrated, seeded, template.isolated)
 		store.Pool.Close()
 	}
 	adminExec(t, template.admin, "alter database "+template.name+" with allow_connections false")
-	template.failed = false
-	return *template
 }
 
-func stopSeededTemplateServers() error {
-	var failures []error
-	for _, template := range seededTemplates.sets {
-		if template.server != nil {
-			if err := template.server.stop(); err != nil {
-				failures = append(failures, err)
-			}
-		}
-	}
-	return errors.Join(failures...)
-}
-
-// seededChangeBaseTemplate is the change base's seeded template. A base a person names by hand
-// (DISPATCH_MIGRATION_BASE) is read with git, not from the Bazel action's input, so its template is
-// migrated and seeded in the binary.
 func seededChangeBaseTemplate(t *testing.T) seededTemplate {
 	t.Helper()
-	base, _, _, _ := applyOrderSets(t)
+	base, _, head, _ := applyOrderSets(t)
+	executable, err := pgmigrate.LoadBuilt(head, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
 	dumpVariable := changeBaseSeededTemplate
 	if os.Getenv("DISPATCH_MIGRATION_BASE") != "" {
 		dumpVariable = ""
 	}
-	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }), dumpVariable)
+	return seededTemplateOf(t, "the change base", migrationSubset(t, base, func(int) bool { return true }), dumpVariable, executable)
 }
 
-func seededEmbeddedTemplate(t *testing.T) seededTemplate {
+func seededEmbeddedTemplate(t *testing.T, executable []pgmigrate.Migration) seededTemplate {
 	t.Helper()
-	return seededTemplateOf(t, "the embedded set", migrationFiles, embeddedSeededTemplate)
+	return seededTemplateOf(t, "the embedded set", migrationFiles, embeddedSeededTemplate, executable)
 }
 
 // TestAddedMigrationsPassTheRuleOverTheChangeBase holds the migrations the run's head adds to its
@@ -311,14 +311,22 @@ type fixtureBase struct {
 	files    fstest.MapFS
 	migrated time.Duration
 	seeded   time.Duration
+	admitted pgmigrate.AdmittedTexts
+	isolated bool
 }
 
 func newFixtureBase(t *testing.T, base fstest.MapFS, admitted pgmigrate.AdmittedTexts) fixtureBase {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	if templateSetNeedsIsolation(t, base) {
+	isolated := templateSetNeedsIsolation(t, base)
+	if isolated {
 		admin = isolatedTemplateAdmin(t)
 	}
+	return newFixtureBaseOn(t, admin, base, admitted, isolated)
+}
+
+func newFixtureBaseOn(t *testing.T, admin url.URL, base fstest.MapFS, admitted pgmigrate.AdmittedTexts, isolated bool) fixtureBase {
+	t.Helper()
 	store, err := Open(t.Context(), testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
 	if err != nil {
 		t.Fatal(err)
@@ -327,29 +335,35 @@ func newFixtureBase(t *testing.T, base fstest.MapFS, admitted pgmigrate.Admitted
 	defer store.Pool.Close()
 	store.admitted = admitted
 	_, migrated, seeded := migrateAndSeed(t, t.Context(), store, base)
-	return fixtureBase{name: store.Pool.Config().ConnConfig.Database, admin: admin, files: base, migrated: migrated, seeded: seeded}
+	return fixtureBase{name: store.Pool.Config().ConnConfig.Database, admin: admin, files: base, migrated: migrated, seeded: seeded, admitted: admitted, isolated: isolated}
 }
 
 func requireAddedRows(t *testing.T, base fixtureBase, rows []addedRow) {
 	t.Helper()
 	t.Logf("added migrations: the fixture base's migration took %v, its seed %v", base.migrated, base.seeded)
-	admin := base.admin
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			requireAddedRow(t, admin, base, row)
+			requireAddedRow(t, base, row)
 		})
 	}
 }
 
-func requireAddedRow(t *testing.T, admin url.URL, base fixtureBase, row addedRow) {
+func requireAddedRow(t *testing.T, base fixtureBase, row addedRow) *Store {
 	t.Helper()
-	store := openCountingCopy(t, admin, base.name)
-	store.admitted = row.admitted
 	head, err := pgmigrate.LoadBuilt(craftedSet(fsFiles(base.files), row.added), "migrations")
 	if err != nil {
 		t.Fatalf("load the head: %v", err)
 	}
+	baseSet, err := pgmigrate.LoadBuilt(base.files, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base.isolated || addedSetNeedsIsolation(t, baseSet, head) {
+		base = newFixtureBaseOn(t, isolatedTemplateAdmin(t), base.files, base.admitted, true)
+	}
+	store := openCountingCopy(t, base.admin, base.name)
+	store.admitted = row.admitted
 	run := runAdded(t, context.Background(), store, head)
 	t.Logf("added migrations: applied in %v, of which the rule's catalog reads %v; refusals:\n%s", run.apply, run.reads, strings.Join(run.refusals, "\n"))
 	count := row.count
@@ -368,6 +382,7 @@ func requireAddedRow(t *testing.T, admin url.URL, base fixtureBase, row addedRow
 			t.Errorf("the refusals do not say %q", want)
 		}
 	}
+	return store
 }
 
 type pinnedSetting struct {

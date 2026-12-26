@@ -192,6 +192,21 @@ func add[K comparable](set *map[K]bool, key K) {
 	(*set)[key] = true
 }
 
+func (n *runNames) relationNamed(rel *runRelation) bool {
+	if rel == nil {
+		return false
+	}
+	if n.relations[rel] {
+		return true
+	}
+	for _, parent := range rel.parents {
+		if n.relationNamed(parent) {
+			return true
+		}
+	}
+	return false
+}
+
 type runGuard struct {
 	bound     int64
 	relations map[string]*runRelation
@@ -377,7 +392,7 @@ func (g *runGuard) stale(rel *runRelation, parts bool, body *runNames) bool {
 	for _, names := range []*runNames{&g.named, body} {
 		switch {
 		case names == nil:
-		case names.anyRelation || names.relations[rel] || rel.table != nil && names.relations[rel.table]:
+		case names.anyRelation || names.relationNamed(rel) || names.relationNamed(rel.table):
 			return true
 		case parts && (names.anyPart || names.parts[rel] || rel.table != nil && names.parts[rel.table]):
 			return true

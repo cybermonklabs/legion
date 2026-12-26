@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testbaseline"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -48,19 +49,40 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 	for i, sql := range c.base {
 		fsys[baseName(i+1)] = &fstest.MapFile{Data: []byte(sql)}
 	}
+	base, err := pgmigrate.LoadBuilt(fsys, ".")
+	if err != nil {
+		t.Fatalf("load the base: %v", err)
+	}
+	for i, sql := range c.files {
+		fsys[addedName(i+1)] = &fstest.MapFile{Data: []byte(sql)}
+	}
+	var executable []pgmigrate.Migration
+	if c.onEmbedded {
+		executable, err = extendedMigrations(fsys)
+	} else {
+		executable, err = pgmigrate.LoadBuilt(fsys, ".")
+	}
+	if err != nil {
+		t.Fatalf("load the set: %v", err)
+	}
 	var database *Store
-	var err error
 	var made map[uint32]string
-	switch {
-	case c.onEmbedded:
-		template := seededEmbeddedTemplate(t)
+	if c.onEmbedded {
+		template := seededEmbeddedTemplate(t, executable)
 		database, made = openTemplateCopy(t, template.admin, template.name), template.made
-	default:
-		database = openEmptyTestStore(t)
-		if len(c.base) > 0 {
-			if database.migrations, err = pgmigrate.LoadBuilt(fsys, "."); err != nil {
-				t.Fatalf("load the base: %v", err)
-			}
+	} else {
+		admin := adminDatabaseURL(t)
+		if templateMigrationsNeedIsolation(t, executable) {
+			admin = isolatedTemplateAdmin(t)
+		}
+		database, err = Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		withTestDeadline(t, database)
+		t.Cleanup(database.Pool.Close)
+		if len(base) > 0 {
+			database.migrations = base
 			check := &madeKeys{}
 			database.statementCheck = check
 			if err := database.Migrate(ctx); err != nil {
@@ -72,17 +94,7 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 			}
 		}
 	}
-	for i, sql := range c.files {
-		fsys[addedName(i+1)] = &fstest.MapFile{Data: []byte(sql)}
-	}
-	if c.onEmbedded {
-		database.migrations, err = extendedMigrations(fsys)
-	} else {
-		database.migrations, err = pgmigrate.LoadBuilt(fsys, ".")
-	}
-	if err != nil {
-		t.Fatalf("load the set: %v", err)
-	}
+	database.migrations = executable
 	database.noLongerOwed = slices.Concat(c.noLongerOwed, c.changeLists)
 	for n, reason := range c.listed {
 		database.admitted = append(database.admitted, pgmigrate.AdmittedText{Version: 20991231000000 + n, Checksum: tokenChecksum(t, c.files[n-1]), Reason: reason})

@@ -424,6 +424,12 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 	slog.Info(owedIndexBuildingLine, "index", name, "table", table, "owed_since", index.OwedSince)
 	started := time.Now()
 	outlived, err := s.buildOutlivingContext(ctx, round.pooled, index.Index, pgx.Identifier{index.Schema, index.Table}.Sanitize(), func(sent func()) error {
+		if err := round.build.PinSession(ctx, round.conn); err != nil {
+			return fmt.Errorf("pin the owed index build's settings: %w", err)
+		}
+		if err := refuseAnotherSchema(ctx, round.conn); err != nil {
+			return fmt.Errorf("index build refused: %w", err)
+		}
 		return round.build.ExecNonTransactionalOutlivingCancelDeferringLeftover(ctx, round.conn, migration, nil, sent)
 	})
 	if outlived {

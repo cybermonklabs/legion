@@ -142,6 +142,7 @@ print(json.dumps(result))
 		"PYTHONDONTWRITEBYTECODE=1", "PUSH_HEAD=" + head, "PUSH_BEFORE=" + listed,
 		"GITHUB_EVENT_NAME=push", "GITHUB_REF=refs/heads/main", "GITHUB_SHA=" + head,
 		"GITHUB_REPOSITORY=example/project", "FIXTURE_SUCCESSFUL=" + successful,
+		"GITHUB_WORKSPACE=" + checkout,
 	}
 	envFile := filepath.Join(scratch, "environment")
 	write(envFile, "", 0o644)

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -22,10 +23,9 @@ const (
 
 func one(text string) map[string]string { return map[string]string{added: text} }
 
-func dropRolesAtEnd(t *testing.T, roles ...string) {
+func dropRolesAtEnd(t *testing.T, admin url.URL, roles ...string) {
 	t.Helper()
 	t.Cleanup(func() {
-		admin := adminDatabaseURL(t)
 		conn, err := pgx.Connect(context.Background(), admin.String())
 		if err != nil {
 			t.Errorf("connect to drop the roles %q: %v", roles, err)
@@ -33,7 +33,7 @@ func dropRolesAtEnd(t *testing.T, roles ...string) {
 		}
 		defer conn.Close(context.Background())
 		for _, role := range roles {
-			if _, err := conn.Exec(context.Background(), "drop role if exists "+role); err != nil {
+			if _, err := conn.Exec(context.Background(), "drop role if exists "+pgx.Identifier{role}.Sanitize()); err != nil {
 				t.Errorf("drop the role %s: %v", role, err)
 			}
 		}
@@ -68,7 +68,6 @@ func TestAddedMigrationsHoldEachFormToTheRule(t *testing.T) {
 	base := holdEachFormBase(t)
 	suffix := time.Now().UnixNano()
 	roles := []string{fmt.Sprintf("ib_reader_%d", suffix), fmt.Sprintf("ib_body_%d", suffix)}
-	dropRolesAtEnd(t, roles...)
 	const fillW = "create table w (c int);\ninsert into w select g from generate_series(1, 10) g;\n"
 	requireAddedRows(t, base, []addedRow{
 		{name: "a build on t through its new name", added: one("create table s (c int);\nalter table s rename to s_old;\nalter index t rename to s;\ncreate index s_c on s (c);\n"), refused: []string{added + " runs create index s_c on s, a relation of its base", markedBuildRoute}},

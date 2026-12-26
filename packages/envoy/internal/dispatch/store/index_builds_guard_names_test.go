@@ -64,9 +64,22 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 	}
 	const snapshot = `create table ib_index_before as
 		select c.relname::text as index_name, i.indexrelid as index_oid, i.indrelid as table_oid, c.relfilenode as file,
-			pg_total_relation_size(i.indrelid) as table_bytes
-		from pg_class c join pg_index i on i.indexrelid = c.oid
+			t.relfilenode as table_file, pg_total_relation_size(i.indrelid) as table_bytes
+		from pg_class c join pg_index i on i.indexrelid = c.oid join pg_class t on t.oid = i.indrelid
 		where c.relname in ('old_key', 'big_key', 'small_key')`
+	const inheritedLarge = `create table ib_parent (c integer);
+		create table ib_middle () inherits (ib_parent);
+		create table ib_big () inherits (ib_middle);
+		insert into ib_big select g from generate_series(1, 20000) g;
+		alter table ib_big add constraint old_key unique (c);
+		create table ib_small (id integer constraint small_key unique);
+		insert into ib_small values (1)`
+	const inheritedSmall = `create table ib_parent (c integer);
+		create table ib_middle () inherits (ib_parent);
+		create table ib_small (id integer) inherits (ib_middle);
+		insert into ib_small values (1, 1);
+		alter table ib_small add constraint old_key unique (c);
+		alter table things add constraint big_key unique (id)`
 	for _, statement := range []struct {
 		name, sql string
 		reindex   bool
@@ -75,8 +88,8 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 		{name: "reindex index", sql: "reindex index old_key", reindex: true},
 	} {
 		for _, rename := range []struct {
-			name, before, sql, table string
-			refused, drops           bool
+			name, before, sql, table, large, droppedParent string
+			refused, drops                                 bool
 		}{
 			{name: "large to small constraint renames",
 				before: "alter table things add constraint old_key unique (id);\ncreate table ib_small (id integer constraint small_key unique);\ninsert into ib_small values (1)",
@@ -102,12 +115,32 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 				before: "alter table things add constraint big_key unique (id);\ncreate table ib_small (id integer, c integer constraint old_key unique);\ninsert into ib_small values (1, 1)",
 				sql:    "alter table ib_small drop column c;\nalter table things rename constraint big_key to old_key",
 				table:  "things", refused: true, drops: true},
+			{name: "indexed inherited column dropped through its parent and index name reused",
+				before: strings.Replace(inheritedLarge, "ib_big () inherits (ib_middle)", "ib_big () inherits (ib_parent)", 1),
+				sql:    "alter table ib_parent drop column c;\nalter table ib_small rename constraint small_key to old_key",
+				table:  "ib_small", large: "ib_big", droppedParent: "ib_parent", drops: true},
+			{name: "indexed inherited column dropped through its grandparent and index name reused",
+				before: inheritedLarge,
+				sql:    "alter table ib_parent drop column c;\nalter table ib_small rename constraint small_key to old_key",
+				table:  "ib_small", large: "ib_big", droppedParent: "ib_parent", drops: true},
+			{name: "small indexed inherited column dropped through its parent and index name reused on large table",
+				before: strings.Replace(inheritedSmall, "ib_small (id integer) inherits (ib_middle)", "ib_small (id integer) inherits (ib_parent)", 1),
+				sql:    "alter table ib_parent drop column c;\nalter table things rename constraint big_key to old_key",
+				table:  "things", droppedParent: "ib_parent", refused: true, drops: true},
+			{name: "small indexed inherited column dropped through its grandparent and index name reused on large table",
+				before: inheritedSmall,
+				sql:    "alter table ib_parent drop column c;\nalter table things rename constraint big_key to old_key",
+				table:  "things", droppedParent: "ib_parent", refused: true, drops: true},
 		} {
 			t.Run(statement.name+" after "+rename.name, func(t *testing.T) {
+				large := rename.large
+				if large == "" {
+					large = "things"
+				}
 				row := guardRow{before: []string{rename.before + ";\n" + snapshot},
 					pending: []string{rename.sql, statement.sql}, bound: guardBelowThings}
 				if rename.refused {
-					row.refused = []string{statement.name, "old_key", "things"}
+					row.refused = []string{statement.name, "old_key", large}
 					row.measured, row.applied = true, 1
 				}
 				outcome := rig.run(t, row)
@@ -117,31 +150,51 @@ func TestAStatementOnAnIndexIsJudgedByTheTableItsNameResolvesTo(t *testing.T) {
 				}
 				var index, targetIndex, previousIndex uint32
 				var table, constraint string
-				var healthy, rebuilt bool
+				var healthy, rebuilt, tableKept, previousGone bool
 				var bigBytes, smallBytes int64
 				if err := outcome.store.Pool.QueryRow(context.Background(), `select i.indexrelid, b.index_oid,
 					(select index_oid from ib_index_before where index_name = 'old_key'),
 					i.indrelid::regclass::text, k.conname,
 					i.indisvalid and i.indisready and i.indislive and i.indisunique,
 					c.relfilenode <> b.file,
-					(select max(table_bytes) from ib_index_before where table_oid = 'things'::regclass),
+					(select relfilenode from pg_class where oid = i.indrelid) = b.table_file,
+					not exists (select from pg_class where oid = (select index_oid from ib_index_before where index_name = 'old_key')),
+					(select max(table_bytes) from ib_index_before where table_oid = to_regclass($1)),
 					pg_total_relation_size('ib_small')
 					from pg_index i join pg_class c on c.oid = i.indexrelid
 					join pg_constraint k on k.conindid = i.indexrelid and k.conrelid = i.indrelid
 					join ib_index_before b on b.table_oid = i.indrelid
-					where i.indexrelid = 'old_key'::regclass`).Scan(
-					&index, &targetIndex, &previousIndex, &table, &constraint, &healthy, &rebuilt, &bigBytes, &smallBytes); err != nil {
+					where i.indexrelid = 'old_key'::regclass`, large).Scan(
+					&index, &targetIndex, &previousIndex, &table, &constraint, &healthy, &rebuilt, &tableKept, &previousGone, &bigBytes, &smallBytes); err != nil {
 					t.Fatalf("read the constraint-backed index after the run: %v", err)
 				}
 				if index != targetIndex || index == previousIndex || table != rename.table || constraint != "old_key" || !healthy {
 					t.Errorf("old_key is index %d on %s, constraint %q, healthy %t; want the original index %d on %s, not old_key's previous index %d",
 						index, table, constraint, healthy, targetIndex, rename.table, previousIndex)
 				}
+				if !tableKept || previousGone != rename.drops {
+					t.Errorf("old_key's table kept its file: %t; previous index gone: %t; want true and %t", tableKept, previousGone, rename.drops)
+				}
 				if limit := outcome.store.LargeTableBytes(); bigBytes <= limit || smallBytes > limit {
-					t.Errorf("things has %d bytes and ib_small %d at bound %d; want things strictly above and ib_small at or below it", bigBytes, smallBytes, limit)
+					t.Errorf("%s has %d bytes and ib_small %d at bound %d; want the large table strictly above and ib_small at or below it", large, bigBytes, smallBytes, limit)
 				}
 				if statement.reindex && rebuilt != !rename.refused {
 					t.Errorf("old_key changed its file: %t; want %t", rebuilt, !rename.refused)
+				}
+				if rename.droppedParent != "" {
+					var columns int
+					if err := outcome.store.Pool.QueryRow(context.Background(), `with recursive descendants(oid) as (
+						select to_regclass($1)::oid
+						union
+						select h.inhrelid from pg_inherits h join descendants d on d.oid = h.inhparent
+					)
+					select count(*) from pg_attribute a join descendants d on d.oid = a.attrelid
+					where a.attname = 'c' and not a.attisdropped`, rename.droppedParent).Scan(&columns); err != nil {
+						t.Fatalf("read the inherited column after the recursive drop: %v", err)
+					}
+					if columns != 0 {
+						t.Errorf("%d inherited columns c remain below %s after the drop; want none", columns, rename.droppedParent)
+					}
 				}
 			})
 		}

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -11,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -19,95 +17,95 @@ func TestOwedReplayChecksTheSchemaAfterTheFinalGrant(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, path string
-		refused    bool
+		afterFirst bool
 	}{
-		{"newly_usable_user_schema", `"$user", public`, true},
-		{"explicit_public", "public", false},
+		{"before_acquisition", `"$user", public`, false},
+		{"between_builds", `"$user", public`, true},
+		{"explicit_public_before_acquisition", "public", false},
+		{"explicit_public_between_builds", "public", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := context.Background()
-			adminURL := adminDatabaseURL(t)
-			roleAdmin, err := pgx.Connect(ctx, adminURL.String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = roleAdmin.Close(context.Background()) })
-			role := "ib_replay_" + randomDatabaseSuffix(t)
-			quoted := pgx.Identifier{role}.Sanitize()
-			password := "fixture_" + randomDatabaseSuffix(t)
-			if _, err := roleAdmin.Exec(ctx, "create role "+quoted+" login password '"+password+"'"); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() {
-				if _, err := roleAdmin.Exec(context.Background(), "drop role "+quoted); err != nil {
-					t.Errorf("drop isolated role %s: %v", role, err)
-				}
-			})
-			if _, err := roleAdmin.Exec(ctx, "grant "+quoted+" to current_user with set true, inherit true"); err != nil {
-				t.Fatal(err)
-			}
-			database, databaseURL := openStepTestStore(t)
-			if _, err := database.Pool.Exec(ctx, "grant usage, create on schema public to "+quoted+
-				"; create table public.t (k integer); insert into public.t values (1), (2); alter table public.t owner to "+quoted+
-				"; create schema "+quoted+" authorization "+quoted+
-				"; create table "+quoted+".t (k integer); insert into "+quoted+".t select generate_series(1, 20000); alter table "+quoted+".t owner to "+quoted); err != nil {
-				t.Fatalf("stage the public and hidden tables: %v", err)
-			}
-			var publicBytes, hiddenBytes int64
-			if err := database.Pool.QueryRow(ctx, "select pg_total_relation_size('public.t'), pg_total_relation_size($1::regclass)", quoted+".t").Scan(&publicBytes, &hiddenBytes); err != nil {
-				t.Fatal(err)
-			}
-			if hiddenBytes <= publicBytes {
-				t.Fatalf("hidden table is %d bytes, want larger than public.t (%d bytes)", hiddenBytes, publicBytes)
-			}
-			if _, err := database.Pool.Exec(ctx, "revoke all on schema "+quoted+" from public; revoke usage on schema "+quoted+" from "+quoted); err != nil {
-				t.Fatalf("revoke initial usage on %s: %v", role, err)
-			}
-			parsed, err := url.Parse(databaseURL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			parsed.User = url.UserPassword(role, password)
-			runnerURL := testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "search_path="+url.PathEscape(tc.path))
-			runner, err := Open(ctx, runnerURL, WithLargeTableBytes(1))
-			if err != nil {
-				t.Fatal(err)
-			}
-			withTestDeadline(t, runner)
-			t.Cleanup(runner.Pool.Close)
+			ctx := t.Context()
+			runner, database, schema := schemaBoundaryStore(t, tc.path)
+			runner.largeTableBytes = 1
 			runner.migrations = loadSet(t, map[string]string{
-				"0001_t_k.up.sql":   markedSQL("t_k", "t (k)"),
-				"0002_grant.up.sql": "grant usage on schema " + quoted + " to public",
+				"0001_t_k.up.sql":      markedSQL("t_k", "t (k)"),
+				"0002_t_k_next.up.sql": markedSQL("t_k_next", "t (k)"),
 			})
 			if err := runner.Migrate(ctx); err != nil {
-				t.Fatalf("record the owed build and apply the final grant: %v", err)
+				t.Fatalf("record the two owed builds: %v", err)
 			}
 			if got := recordedVersions(t, database); !slices.Equal(got, []int{1, 2}) {
 				t.Fatalf("recorded versions = %v, want [1 2]", got)
 			}
-			if got := owedNames(t, runner); !slices.Equal(got, []string{"public.t_k"}) {
-				t.Fatalf("owed indexes = %v, want [public.t_k]", got)
+			if got := owedNames(t, runner); !slices.Equal(got, []string{"public.t_k", "public.t_k_next"}) {
+				t.Fatalf("owed indexes = %v, want [public.t_k public.t_k_next]", got)
+			}
+			grant := "grant usage on schema " + pgx.Identifier{schema}.Sanitize() + " to public"
+			var backends []uint32
+			if tc.afterFirst {
+				runner.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+					backends = append(backends, conn.PgConn().PID())
+					if len(backends) != 1 {
+						return nil
+					}
+					if _, err := database.Pool.Exec(ctx, grant); err != nil {
+						return err
+					}
+					_, err := conn.Exec(ctx, "set search_path = public")
+					return err
+				}
+			} else if _, err := database.Pool.Exec(ctx, grant); err != nil {
+				t.Fatal(err)
 			}
 			built, buildErr := runner.BuildOwedIndexes(ctx, nil, nil)
 			var targets []string
-			if err := database.Pool.QueryRow(ctx, `select array(select n.nspname from pg_index i
+			if err := database.Pool.QueryRow(ctx, `select array(select n.nspname || '.' || c.relname from pg_index i
 				join pg_class c on c.oid = i.indexrelid join pg_class tab on tab.oid = i.indrelid
-				join pg_namespace n on n.oid = tab.relnamespace where c.relname = 't_k' order by n.nspname)`).Scan(&targets); err != nil {
+				join pg_namespace n on n.oid = tab.relnamespace
+				where c.relname in ('t_k', 't_k_next') order by n.nspname, c.relname)`).Scan(&targets); err != nil {
 				t.Fatal(err)
 			}
-			if tc.refused {
-				if buildErr == nil || !strings.Contains(buildErr.Error(), role) || !strings.Contains(buildErr.Error(), "search_path=public") || len(built) != 0 {
-					t.Errorf("BuildOwedIndexes = %v, %v; want a schema refusal and nothing built", built, buildErr)
+			refused := tc.path != "public"
+			want := []string{"public.t_k", "public.t_k_next"}
+			if refused {
+				want = nil
+				if tc.afterFirst {
+					want = []string{"public.t_k"}
 				}
-				if len(targets) != 0 {
-					t.Errorf("t_k was built on schemas %v after the grant, want no build", targets)
+				if buildErr == nil || !strings.Contains(buildErr.Error(), schema) || !strings.Contains(buildErr.Error(), "search_path=public") {
+					t.Errorf("BuildOwedIndexes = %v, %v; want a refusal of schema %s", built, buildErr, schema)
 				}
-				if got := declaredNames(t, runner); !slices.Equal(got, []string{"public.t_k"}) {
-					t.Errorf("declared indexes after refusal = %v, want [public.t_k]", got)
+				declarations := []string{"public.t_k", "public.t_k_next"}
+				if tc.afterFirst {
+					declarations = declarations[1:]
 				}
-			} else if buildErr != nil || !slices.Equal(built, []string{"public.t_k"}) || !slices.Equal(targets, []string{"public"}) {
-				t.Errorf("BuildOwedIndexes = %v, %v; target schemas %v, want [public.t_k] on public alone", built, buildErr, targets)
+				if got := declaredNames(t, runner); !slices.Equal(got, declarations) {
+					t.Errorf("unbuilt declared indexes after refusal = %v, want %v", got, declarations)
+				}
+				var recorded []string
+				if err := database.Pool.QueryRow(ctx, "select array(select index_name from public.index_build_declarations order by version)").Scan(&recorded); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(recorded, []string{"t_k", "t_k_next"}) {
+					t.Errorf("declaration rows after refusal = %v, want both rows retained", recorded)
+				}
+			} else if buildErr != nil {
+				t.Errorf("explicit public control: %v", buildErr)
+			}
+			if !slices.Equal(built, want) || !slices.Equal(targets, want) {
+				t.Errorf("built=%v target indexes=%v, want %v on public alone", built, targets, want)
+			}
+			if tc.afterFirst {
+				if len(backends) != len(want) {
+					t.Errorf("completed builds' backends=%v, want %d completions", backends, len(want))
+				}
+				for i, pid := range backends {
+					if i > 0 && pid != backends[0] {
+						t.Errorf("round used backends %v, want one pinned session", backends)
+					}
+				}
 			}
 			probe := connectForTest(t, ctx, database)
 			var granted bool
@@ -116,6 +114,70 @@ func TestOwedReplayChecksTheSchemaAfterTheFinalGrant(t *testing.T) {
 			}
 			if _, err := probe.Exec(ctx, "select pg_advisory_unlock_all()"); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSearchReplayChecksTheSchemaBetweenBuilds(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{`"$user", public`, "public"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			runner, database, schema := schemaBoundaryStore(t, path)
+			quoted := pgx.Identifier{schema}.Sanitize()
+			if _, err := database.Pool.Exec(ctx, "create table public.search_items (k integer); "+
+				"insert into public.search_items values (1), (2); alter table public.search_items owner to "+quoted+
+				"; create table "+quoted+".search_items (k integer); "+
+				"insert into "+quoted+".search_items values (3), (4); alter table "+quoted+".search_items owner to "+quoted); err != nil {
+				t.Fatal(err)
+			}
+			gate := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
+				if !strings.Contains(data.SQL, "set_config") {
+					return false
+				}
+				for _, arg := range data.Args {
+					if value, ok := arg.(string); ok && value == "search_path" {
+						return true
+					}
+				}
+				return false
+			})
+			store := owedStoreAtBoundary(t, runner, gate)
+			defer gate.open()
+			answered := make(chan buildAnswer, 1)
+			go func() {
+				built, err := store.buildSearchIndexes(ctx, []SearchIndex{
+					{"schema_search_first", "create index concurrently if not exists schema_search_first on search_items (k)"},
+					{"schema_search_second", "create index concurrently if not exists schema_search_second on search_items (k)"},
+				})
+				answered <- buildAnswer{built: built, err: err}
+			}()
+			testwait.Receive(t, "the first search build's settings restore", gate.arrived)
+			if _, err := database.Pool.Exec(ctx, "grant usage on schema "+quoted+" to public"); err != nil {
+				t.Fatal(err)
+			}
+			gate.open()
+			got := testwait.Receive(t, "the next search build's schema check", answered)
+			wantBuilt := []string{"schema_search_first", "schema_search_second"}
+			wantTargets := []string{"public.schema_search_first", "public.schema_search_second"}
+			if path != "public" {
+				wantBuilt, wantTargets = wantBuilt[:1], wantTargets[:1]
+				if got.err == nil || !strings.Contains(got.err.Error(), schema) || !strings.Contains(got.err.Error(), "search_path=public") {
+					t.Errorf("buildSearchIndexes = %v, %v; want a refusal of schema %s", got.built, got.err, schema)
+				}
+			} else if got.err != nil {
+				t.Errorf("explicit public control: %v", got.err)
+			}
+			var targets []string
+			if err := database.Pool.QueryRow(ctx, `select array(select n.nspname || '.' || c.relname
+				from pg_class c join pg_namespace n on n.oid = c.relnamespace
+				where c.relname in ('schema_search_first', 'schema_search_second') order by n.nspname, c.relname)`).Scan(&targets); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got.built, wantBuilt) || !slices.Equal(targets, wantTargets) {
+				t.Errorf("built=%v target indexes=%v, want %v and %v", got.built, targets, wantBuilt, wantTargets)
 			}
 		})
 	}

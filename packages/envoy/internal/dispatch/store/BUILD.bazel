@@ -89,6 +89,18 @@ ADDED_MIGRATIONS_ISOLATED_ENV = {
     "DISPATCH_TEMPLATE_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
 }
 
+# keep
+STORE_TEST_DATA = glob(["testdata/**"]) + [
+    "migrations/20261203183106_issue_role_holders_by_session.up.sql",
+    "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
+    "//packages/envoy/loadtest:cluster/cluster.sh",
+    "//packages/envoy/loadtest:common_scripts",
+    "@dispatch_migrations_base//:base",
+]
+
+# keep
+STORE_TEST_ENV = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"}
+
 go_library(
     name = "store",
     srcs = glob(
@@ -135,16 +147,10 @@ go_test(
         anchored(ISOLATED.values() + [PENDING_LANDED]) + "|" + ADDED_MIGRATIONS,
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
-    data = glob(["testdata/**"]) + [
-        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
-        "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
-        "//packages/envoy/loadtest:cluster/cluster.sh",  # keep
-        "//packages/envoy/loadtest:common_scripts",  # keep
-        "@dispatch_migrations_base//:base",  # keep
-    ],
+    data = STORE_TEST_DATA + ADDED_MIGRATIONS_ISOLATED_DATA,  # keep
     deadline = 1800,  # keep
     embed = [":store"],
-    env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
+    env = STORE_TEST_ENV | ADDED_MIGRATIONS_ISOLATED_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],
     shards = 30,  # keep
@@ -153,6 +159,7 @@ go_test(
         "git",
         "jq",
         "postgresql",
+        "postgresql_server",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -244,9 +251,9 @@ go_test_part(
         "-test.skip",
         anchored([test for tests in ADDED_MIGRATIONS_PARTS.values() for test in tests]),
     ],
-    data = list(native.existing_rule("store_test_inner")["data"]) + ADDED_MIGRATIONS_ISOLATED_DATA,
+    data = STORE_TEST_DATA + ADDED_MIGRATIONS_ISOLATED_DATA,
     deadline = 60,
-    env = native.existing_rule("store_test_inner")["env"] | ADDED_MIGRATIONS_ISOLATED_ENV,
+    env = STORE_TEST_ENV | ADDED_MIGRATIONS_ISOLATED_ENV,
     tools = ["postgresql_server"],
 )
 
@@ -261,9 +268,9 @@ go_test_part(
             "-test.run",
             anchored(tests),
         ],
-        data = list(native.existing_rule("store_test_inner")["data"]) + ADDED_MIGRATIONS_ISOLATED_DATA,
+        data = STORE_TEST_DATA + ADDED_MIGRATIONS_ISOLATED_DATA,
         deadline = 60,
-        env = native.existing_rule("store_test_inner")["env"] | ADDED_MIGRATIONS_ISOLATED_ENV,
+        env = STORE_TEST_ENV | ADDED_MIGRATIONS_ISOLATED_ENV,
         tools = ["postgresql_server"],
     )
     for name, tests in ADDED_MIGRATIONS_PARTS.items()

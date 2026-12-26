@@ -581,6 +581,9 @@ func (s *Store) recordOwedByTheBudget(ctx context.Context, conn *pgx.Conn, step 
 }
 
 func recordMarkedBuild(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
+	if err := refuseAnotherSchema(ctx, conn); err != nil {
+		return fmt.Errorf("record migration %s refused: %w", migration.Name, err)
+	}
 	if !declare {
 		return pgmigrate.Record(ctx, conn, versionTable, migration)
 	}

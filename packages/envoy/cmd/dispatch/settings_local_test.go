@@ -14,10 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -319,6 +322,27 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": "none"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_ENVOY_CALL_DEADLINE")
 	},
+	"DISPATCH_TEST_OIDC_GIVE_UP": func(t *testing.T) {
+		const name = "DISPATCH_TEST_OIDC_GIVE_UP"
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.OIDCGiveUp.IsZero() {
+			t.Errorf("%s unset: OIDCGiveUp = %q, want the zero value (each read's own bound)", name, boot.OIDCGiveUp)
+		}
+		for _, want := range []clock.Deadline{
+			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
+			clock.DeadlineAt(time.Time{}, false),
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: want.String()})
+			if got := boot.OIDCGiveUp; got.String() != want.String() {
+				t.Errorf("%s=%q: OIDCGiveUp = %q, want %q", name, want, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-deadline", "10s", "2026-12-07"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "none"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		t.Run("readers", oidcGiveUpEndsEachIssuerRead)
+	},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
@@ -512,4 +536,36 @@ func owes(t *testing.T, database *store.Store, index string) bool {
 		t.Fatalf("the owed set: %v", err)
 	}
 	return slices.ContainsFunc(owable, func(o store.OwableIndex) bool { return o.Schema+"."+o.Index == index })
+}
+
+func oidcGiveUpEndsEachIssuerRead(t *testing.T) {
+	pool := signInPool(t, cookieClientID, cookieClientSecret)
+	pods := oidctest.New(t)
+	pods.PublishKey(t, "pod-key")
+	keys, signing := iapKeySet(t)
+	assertion := iapAssertion(t, keys, signing, testIAPAudience, "example.com")
+	for _, run := range []struct {
+		name   string
+		giveUp clock.Deadline
+		ends   bool
+	}{
+		{"the test's give-up", clock.DeadlineAt(testwait.GiveUpAt(t)), false},
+		{"a moment already past", clock.DeadlineAt(time.Now().Add(-time.Minute), true), true},
+	} {
+		ctx := testwait.Context(t)
+		iap := iapBoot(t, keys, nil)
+		iap.OIDCGiveUp = run.giveUp
+		_, verified := requestIdentityFor(iap, testSigningKey, nil, nil, nil, nil).(identity.IAPIdentity).Verifier.Verify(ctx, assertion)
+		signIn := bootConfig{SignInIssuer: pool.URL(), SignInClientID: cookieClientID, SignInClientSecret: cookieClientSecret, OIDCGiveUp: run.giveUp}
+		services := bootConfig{OIDCIssuers: []oidc.NamedIssuer{{Name: "pods", URL: pods.URL()}}, OIDCAudience: "dispatch", OIDCGiveUp: run.giveUp}
+		for reader, err := range map[string]error{
+			"the sign-in issuer's discovery":          signInFlow(signIn).Discover(ctx),
+			"the service-account issuer's discovery":  serviceTokenVerifier(services).Discover(ctx),
+			"the Identity-Aware Proxy key-set's read": verified,
+		} {
+			if ended := err != nil; ended != run.ends {
+				t.Errorf("%s under %s: err = %v, want an ended read %t", reader, run.name, err, run.ends)
+			}
+		}
+	}
 }

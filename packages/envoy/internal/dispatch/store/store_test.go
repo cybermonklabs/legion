@@ -1619,7 +1619,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		l.migrateHead(t, database)
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
+		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))
@@ -1768,10 +1768,6 @@ func TestMain(m *testing.M) {
 	}
 	started := time.Now()
 	code := testwait.Run(m)
-	if err := stopSeededTemplateServers(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		code = 1
-	}
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.

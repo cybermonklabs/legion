@@ -48,6 +48,12 @@ body: |-
   role-dependent sets on isolated PostgreSQL clusters and copy database/login defaults from the
   catalog, without importing credentials or granting shared-login authority. CI keeps its
   successful comparison anchor separate from migration and previous-release boundaries.
+  Snapshot staging preserves the target branch's trusted helper while grouping comparison,
+  migration and release inputs at their own commits. Migration version reporting includes the
+  superseded and owed builds that the caller actually records, and excludes contended rechecks.
+  Namespace checks run before each replay and after the last statement before recording a
+  migration. Recursive inherited-column drops invalidate descendant index ownership. Role-mutating
+  fixture consumers each own their private cluster, while role-free consumers keep the cached base.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

@@ -151,6 +151,12 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	var configLiteral string
 	var heldRows, readRows bool
 	for _, index := range indexes {
+		if err := locking.PinSession(ctx, conn); err != nil {
+			return built, fmt.Errorf("pin the search index build's settings: %w", err)
+		}
+		if err := refuseAnotherSchema(ctx, conn); err != nil {
+			return built, fmt.Errorf("index build refused: %w", err)
+		}
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
 			return built, err

@@ -28,11 +28,6 @@ func openWithSearchPath(t *testing.T, database *Store, path string) *Store {
 	return withTestDeadline(t, store)
 }
 
-// A search_path whose current_schema() is not public, or that resolves to schemas other than
-// pg_catalog and then public, is refused before the runner creates anything: the guard judges each
-// unqualified name of a migration as PostgreSQL resolves it in those two schemas alone, so another
-// schema on the path can hold the relation or the type a name resolves to, which the guard does not
-// read.
 func TestMigrateRefusesAConnectionWhoseSchemaIsNotPublicAndAppliesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -108,8 +103,6 @@ func TestMigrateRefusesAConnectionWhoseSchemaIsNotPublicAndAppliesNothing(t *tes
 	}
 }
 
-// A search_path that resolves to pg_catalog and then public, with the session's temporary schema
-// after them or none, is the one the guard judges names under, and the runner migrates under it.
 func TestMigrateAppliesUnderAPathThatResolvesToPgCatalogThenPublic(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"public", `"$user", public`, "public,pg_temp"} {
@@ -241,13 +234,13 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 			}
 
 			fsys := fstest.MapFS{
-				"migrations/0001_grant.up.sql": {Data: []byte("grant usage on schema " + quoted + " to public")},
-				"migrations/0002_build.up.sql": {Data: []byte(tc.buildSQL)},
+				"0001_grant.up.sql": {Data: []byte("grant usage on schema " + quoted + " to public")},
+				"0002_build.up.sql": {Data: []byte(tc.buildSQL)},
 			}
 			if tc.superseded {
 				runner.superseded = []SupersededMigration{{Version: 2}}
 			}
-			migrateErr := runner.migrate(ctx, fsys)
+			applied, migrateErr := runner.MigrateVersions(ctx, fsys, nil)
 
 			var target *string
 			if err := database.Pool.QueryRow(ctx, `select (select n.nspname from pg_class i
@@ -266,8 +259,8 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 				if migrateErr != nil {
 					t.Fatalf("migrate under explicit search_path=public: %v", migrateErr)
 				}
-				if !slices.Equal(versions, []int64{1, 2}) {
-					t.Errorf("recorded versions = %v, want [1 2]", versions)
+				if !slices.Equal(versions, []int64{1, 2}) || !slices.Equal(applied, []int{1, 2}) {
+					t.Errorf("recorded versions = %v, returned versions = %v, want [1 2] for both", versions, applied)
 				}
 				if target == nil || *target != "public" {
 					t.Errorf("%s target schema = %v, want public", tc.index, target)
@@ -276,18 +269,22 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 			}
 
 			if migrateErr == nil {
-				t.Fatalf("migrate succeeded after %s became usable; want refusal before 0002_build.up.sql", role)
+				t.Fatalf("migrate succeeded after %s became usable; want the grant's recording boundary to refuse it", role)
 			}
-			for _, want := range []string{"0002_build.up.sql", "earlier migrations of this run may already be applied", role} {
+			for _, want := range []string{"0001_grant.up.sql", "record migration", role, "search_path=public"} {
 				if !strings.Contains(migrateErr.Error(), want) {
 					t.Errorf("migrate error = %q; want %q", migrateErr.Error(), want)
 				}
 			}
-			if strings.Contains(migrateErr.Error(), "none applied") {
-				t.Errorf("migrate error = %q; must not claim none applied after migration 1 committed", migrateErr.Error())
+			if len(versions) != 0 || len(applied) != 0 {
+				t.Errorf("recorded versions = %v, returned versions = %v, want none after the grant rolls back", versions, applied)
 			}
-			if !slices.Equal(versions, []int64{1}) {
-				t.Errorf("recorded versions = %v, want [1] alone", versions)
+			var usable bool
+			if err := database.Pool.QueryRow(ctx, "select has_schema_privilege($1::name, $1::text, 'usage')", role).Scan(&usable); err != nil {
+				t.Fatal(err)
+			}
+			if usable {
+				t.Error("the refused grant left the hidden schema usable, want its transaction rolled back")
 			}
 			if target != nil {
 				t.Errorf("runner built %s on schema %q; want no index built", tc.index, *target)
@@ -298,6 +295,171 @@ func TestMigrateRefusesASchemaThatBecomesUsableBetweenMigrations(t *testing.T) {
 			}
 			if declared {
 				t.Errorf("index_build_declarations holds %s after refused migration; want none", tc.index)
+			}
+		})
+	}
+}
+
+func schemaBoundaryStore(t *testing.T, path string) (runner *Store, database *Store, schema string) {
+	t.Helper()
+	ctx := t.Context()
+	adminURL := adminDatabaseURL(t)
+	admin, err := pgx.Connect(ctx, adminURL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	schema = "ib_namespace_" + randomDatabaseSuffix(t)
+	quoted := pgx.Identifier{schema}.Sanitize()
+	password := "fixture_" + randomDatabaseSuffix(t)
+	if _, err := admin.Exec(ctx, "create role "+quoted+" login password '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "drop role "+quoted); err != nil {
+			t.Errorf("drop isolated role %s: %v", schema, err)
+		}
+	})
+	if _, err := admin.Exec(ctx, "grant "+quoted+" to current_user with set true, inherit true"); err != nil {
+		t.Fatal(err)
+	}
+	database, databaseURL := openStepTestStore(t)
+	if _, err := database.Pool.Exec(ctx, "grant usage, create on schema public to "+quoted+
+		"; create table public.t (k integer); insert into public.t values (1), (2); alter table public.t owner to "+quoted+
+		"; create schema "+quoted+" authorization "+quoted+
+		"; create table "+quoted+".t (k integer); insert into "+quoted+".t select generate_series(1, 20000); alter table "+quoted+".t owner to "+quoted+
+		"; grant usage on schema "+quoted+" to current_user; revoke all on schema "+quoted+" from public; revoke usage on schema "+quoted+" from "+quoted); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.User = url.UserPassword(schema, password)
+	runnerURL := testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "search_path="+url.PathEscape(path))
+	runner, err = Open(ctx, runnerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withTestDeadline(t, runner)
+	t.Cleanup(runner.Pool.Close)
+	var resolved []string
+	var user string
+	var superuser bool
+	if err := runner.Pool.QueryRow(ctx, `select current_user, current_schemas(true)::text[],
+		(select rolsuper from pg_roles where rolname = current_user)`).Scan(&user, &resolved, &superuser); err != nil {
+		t.Fatal(err)
+	}
+	if user != schema || superuser || !slices.Equal(resolved, []string{"pg_catalog", "public"}) {
+		t.Fatalf("initial user=%q superuser=%t schemas=%v; want non-superuser %q and [pg_catalog public]", user, superuser, resolved, schema)
+	}
+	return runner, database, schema
+}
+
+func TestMigrationRecordingRefusesANewlyUsableShadowVersionTable(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"transactional", "baseline", "marked_declared", "marked_undeclared", "concurrent_drop"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			for _, path := range []string{`"$user", public`, "public"} {
+				t.Run(path, func(t *testing.T) {
+					ctx := t.Context()
+					runner, database, schema := schemaBoundaryStore(t, path)
+					quoted := pgx.Identifier{schema}.Sanitize()
+					if _, err := runner.prepareVersionTable(ctx, nil); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := database.Pool.Exec(ctx, "create table "+quoted+".schema_migrations (like public.schema_migrations including all); "+
+						"alter table "+quoted+".schema_migrations owner to "+quoted+
+						"; create table public.recorded_rows (k integer); grant insert on public.recorded_rows to "+quoted+
+						"; create index recording_drop on public.t (k)"); err != nil {
+						t.Fatal(err)
+					}
+					grant := "grant usage on schema " + quoted + " to public"
+					text := "insert into public.recorded_rows values (2); " + grant
+					nonTransactional := mode == "marked_declared" || mode == "marked_undeclared" || mode == "concurrent_drop"
+					if nonTransactional {
+						text = markedSQL("recording_build", "t (k)")
+						if mode == "marked_undeclared" {
+							runner.noLongerOwed = []string{"public.recording_build"}
+						}
+						if mode == "concurrent_drop" {
+							text = "-- pgmigrate:non-transactional\ndrop index concurrently if exists recording_drop"
+						}
+						runner.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+							_, err := conn.Exec(ctx, grant)
+							return err
+						}
+					}
+					files := map[string]string{
+						"0001_recorded.up.sql": "insert into public.recorded_rows values (1)",
+						"0002_final.up.sql":    text,
+					}
+					wantApplied := []int{1, 2}
+					if mode == "baseline" {
+						base := loadSet(t, map[string]string{"0001_recorded.up.sql": files["0001_recorded.up.sql"]})
+						files["0002_final.up.sql"] = baselineText([]pgmigrate.Covered{pgmigrate.CoveredRecord(base[0])},
+							files["0001_recorded.up.sql"]+"; "+text)
+					}
+					refused := path != "public"
+					if refused {
+						wantApplied = []int{1}
+						if mode == "baseline" {
+							wantApplied = nil
+						}
+					}
+					runner.migrations = loadSet(t, files)
+					applied, migrateErr := runner.MigrateVersions(ctx, nil, nil)
+					if !slices.Equal(applied, wantApplied) {
+						t.Errorf("MigrateVersions applied %v, want %v; error %v", applied, wantApplied, migrateErr)
+					}
+					if refused {
+						if migrateErr == nil || !strings.Contains(migrateErr.Error(), "0002_final.up.sql") ||
+							!strings.Contains(migrateErr.Error(), schema) || !strings.Contains(migrateErr.Error(), "search_path=public") {
+							t.Errorf("MigrateVersions error = %v, want the final record refused for schema %s", migrateErr, schema)
+						}
+					} else if migrateErr != nil {
+						t.Fatalf("explicit public control: %v", migrateErr)
+					}
+					var publicVersions []int
+					var shadowRows int
+					var usable, built, dropStands, declared bool
+					if err := database.Pool.QueryRow(ctx, `select array(select version from public.schema_migrations order by version),
+						(select count(*) from `+quoted+`.schema_migrations), has_schema_privilege($1::name, $1::text, 'usage'),
+						coalesce((select i.indisvalid and i.indisready and i.indislive from pg_index i
+							where i.indexrelid = to_regclass('public.recording_build') and i.indrelid = 'public.t'::regclass), false),
+						to_regclass('public.recording_drop') is not null,
+						exists(select from public.index_build_declarations where version = 2)`, schema).
+						Scan(&publicVersions, &shadowRows, &usable, &built, &dropStands, &declared); err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(publicVersions, wantApplied) || shadowRows != 0 {
+						t.Errorf("public versions=%v shadow rows=%d, want %v and no shadow record", publicVersions, shadowRows, wantApplied)
+					}
+					var rows []int
+					if err := database.Pool.QueryRow(ctx, "select array(select k from public.recorded_rows order by k)").Scan(&rows); err != nil {
+						t.Fatal(err)
+					}
+					wantRows := []int{1}
+					if !refused && !nonTransactional {
+						wantRows = []int{1, 2}
+					} else if refused && mode == "baseline" {
+						wantRows = nil
+					}
+					if !slices.Equal(rows, wantRows) {
+						t.Errorf("committed rows=%v, want %v", rows, wantRows)
+					}
+					if usable != (!refused || nonTransactional) {
+						t.Errorf("hidden schema usable=%t; refusal=%t nontransactional=%t", usable, refused, nonTransactional)
+					}
+					wantBuilt := mode == "marked_declared" || mode == "marked_undeclared"
+					if built != wantBuilt || dropStands != (mode != "concurrent_drop") {
+						t.Errorf("built=%t drop stands=%t, want %t and %t", built, dropStands, wantBuilt, mode != "concurrent_drop")
+					}
+					if declared != (!refused && mode == "marked_declared") {
+						t.Errorf("declaration=%t, want %t", declared, !refused && mode == "marked_declared")
+					}
+				})
 			}
 		})
 	}

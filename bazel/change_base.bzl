@@ -23,6 +23,11 @@ empty. Migration repositories read LEGION_MIGRATION_BASE_SHA when supplied, othe
 main-cache keeps general comparisons at the last passed run and migrations at the push's before
 commit. The archive manifest records the selected commit, with the same format for either input.
 
+Pull-request CI reads declarations as literal data and stages their archives with the target
+branch's helper, never the proposed helper's code.
+Declarations with different commit variables are validated together, staged in groups at those
+commits, and published only after every group finishes.
+
 A change_base repository holds:
   state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
              local run that names no base or a job that runs no test (the targets job's

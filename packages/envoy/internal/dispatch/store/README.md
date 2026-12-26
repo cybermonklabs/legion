@@ -80,10 +80,10 @@ Data work that could outlast it runs outside a migration, in committed batches t
 
 **Migrations require the public schema.**
 After resetting `session_authorization`, `role` and `search_path` to their connection defaults, the runner requires `current_schema()` to be `public`, and `search_path` to resolve to `pg_catalog` and then `public` alone, the session's temporary schema aside (`refuseAnotherSchema` in `store.go`).
-It refuses another schema, SQL null or another resolved path before creating or changing `schema_migrations`, and again right after pinning each migration before applying or recording it.
+It refuses another schema, SQL null or another resolved path before creating or changing `schema_migrations`, again right after pinning each migration, and once more after a migration's statements and before the runner records its version, so a migration that makes another schema usable is refused and, where it is transactional, rolled back with no version recorded.
 The large-table guard judges each unqualified name of a migration as PostgreSQL resolves it in `pg_catalog` and `public`, so another schema on the path could hold the relation or the type a name resolves to, which the guard does not read.
 Server startup, operator commands that migrate, and `dispatch-seed` without `--no-migrate` use this guard.
-Deferred index-build sessions check the same resolved schemas after pinning, before replaying a marked statement, and the owed/declaration reads bind their metadata to `public`.
+Deferred index-build sessions, the owed job's and the search index build's, pin their settings and check the same resolved schemas before each replay of a marked statement, not only when they acquire their session, and the owed/declaration reads bind their metadata to `public`.
 Some migrations name `public` explicitly; creating the unqualified objects elsewhere could leave a partial migration before one of those statements fails.
 
 Set or replace the `search_path` query parameter in `DATABASE_URL` with `public`, or use `search_path=public` in a keyword/value connection string.
@@ -124,7 +124,9 @@ Each Dispatch migration a change adds is held to the rule of the store's `TestAd
 `//packages/envoy/internal/dispatch/store:added_migrations_test` is a test suite of every part, so `bazel test` on it runs every row of the rule, while CI selects each part by itself.
 `added_migrations_change_base_test` runs the tests that copy the change base's seeded template, `added_migrations_embedded_test` the one that copies the embedded set's, `added_migrations_restore_test` the test that holds the embedded set's template to a database it migrates and seeds itself, `added_migrations_later_test` the later-migrations rule's tests whose rows each run on an empty database of their own, the other parts that `ADDED_MIGRATIONS_PARTS` in `BUILD.bazel` names split the tests over crafted bases by their rows' time, and `added_migrations_other_test` every other test of the prefix, a new one among them.
 Each seeded template is built once for each set of its inputs, the store's test binary and, for the change base's, the base's state and set, by a Bazel action (`dispatch_seeded_template` in `bazel/dispatch_seeded_template.bzl`) that migrates and seeds it on a PostgreSQL server of its own (`bazel/postgres/pg_start.sh`), then dumps it with the made keys by name and database/login defaults.
-A role-free set restores that dump; a role-dependent set instead migrates and seeds its original set on a private PostgreSQL cluster, so policies, ownership and memberships keep PostgreSQL's semantics without importing credentials or changing a shared login's authority.
+A role-free set restores that dump.
+A role-dependent base or added migration runs in a private PostgreSQL cluster owned by its test consumer, so concurrent consumers keep their own roles, policies, ownership and memberships without importing credentials or changing a shared login's authority.
+The isolation decision reads the whole executable set, including statements in bodies and called functions; only sets with no role-dependent work share a cached template.
 Under `go test`, which has no dump, and for a change base that `DISPATCH_MIGRATION_BASE` names, which the action did not read, the test migrates and seeds the template itself.
 Every template copy reads database/login defaults from the source database's catalog and applies them before opening its sessions, including the counting copy's independently pinned scan settings.
 The rule migrates a fresh database through the change base's set (`@dispatch_migrations_base`, which CI fills from `LEGION_MIGRATION_BASE_SHA`, falling back to its declared `LEGION_BASE_SHA` input), writes a row into every table, records each relation's oid, and applies the change's migrations through the runner and the guard at the store's real bound, one top-level statement at a time, reading the catalog after each, so PostgreSQL resolves each name and each fact the rule judges; cipherd's migrations are not judged.
@@ -1043,6 +1045,8 @@ The sync and the statement-level triggers plan their statements with their value
 Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolation.
 At `REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the statement-level triggers refuse every statement that deletes or clears an embedded row of the five kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 A statement that removes no vector, such as a delete of rows without one or a text edit, passes at any isolation level.
+Every connection Dispatch opens sends `default_transaction_isolation = 'read committed'` in its startup message (`sessionSettings` in `store.go`), so a transaction that names no level runs at `READ COMMITTED` even on a database whose default is `REPEATABLE READ`.
+Only a transaction that asks for another level meets these refusals.
 
 To run the first fill:
 
