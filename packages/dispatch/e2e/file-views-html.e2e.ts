@@ -4,9 +4,20 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
-import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
+import type { ArtifactUploadResponse } from "../web/src/api/types";
+import { setLiveSessions } from "./agents";
+import {
+  baseUrl,
+  createIssue,
+  createProject,
+  dashboardOrigin,
+  e2eAgentToken,
+  uploadAgentFile,
+  uploadIssueFile,
+} from "./api";
 import { filePage, fixtureText, uploadFixture, versionPath } from "./file-kinds";
 import { startRecordingServer } from "./recording-server";
+import { sessionIds } from "./session-ids";
 import { expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
@@ -172,6 +183,101 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
   } finally {
     await recorder.stop();
   }
+});
+
+// Each engine isolates a sandboxed document's origin and browser storage.
+// SLOW(>=2s): uploads a synthetic page and reads its checks.
+test("a sandboxed page cannot see the parent's synthetic canaries @firefox @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Sandbox canaries" });
+  const uploaded = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode(fixtureText("sandbox-canary.html")),
+    contentType: "text/html",
+    name: "sandbox-canary.html",
+  });
+  await withAlice(browser, async (page) => {
+    await page.addInitScript(() => {
+      if (window.self !== window.top) return;
+      document.cookie = "probe-canary=1; path=/; SameSite=Strict";
+      localStorage.setItem("probe-canary", "synthetic");
+      document.addEventListener("DOMContentLoaded", () => {
+        const marker = document.createElement("div");
+        marker.id = "synthetic-parent-canary";
+        document.body.append(marker);
+      });
+    });
+    await page.goto(filePage(issue.key, uploaded.artifact.slug));
+    const parentControl = await page.evaluate(() => ({
+      cookie: document.cookie.split("; ").includes("probe-canary=1"),
+      storage: localStorage.getItem("probe-canary"),
+      marker: document.getElementById("synthetic-parent-canary") !== null,
+    }));
+    expect(parentControl).toEqual({ cookie: true, storage: "synthetic", marker: true });
+    await expect(page.locator('iframe[title="sandbox-canary.html"]')).toHaveAttribute(
+      "sandbox",
+      "allow-scripts"
+    );
+    const frame = page.frameLocator('iframe[title="sandbox-canary.html"]');
+    await expect(frame.locator("#done")).toHaveText("checked");
+    await expect(frame.locator("#parent")).toHaveText("blocked");
+    await expect(frame.locator("#cookie")).toHaveText(/^(blocked|absent)$/);
+    await expect(frame.locator("#storage")).toHaveText(/^(blocked|absent)$/);
+  });
+});
+
+// Each engine draws the HTML file on the project and conversation surfaces.
+// SLOW(>=2s): uploads two files and opens both pages.
+test("project and conversation file pages draw their own HTML @firefox @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const bytes = Buffer.from(fixtureText("dashboard.html"), "utf8");
+  const answer = await page.request.post("/api/v1/projects/CORE/artifacts", {
+    headers: { Origin: dashboardOrigin },
+    multipart: { file: { buffer: bytes, mimeType: "text/html", name: "project.html" }, name: "project.html" },
+  });
+  expect(answer.status(), await answer.text()).toBe(201);
+  const uploaded: ArtifactUploadResponse = await answer.json();
+  await page.goto(`/projects/CORE/documents/${uploaded.artifact.slug}`);
+  const projectFrame = page.frameLocator('iframe[title="project.html"]');
+  await expect(projectFrame.locator("#ready")).toHaveText("Dashboard ready");
+  await expect(projectFrame.locator("#parent-access")).toHaveText("blocked");
+  await expect(page.locator('iframe[title="project.html"]')).toHaveAttribute("sandbox", "allow-scripts");
+
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Planner" }]);
+  const conversation = await uploadAgentFile(sessionIds.planner, {
+    bytes: new Uint8Array(bytes),
+    contentType: "text/html",
+    name: "conversation.html",
+  });
+  await page.goto(`/agents/${sessionIds.planner}/artifacts/${conversation.artifact.slug}`);
+  const agentFrame = page.frameLocator('iframe[title="conversation.html"]');
+  await expect(agentFrame.locator("#ready")).toHaveText("Dashboard ready");
+  await expect(agentFrame.locator("#parent-access")).toHaveText("blocked");
+  await expect(page.locator('iframe[title="conversation.html"]')).toHaveAttribute("sandbox", "allow-scripts");
+});
+
+// Each engine navigates the selected file version inside its own frame.
+// SLOW(>=2s): uploads two versions and selects the older one.
+test("the version picker draws the selected HTML version @firefox @webkit", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "HTML versions" });
+  const first = await uploadFixture(issue.key, "dashboard.html");
+  const second = await uploadFixture(issue.key, "dashboard-v2.html", {}, "dashboard.html");
+  expect(second.id).toBe(first.id);
+  expect(second.slug).toBe(first.slug);
+  await page.goto(filePage(issue.key, first.slug));
+  const frame = page.frameLocator('iframe[title="dashboard.html"]');
+  await expect(frame.locator("#ready")).toHaveText("Version two script ran");
+  await expect(frame.locator("#version-two-only")).toBeVisible();
+  await expect(frame.getByText("Dashboard ready", { exact: true })).toHaveCount(0);
+
+  await page.getByLabel("Version", { exact: true }).click();
+  await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+  await expect(frame.locator("#ready")).toHaveText("Dashboard ready");
+  await expect(frame.locator("#version-two-only")).toHaveCount(0);
 });
 
 // Each engine handles a failed frame navigation independently.

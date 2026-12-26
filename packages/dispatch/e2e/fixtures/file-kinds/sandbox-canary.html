@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Synthetic sandbox canary</title></head>
+  <body>
+    <p id="parent">pending</p>
+    <p id="cookie">pending</p>
+    <p id="storage">pending</p>
+    <p id="done">pending</p>
+    <script>
+      function mark(id, action) {
+        try {
+          document.getElementById(id).textContent = action() ? 'visible' : 'absent';
+        } catch {
+          document.getElementById(id).textContent = 'blocked';
+        }
+      }
+      mark('parent', () => parent.document.getElementById('synthetic-parent-canary') !== null);
+      mark('cookie', () => document.cookie.split('; ').includes('probe-canary=1'));
+      mark('storage', () => localStorage.getItem('probe-canary') === 'synthetic');
+      document.getElementById('done').textContent = 'checked';
+    </script>
+  </body>
+</html>
