@@ -824,6 +824,11 @@ BROWSER_SPLIT_SPECS = {
             2020,
         ],
     },
+    "e2e/comment-focus.e2e.ts": {
+        "seconds": 35,
+        "size": "small",
+        "shards": [2195],
+    },
     "e2e/csp.e2e.ts": {
         "seconds": 51,
         "shards": [
@@ -972,6 +977,24 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2100,
             2101,
+        ],
+    },
+    "e2e/links.e2e.ts": {
+        "seconds": 178,
+        "size": "small",
+        "shards": [
+            2196,
+            2197,
+            2198,
+            2199,
+            2200,
+            2201,
+            2202,
+            2203,
+            2204,
+            2205,
+            2206,
+            2207,
         ],
     },
     "e2e/markdown-table-width.e2e.ts": {

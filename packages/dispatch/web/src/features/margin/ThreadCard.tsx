@@ -813,7 +813,8 @@ export function ThreadCard({
           <button
             aria-expanded={false}
             className={`block w-full text-left ${textPrimaryOnSurface}`}
-            onClick={() => {
+            onClick={(event) => {
+              if (event.target instanceof Element && event.target.closest("a") !== null) return;
               if (
                 pulseOrphanBlock &&
                 thread.anchor?.orphaned &&

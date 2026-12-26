@@ -84,7 +84,7 @@ export function MarginComposerSlot({
   composer: MarginComposer;
   hidden: boolean;
   isClosed: boolean;
-  onClose: (composer: MarginComposer, byReader: boolean) => void;
+  onClose: (composer: MarginComposer, byReader: boolean, emptyEscape?: boolean) => void;
   onKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
   onScreen: boolean;
 }): ReactNode {
@@ -131,7 +131,7 @@ export function MarginComposerSlot({
         frame="pt-3"
         kind={composer.kind}
         mutationKey={sendKey}
-        onClose={(byReader) => onClose(composer, byReader)}
+        onClose={(byReader, emptyEscape) => onClose(composer, byReader, emptyEscape)}
         onSent={() => {}}
         owner={composer.owner}
         replyTo={null}

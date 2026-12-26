@@ -164,6 +164,7 @@
       "labels.e2e.ts": 5.31,
       "layout.e2e.ts": 3.43,
       "legion.e2e.ts": 2.45,
+      "links.e2e.ts": 4.47,
       "list-tab.e2e.ts": 2.41,
       "live-socket.e2e.ts": 5.04,
       "live.e2e.ts": 2.4,
@@ -282,6 +283,7 @@
       "keyboard-session-pickers.e2e.ts": 4.48,
       "keyed-send.e2e.ts": 5.63,
       "keyed-writes.e2e.ts": 7.54,
+      "links.e2e.ts": 6.44,
       "live-socket.e2e.ts": 5.99,
       "markdown-table-width.e2e.ts": 18.65,
       "mermaid.e2e.ts": 5.83,
@@ -362,6 +364,7 @@
       "issues-table.e2e.ts": 5.71,
       "keyed-send.e2e.ts": 6.55,
       "labels.e2e.ts": 3.34,
+      "links.e2e.ts": 3.05,
       "live-socket.e2e.ts": 6.39,
       "live.e2e.ts": 1.77,
       "machines.e2e.ts": 1.83,
@@ -2502,6 +2505,24 @@
         "the Settings page names a project's Legion daemon @legion": 2.91,
         "the Settings page refuses a state URL that is not a daemon's, and its Remove stops the reading @legion": 2
       },
+      "links.e2e.ts": {
+        "k-link-click: a comment's Plan and Conversation links use their own routes in both tabs @firefox": 2,
+        "k-link-click: a pinned new tab has no opener and loads its version after a later same-tab choice @firefox": 1.07,
+        "k-link-click: a same-site web title opens its reference preview and keeps the exact page address @firefox": 1.42,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a click on its web link opens a new page, a click on its dispatch:// link or its key's title moves the page to the other issue, and a Ctrl+click and a middle click on its key's title open it in a new page, the comment staying folded and the pressed link in the page @firefox": 28.42,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a press on a link leaves the comment folded and the link in the page, and a Ctrl+click and a middle click open its dispatch:// link in a new page @firefox": 13.59,
+        "k-link-click: in the comment, a plain click opens each link @firefox": 1.78,
+        "k-link-click: in the past version, a plain click opens each link @firefox": 2.12,
+        "k-link-click: in the plan the reader edits and in its past version, a plain click on a task's serves link moves the page to the spec with no new load of the application @firefox": 1.55,
+        "k-link-click: in the reading pane, a plain click opens each link @firefox": 2.39,
+        "k-link-click: in the spec the reader edits and in a project document, a plain click on a link opens it after a Ctrl+click on that link opened it in a new tab @firefox": 2.63,
+        "k-link-click: in the spec the reader edits and in a project document, one plain click on a link inside text the reader selected opens it @firefox": 1.84,
+        "k-link-click: in the spec the reader edits, a plain click opens each link, a pointer over one shows no Open link card, and Ctrl and a middle click open a new tab @firefox": 5.32,
+        "k-link-keys: an existing editor gives its bare key a Tab stop when it becomes read-only @firefox": 1.32,
+        "k-link-keys: in the past version, Tab reaches each link, the key's title included, and Enter opens it @firefox": 1.75,
+        "k-link-keys: in the reading pane, Tab reaches each link, the key's title included, and Enter opens it @firefox": 2.07,
+        "k-link-keys: in the spec the reader edits, Alt+Enter with the caret in a link or beside a key's title opens it and changes no text @firefox": 2.19
+      },
       "list-tab.e2e.ts": {
         "Shift+Tab keeps later siblings under the outdented item: first nested bullet": 2.36,
         "Shift+Tab keeps later siblings under the outdented item: middle nested bullet": 2.11,
@@ -3567,6 +3588,24 @@
         "a write whose key has expired stops and offers a new write @webkit @firefox": 5.09,
         "the issue header's pin pressed during an outage survives a reload and lands once the network is back @webkit @firefox": 4.38
       },
+      "links.e2e.ts": {
+        "k-link-click: a comment's Plan and Conversation links use their own routes in both tabs @firefox": 3.39,
+        "k-link-click: a pinned new tab has no opener and loads its version after a later same-tab choice @firefox": 1.83,
+        "k-link-click: a same-site web title opens its reference preview and keeps the exact page address @firefox": 2.58,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a click on its web link opens a new page, a click on its dispatch:// link or its key's title moves the page to the other issue, and a Ctrl+click and a middle click on its key's title open it in a new page, the comment staying folded and the pressed link in the page @firefox": 36.34,
+        "k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a press on a link leaves the comment folded and the link in the page, and a Ctrl+click and a middle click open its dispatch:// link in a new page @firefox": 15.51,
+        "k-link-click: in the comment, a plain click opens each link @firefox": 3.01,
+        "k-link-click: in the past version, a plain click opens each link @firefox": 3.78,
+        "k-link-click: in the plan the reader edits and in its past version, a plain click on a task's serves link moves the page to the spec with no new load of the application @firefox": 2.85,
+        "k-link-click: in the reading pane, a plain click opens each link @firefox": 3.49,
+        "k-link-click: in the spec the reader edits and in a project document, a plain click on a link opens it after a Ctrl+click on that link opened it in a new tab @firefox": 4.96,
+        "k-link-click: in the spec the reader edits and in a project document, one plain click on a link inside text the reader selected opens it @firefox": 3.06,
+        "k-link-click: in the spec the reader edits, a plain click opens each link, a pointer over one shows no Open link card, and Ctrl and a middle click open a new tab @firefox": 9.39,
+        "k-link-keys: an existing editor gives its bare key a Tab stop when it becomes read-only @firefox": 2.36,
+        "k-link-keys: in the past version, Tab reaches each link, the key's title included, and Enter opens it @firefox": 3.25,
+        "k-link-keys: in the reading pane, Tab reaches each link, the key's title included, and Enter opens it @firefox": 3.81,
+        "k-link-keys: in the spec the reader edits, Alt+Enter with the caret in a link or beside a key's title opens it and changes no text @firefox": 3.46
+      },
       "live-socket.e2e.ts": {
         "a rotation loses no event and makes no extra read of the issue @phone @firefox": 7.99,
         "a tab holds one live socket for every live view @webkit @firefox": 3.98
@@ -4024,6 +4063,9 @@
       },
       "labels.e2e.ts": {
         "the label controls keep touch-sized targets and the filtered list fits the screen @phone @phone-only": 3.34
+      },
+      "links.e2e.ts": {
+        "k-link-click: on a phone, a tap on a dispatch:// link in the spec the reader edits and in a past version moves the page to the other issue with no new load of the application @phone-only": 3.05
       },
       "live-socket.e2e.ts": {
         "a rotation loses no event and makes no extra read of the issue @phone @firefox": 6.39
