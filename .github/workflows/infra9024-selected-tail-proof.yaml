@@ -74,7 +74,7 @@ jobs:
         if: always() && steps.source.outcome == 'success'
         run: python3 "$PROOF_HOME/proof.py" cleanup
 
-      - name: Collect remaining reports
+      - name: Collect reports and qualify all evidence in one process
         if: always() && steps.binding.outcome == 'success'
         timeout-minutes: 4
         run: python3 "$PROOF_HOME/proof.py" collect-pending

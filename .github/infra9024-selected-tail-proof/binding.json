@@ -1,5 +1,12 @@
 {
-  "source_sha": "2112cb9cffc0b666b90d8a9be4425d15eaeef7fa",
+  "source_sha": "cabfb900dbff5584d2337073909d245d33dd319d",
+  "reached_tests": [
+    "TestAFollowersReadDoesNotSerializeIndexReads",
+    "TestAFollowersReadDoesNotSerializeHeadReads",
+    "TestAFirstWatermarkIncludesAnUnlandedCreationSiblingsPosition",
+    "TestAFollowersHeadPayloadReusePreservesReadEvidence",
+    "TestTheHubCheckLogsTheSocketItJudgedBeforeEndpointRegistration"
+  ],
   "control_packet": {
     "name": "selected-tail-original-controls-20261225-v2.tar.gz",
     "bytes": 86321,

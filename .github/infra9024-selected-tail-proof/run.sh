@@ -52,14 +52,17 @@ proof inventory
 proof source
 mapfile -t baseline < "$PROOF_OUT/baseline-targets.txt"
 run_tests baseline "${baseline[@]}" || true
-proof inspect baseline baseline || true
+mapfile -t reached < "$PROOF_OUT/reached-targets.txt"
+if ((${#reached[@]})); then
+  proof source
+  run_tests reached "${reached[@]}" || true
+fi
 
 for index in 0 1 2 3 4 5; do
   proof restore
   while IFS=$'\t' read -r ordinal name label; do
     id="control-$index-baseline-$ordinal"
     run_tests "$id" "$label" "--test_arg=-test.run=^$name\$" --test_arg=-test.count=1 || true
-    proof inspect "$id" named "$index" "$name" || true
   done < "$PROOF_OUT/control-$index-selections.tsv"
 done
 
@@ -69,10 +72,8 @@ for index in 0 1 2 3 4 5; do
     while IFS=$'\t' read -r ordinal name label; do
       id="control-$index-mutant-$ordinal"
       run_tests "$id" "$label" "--test_arg=-test.run=^$name\$" --test_arg=-test.count=1 || true
-      proof inspect "$id" mutant "$index" "$name" || true
     done < "$PROOF_OUT/control-$index-selections.tsv"
   fi
   proof restore
 done
 proof source
-proof result

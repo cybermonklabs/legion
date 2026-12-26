@@ -17,6 +17,9 @@ sys.dont_write_bytecode = True
 HOME = Path(os.environ['PROOF_HOME']).resolve()
 OUT = Path(os.environ['PROOF_OUT']).resolve()
 ROOT = Path.cwd().resolve()
+RECORDED_HOME = HOME
+RECORDED_OUT = OUT
+RECORDED_ROOT = ROOT
 PACKAGE = 'packages/envoy/internal/catchup'
 BASE = f'//{PACKAGE}:catchup_natslive_sharded_test'
 INVENTORY = BASE + '_shards_test'
@@ -57,6 +60,68 @@ VALUE_ERRORS = {
     SEEDS[5]: r'a restore boundary above the captured tail answered .*want unavailable',
     SEEDS[6]: r"the restored context owes \d+ s, want \d+ s from its sibling's older copy \d+, not its own newer copy \d+",
 }
+
+REQUALIFIED_INVENTORY = None
+REQUALIFIED_BASELINE = None
+REQUALIFIED_NAMED = set()
+
+
+def invocation_mode(identifier, mode, name=None):
+    held = state()
+    row = load(OUT / 'runs' / identifier / 'command.json')
+    source_sha, orchestration_sha = binding()['source_sha'], os.environ['GITHUB_SHA']
+    require(row.get('source_sha') == source_sha and row.get('orchestration_sha') == orchestration_sha,
+            'command source/orchestration binding differs')
+    prefix = [
+        'bazel', 'test', '--config=ci', '--remote_download_minimal', '--jobs=64',
+        '--nocache_test_results', f'--build_metadata=COMMIT_SHA={source_sha}',
+        f'--build_metadata=ORCHESTRATION_SHA={orchestration_sha}',
+        '--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion',
+        '--build_tests_only', '--test_tag_filters=-manual', '--test_size_filters=small',
+        '--test_timeout=60,300,900,4200', '--nozip_undeclared_test_outputs',
+        f'--build_event_json_file={RECORDED_OUT}/runs/{identifier}/bep.json',
+        f'--execution_log_compact_file={RECORDED_OUT}/runs/{identifier}/exec.binpb.zst',
+    ]
+    if mode == 'inventory':
+        expected, recognized = prefix + [INVENTORY], 'inventory'
+    elif mode in ('baseline', 'reached'):
+        expected, recognized = prefix + held[mode], 'complete'
+    else:
+        require(mode in ('named', 'mutant') and name in held['labels'], 'unknown named inspection mode or case')
+        expected = prefix + [held['labels'][name], f'--test_arg=-test.run=^{name}$', '--test_arg=-test.count=1']
+        recognized = 'filtered'
+    require(row['argv'] == expected, 'recorded argv differs from the exact authorized invocation')
+    return recognized
+
+
+def inventory_evidence(identifier, mode, name, label, reports, held, pending):
+    recognized = invocation_mode(identifier, mode, name)
+    declared = list(reports.rglob('declared-tests.txt'))
+    shard = list(reports.rglob('shard-tests.txt'))
+    ledgers = list(reports.rglob('casecap/go-*.jsonl'))
+    if recognized == 'complete':
+        require(len(declared) == len(shard) == len(ledgers) == 1, 'compiled inventories or completed Go case ledger are missing')
+        require(declared[0].read_text().splitlines() == held['source_names'], 'actual compiled declarations changed')
+        require(shard[0].read_text().splitlines() == held['deal'][label], 'actual compiled shard deal changed')
+        pending[label] = dict(
+            declared_path=str(declared[0].relative_to(OUT)), declared_sha256=digest(declared[0]),
+            shard_path=str(shard[0].relative_to(OUT)), shard_sha256=digest(shard[0]))
+    else:
+        require(recognized == 'filtered', 'unknown inventory evidence mode')
+        require(not declared and not shard, 'filtered invocation unexpectedly has local inventory files')
+        require(len(ledgers) == 1, 'completed Go case ledger is missing or repeated')
+        joined = REQUALIFIED_BASELINE['inventories'].get(label)
+        require(joined is not None, 'qualified complete-baseline inventory for the public label is missing')
+        declared_path, shard_path = OUT / joined['declared_path'], OUT / joined['shard_path']
+        require(digest(declared_path) == joined['declared_sha256'] and digest(shard_path) == joined['shard_sha256'],
+                'qualified complete-baseline inventory changed after qualification')
+        declared_names, shard_names = declared_path.read_text().splitlines(), shard_path.read_text().splitlines()
+        require(declared_names == held['source_names'] and shard_names == held['deal'][label],
+                'joined baseline inventory disagrees with compiled deal')
+        require(name in declared_names and name in shard_names,
+                'selected test is absent from joined compiled declarations or shard deal')
+        pending[label] = joined
+    return ledgers
 
 
 def require(condition, message):
@@ -146,6 +211,7 @@ def bind():
     require(re.fullmatch('[0-9a-f]{40}', sha) and event['after'] == sha and event['ref'] == BRANCH, 'push and orchestration identities differ')
     require(re.fullmatch('[0-9a-f]{40}', binding()['source_sha']), 'source_sha must be a full commit identity')
     require(sha != binding()['source_sha'], 'orchestration and tested source must have separate commit identities')
+    require(len(binding()['reached_tests']) == 5, 'five reached service regressions are required')
     require(command(['git', 'rev-parse', 'HEAD'], 'orchestration/head').stdout.strip() == sha, 'orchestration checkout differs from the push')
     require(not command(['git', 'status', '--porcelain=v1', '--untracked-files=all'], 'orchestration/status').stdout, 'orchestration checkout is not clean')
     controls()
@@ -341,7 +407,20 @@ def collect(identifier):
     save(directory / 'test-xml-index.json', xml_index)
 
 
+def reached_targets(held, names):
+    require(names and len(set(names)) == len(names) and set(names) <= set(held['tagged_names']),
+            'reached tests are missing, repeated or not natslive')
+    selected = set(held['baseline'])
+    return sorted({held['labels'][name] for name in names} - selected,
+                  key=lambda label: 1 if label == BASE else int(label.rsplit('_', 1)[1]))
+
+
 def inventory():
+    global REQUALIFIED_INVENTORY, REQUALIFIED_BASELINE
+    REQUALIFIED_INVENTORY = None
+    REQUALIFIED_BASELINE = None
+    REQUALIFIED_NAMED.clear()
+    invocation_mode('inventory', 'inventory')
     directory = OUT / 'runs/inventory'
     row = load(directory / 'command.json')
     require(row['exit_code'] == 0, 'compiled shard inventory failed')
@@ -369,6 +448,12 @@ def inventory():
     baseline = sorted({labels[name] for name in SEEDS}, key=lambda label: 1 if label == BASE else int(label.rsplit('_', 1)[1]))
     save(OUT / 'required-baseline-cases.json', [dict(name=name, label=labels[name]) for name in SEEDS])
     held.update(labels=labels, baseline=baseline, deal={held['public'][str(number)]: names for number, names in deal.items()})
+    reached_names = binding().get('reached_tests')
+    if reached_names is not None:
+        held['reached'] = reached_targets(held, reached_names)
+        save(OUT / 'required-reached-cases.json',
+             [dict(name=name, label=labels[name]) for name in reached_names])
+        (OUT / 'reached-targets.txt').write_text(''.join(label + '\n' for label in held['reached']))
     save(OUT / 'state.json', held)
     save(OUT / 'compiled-deal.json', dict(shards=count, declared=held['source_names'], deal=held['deal']))
     (OUT / 'baseline-targets.txt').write_text(''.join(label + '\n' for label in baseline))
@@ -378,6 +463,9 @@ def inventory():
     for index, row in enumerate(selected):
         (OUT / f'control-{index}-selections.tsv').write_text(''.join(
             f"{ordinal}\t{test['name']}\t{test['label']}\n" for ordinal, test in enumerate(row['tests'])))
+    REQUALIFIED_INVENTORY = dict(
+        source_sha=binding()['source_sha'], orchestration_sha=os.environ['GITHUB_SHA'],
+        state_sha256=digest(OUT / 'state.json'), compiled_deal_sha256=digest(OUT / 'compiled-deal.json'))
 
 
 def patch_paths(row):
@@ -419,16 +507,34 @@ def restore():
 
 
 def inspect(identifier, mode, index=None, name=None):
+    global REQUALIFIED_BASELINE
     directory = OUT / 'runs' / identifier
     verdict = dict(id=identifier, mode=mode, qualified=False, source_sha=binding()['source_sha'])
     try:
         held = state()
         baseline = mode == 'baseline'
+        complete = mode in ('baseline', 'reached')
+        require(mode in ('baseline', 'reached', 'named', 'mutant'), 'unknown inspection mode')
+        recognized = invocation_mode(identifier, mode, name)
+        current = dict(source_sha=binding()['source_sha'], orchestration_sha=os.environ['GITHUB_SHA'],
+                       state_sha256=digest(OUT / 'state.json'), compiled_deal_sha256=digest(OUT / 'compiled-deal.json'))
+        require(REQUALIFIED_INVENTORY == current, 'compiled partition was not freshly requalified for this source/orchestration')
+        if baseline:
+            REQUALIFIED_BASELINE = None
+            REQUALIFIED_NAMED.clear()
+        else:
+            require(REQUALIFIED_BASELINE is not None and REQUALIFIED_BASELINE['binding'] == current,
+                    'complete baseline was not freshly requalified for this source/orchestration')
+            require(digest(OUT / 'runs/baseline/qualification.json') == REQUALIFIED_BASELINE['qualification_sha256'],
+                    'fresh complete baseline qualification changed')
+        pending_inventories = {}
         if mode == 'mutant':
             ordinal = controls()[index]['tests'].index(name)
             baseline_result = load(OUT / 'runs' / f'control-{index}-baseline-{ordinal}' / 'qualification.json')
             require(baseline_result['qualified'], 'exact named unmutated baseline did not qualify')
-        targets = held['baseline'] if baseline else [held['labels'][name]]
+            require(f'control-{index}-baseline-{ordinal}' in REQUALIFIED_NAMED,
+                    'exact named unmutated baseline was not freshly requalified')
+        targets = held[mode] if complete else [held['labels'][name]]
         command_row = load(directory / 'command.json')
         require(command_row['exit_code'] == (3 if mode == 'mutant' else 0), 'Bazel exit is not the expected completed test verdict')
         recorded = load(directory / 'ci-failed-targets.json')
@@ -451,12 +557,7 @@ def inspect(identifier, mode, index=None, name=None):
             require(result['status'] == wanted_status and summaries[label]['overallStatus'] == wanted_status, 'BEP has no completed expected test status')
             require(not result.get('cachedLocally') and not result.get('executionInfo', {}).get('cachedRemotely'), 'behavior run reused a cached result')
             reports = directory / attempt['directory']
-            declared = list(reports.rglob('declared-tests.txt'))
-            shard = list(reports.rglob('shard-tests.txt'))
-            ledgers = list(reports.rglob('casecap/go-*.jsonl'))
-            require(len(declared) == len(shard) == len(ledgers) == 1, 'compiled inventories or completed Go case ledger are missing')
-            require(declared[0].read_text().splitlines() == held['source_names'], 'actual compiled declarations changed')
-            require(shard[0].read_text().splitlines() == held['deal'][label], 'actual compiled shard deal changed')
+            ledgers = inventory_evidence(identifier, mode, name, label, reports, held, pending_inventories)
             records = [json.loads(line) for line in ledgers[0].read_text().splitlines()]
             if mode == 'mutant':
                 require(records and not any('complete' in row for row in records), 'failed Go run has no case ledger or an unexpected passing footer')
@@ -465,7 +566,7 @@ def inspect(identifier, mode, index=None, name=None):
                 records = records[:-1]
             require(all(set(row) == {'case', 'status', 'seconds'} and isinstance(row['seconds'], (int, float))
                         and 0 <= row['seconds'] <= 60 for row in records), 'Go case ledger has an invalid or over-budget case')
-            expected = set(held['deal'][label]) & set(held['tagged_names']) if baseline else {name}
+            expected = set(held['deal'][label]) & set(held['tagged_names']) if complete else {name}
             require(collections.Counter(row.get('case') for row in records) == collections.Counter(expected), 'Go case ledger names missing or unexpected cases')
             require(all(row['status'] == ('fail' if mode == 'mutant' else 'pass') for row in records), 'Go case ledger has a skipped or unexpected status')
             xml = ET.parse(reports / 'test.xml').getroot()
@@ -508,10 +609,21 @@ def inspect(identifier, mode, index=None, name=None):
                 require(re.search(VALUE_ERRORS[name], text), 'mutant has no intended value assertion')
             require(not re.search(r'panic:|fatal error:|test timed out|ran past its deadline|testwait: the test binary still runs|no tests to run|with-tools\.sh:.*(?:could not|must start)', text, re.I), 'mutant has a setup, panic or outer timeout diagnostic')
             verdict.update(control=index, test=name, patch=controls()[index]['patch'], patch_sha256=digest(HOME / controls()[index]['patch']))
+        if complete:
+            verdict['inventory_provenance'] = pending_inventories
+        else:
+            verdict['inventory_join'] = dict(binding=current, baseline='baseline',
+                                             label=held['labels'][name], **pending_inventories[held['labels'][name]])
+        verdict['invocation_mode'] = recognized
         verdict.update(qualified=True, cases=sorted(all_cases))
     except (ValueError, OSError, KeyError, ET.ParseError) as error:
         verdict['reason'] = str(error)
     save(directory / 'qualification.json', verdict)
+    if verdict['qualified'] and baseline:
+        REQUALIFIED_BASELINE = dict(binding=current, inventories=pending_inventories,
+                                    qualification_sha256=digest(directory / 'qualification.json'))
+    elif verdict['qualified'] and mode == 'named':
+        REQUALIFIED_NAMED.add(identifier)
     print(json.dumps(verdict, sort_keys=True))
     return 0 if verdict['qualified'] else 1
 
@@ -552,29 +664,12 @@ def collect_pending():
     before = Path(os.environ['RUNNER_TEMP']) / 'oom-kills-before'
     if before.is_file():
         command(['bash', '.github/scripts/ci-oom-kills.sh', str(before)], 'oom-kills')
-    qualification = OUT / 'qualification.json'
-    if not qualification.is_file():
-        result()
-    verdict = load(qualification)
-    verdict['cleanup'] = load(OUT / 'cleanup.json') if (OUT / 'cleanup.json').is_file() else dict(ok=False)
-    verdict['qualified'] = verdict['qualified'] and verdict['cleanup']['ok']
-    save(qualification, verdict)
+    return result()
 
 
 def result():
-    required = ['baseline']
-    for index, row in enumerate(controls()):
-        for ordinal in range(len(row['tests'])):
-            required.extend([f'control-{index}-baseline-{ordinal}', f'control-{index}-mutant-{ordinal}'])
-    outcomes = {}
-    for identifier in required:
-        path = OUT / 'runs' / identifier / 'qualification.json'
-        outcomes[identifier] = load(path) if path.is_file() else dict(qualified=False, reason='required invocation did not finish')
-    qualified = all(row['qualified'] for row in outcomes.values())
-    save(OUT / 'qualification.json', dict(qualified=qualified, tested_source_sha=binding()['source_sha'],
-                                         orchestration_sha=os.environ['GITHUB_SHA'], outcomes=outcomes))
-    print(json.dumps(dict(qualified=qualified, invocations=len(outcomes)), sort_keys=True))
-    return 0 if qualified else 1
+    import evidence
+    return evidence.qualify(sys.modules[__name__])
 
 
 def main():
@@ -586,8 +681,7 @@ def main():
         'inventory-label': lambda: print(INVENTORY), 'inventory': inventory,
         'collect': lambda: collect(args[0]),
         'apply': lambda: apply(int(args[0])), 'restore': restore,
-        'inspect': lambda: inspect(args[0], args[1], int(args[2]) if len(args) > 2 else None, args[3] if len(args) > 3 else None),
-        'cleanup': cleanup, 'collect-pending': collect_pending, 'result': result,
+        'cleanup': cleanup, 'collect-pending': collect_pending,
     }
     require(action in actions, 'unknown proof action')
     return actions[action]() or 0
