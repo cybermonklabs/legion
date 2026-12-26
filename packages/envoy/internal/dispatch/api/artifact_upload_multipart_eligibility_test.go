@@ -68,12 +68,12 @@ type artifactMultipartEligibilityResult struct {
 	message     string
 }
 
-func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType, query string, wrap func(io.Reader) io.Reader) artifactMultipartEligibilityResult {
+func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType, query string, ordinaryWrap, discardedWrap func(io.Reader) io.Reader) artifactMultipartEligibilityResult {
 	t.Helper()
 	if int64(len(body)) > keyedBodyMax {
 		t.Fatalf("eligibility fixture has %d bytes, want at most %d", len(body), keyedBodyMax)
 	}
-	request := func() *http.Request {
+	request := func(wrap func(io.Reader) io.Reader) *http.Request {
 		var source io.Reader = bytes.NewReader(body)
 		if wrap != nil {
 			source = wrap(source)
@@ -84,7 +84,7 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		r.SetPathValue("session_id", agentSession)
 		return r
 	}
-	ordinary := request()
+	ordinary := request(ordinaryWrap)
 	input, file, established, ordinaryErr := (&server{}).multipartArtifactUpload(ordinary)
 	if file != nil {
 		if err := file.Close(); err != nil {
@@ -109,7 +109,7 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 	}
 	want := classify(ordinaryErr)
 	want.established = established
-	discarded := request()
+	discarded := request(discardedWrap)
 	actor, repeatedErr := repeatedUploadActor(discarded, artifactUploadMediaType(discarded))
 	got := classify(repeatedErr)
 	got.established = repeatedErr == nil
@@ -214,7 +214,7 @@ func TestArtifactMultipartEligibilityMatchesOrdinaryParsing(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body, contentType := artifactMultipartEligibilityBody(row.parts...)
-			got := compareArtifactMultipartEligibility(t, body, contentType, row.query, nil)
+			got := compareArtifactMultipartEligibility(t, body, contentType, row.query, nil, nil)
 			if got.established != row.established || got.status != row.status || got.code != row.code {
 				t.Errorf("ordinary result=%+v, want admission=%v status=%d code=%s", got, row.established, row.status, row.code)
 			}
@@ -287,7 +287,7 @@ func TestArtifactMultipartEligibilityErrorOrder(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body, contentType := artifactMultipartEligibilityBody(row.parts...)
-			got := compareArtifactMultipartEligibility(t, body, contentType, row.query, nil)
+			got := compareArtifactMultipartEligibility(t, body, contentType, row.query, nil, nil)
 			if got.established != row.established || got.status != row.status || got.code != row.code || row.message != "" && got.message != row.message {
 				t.Errorf("ordinary result=%+v, want admission=%v status=%d code=%s message=%q", got, row.established, row.status, row.code, row.message)
 			}
@@ -370,7 +370,7 @@ func checkArtifactMultipartCountConfiguration(t *testing.T, maxParts, maxHeaders
 					}
 				}
 				body, contentType := artifactMultipartEligibilityBody(parts...)
-				got := compareArtifactMultipartEligibility(t, body, contentType, query, nil)
+				got := compareArtifactMultipartEligibility(t, body, contentType, query, nil, nil)
 				if maxParts >= 0 && maxHeaders != 0 && got.established != (count <= maxParts) {
 					t.Errorf("ordinary admission=%v for %d parts under part limit %d", got.established, count, maxParts)
 				}
@@ -382,7 +382,7 @@ func checkArtifactMultipartCountConfiguration(t *testing.T, maxParts, maxHeaders
 			part := artifactMultipartEligibilityText("metadata", "v")
 			part.headers += strings.Repeat("X-Count:\r\n", count-1)
 			body, contentType := artifactMultipartEligibilityBody(part)
-			got := compareArtifactMultipartEligibility(t, body, contentType, query, nil)
+			got := compareArtifactMultipartEligibility(t, body, contentType, query, nil, nil)
 			if maxHeaders >= 0 && got.established != (maxParts != 0 && count <= maxHeaders) {
 				t.Errorf("ordinary admission=%v for %d header entries under header limit %d and part limit %d", got.established, count, maxHeaders, maxParts)
 			}
@@ -408,7 +408,7 @@ func checkArtifactMultipartCountConfiguration(t *testing.T, maxParts, maxHeaders
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body, contentType := artifactMultipartEligibilityBody(row.parts...)
-			compareArtifactMultipartEligibility(t, body, contentType, query, nil)
+			compareArtifactMultipartEligibility(t, body, contentType, query, nil, nil)
 		})
 	}
 }
@@ -440,7 +440,7 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 					if ending == "\n" {
 						body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
 					}
-					got := compareArtifactMultipartEligibility(t, body, contentType, "", wrap)
+					got := compareArtifactMultipartEligibility(t, body, contentType, "", wrap, wrap)
 					if !got.established {
 						t.Errorf("complete header fixture established no actor: %+v", got)
 					}
@@ -449,18 +449,20 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name          string
-		headers       string
-		eof           bool
-		status        int
-		admittedAtEOF bool
-		earlierParts  int
+		name             string
+		headers          string
+		eof              bool
+		status           int
+		admittedAtEOF    bool
+		earlierParts     int
+		omitEarlierActor bool
 	}{
 		{name: "valid-header-at-eof", headers: "X-Valid: complete\r\n", eof: true, status: 400, admittedAtEOF: true},
 		{name: "large-valid-header-at-eof", headers: "X-Valid: " + strings.Repeat("h", 8193) + "\r\n", eof: true, status: 400, admittedAtEOF: true},
 		{name: "bare-next-header-at-eof", eof: true, status: 400, admittedAtEOF: true},
 		{name: "partial-next-header-at-eof", headers: "X:", eof: true, status: 400, admittedAtEOF: true},
 		{name: "bare-header-at-part-limit-eof", eof: true, status: 400, admittedAtEOF: true, earlierParts: 4},
+		{name: "actor-only-in-unfinished-part", headers: "Content-Disposition: form-data; name=\"actor\"\r\n", eof: true, status: 400, admittedAtEOF: true, omitEarlierActor: true},
 		{name: "over-count-complete-header-at-eof", headers: strings.Repeat("X-Count:\r\n", 9), eof: true, status: 413},
 		{name: "count-before-malformed-next-entry", headers: strings.Repeat("X-Count:\r\n", 9) + "!Bad: invalid\x00value\r\n", status: 413},
 		{name: "malformed-entry-before-count", headers: "!Bad: invalid\x00value\r\n" + strings.Repeat("X-Count:\r\n", 9), status: 400},
@@ -476,7 +478,10 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 				wrap = iotest.OneByteReader
 			}
 			t.Run(name, func(t *testing.T) {
-				parts := []artifactMultipartEligibilityPart{actor}
+				var parts []artifactMultipartEligibilityPart
+				if !row.omitEarlierActor {
+					parts = append(parts, actor)
+				}
 				for range row.earlierParts {
 					parts = append(parts, artifactMultipartEligibilityText("metadata", ""))
 				}
@@ -486,7 +491,7 @@ func TestArtifactMultipartEligibilityHeaderLookahead(t *testing.T) {
 					start := bytes.LastIndex(body, []byte("--artifact-eligibility\r\n"))
 					body = body[:start+len("--artifact-eligibility\r\n")+len(row.headers)]
 				}
-				got := compareArtifactMultipartEligibility(t, body, contentType, "", wrap)
+				got := compareArtifactMultipartEligibility(t, body, contentType, "", wrap, wrap)
 				admitted := row.status == 0 || row.admittedAtEOF
 				if got.established != admitted || row.status != 0 && got.status != row.status {
 					t.Errorf("ordinary result=%+v, want admission=%v refusal status=%d", got, admitted, row.status)
@@ -517,7 +522,7 @@ func TestArtifactMultipartEligibilityCancellationJoinsParser(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				got := compareArtifactMultipartEligibility(t, body, contentType, "", row.wrap)
+				got := compareArtifactMultipartEligibility(t, body, contentType, "", row.wrap, row.wrap)
 				if got.established || got.status != http.StatusBadRequest || got.code != "ARTIFACT_INPUT" {
 					t.Errorf("ordinary result=%+v, want unestablished 400 ARTIFACT_INPUT", got)
 				}
