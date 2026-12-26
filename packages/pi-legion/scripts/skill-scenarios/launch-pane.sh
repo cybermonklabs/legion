@@ -23,7 +23,6 @@ if [[ -f $R/system-prompt-path ]]; then
   system_prompt_path=$(<"$R/system-prompt-path") || exit
   system=(--append-system-prompt "$system_prompt_path")
 fi
-# rigdocker: external pane-bubblewrap - The run selects Bubblewrap on PATH and passes the label's Oh My Pi executable into it.
 exec "${cap[@]}" env -i "$bwrap" --args 3 --args 4 -- "${run[@]}" -p "$prompt" "$@" "${system[@]}" \
   --session-dir "$R/home/.omp/sessions" 3<"$view" \
   4< <(for var in "${vars[@]}"; do [ -z "$var" ] || printf '%s\0' --setenv "${var%%=*}" "${var#*=}"; done)

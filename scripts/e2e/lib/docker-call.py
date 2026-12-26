@@ -5,6 +5,7 @@ import fcntl
 import math
 import os
 import queue
+import shutil
 import signal
 import subprocess
 import sys
@@ -70,6 +71,17 @@ def write_result(control, how, output, status):
     os.replace(result + ".tmp", result)
 
 
+def bounded_executable(program):
+    guard = os.environ.get("LEGION_E2E_DOCKER_GUARD")
+    if program != "docker" or not guard:
+        return None
+    paths = [entry or os.curdir for entry in os.get_exec_path() if entry != guard]
+    executable = shutil.which(program, path=os.pathsep.join(paths))
+    if executable is None:
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), program)
+    return executable
+
+
 def run(seconds, control, notice, argv):
     began = time.monotonic()
     deadline = began + seconds
@@ -123,7 +135,7 @@ def run(seconds, control, notice, argv):
         finish(128 + interrupted, "interrupt")
     try:
         child = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+            argv, executable=bounded_executable(argv[0]), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
             start_new_session=True, env={**os.environ, "LEGION_CALL_OWNER": str(os.getpid())},
         )
     except OSError as exc:

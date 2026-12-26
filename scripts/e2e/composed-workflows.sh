@@ -2,6 +2,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
+# shellcheck source=lib/docker-call.sh
+. "$root/scripts/e2e/lib/docker-call.sh"
 pinned=4803fa099a4d9cf439f8814daa4d8f76bdf4ff65
 preplan_writer=0031d91331fc7f175b75e08c1b4aee00248d3620
 holds_writer=b1ddce75e431fa459907f78c64122907951dd86b
@@ -518,7 +520,6 @@ if [[ -n "$control" ]]; then
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
   LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse HEAD)
   status=0
-  # rigdocker: external scratch-control - The control changes its scratch checkout before it runs that checkout's rig.
   bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||

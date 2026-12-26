@@ -23,6 +23,32 @@ import { scriptFunctions, shellQuote } from "./script-functions";
 const scene = scenes("rig-docker");
 const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
+test("the rig refuses direct Docker but its bounded daemon path still works", () => {
+  const dir = scene(`case $1 in version) echo '29.1.0';; ps) echo 'from the daemon';; esac`);
+  const result = run(
+    dir,
+    `${rigFunctions("docker_daemon")}
+${rigFunctions("choose_rig_backend")}
+${rigFunctions("rig_docker")}
+rig_docker_wait=5
+status=0
+bash -c 'env docker ps' || status=$?
+printf 'direct status %s\\n' "$status" >>"$LOG"
+choose_rig_backend || exit $?
+reply=$(rig_docker ps && [ "$rig_docker_complete" = yes ]) || exit $?
+printf '%s\\n' "$reply" >>"$LOG"`
+  );
+  expect(result.code).toBe(0);
+  expect(result.stderr).toContain("direct docker calls are not allowed");
+  expect(result.stderr).toContain("rig_docker");
+  expect(result.lines).toEqual([
+    "direct status 126",
+    "docker version --format {{.Server.Version}}",
+    "docker ps",
+    "from the daemon",
+  ]);
+});
+
 function roundTripMs(name: string, composeClient?: string): number {
   const dir = scene("printf 'round-trip\\n'");
   const response = path.join(dir, "state/round-trip");

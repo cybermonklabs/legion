@@ -91,7 +91,6 @@ err=$cache.err
 status=0
 if [ -n "$preflight" ]; then
   key=$(
-    # rigdocker: external hawk-preflight - Preflight runs the operator's selected Hawk token wrapper with no mint deadline.
     /usr/bin/env "${command[@]}" 2>"$err" {lock}>&-
   ) || status=$?
 else
@@ -103,7 +102,6 @@ else
   fi
   printf -v mint_s '%d.%03d' $((left / 1000)) $((left % 1000))
   key=$(
-    # rigdocker: external hawk-bounded-mint - A live key request runs the operator's selected Hawk token wrapper under its remaining deadline.
     "$timeout" --kill-after=0.2 "$mint_s" /usr/bin/env "${command[@]}" 2>"$err" {lock}>&-
   ) || status=$?
 fi

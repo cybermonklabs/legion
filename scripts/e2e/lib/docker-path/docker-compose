@@ -1,0 +1,3 @@
+#!/bin/sh
+printf '%s\n' 'direct docker-compose calls are not allowed in this rig: use rig_docker compose' >&2
+exit 126

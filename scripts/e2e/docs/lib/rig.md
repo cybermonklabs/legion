@@ -13,21 +13,8 @@ The caller sets `root` (the checkout), `work` (the run's scratch directory), `ev
 A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`), and gives it to every pane of a tmux daemon it starts (`runtime.tmux.pane_env`, since a pane inherits no `LEGION_*` name of the daemon's): the processes that carry that mark are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
 
-The Docker guard in `tools/rigdocker` follows shell scripts a rig runs or reads with `source` or `.`.
-Use the calling file as the anchor: `bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/helper.sh`.
-To use the checkout root instead, add one `/..` inside the `realpath` argument per directory between the calling file and the root.
-Do not put `..` or a symlinked directory in the path after the anchor.
-Use the anchor before changing directory; the guard does not treat `./` as a checkout anchor.
-If a runtime input selects a different checkout or installs the executable outside the checked tree, put a unique site name and a reason on one line immediately above the command:
-
-```sh
-# rigdocker: external label-envoy-installer - The selected label supplies its own Envoy plugin installer.
-bash "$label/scripts/e2e/lib/install-plugin-profile.sh" ...
-```
-
-Review any addition, removal, move or command change in `tools/rigdocker`'s marked-site inventory.
-The guard checks the caller and command, not the external script.
-It does not resolve fixed-name host tools or generic argument forwarding.
+The rigs' [Docker check](./rig-services.md#librig-servicessh) refuses direct calls through their `PATH`.
+Use `rig_docker` to run a Docker command after choosing that backend.
 
 Each item below names a function, then what it does.
 

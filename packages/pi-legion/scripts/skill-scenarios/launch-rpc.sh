@@ -11,7 +11,6 @@ export -n PWD OLDPWD
 mapfile -t vars <"$R/pane.env"
 for var in "${vars[@]}"; do export "$var"; done
 {
-  # rigdocker: external rpc-oh-my-pi - The run uses the label's pinned or explicitly supplied Oh My Pi executable.
   exec env -u SHLVL "$omp" --model @default --mode rpc --append-system-prompt "$R/system-prompt.md" \
     --session-dir "$sessions" "$@"
 } <"$R/rpc.in" 2>>"$R/omp-stderr.txt" |

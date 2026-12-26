@@ -15,5 +15,4 @@ if [[ -n ${DISPATCH_E2E_MIGRATION_CWD:-} ]]; then
   cd -- "$DISPATCH_E2E_MIGRATION_CWD"
 fi
 unset DISPATCH_E2E_MIGRATION_CWD
-# rigdocker: external dispatch-migrate - The caller supplies the server for migrations; only executability is checked.
 exec "$server_bin" migrate

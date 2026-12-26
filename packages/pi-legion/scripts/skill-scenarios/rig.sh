@@ -765,7 +765,6 @@ install_model_route() {
   esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
   gateway)
-    # rigdocker: external label-gateway-installer - The selected label's checkout provides its gateway installer.
     bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$dir/cache"
     ;;
   key-file)
@@ -775,7 +774,6 @@ install_model_route() {
     fi
     local base=()
     [ -z "${LEGION_E2E_MODEL_BASE_URL:-}" ] || base=(--base-url "$LEGION_E2E_MODEL_BASE_URL")
-    # rigdocker: external label-key-file-installer - The selected label's checkout provides its file-backed model route installer.
     bash "$co/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" \
       --key-dir "$dir/model-key" --key-file "$LEGION_E2E_ANTHROPIC_KEY_FILE" "${base[@]}" || {
       rm -rf "$dir/model-key"
@@ -946,17 +944,14 @@ cmd_profile() {
   } >"$P/built-from"
   (
     # shellcheck source=/dev/null
-    # rigdocker: external label-omp-home - Profile setup reads the selected label's home layout helper.
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
-  # rigdocker: external label-envoy-installer - The selected label's checkout provides the installer for its Envoy plugin.
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  # rigdocker: external label-legion-installer - The selected label's checkout provides the installer for its Legion plugin.
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
   if [ -n "$envoy_json" ]; then
@@ -1229,12 +1224,10 @@ key_command_file() {
 
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
-  # rigdocker: external profile-key-read - This profile's installer writes its own gateway key command outside the checkout.
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
   [ ! -s "$cache" ] || read -r kept_until _ <"$cache"
   [ "${kept_until:-0}" -lt "$deadline" ] || return 0
   rm -f -- "$cache"
-  # rigdocker: external profile-key-refresh - Refresh uses the same profile's installed gateway key command after clearing its cache.
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
   kept_until=''
   [ ! -s "$cache" ] || read -r kept_until _ <"$cache"
@@ -1564,7 +1557,6 @@ start_dispatch() {
     export RIG_DISPATCH_NATS_URL="$nats"
   fi
   start_broker
-  # rigdocker: external scenario-dispatch - The forward scenario can select another checkout's Dispatch server wrapper.
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
@@ -2118,7 +2110,6 @@ judge_keys() {
     host_command=$P/key/hawk-token
     [ -x "$host_command" ] || fail "judge-omp: the gateway profile $P has no key command $host_command"
     token=$(
-      # rigdocker: external judge-key-read - The judge uses the selected profile's installed host gateway key command.
       "$host_command" 2>/dev/null
     ) && [ -n "$token" ] ||
       fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
@@ -2131,7 +2122,6 @@ judge_keys() {
     if [ -n "$exp" ] && [ "$exp" -lt "$deadline" ]; then
       rm -f -- "$P/cache/hawk-token.key"
       token=$(
-        # rigdocker: external judge-key-refresh - The judge refreshes through the selected profile's installed host gateway key command.
         "$host_command" 2>/dev/null
       ) && [ -n "$token" ] ||
         fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
@@ -2589,7 +2579,6 @@ label_texts() {
   local log=${R:+$R/texts/label-texts.log} why
   [ -n "$log" ] || log=$P/label-texts.log
   mkdir -p "$(dirname -- "$log")"
-  # rigdocker: external label-text-collector - The selected label provides its own text collector for the comparison.
   LEGION_TEST_PG_DSN=$pg_url bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@" >>"$log" 2>&1 && return 0
   why=$(label_failure_reason "$log")
   fail "label-texts.sh $1 of the label at $co failed: $why; see $log"
@@ -3264,7 +3253,6 @@ run_forward() {
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
   daemon_request "$dir" >"$R/daemon-request.json"
-  # rigdocker: external label-daemon-entry - The selected label provides its own live daemon entry point.
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
@@ -3472,7 +3460,6 @@ cmd_plans_capture() {
   note "the plans capture at $co ($commit)"
   (
     cd "$co" &&
-      # rigdocker: external input-plans-reader - The plans capture measures the plans reader in the input checkout.
       PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash "$co/scripts/e2e/plan-ratings.sh"
   ) >"$out/plans-capture.log" 2>&1 || status=$?
   [ "$status" = 0 ] || fail "scripts/e2e/plan-ratings.sh at $co exited $status; see $out/plans-capture.log"

@@ -358,7 +358,6 @@ migrate_env=()
 if [ "$migrate_step" = "1" ]; then
   if ! (
     cd "$envoy_dir" &&
-      # rigdocker: external dispatch-migrate-help - The caller selects the server; its help probe clears the environment.
       env -i "$server_bin" migrate --help >/dev/null
   ); then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
@@ -385,7 +384,6 @@ fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
-# rigdocker: external dispatch-serve - The caller selects the server, including an extensionless shell command on the comments path.
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \

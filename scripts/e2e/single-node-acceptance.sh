@@ -807,7 +807,7 @@ review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 app_credential_unsets "$implement_app_secret" "$review_app_secret"
 choose_rig_backend
 refuse_leftovers legion-sna
-for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+for tool in jq curl python3 tmux bun mise gh jj git agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 [ "$rig_backend" = docker ] || fail "Docker is unavailable after a $rig_docker_wait s server-version probe: this rig runs Postgres and Envoy Compose in Docker"
 rig_docker compose version >/dev/null || fail "docker compose is required (above)"
 if [ "$model_route" = key-file ]; then
@@ -892,7 +892,6 @@ mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 for package in pi-envoy pi-legion; do
   (
     cd "$source_root" &&
-      # rigdocker: external source-checkout-installer - The --source checkout supplies the installer for its own plugins and pin.
       bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
         --dest "$work/$package" --omp "$pin"
   ) >"$work/$package.manifest"

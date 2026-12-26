@@ -707,11 +707,9 @@ proof_rig() {
   resolve_omp
 
   envoy_manifest=$(
-    # rigdocker: external release-envoy-installer - The release checkout supplies its own Envoy plugin installer.
     bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}"
   )
   manifest=$(
-    # rigdocker: external release-legion-installer - The release checkout supplies its own Legion plugin installer.
     bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}"
   )
   omp_exe=$(omp_program "$pin") || fail "the Oh My Pi the daemon would run for $pin is not one the kernel runs: $omp_exe"

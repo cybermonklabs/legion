@@ -1,6 +1,22 @@
 # shellcheck shell=bash
 
-docker_call_program=${BASH_SOURCE[0]%/*}/docker-call.py
+docker_call_dir=$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")") || return
+docker_call_program=$docker_call_dir/docker-call.py
+# Keep one guard on PATH when a rig starts another rig. Only the bounded
+# Python runner skips this directory when it looks up the real Docker client.
+if [[ -z ${LEGION_E2E_DOCKER_GUARD:-} || :${PATH:-}: != *":$LEGION_E2E_DOCKER_GUARD:"* ]]; then
+  LEGION_E2E_DOCKER_GUARD=$docker_call_dir/docker-path
+fi
+if [[ ! -x $LEGION_E2E_DOCKER_GUARD/docker || ! -x $LEGION_E2E_DOCKER_GUARD/docker-compose ]]; then
+  printf 'bounded call: Docker refusal programs are missing from %s\n' "$LEGION_E2E_DOCKER_GUARD" >&2
+  return 1
+fi
+export LEGION_E2E_DOCKER_GUARD
+case ${PATH:-} in
+  "$LEGION_E2E_DOCKER_GUARD"|"$LEGION_E2E_DOCKER_GUARD":*) ;;
+  *) export PATH="$LEGION_E2E_DOCKER_GUARD${PATH:+:$PATH}" ;;
+esac
+unset docker_call_dir
 
 docker_call_require_python() {
   command -v python3 >/dev/null && [ -r "$docker_call_program" ] && return 0

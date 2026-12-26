@@ -27,25 +27,14 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   It reports a client it could not reap without waiting past the bound.
   It passes an inherited terminal descriptor, but does not give Docker a controlling terminal for `/dev/tty`.
   The synchronous Docker-backed Dispatch dump in `visible-world.ts` uses only the status, since it reports unknown on any failure and never treats failed output as a result.
-  `tools/rigdocker`'s test parses every shell file the rigs source or run, and fails on each Docker call shape the rigs use that does not go through it.
-  A word whose value starts with docker (any path, whatever flags follow, held in a variable the rig's own shell assigns or that a judged file exports with `export`, `declare -x` or `X=… cmd`) anywhere in a command is a finding, unless the command is `rig_docker`, the skill-scenario rig's `docker_call`, a lookup (`command -v`, `command -V`, `type`, `which`, or `hash` without `-p`) or one that never runs its arguments (`printf`, `echo`, `read`, `unset`, `[`, `test`, `note`, `fail`); every other command, a launcher, a wrapper or an unknown function, is taken to run them.
-  A function that gives one of those last names a body that runs anything but those commands, `exit` and `return` is a finding, and so is `hash -p` with docker as its own word, which makes a name run a path as an alias does.
-  Text a shell named `sh` or `bash` runs is judged as shell: a `sh -c`, `eval` or `trap` string, an alias, a heredoc or here string, a pipe or process substitution into such a shell, and a command line in one word that names docker.
-  It also fails when it cannot read `rig.sh`, one of the four entry rigs, or a file a rig sources or runs.
-  It does not see five shapes that no rig uses:
-
-  - docker after the first field of a variable's value, run as a command (`X="timeout 5 docker"; $X ps`) or as shell text (`cmd='timeout 5 docker ps'; eval "$cmd"`, and the same in `bash -c "$cmd"` or `trap "$cmd" EXIT`);
-
-  - an escaped expansion in double-quoted text that a shell expands when it runs the text: `eval "\"\$d\" ps"`, `trap "\$d rm -f x" EXIT`, or `\$d ps` in an unquoted heredoc fed to `bash`;
-
-  - a script fed on stdin or through `<(…)` to a shell named by a variable or by a name other than `sh` and `bash`: `"$BASH" <<<'docker ps'`, `printf '%s\n' 'docker ps' | "$BASH"`, `dash <<<'docker ps'`;
-
-  - a setting passed as a word, which the child's shell holds: `env DK=docker bash child.sh` or `start_with_settings x DK=docker -- bash child.sh`, where `child.sh` runs `"$DK" ps`;
-
-  - a name it trusts, given a new meaning: an alias that makes `note` or `echo` run `eval`, `hash -p/usr/bin/docker note` with the path joined to the flag or `hash -p ./wrapper.sh note` that points a never-runs name at a script that runs docker, a function that shadows `type`, `which`, `command` or `hash`, `rig_docker` defined outside `rig-services.sh`, or `docker_call` redefined in the skill-scenario rig.
-
-  It cannot see what exists only at run time: a docker program built from pieces (`d=dock; d+=er`), printed by a command other than the PATH lookups, read from a file, or brought in by the environment the rig starts with; a name computed at run time (`${!name}`, `declare -n`); text `eval` runs that the rig computes; and a script the rig writes and then runs.
-  For child scripts and imports, use the [literal path and external marker forms](./rig.md#librigsh).
+  The rigs put a refusal program named `docker` first on `PATH`.
+  A call that looks up `docker` on this `PATH` fails, even through another shell or a wrapper.
+  Use `rig_docker` for a rig that chose Docker, or `docker_call` in the skill rig to run under the same deadline and output checks.
+  Only the bounded runner skips the refusal program when it looks up the client.
+  An unexercised code path that calls Docker directly is invisible until it runs.
+  A call that names an executable by absolute path or discards the rig's `PATH` does not go through this check.
+  The `rig-docker`, `rig-services`, `rig-containers`, `leftovers`, and `single-node-docker` suites exercise the shell adapter and the service, cleanup, and single-node paths with stand-in clients.
+  The skill-scenario `rig` and `docker-daemon` suites exercise the skill batch and controller preflight paths.
 
 - `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_url` where the run chose host services.
   It is the one place a rig's query branches on `rig_backend`.
