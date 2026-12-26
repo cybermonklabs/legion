@@ -7,7 +7,11 @@ body: |-
   only a vector with no room for the name ranks on its body alone.
   The boot logs which ranking it took and why.
   Once the server loads `pg_textsearch`, the next boot creates the extension,
-  builds the BM25 indexes and moves to BM25 by itself, and a search during the build misses no item.
+  builds the BM25 indexes and moves to BM25 by itself. A query with a positive lexeme misses no
+  eligible keyword candidate during the build. A condition-only query with no positive lexeme
+  uses the newest-item list only within a project scope; that list is unavailable while
+  `search_items_kind_written_at` is missing or invalid.
+  A bare-number search ignores issues the reader cannot see when assigning published key ranks.
   A database that already ranks with BM25 changes nothing. Dispatch now refuses to start, and says
   how to repair it, where the database holds `pg_textsearch` and its server no longer loads the
   library. The ERROR line about repacking `search_items` is logged only below `pg_textsearch` 1.7.0,

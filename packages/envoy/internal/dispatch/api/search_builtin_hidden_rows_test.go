@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -164,33 +167,65 @@ func TestHiddenRowsChangeNoBuiltinKeywordAnswer(t *testing.T) {
 	}
 
 	const pastReadable, pastHidden = 6, 10
-	past := func(hidden int) hiddenRowsAnswer {
-		t.Helper()
-		w := newHiddenRowsWorld(t)
-		w.database.TextVersionsReachMargin = asOfReachMargin
-		comment := func(issue, body string) {
-			t.Helper()
-			requireTaken(t, "post a comment on "+issue, w.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}), http.StatusCreated)
-		}
+	filled := storetest.Filled{Key: t.Name() + " same-readable-comments", Fill: func(_ context.Context, database *store.Store) error {
+		database.TextVersionsReachMargin = asOfReachMargin
+		requireBuiltinRanker(t, database)
+		handler, deps, served, stop := newStoppableTestServer(t, testServerOptions{store: database})
+		defer stop()
+		open := createInteractionIssue(t, handler, "CUTPUB", "The open log", "No matching text.").Key
+		createInteractionIssue(t, handler, "CUTPRV", "The private log", "Other text.")
+		seedMember(t, database, deps, unlistedPerson, "full", "")
+		accessWrite(t, database, "make CUTPRV private", func(tx pgx.Tx) error {
+			by := model.Actor{Kind: "user", ID: brokerTestPerson}
+			if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "CUTPRV", brokerTestPerson, by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "CUTPRV", model.ProjectPrivate, by)
+			return err
+		})
 		for n := range pastReadable {
-			comment(w.open, fmt.Sprintf("Entry %d. %s", n, strings.Repeat("The past harbor log by the lantern. ", n+1)))
+			response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+open+"/comments",
+				map[string]any{"body": fmt.Sprintf("Entry %d. %s", n, strings.Repeat("The past harbor log by the lantern. ", n+1))}, brokerTestPerson)
+			requireTaken(t, "post a comment on "+open, response, http.StatusCreated)
 		}
-		for n := range hidden {
-			comment(w.private, strings.Repeat("harbor lantern ", 10)+strconv.Itoa(n))
-		}
-		awaitBackgroundWrites(t, w.served)
-		safeHorizon(t, w.served)
-		cut := databaseCut(t, w.database)
-		fillTextVersionsPast(t, w.database, cut)
-		target := withAsOf(t, hiddenRowsTarget, cut)
-		if whole := hiddenRowsAnswerOf(t, brokerTestPerson, w.asPerson(t, http.MethodGet, target, nil)); whole.total != pastReadable+hidden {
-			t.Errorf("at a past time the reader of every project reads %+v, want %d comments", whole, pastReadable+hidden)
-		}
-		answer := w.reads(t, target)
-		answer.rows = nil
-		return answer
+		awaitBackgroundWrites(t, served)
+		safeHorizon(t, served)
+		return nil
+	}}
+	withoutDB := storetest.OpenFilled(t, filled)
+	withDB := storetest.OpenFilled(t, filled)
+	withoutDB.TextVersionsReachMargin = asOfReachMargin
+	withDB.TextVersionsReachMargin = asOfReachMargin
+	withoutHandler, _, _, withoutServer := newRegisteredTestServer(t, testServerOptions{store: withoutDB})
+	withHandler, _, _, withServer := newRegisteredTestServer(t, testServerOptions{store: withDB})
+	for n := range pastHidden {
+		response := dispatchRequest(t, withHandler, http.MethodPost, "/api/v1/issues/CUTPRV-1/comments",
+			map[string]any{"body": strings.Repeat("harbor lantern ", 10) + strconv.Itoa(n)}, brokerTestPerson)
+		requireTaken(t, "post a comment on CUTPRV-1", response, http.StatusCreated)
 	}
-	if with, without := past(pastHidden), past(0); !with.equal(without) || with.total != pastReadable {
+	awaitBackgroundWrites(t, withoutServer)
+	awaitBackgroundWrites(t, withServer)
+	safeHorizon(t, withoutServer)
+	safeHorizon(t, withServer)
+	cut := databaseCut(t, withDB)
+	fillTextVersionsPast(t, withoutDB, cut)
+	fillTextVersionsPast(t, withDB, cut)
+	target := withAsOf(t, hiddenRowsTarget, cut)
+	for _, world := range []struct {
+		handler http.Handler
+		hidden  int
+	}{{withoutHandler, 0}, {withHandler, pastHidden}} {
+		if whole := hiddenRowsAnswerOf(t, brokerTestPerson, dispatchRequest(t, world.handler, http.MethodGet, target, nil, brokerTestPerson)); whole.total != pastReadable+world.hidden ||
+			whole.reachable != pastReadable+world.hidden || len(whole.rows) != pastReadable+world.hidden || whole.capped {
+			t.Errorf("at a past time the reader of every project reads %+v, want %d comments", whole, pastReadable+world.hidden)
+		}
+	}
+	without := hiddenRowsAnswerOf(t, unlistedPerson, dispatchRequest(t, withoutHandler, http.MethodGet, target, nil, unlistedPerson))
+	with := hiddenRowsAnswerOf(t, unlistedPerson, dispatchRequest(t, withHandler, http.MethodGet, target, nil, unlistedPerson))
+	if len(without.rows) != pastReadable || without.total != pastReadable || without.reachable != pastReadable || without.capped {
+		t.Errorf("at a past time before any hidden row the reader reads %+v, want each of the %d readable comments, counted once", without, pastReadable)
+	}
+	if !with.equal(without) || with.total != pastReadable {
 		t.Errorf("at a past time after hidden rows were written the reader reads %+v, and where none was written %+v", with, without)
 	}
 }

@@ -442,7 +442,9 @@ A database that ranks with the built-in text search moves to BM25 by itself once
    Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of Dispatch.
 
 3. Wait for `dispatch: keyword search ranks with BM25`.
-   Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`, and no item is left out.
+   Until every search index is built, a search answers from the built-in read and carries `degraded: indexes_building`.
+   For a query with a positive lexeme, missing BM25 indexes leave no eligible keyword candidate out.
+   A query with conditions but no positive lexeme, such as `the -ferry`, uses the newest-item list only within a project scope; that list is unavailable while `search_items_kind_written_at` is missing or invalid.
 
 The move rests on a record that a boot with the built-in ranking writes in the table `search_builtin_ranking`.
 A database that has only ranked with BM25 holds no such record, so there a search reads around a missing index, as above, and the ranking stays BM25.

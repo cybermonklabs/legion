@@ -233,7 +233,7 @@ var (
 	githubAppClientIdRe = regexp.MustCompile(`^(Iv1\.[0-9a-f]{16}|Iv23li[A-Za-z0-9]{14})$`)
 	identifierRe        = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	peerKeyRe           = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	officialPostgresRe  = regexp.MustCompile(`^(?:(?:(?:index\.)?docker\.io/)?(?:library/)?|public\.ecr\.aws/docker/library/)postgres:([0-9]+)`)
+	officialPostgresRe  = regexp.MustCompile(`^(?:(?:(?:docker\.io|index\.docker\.io|registry-1\.docker\.io|registry\.hub\.docker\.com)/)?(?:library/)?|public\.ecr\.aws/docker/library/)postgres:([0-9]+)`)
 )
 
 func officialPostgresBelow17(image string) bool {

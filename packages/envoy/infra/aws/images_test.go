@@ -82,13 +82,23 @@ func TestDatabaseClientImage(t *testing.T) {
 
 func TestAClientImageBelowTheServersMajorIsRefused(t *testing.T) {
 	for image, refused := range map[string]bool{
-		"postgres:16.11-alpine":         true,
-		"postgres:9.6-alpine":           true,
-		"docker.io/library/postgres:16": true,
+		"postgres:16.11-alpine":                                                              true,
+		"postgres:9.6-alpine":                                                                true,
+		"docker.io/library/postgres:16":                                                      true,
+		"library/postgres:16.11-alpine":                                                      true,
+		"index.docker.io/library/postgres:16.11-alpine":                                      true,
+		"registry-1.docker.io/library/postgres:16.11-alpine":                                 true,
+		"registry.hub.docker.com/library/postgres:16.11-alpine":                              true,
 		"public.ecr.aws/docker/library/postgres:15-alpine@sha256:" + strings.Repeat("0", 64): true,
-		"postgres:17.11-alpine":        false,
-		"postgres:alpine3.20":          false,
-		"example.registry/postgres:16": false,
+		"postgres:17.11-alpine":                                                              false,
+		"library/postgres:17.12-alpine":                                                      false,
+		"docker.io/library/postgres:17.12-alpine":                                            false,
+		"index.docker.io/library/postgres:17.12-alpine":                                      false,
+		"registry-1.docker.io/library/postgres:17.12-alpine":                                 false,
+		"registry.hub.docker.com/library/postgres:17.12-alpine":                              false,
+		"public.ecr.aws/docker/library/postgres:17.12-alpine":                                false,
+		"postgres:alpine3.20":                                                                false,
+		"example.registry/postgres:16":                                                       false,
 	} {
 		t.Run(image, func(t *testing.T) {
 			args := minimalDispatchArgs()
