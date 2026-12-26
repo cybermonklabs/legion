@@ -72,7 +72,7 @@ func issueRefKeysOn(ctx context.Context, q queryer, ref string) ([]string, error
 		return nil, err
 	}
 	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_external_links where url = any($1) order by issue_key
+		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
 	`, externalURLs(repo, number))
 	if err != nil {
 		return nil, err
