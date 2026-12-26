@@ -86,7 +86,7 @@ func TestAKeyedPodGetsItsOwnRoundAndIsReplacedThroughItsOwnClaim(t *testing.T) {
 		t.Fatalf("replaced %+v before the keyed reviewer answered, want no replacement", replaced)
 	}
 
-	rig.signal(claim.RoleReviewer, "a1b2c3d")
+	rig.signal(claim.RoleReviewer)
 	rig.settleAll()
 	rig.tick()
 	replaced := rig.awaitReplacement(1, "of the keyed pod once its reviewer answered")

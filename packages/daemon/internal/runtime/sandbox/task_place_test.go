@@ -541,7 +541,7 @@ func TestTreeCleanupDeletesTheTaskPodAndIssuePod(t *testing.T) {
 	testPlacedPodRemoval(t, func(g *rig) error { return g.r.CleanupTree(g.ctx, testTree) })
 }
 
-func TestSuspendingATaskSandboxEndsThatPodAndKeepsTheIssuePod(t *testing.T) {
+func TestSuspendingAPlacedTaskSandboxEndsThatPodAndKeepsTheIssuePod(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withWaitsToTheirSpan())
 	shared := g.spawn(rootSpec(t))
