@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -83,15 +82,13 @@ func (r *buildRig) lostRun(run jobRun) BuildRead {
 	return r.read()
 }
 
-// TestMergeBotBuildServiceRun is c-build-recovery: each end of a run in "What counts as a
-// result", and each limit at its boundary.
 func TestMergeBotBuildServiceRun(t *testing.T) {
 	t.Parallel()
 	failedLabel := "//a:a_test"
 	t.Run("passed", func(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
-		if read := r.partsRun(nil); read.State != BuildPassed {
+		if read := r.partsRun(nil).forDecision(); read.State != BuildPassed {
 			t.Fatalf("state %v (%s), want passed", read.State, read.Reason)
 		}
 		b, stagings := r.bot()
@@ -100,8 +97,21 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			t.Fatalf("the staging ended %v, want passed so that the group lands", stagings.ended)
 		}
 		results, evidence := r.jr.kinds(BuildResult), r.jr.kinds(BuildEvidence)
-		if len(results) != 1 || results[0].Result != "passed" || len(evidence) != 3 || evidence[1].Digest == "" || len(evidence[1].Objects) != 3 || evidence[1].GroupExit != "0 0" {
+		if len(results) != 1 || results[0].Result != "passed" || len(evidence) != 3 || evidence[1].Digest == "" || len(evidence[1].Objects) != 5 || evidence[1].GroupExit != "0 0" {
 			t.Fatalf("results %+v, evidence %+v: want the pass and each Job's manifest recorded", results, evidence)
+		}
+		if len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
+			t.Fatalf("result %+v, publications %+v; want one publication bound to the accepted result", results[0], r.publications)
+		}
+		reports := r.publications[0].batch.Reports
+		if len(reports) != 2 || reports[0].Target != "//a:a_test" || reports[1].Target != "//b:b_test" {
+			t.Fatalf("reports = %+v; want both planned tests", reports)
+		}
+		for _, report := range reports {
+			if report.Result != "PASSED" || report.MissingOutput || len(report.Cases) != 1 ||
+				report.Cases[0].Name != "fixture.WorkerTest.TestReportCase" || report.Cases[0].Status != "PASSED" {
+				t.Fatalf("report = %+v; want the executed worker case to pass", report)
+			}
 		}
 	})
 	t.Run("failed_test_exit0", func(t *testing.T) {
@@ -135,6 +145,18 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if !slices.Contains(labels, failedLabel) || !slices.Contains(labels, "//b:lib") {
 			t.Fatalf("failed targets %v; want the blocked test counted with the build failure", labels)
 		}
+		if read.TargetReports == nil {
+			t.Fatal("accepted build failure has no target reports")
+		}
+		for _, report := range read.TargetReports.Reports {
+			if report.Target == failedLabel {
+				if report.Failure != "SKIPPED:" || report.Result != "" || report.MissingOutput || len(report.Cases) != 0 {
+					t.Fatalf("blocked test report = %+v; want only the Bazel skip reason", report)
+				}
+				return
+			}
+		}
+		t.Fatalf("no target report for blocked test %s", failedLabel)
 	})
 	t.Run("failed_unknown", func(t *testing.T) {
 		t.Parallel()
@@ -183,7 +205,6 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 			parts := r.toParts(jobRun{})
 			objects := r.partObjects(1, 0, nil)
 			off := r.partObjects(2, 0, nil)
-			objects[BuildPartObject] = []byte(strings.Replace(string(objects[BuildPartObject]), `"part":1`, `"part":1`, 1))
 			objects[BuildPartObject] = mustJSON(func() buildPart {
 				p := r.plan()
 				return buildPart{Commit: r.s.SHA, Base: p.Base, BaseFiles: p.BaseFiles, TargetsSHA256: p.TargetsSHA256, Part: 1, Arch: "amd64", Share: p.Parts[1].Targets}
@@ -297,11 +318,30 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		if _, err := r.tester.step(context.Background(), b, r.s, r.push, r.now, &causeCache{}); err == nil {
 			t.Fatal("the cut-off end reported no error")
 		}
-		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Worker: r.wk, Bucket: r.bkt, Journal: r.jr}
+		r.tester = &BuildTester{Settings: r.tester.Settings, Manager: newFakeManager(), Worker: r.wk, Bucket: r.bkt, Journal: r.jr,
+			PublishTargetReports: r.tester.PublishTargetReports}
 		b.BuildTester = r.tester
 		r.stepBot(b)
 		if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) || len(stagings.pushes) != 0 {
 			t.Fatalf("after the restart the staging ended %v with pushes %v, want the recorded pass", stagings.ended, stagings.pushes)
+		}
+		results := r.jr.kinds(BuildResult)
+		if len(results) != 1 || len(r.publications) != 1 || results[0].TargetReportsDigest != r.publications[0].digest {
+			t.Fatalf("restart left results %+v and publications %+v; want exactly the original accepted publication", results, r.publications)
+		}
+	})
+	t.Run("old_result_replayed_without_reports", func(t *testing.T) {
+		t.Parallel()
+		r := newBuildRig(t)
+		if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "passed"}); err != nil {
+			t.Fatal(err)
+		}
+		b, stagings := r.bot()
+		r.stepBot(b)
+		if len(stagings.ended) != 0 || len(stagings.pushes) != 1 || len(r.jr.kinds(BuildResult)) != 1 ||
+			len(r.publications) != 0 || len(r.mgr.creates) != 0 {
+			t.Fatalf("old pass gave ends %v, pushes %v, publications %v, new Jobs %v; want a rerun request without using the incomplete pass",
+				stagings.ended, stagings.pushes, r.publications, r.mgr.creates)
 		}
 	})
 	t.Run("failed_readable_incomplete_alone", func(t *testing.T) {
@@ -324,11 +364,11 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 		t.Parallel()
 		r := newBuildRig(t)
 		objects := r.partObjects(1, 3, nil)
-		label := r.plan().Parts[0].Targets[0]
-		objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"a"}}},"testSummary":{"overallStatus":"FAILED"}}`+"\n"+
-			`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label) + bepEnd(3))
-		if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
-			t.Fatalf("state %v (%s), want the failure to reach R5", read.State, read.Reason)
+		const output = "testlogs/a/a_test/test.xml"
+		objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bepTwoConfigurations(failedLabel, output) + bepEnd(3))
+		objects[output] = []byte(twoConfigurationXML)
+		if read := r.partsRun(map[int]jobRun{1: {objects: objects}}).forDecision(); read.State != BuildFailed || read.MissingTestOutput != "" {
+			t.Fatalf("state %v (%s), missing test output %q; want the failure with both configurations' reports", read.State, read.Reason, read.MissingTestOutput)
 		}
 	})
 	t.Run("complete_between_reads", func(t *testing.T) {
@@ -386,9 +426,6 @@ func TestMergeBotBuildServiceRun(t *testing.T) {
 	})
 }
 
-// TestMergeBotBuildServiceCreate covers a create with no answer while another sender's Job of
-// the same name and token is present: no delete reaches the manager, and the staging runs again
-// under a new name.
 func TestMergeBotBuildServiceCreate(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -417,8 +454,6 @@ func TestMergeBotBuildServiceCreate(t *testing.T) {
 	}
 }
 
-// TestMergeBotBuildServiceTester covers the tester of each staging: a staging keeps the tester
-// that started it, and a change of the setting takes effect at the next staging.
 func TestMergeBotBuildServiceTester(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -441,9 +476,6 @@ func TestMergeBotBuildServiceTester(t *testing.T) {
 	}
 }
 
-// TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging: a bot set to the build-service tester
-// with no build-service tester refuses to start a staging, with its reason, and never starts one
-// on GitHub's tester in its place.
 func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 	t.Parallel()
 	stagings := &buildStagings{}

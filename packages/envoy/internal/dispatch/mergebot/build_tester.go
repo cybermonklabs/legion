@@ -66,6 +66,7 @@ type BuildRead struct {
 	Cause             *Cause
 	MissingTestOutput string
 	Replayed          bool
+	reportsRecorded   bool
 }
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
@@ -73,7 +74,8 @@ func replayResult(events []BuildEvent) (BuildRead, bool) {
 		if e.Kind != BuildResult {
 			continue
 		}
-		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true}
+		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true,
+			reportsRecorded: e.TargetReportsDigest != ""}
 		switch e.Result {
 		case "passed":
 			read.State = BuildPassed
@@ -221,7 +223,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	evidence := make([]buildTrusted, len(parts))
 	for i, j := range parts {
-		trusted, why, err := t.trustJob(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject}, &budget)
+		trusted, why, err := t.trustJob(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags}, &budget)
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -251,7 +253,6 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		recorded = append(recorded, evidenceOf(j, evidence[i]))
 	}
 	reports := []BuildTargetReport{}
-	reportsComplete := true
 	for i, j := range parts {
 		partIndex := slices.IndexFunc(p.Parts, func(pp buildPlanPart) bool { return pp.Part == j.part })
 		if partIndex < 0 {
@@ -271,13 +272,9 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		if len(outcome.failed) > 0 {
 			failures.Jobs = append(failures.Jobs, FailedJob{Name: j.name, Evidence: outcome.evidence})
 		}
-		reportsComplete = reportsComplete && outcome.reports != nil
 		reports = append(reports, outcome.reports...)
 	}
-	read := BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded}
-	if reportsComplete {
-		read.TargetReports = buildTargetBatch(s, push.N, p.Targets, reports)
-	}
+	read := BuildRead{State: BuildPassed, Moved: moved, Evidence: recorded, TargetReports: buildTargetBatch(s, push.N, p.Targets, reports)}
 	if len(failures.Jobs) > 0 {
 		read.State, read.Failures = BuildFailed, failures
 	}
@@ -313,6 +310,9 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, req build
 		return err
 	}
 	if err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobIntent, Job: req.Name, Token: req.Token, Role: req.Role, Part: req.Part, Arch: req.Arch, At: now}); err != nil {
+		if errors.Is(err, ErrBuildJobIntentExists) {
+			return nil
+		}
 		return err
 	}
 	name, uid, err := t.Manager.CreateJob(ctx, job)
@@ -510,6 +510,10 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 
 func (read BuildRead) forDecision() BuildRead {
 	if read.TargetReports == nil {
+		if read.Replayed && !read.reportsRecorded && (read.State == BuildPassed || read.State == BuildFailed) {
+			read.State = BuildNoResult
+			read.Reason = "the accepted build has no recorded target reports"
+		}
 		return read
 	}
 	for _, report := range read.TargetReports.Reports {
@@ -567,11 +571,7 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 	return t.append(ctx, s, push, e)
 }
 
-func (b *Bot) advanceMainBuild(ctx context.Context, repo string) error {
-	store, ok := b.Stagings.(LandStore)
-	if !ok {
-		return errors.New("the merge bot has no landing store for pending main builds")
-	}
+func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string) error {
 	intent, found, err := store.NextMainBuild(ctx, repo)
 	if err != nil || !found {
 		return err
@@ -585,6 +585,9 @@ func (b *Bot) advanceMainBuild(ctx context.Context, repo string) error {
 	push := StagingPush{N: intent.Push, Ref: "refs/heads/main"}
 	now := time.Now().UTC()
 	t := b.BuildTester
+	if t == nil {
+		return errBuildTesterMissing
+	}
 	read, err := t.Read(ctx, s, push, now)
 	if err != nil {
 		return err

@@ -11,28 +11,53 @@ jq -n --arg commit "$MB_COMMIT" --arg base "$MB_BASE" --arg options "$MB_BAZEL_O
 	 dropped: ($dropped | split("\n") | map(select(. != "") | split(" ") | {label: .[0], reason: .[1]})),
 	 parts: ([range(1; $parts + 1) as $p | {part: $p, arch: "amd64", targets: [$rows[] | select(.part == $p) | .label]}]
 		+ ([$rows[] | select(.part == $parts + 1) | .label] as $arm | if $arm == [] then [] else [{part: ($parts + 1), arch: "arm64", targets: $arm}] end))}' >"$out/plan.json"
-bazel query --output=streamed_jsonproto --proto:output_rule_attrs=tags,data,args,env,test,service \
-	'kind(".*_test rule", //...)' >"$out/test-owners.jsonl"
+bazel query --output=streamed_jsonproto --proto:output_rule_attrs=tags,args,env,srcs,test,service \
+	'kind(".*_test rule|service_test_binary rule|sh_binary rule", //...)' >"$out/test-owners.jsonl"
 jq -n --slurpfile graph "$out/test-owners.jsonl" --rawfile kinds "$out/label-kinds.every" '
 	def attributes($r; $key): first($r.attribute[]? | select(.name == $key)) // {};
 	def labels($owner):
 		sub("^@@"; "") | if startswith(":") then ($owner | split(":")[0]) + . else . end;
-	def words($r):
-		attributes($r; "args").stringListValue[]?, attributes($r; "env").stringDictValue[]?.value;
-	def runner_links($r):
-		(if $r.ruleClass == "timed_service_test" then attributes($r; "service").stringValue // empty
-		elif $r.ruleClass == "service_test" then attributes($r; "test").stringValue // empty
-		else empty end),
-		((attributes($r; "data").stringListValue // [] | map(labels($r.name))) as $data |
-			words($r) | scan("\\$\\((?:rootpath|rlocationpath|location) ([^[:space:]()]+)\\)") | .[0] |
-			labels($r.name) | select(. as $label | $data | index($label)));
+	def runfile($owner):
+		select(type == "string") |
+		capture("^\\$\\((?:rootpath|rlocationpath|location) (?<label>[^[:space:]()]+)\\)$").label | labels($owner);
+	def env($r; $name):
+		first(attributes($r; "env").stringDictValue[]? | select(.key == $name) | .value) // "";
+	def go_inner:
+		if .[0] == "--tagged" then .[4:] | go_inner
+		elif .[0] == "--shard" then .[3:] | go_inner
+		elif .[0] == "--check" or .[0] == "--native" then .[2:] | go_inner
+		else .[0] end;
+	def shell_launch($r; $entry; $args):
+		if $entry == "//bazel/sh:deadline.sh" then
+			($args[1] | runfile($r.name)) as $real | shell_launch($r; $real; $args[2:])
+		elif $entry == "//bazel/tools:with-tools.sh" then
+			(env($r; "LEGION_WRAPPED_TEST") | runfile($r.name)) as $real |
+			select($real != $entry and $real != "//bazel/sh:deadline.sh") | shell_launch($r; $real; $args)
+		elif $entry == "//bazel/go:wrapper.sh" then $args | go_inner | runfile($r.name)
+		else $entry end;
+	def runner_links($r; $by_name):
+		(attributes($r; "args").stringListValue // []) as $args |
+		(if $r.ruleClass == "timed_service_test" then
+			(attributes($r; "service").stringValue | labels($r.name)) as $service |
+			select(($args[1] | runfile($r.name)) == $service) | $service
+		elif $r.ruleClass == "service_test" or $r.ruleClass == "service_test_binary" then
+			(attributes($r; "test").stringValue | labels($r.name)) as $run | $by_name[$run] as $runner |
+			$run,
+			(select((attributes($runner; "srcs").stringListValue // [] | map(labels($runner.name))) == ["//bazel/go:service-test-run.sh"]) |
+				select((env($runner; "SERVICE_TEST_INNER") | runfile($runner.name)) == "//bazel/go:wrapper.sh") |
+				$args | go_inner | runfile($r.name))
+		elif $r.ruleClass == "sh_test" then
+			(attributes($r; "srcs").stringListValue // []) as $srcs |
+			select($srcs | length == 1) | shell_launch($r; ($srcs[0] | labels($r.name)); $args)
+		else empty end) | . as $child | select($by_name[$child] != null);
 	def public_owners($rules; $parents; $label; $seen):
 		($parents[$label] // [])[] | select(. as $p | ($seen | index($p)) == null) | . as $p |
-		if ($rules[$p].tags | index("manual")) == null then $p
+		if ($rules[$p].class | endswith("_test")) and ($rules[$p].tags | index("manual")) == null then $p
 		else public_owners($rules; $parents; $p; $seen + [$p]) end;
 	[$graph[] | select(.type == "RULE") | .rule | .name |= sub("^@@"; "")] as $rules |
-	INDEX($rules[] | {name, tags: attributes(.; "tags").stringListValue // []}; .name) as $by_name |
-	(reduce $rules[] as $r ({}; reduce (runner_links($r) | labels($r.name)) as $child
+	INDEX($rules[] | {name, class: .ruleClass, tags: attributes(.; "tags").stringListValue // []}; .name) as $by_name |
+	INDEX($rules[]; .name) as $graph_by_name |
+	(reduce $rules[] as $r ({}; reduce runner_links($r; $graph_by_name) as $child
 		(.; .[$child] += [$r.name]))) as $parents |
 	[$kinds | split("\n")[] | select(. != "") | split(" ") |
 		{label: .[-1], test: (.[0] | endswith("_test"))} |

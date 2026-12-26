@@ -83,6 +83,7 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 	file := buildTesterFile(t)
 	for _, row := range []struct {
 		name, mode, tester, document, wantProblem string
+		keepBuildFile                             bool
 	}{
 		{name: "build_land_missing", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, wantProblem: "required"},
 		{name: "build_land_valid", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: document},
@@ -90,6 +91,8 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 		{name: "build_land_malformed", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "not-a-uuid", wantProblem: "invalid"},
 		{name: "build_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterBuild},
 		{name: "github_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterGitHub},
+		{name: "github_land_recover_build_missing", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, wantProblem: "required"},
+		{name: "github_land_recover_build_valid", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, document: document},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{
@@ -98,9 +101,9 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 				"DISPATCH_MERGE_BOT_MODES":         repo + "=" + row.mode,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   repo + "=4",
 			}
-			build := row.tester == mergebot.TesterBuild
+			build := row.tester == mergebot.TesterBuild || row.keepBuildFile
+			env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = row.tester
 			if build {
-				env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = row.tester
 				env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = file
 			}
 			if row.document != "" {

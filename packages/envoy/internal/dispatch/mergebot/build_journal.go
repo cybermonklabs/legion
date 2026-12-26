@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -116,6 +117,8 @@ type BuildEvent struct {
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
 }
+
+var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
 // BuildJournal is the build-service tester's journal.
 type BuildJournal interface {

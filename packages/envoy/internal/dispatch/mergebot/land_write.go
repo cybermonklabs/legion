@@ -119,6 +119,7 @@ func (a MergeAction) of(unit []Member) bool {
 }
 
 type LandStore interface {
+	mainFailureRecords
 	Merges(ctx context.Context, repo string, staging uuid.UUID) ([]MergeAction, error)
 	UnsettledMerges(ctx context.Context, repo string) ([]MergeAction, error)
 	JournalHeads(ctx context.Context, repo string) ([]MergeLayer, error)

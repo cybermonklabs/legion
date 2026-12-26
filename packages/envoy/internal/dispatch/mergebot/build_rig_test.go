@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -316,6 +317,11 @@ var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metad
 {"name":"RT_CLAIM","value":"out/legion/legion-rt-template-run/one-shot-claim"}]}],
 "containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
 
+type buildReportPublication struct {
+	batch  BuildTargetReportBatch
+	digest string
+}
+
 type buildRig struct {
 	t          *testing.T
 	tester     *BuildTester
@@ -329,6 +335,8 @@ type buildRig struct {
 	targets    []buildTarget
 	armTargets []string
 	podN       int
+
+	publications []buildReportPublication
 }
 
 func newBuildRig(t *testing.T) *buildRig {
@@ -346,8 +354,26 @@ func newBuildRig(t *testing.T) *buildRig {
 		Settings: BuildSettings{Namespace: "builds", Worker: rigWorker, TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
 			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond}.WithDefaults(),
 		Manager: r.mgr, Worker: r.wk, Bucket: r.bkt, Journal: r.jr,
+
+		PublishTargetReports: r.publishTargetReports,
 	}
 	return r
+}
+
+func (r *buildRig) publishTargetReports(_ context.Context, repo, run, commit string, body []byte) error {
+	var batch BuildTargetReportBatch
+	if err := json.Unmarshal(body, &batch); err != nil {
+		return fmt.Errorf("decode published target reports: %w", err)
+	}
+	wantRun := fmt.Sprintf("%s/%d", r.s.ID, r.push.N)
+	if repo != r.s.Repo || run != wantRun || commit != r.s.SHA || batch.Run != run || batch.Commit != commit {
+		return fmt.Errorf("published %s %s %s with body for %s %s; want %s %s %s", repo, run, commit, batch.Run, batch.Commit, r.s.Repo, wantRun, r.s.SHA)
+	}
+	if batch.Reports == nil || batch.Selection == nil || batch.Selection.Commit != commit || batch.Selection.Base != r.s.BaseSHA {
+		return fmt.Errorf("published target reports with the wrong selection for %s: %+v", run, batch)
+	}
+	r.publications = append(r.publications, buildReportPublication{batch: batch, digest: sha256Hex(body)})
+	return nil
 }
 
 // NewBuildLandingRigForTest lets the landing fixtures publish results through the worker's object interface.
@@ -648,36 +674,84 @@ func (r *buildRig) planObjects() map[string][]byte {
 	return map[string][]byte{BuildPlanObject: mustJSON(p), BuildInventoryObject: mustJSON(inventory)}
 }
 
-func bepLine(label, result string) string {
-	switch result {
-	case "failed":
-		return fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}`, label)
-	case "build_failed":
-		return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":false}}`, label)
-	case "aborted":
-		return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"aborted":{"reason":"SKIPPED"}}`, label)
-	}
-	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":true}}`+"\n"+
-		`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`, label, label)
+func bepCompletion(label, config string, success bool) string {
+	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q,"configuration":{"id":%q}}},"completed":{"success":%t}}`+"\n", label, config, success)
 }
+
+func bepAttempt(label, config, status, output string) string {
+	return fmt.Sprintf(`{"id":{"testResult":{"label":%q,"configuration":{"id":%q},"run":1,"shard":1,"attempt":1}},"testResult":{"status":%q,"testActionOutput":[{"name":"test.xml","uri":%q}]}}`+"\n",
+		label, config, status, "file:///worker/bazel-out/"+output)
+}
+
+func bepSummary(label, config, status string) string {
+	return fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":%q}}},"testSummary":{"overallStatus":%q,"totalRunCount":1,"runCount":1,"shardCount":1,"attemptCount":1}}`+"\n",
+		label, config, status)
+}
+
+func bepTwoConfigurations(label, output string) string {
+	firstOutput := strings.TrimSuffix(output, "test.xml") + "test_attempts/attempt_1.xml"
+	return bepCompletion(label, "a", true) + bepAttempt(label, "a", "FAILED", firstOutput) + bepSummary(label, "a", "FAILED") +
+		bepCompletion(label, "b", true) + bepAttempt(label, "b", "PASSED", output) + bepSummary(label, "b", "PASSED")
+}
+
+const (
+	passingRigCase       = `<testcase classname="fixture.WorkerTest" name="TestReportCase"/>`
+	failingRigCase       = `<testcase classname="fixture.WorkerTest" name="TestReportCase"><failure message="widget never became ready"/></testcase>`
+	twoConfigurationXML = `<testsuites><testsuite name="failed">` + failingRigCase +
+		`</testsuite><testsuite name="passed">` + passingRigCase + `</testsuite></testsuites>`
+)
 
 func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[string][]byte {
 	p := r.plan()
 	part := p.Parts[i-1]
 	own := buildPart{Commit: r.s.SHA, Base: p.Base, BazelOptions: p.BazelOptions, BaseFiles: p.BaseFiles,
 		TargetsSHA256: p.TargetsSHA256, Part: i, Arch: part.Arch, Share: part.Targets}
-	data, _ := json.Marshal(own)
-	var bep []string
-	for _, l := range part.Targets {
-		result := results[l]
-		if result == "" {
-			result = "passed"
-		}
-		if result != "missing" {
-			bep = append(bep, bepLine(l, result))
-		}
+	objects := map[string][]byte{BuildPartObject: mustJSON(own)}
+	tags := map[string][]string{}
+	var bep strings.Builder
+	if len(part.Targets) == 0 {
+		exit = 4
+	} else {
+		bep.WriteString(bepIdentity(r.s.SHA, p.Base))
 	}
-	return map[string][]byte{BuildPartObject: data, BuildBEPObject: []byte(bepIdentity(r.s.SHA, p.Base) + strings.Join(bep, "\n") + "\n" + bepEnd(exit)), BuildExitObject: []byte(fmt.Sprintf("%d 0\n", exit))}
+	for _, label := range part.Targets {
+		isTest := slices.ContainsFunc(r.targets, func(target buildTarget) bool { return target.Label == label && target.Test })
+		if isTest {
+			tags[label] = []string{}
+		}
+		result := results[label]
+		const config = "k8"
+		switch result {
+		case "missing":
+			continue
+		case "build_failed":
+			bep.WriteString(bepCompletion(label, config, false))
+			continue
+		case "aborted":
+			fmt.Fprintf(&bep, `{"id":{"targetCompleted":{"label":%q,"configuration":{"id":%q}}},"aborted":{"reason":"SKIPPED"}}`+"\n", label, config)
+			continue
+		}
+		bep.WriteString(bepCompletion(label, config, true))
+		if !isTest {
+			continue
+		}
+		pkg, name, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+		output := path.Join("testlogs", pkg, name, "test.xml")
+		status, testCase := "PASSED", passingRigCase
+		if result == "failed" {
+			status, testCase = "FAILED", failingRigCase
+		}
+		bep.WriteString(bepAttempt(label, config, status, output))
+		bep.WriteString(bepSummary(label, config, status))
+		objects[output] = []byte(`<testsuite name="worker">` + testCase + `</testsuite>`)
+	}
+	if len(part.Targets) != 0 {
+		bep.WriteString(bepEnd(exit))
+	}
+	objects[BuildBEPObject] = []byte(bep.String())
+	objects[BuildExitObject] = []byte(fmt.Sprintf("%d 0\n", exit))
+	objects[buildTargetTags] = mustJSON(tags)
+	return objects
 }
 
 func bepIdentity(commit, base string) string {

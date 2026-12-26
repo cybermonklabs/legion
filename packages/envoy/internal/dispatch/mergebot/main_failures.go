@@ -141,10 +141,9 @@ func (b *Bot) RecordMainFailureStep(ctx context.Context, repo string) error {
 }
 
 func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int64) (int64, error) {
-	store, stored := b.Stagings.(mainFailureRecords)
-	reads, readable := b.StagingGitHub.(LandReads)
-	if !stored || !readable {
-		return after, nil
+	store, ok := b.Stagings.(LandStore)
+	if !ok {
+		return after, errors.New("the merge bot has no landing store for main failures")
 	}
 	owed, err := store.PendingMainFailureRecords(ctx, repo, after, 100)
 	if err != nil {
@@ -155,7 +154,7 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 	}
 	var pending error
 	for _, batch := range owed {
-		if err := b.writeMainFailureBatch(ctx, store, reads, repo, batch); err != nil {
+		if err := b.writeMainFailureBatch(ctx, store, repo, batch); err != nil {
 			pending = errors.Join(pending, fmt.Errorf("write main failures from staging %s push %d: %w", batch.Run.Staging, batch.Run.Push, err))
 		}
 		after = batch.ID
@@ -166,16 +165,7 @@ func (b *Bot) recordMainFailurePage(ctx context.Context, repo string, after int6
 	return after, pending
 }
 
-func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, reads LandReads, repo string, batch MainFailureBatch) error {
-	if !batch.Main {
-		commit, err := reads.Commit(ctx, repo, batch.Commit)
-		if err != nil {
-			return err
-		}
-		if commit.Tree != batch.Tree {
-			return fmt.Errorf("the confirmed main commit %s does not have the tested tree", batch.Commit)
-		}
-	}
+func (b *Bot) writeMainFailureBatch(ctx context.Context, store mainFailureRecords, repo string, batch MainFailureBatch) error {
 	events, err := store.BuildEvents(ctx, repo, batch.Run.Staging, batch.Run.Push)
 	if err != nil {
 		return err

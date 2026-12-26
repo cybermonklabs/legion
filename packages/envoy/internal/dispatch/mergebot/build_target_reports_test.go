@@ -2,14 +2,15 @@ package mergebot
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 )
 
-const cachedBuildReportBEP = `{"id":{"testResult":{"label":"//a:a_test","run":1,"shard":1,"attempt":1}},"testResult":{"executionInfo":{"cachedRemotely":true},"testActionOutput":[{"name":"test.xml","uri":"bytestream://cache.invalid/blobs/a/10"}]}}
-{"id":{"targetCompleted":{"label":"//a:a_test"}},"completed":{"success":true}}
-{"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"PASSED"}}
-`
+func cachedBuildReportBEP(xml string) string {
+	return fmt.Sprintf(`{"id":{"testResult":{"label":"//a:a_test","configuration":{"id":"k8"},"run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED","executionInfo":{"cachedRemotely":true},"testActionOutput":[{"name":"test.xml","uri":"bytestream://cache.invalid/blobs/%s/%d"}]}}`+"\n", sha256Hex([]byte(xml)), len(xml)) +
+		bepCompletion("//a:a_test", "k8", true) + bepSummary("//a:a_test", "k8", "PASSED")
+}
 
 const buildReportJUnit = `<testsuites><testsuite name="fixture"><testcase classname="pkg.Suite" name="success"/><testcase name="broken"><failure/></testcase><testcase name="unevaluated"><skipped/></testcase></testsuite></testsuites>`
 
@@ -20,13 +21,12 @@ func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[strin
 	r := newBuildRig(t)
 	primary := r.partObjects(1, exit, nil)
 	primary[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bep + "\n" + bepEnd(exit))
-	primary["target-tags.json"] = []byte(`{"//a:a_test":["external"]}`)
+	primary[buildTargetTags] = []byte(`{"//a:a_test":["external"]}`)
+	delete(primary, buildReportXMLPath)
 	for name, body := range xmls {
 		primary[name] = []byte(body)
 	}
-	other := r.partObjects(2, 0, nil)
-	other["target-tags.json"] = []byte(`{"//b:b_test":[]}`)
-	read := r.partsRun(map[int]jobRun{1: {objects: primary}, 2: {objects: other}})
+	read := r.partsRun(map[int]jobRun{1: {objects: primary}})
 	wantState := BuildPassed
 	if exit != 0 {
 		wantState = BuildFailed
@@ -34,12 +34,11 @@ func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[strin
 	if read.State != wantState {
 		t.Fatalf("state = %v (%s), want %v", read.State, read.Reason, wantState)
 	}
-	field := reflect.ValueOf(read).FieldByName("TargetReports")
-	if !field.IsValid() || field.IsNil() {
+	if read.TargetReports == nil {
 		t.Fatal("the accepted build evidence contains no target report batch")
 	}
 	var batch struct{ Reports []map[string]any }
-	if err := json.Unmarshal(mustJSON(field.Interface()), &batch); err != nil {
+	if err := json.Unmarshal(mustJSON(read.TargetReports), &batch); err != nil {
 		t.Fatal(err)
 	}
 	for _, report := range batch.Reports {
@@ -53,7 +52,7 @@ func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[strin
 
 func TestBuildTargetReportsCachedXMLKeepsCases(t *testing.T) {
 	t.Parallel()
-	report, _ := buildTargetReportFixture(t, 0, cachedBuildReportBEP, map[string]string{buildReportXMLPath: buildReportJUnit})
+	report, _ := buildTargetReportFixture(t, 0, cachedBuildReportBEP(buildReportJUnit), map[string]string{buildReportXMLPath: buildReportJUnit})
 	want := map[string]string{"pkg.Suite.success": "PASSED", "broken": "FAILED", "unevaluated": "SKIPPED"}
 	got := map[string]string{}
 	for _, raw := range report["cases"].([]any) {
@@ -77,10 +76,12 @@ func TestBuildTargetReportsMissingXMLLeavesNoResult(t *testing.T) {
 	for _, tc := range []struct{ name, xml string }{{"absent", ""}, {"not_junit", "<report/>"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			xmls := map[string]string{}
+			referenced := buildReportJUnit
 			if tc.xml != "" {
 				xmls[buildReportXMLPath] = tc.xml
+				referenced = tc.xml
 			}
-			report, read := buildTargetReportFixture(t, 0, cachedBuildReportBEP, xmls)
+			report, read := buildTargetReportFixture(t, 0, cachedBuildReportBEP(referenced), xmls)
 			if report["missing_output"] != true || report["result"] != "" || len(report["cases"].([]any)) != 0 {
 				t.Fatalf("report without JUnit = %v; want missing output and no result or cases", report)
 			}
@@ -93,10 +94,10 @@ func TestBuildTargetReportsMissingXMLLeavesNoResult(t *testing.T) {
 
 func TestBuildTargetReportsDistinguishPartialAndCompleteShards(t *testing.T) {
 	t.Parallel()
-	const bep = `{"id":{"testResult":{"label":"//a:a_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}
-{"id":{"testResult":{"label":"//a:a_test","run":1,"shard":2,"attempt":1}},"testResult":{"status":"PASSED"}}
-{"id":{"targetCompleted":{"label":"//a:a_test"}},"completed":{"success":true}}
-{"id":{"testSummary":{"label":"//a:a_test"}},"testSummary":{"overallStatus":"PASSED","shardCount":2}}
+	const bep = `{"id":{"testResult":{"label":"//a:a_test","configuration":{"id":"k8"},"run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":"file:///worker/bazel-out/testlogs/a/a_test/shard_1_of_2/test.xml"}]}}
+{"id":{"testResult":{"label":"//a:a_test","configuration":{"id":"k8"},"run":1,"shard":2,"attempt":1}},"testResult":{"status":"PASSED","testActionOutput":[{"name":"test.xml","uri":"file:///worker/bazel-out/testlogs/a/a_test/shard_2_of_2/test.xml"}]}}
+{"id":{"targetCompleted":{"label":"//a:a_test","configuration":{"id":"k8"}}},"completed":{"success":true}}
+{"id":{"testSummary":{"label":"//a:a_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"PASSED","totalRunCount":2,"runCount":1,"shardCount":2,"attemptCount":1}}
 `
 	const first = `<testsuite name="first"><testcase classname="pkg.Suite" name="first"/></testsuite>`
 	const second = `<testsuite name="second"><testcase classname="pkg.Suite" name="second"/></testsuite>`

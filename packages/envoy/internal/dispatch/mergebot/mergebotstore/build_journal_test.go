@@ -108,6 +108,34 @@ func TestBuildJournalKeepsEachEventInOrder(t *testing.T) {
 	}
 }
 
+func TestBuildJournalClaimsEachPlanAndPartOnce(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	ctx := t.Context()
+	const repo = "acme/widgets"
+	id := newID(t)
+	plan := mergebot.BuildEvent{Repo: repo, Staging: id, Push: 1, Kind: mergebot.BuildJobIntent,
+		Role: mergebot.BuildRolePlan, Job: "first-plan", Token: "first-token"}
+	second := plan
+	second.Job, second.Token = "other-plan", "other-token"
+	for _, e := range []mergebot.BuildEvent{
+		plan,
+		{Repo: repo, Staging: id, Push: 1, Kind: mergebot.BuildJobIntent, Role: mergebot.BuildRolePart, Part: 1, Job: "part", Token: "part-token"},
+		{Repo: repo, Staging: id, Push: 2, Kind: mergebot.BuildJobIntent, Role: mergebot.BuildRolePlan, Job: "retry-plan", Token: "retry-token"},
+	} {
+		if err := s.AppendBuildEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AppendBuildEvent(ctx, second); !errors.Is(err, mergebot.ErrBuildJobIntentExists) {
+		t.Fatalf("the overlapping plan took a second launch claim: %v", err)
+	}
+	events, err := s.BuildEvents(ctx, repo, id, 1)
+	if err != nil || len(events) != 2 || events[0].Job != plan.Job || events[0].Token != plan.Token || events[1].Part != 1 {
+		t.Fatalf("the original plan and part must retain their independent identities: %+v, %v", events, err)
+	}
+}
+
 func pushedBuildStaging(t *testing.T, s *mergebotstore.Store, repo string) mergebot.Staging {
 	t.Helper()
 	ctx := t.Context()

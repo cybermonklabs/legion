@@ -3,14 +3,11 @@ package mergebot
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// TestMergeBotBuildServiceTrust is c-build-trust: Dispatch takes a run's objects only from its own
-// Jobs, tied to the pod that it saw on the worker and to that pod's termination message.
 func TestMergeBotBuildServiceTrust(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -85,6 +82,27 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 				m.Objects = slices.DeleteFunc(m.Objects, func(o buildManifestObject) bool { return o.Name == BuildPartObject })
 			}}})
 		}},
+		{name: "target_tags_absent", want: "object target-tags.json is not in the manifest", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			delete(objects, buildTargetTags)
+			return r.partsRun(map[int]jobRun{1: {objects: objects}})
+		}},
+		{name: "target_reports_absent_from_otherwise_green_run", want: "object target-tags.json is not in the manifest", run: func(t *testing.T, r *buildRig) BuildRead {
+			objects := r.partObjects(1, 0, nil)
+			delete(objects, buildTargetTags)
+			delete(objects, "testlogs/a/a_test/test.xml")
+			read := r.partsRun(map[int]jobRun{1: {objects: objects}})
+			b, stagings := r.bot()
+			b.Modes[r.s.Repo] = ModeLand
+			r.stepBot(b)
+			results := r.jr.kinds(BuildResult)
+			if len(stagings.ended) != 0 || len(stagings.unknown) != 0 || len(stagings.pushes) != 1 ||
+				len(results) != 1 || results[0].Result != "none" || len(r.publications) != 0 {
+				t.Fatalf("green BEP without reports: ends %v, unknown %v, retries %v, results %+v, publications %+v; want one retry and no verdict or publication",
+					stagings.ended, stagings.unknown, stagings.pushes, results, r.publications)
+			}
+			return read
+		}},
 		{name: "no_manifest", want: "stored no manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, _ buildManifest) {
 				r.bkt.mu.Lock()
@@ -138,7 +156,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects := r.partObjects(1, 0, nil)
 			bep := strings.TrimPrefix(string(objects[BuildBEPObject]), bepIdentity(r.s.SHA, r.s.BaseSHA))
 			objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, "") + bep)
-			objects[buildTargetTags] = []byte(`{"//a:a_test":[]}`)
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "bep_filtered_test_cases", want: "BEP applies --test_filter", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -156,7 +173,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "planned_test_without_summary", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
-			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":true}}`+"\n", label) + bepEnd(0))
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepSummary(label, "k8", "PASSED"), "", 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "manifest_extra_object_missing", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -194,15 +211,15 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "bep_failed_configuration_then_passed_exit0", want: "Bazel exit is 0 beside", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
-			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q,"configuration":{"id":"a"}}},"testSummary":{"overallStatus":"FAILED"}}`+"\n"+
-				`{"id":{"testSummary":{"label":%q,"configuration":{"id":"b"}}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label) + bepEnd(0))
+			const output = "testlogs/a/a_test/test.xml"
+			objects[BuildBEPObject] = []byte(bepIdentity(r.s.SHA, r.s.BaseSHA) + bepTwoConfigurations(label, output) + bepEnd(0))
+			objects[output] = []byte(twoConfigurationXML)
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "bep_build_failure_then_passed_summary_exit0", want: "Bazel exit is 0 beside", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
-			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q}},"completed":{"success":false}}`+"\n"+
-				`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label, label) + bepEnd(0))
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepCompletion(label, "k8", true), bepCompletion(label, "k8", false), 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "manifest_unexpected_name", want: "which no Job of a run stores", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -228,7 +245,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "bep_summary_without_completion", want: "has no result", run: func(t *testing.T, r *buildRig) BuildRead {
 			objects := r.partObjects(1, 0, nil)
 			label := r.plan().Parts[0].Targets[0]
-			objects[BuildBEPObject] = []byte(fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"PASSED"}}`+"\n", label) + bepEnd(0))
+			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepCompletion(label, "k8", true), "", 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
 		{name: "arm_part_without_arm_job", want: "gives no Arm Job", run: func(t *testing.T, r *buildRig) BuildRead {

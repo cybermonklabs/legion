@@ -422,6 +422,7 @@ func acceptBuildPassForLanding(t *testing.T, r *stagingRig, staging mergebot.Sta
 	}
 	if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
 		Repo: staging.Repo, Staging: staging.ID, Push: staging.Pushes[0].N, Kind: mergebot.BuildResult, Result: "passed",
+		TargetReportsDigest: "c4f4cf9ca930cc49fa45fc6b5f3f0c0a65f12ba4d91ece0eaa762287b80126a2",
 	}); err != nil {
 		t.Fatal(err)
 	}

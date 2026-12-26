@@ -93,6 +93,7 @@ func (l *landing) step(ctx context.Context) error {
 		return err
 	}
 	mainAt := l.s.BaseSHA
+	proved := false
 	for i, unit := range StagingUnits(l.s.Members) {
 		var workflows bool
 		var profileErr error
@@ -113,8 +114,23 @@ func (l *landing) step(ctx context.Context) error {
 		if mode == ModeDrain {
 			return l.end(ctx, drainReason)
 		}
-		if l.b.BuildTester == nil {
-			return errBuildTesterMissing
+		if !proved {
+			tester := l.b.BuildTester
+			if tester == nil || tester.Journal == nil {
+				return errBuildTesterMissing
+			}
+			push, _ := stagingPushPosition(l.s.Pushes)
+			events, err := tester.Journal.BuildEvents(ctx, l.s.Repo, l.s.ID, push)
+			if err != nil {
+				return err
+			}
+			read, ok := replayResult(events)
+			if !ok || !read.reportsRecorded || read.MissingTestOutput != "" ||
+				l.s.Verdict == StagingPassed && read.State != BuildPassed ||
+				l.s.Verdict == StagingLands && read.State != BuildFailed {
+				return l.fail(ctx, "the staging has no accepted build result with complete report evidence")
+			}
+			proved = true
 		}
 		if profileErr != nil {
 			return profileErr

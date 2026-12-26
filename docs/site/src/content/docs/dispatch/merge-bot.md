@@ -458,7 +458,8 @@ This describes the staging result, not a file-based match to a member.
 The job listing supplies separate setup and cancellation evidence.
 
 For a build-service staging, the bot can compare its failure with evidence it already accepted from a full build-service run at the exact base commit.
-The accepted run must belong to the staging’s linked predecessor while it is in flight, or be the recorded full run on that commit of `main`.
+An accepted run is either the recorded full run on that commit of `main` or the run of an explicitly linked predecessor that is still in flight.
+A checkout with no persisted predecessor link supplies no predecessor evidence.
 Each failed part's file must be readable without an unknown cause.
 The bot matches the target and Bazel options across both runs.
 The target can be in a different part of the base run.
@@ -469,6 +470,8 @@ The same build-service tester runs that commit without pushing a new staging ref
 The staging response lists the run under `main_runs`, separately from the group's tested push.
 An unfinished or lost run supplies no base evidence and does not hold the next group.
 A red run records its failed tests with their fix owners.
+Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Service tester in land mode.
+The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.
 
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
 Record order can differ.

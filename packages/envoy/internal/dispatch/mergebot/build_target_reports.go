@@ -103,7 +103,10 @@ func testLogPosition(dir string) (buildTestPosition, bool) {
 }
 
 func partTargetReports(want []string, tests map[string]bool, bep map[string]bepTarget, objects map[string][]byte) ([]BuildTargetReport, string) {
-	tagBody, modern := objects[buildTargetTags]
+	tagBody, found := objects[buildTargetTags]
+	if !found {
+		return nil, "the part did not store its test tags and output inventory"
+	}
 	outputs := make(map[string]map[buildTestPosition][]byte)
 	roots := make(map[string]string)
 	var planned []string
@@ -127,7 +130,7 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 			}
 			label, position = roots[path.Dir(dir)], p
 		}
-		if !modern || label == "" || !bep[label].positions[position] {
+		if label == "" || !bep[label].positions[position] {
 			return nil, fmt.Sprintf("test XML %s names no attempt of a planned test in this part", name)
 		}
 		if outputs[label] == nil {
@@ -137,9 +140,6 @@ func partTargetReports(want []string, tests map[string]bool, bep map[string]bepT
 			return nil, fmt.Sprintf("test XML %s repeats a run and shard of %s", name, label)
 		}
 		outputs[label][position] = data
-	}
-	if !modern {
-		return nil, ""
 	}
 	var tags map[string][]string
 	if err := json.Unmarshal(tagBody, &tags); err != nil || tags == nil || len(tags) != len(planned) {

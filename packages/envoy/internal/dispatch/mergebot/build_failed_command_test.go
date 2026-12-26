@@ -46,10 +46,18 @@ info)
 	esac ;;
 test)
 	[[ ${*: -1} == //:gazelle_test ]]
-	for arg; do [[ $arg != --build_event_json_file=* ]] || bep=${arg#*=}; done
-	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" '
+	for arg; do
+		case $arg in
+		--build_event_json_file=*) bep=${arg#*=} ;;
+		--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
+		--repo_env=LEGION_BASE_SHA=*) base=${arg#--repo_env=} ;;
+		--test_output=*) test_output=${arg#*=} ;;
+		esac
+	done
+	jq -cn --argjson attempts "$SPECIMEN_ATTEMPTS" --arg commit "$commit" --arg base "$base" --arg output "$test_output" '
 		{"id":{"started":{}},"started":{"command":"test","workspaceDirectory":"."}},
-		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"test_filter","optionValue":"kept","combinedForm":"--test_filter=kept"},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential","combinedForm":"--remote_header=Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json","combinedForm":"--build_event_json_file=/temporary/runner/bep.json"}]}}]}},
+		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit}}},
+		{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"test_output","optionValue":$output},{"optionName":"repo_env","optionValue":$base},{"optionName":"remote_header","optionValue":"Authorization=specimen-credential"},{"optionName":"build_event_json_file","optionValue":"/temporary/runner/bep.json"}]}}]}},
 		{"id":{"targetConfigured":{"label":"//:gazelle_test"}},"configured":{"targetKind":"sh_test rule"}},
 		{"id":{"targetCompleted":{"label":"//:gazelle_test","configuration":{"id":"cfg"}}},"completed":{"success":true}},
 		($attempts[] | {
@@ -194,7 +202,7 @@ https://releases.example.invalid/merge-bot-check.tgz)
 				}
 				attempts = append(attempts, event)
 			}
-			settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_filter=kept"},
+			settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
 				WriterPin: map[string]WriterPin{"amd64": {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: tc.digest}}}
 			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: commit, Base: strings.Repeat("b", 40)}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
@@ -230,6 +238,7 @@ func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobReque
 	}
 	objects := map[string][]byte{
 		BuildPartObject: read(BuildPartObject), BuildBEPObject: read(BuildBEPObject), BuildExitObject: read(BuildExitObject),
+		buildTargetTags: read(buildTargetTags),
 	}
 	if fields := strings.Fields(string(objects[BuildExitObject])); len(fields) == 0 || fields[0] != "3" {
 		t.Fatalf("recorded Bazel exit %q, want 3", objects[BuildExitObject])
@@ -262,7 +271,7 @@ func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobReque
 		t.Fatalf("part with the pinned writer uploaded no %s: %+v", BuildFailedObject, manifest.Objects)
 	}
 	planPart := buildPlanPart{Part: 1, Arch: req.Arch, Targets: []string{"//:gazelle_test"}}
-	plan := buildPlan{Base: req.Base, BaseFiles: part.BaseFiles, TargetsSHA256: part.TargetsSHA256, BazelOptions: []string{"--test_filter=kept"}, Targets: []buildTarget{{Label: "//:gazelle_test", Test: true}}}
+	plan := buildPlan{Base: req.Base, BaseFiles: part.BaseFiles, TargetsSHA256: part.TargetsSHA256, BazelOptions: []string{"--test_output=errors"}, Targets: []buildTarget{{Label: "//:gazelle_test", Test: true}}}
 	outcome, why := checkPart(Staging{SHA: req.Commit}, plan, planPart, map[string]bool{"//:gazelle_test": true}, objects)
 	if why != "" {
 		t.Fatalf("Dispatch refused the part: %s", why)
@@ -276,7 +285,7 @@ func assertFailedPartUpload(t *testing.T, uploads, tmp string, req buildJobReque
 		return
 	}
 	file := outcome.evidence.File
-	wantOptions := []string{"sha256:" + sha256Hex([]byte(`[["test_filter","kept"]]`))}
+	wantOptions := []string{"sha256:" + sha256Hex([]byte(`[["test_output","errors"]]`))}
 	if file == nil || cause.Unknown != "" || verdict != CauseLeaves || !slices.Equal(named, []int{1}) ||
 		len(file.Targets) != 1 || !slices.Equal(file.BazelOptions, wantOptions) {
 		t.Fatalf("released writer evidence %+v, cause %+v", outcome.evidence, cause)

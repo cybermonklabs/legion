@@ -32,8 +32,14 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	if e.Staging != uuid.Nil {
 		staging, push = &e.Staging, &e.Push
 	}
-	_, err = s.pool.Exec(ctx, appendBuildEventSQL,
-		e.Repo, staging, push, e.Kind, e.Job, payload)
+	query := appendBuildEventSQL
+	if e.Kind == mergebot.BuildJobIntent {
+		query += " on conflict do nothing"
+	}
+	tag, err := s.pool.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+	if err == nil && tag.RowsAffected() == 0 {
+		return mergebot.ErrBuildJobIntentExists
+	}
 	return err
 }
 

@@ -16,7 +16,7 @@ case $1 in
 query)
 	if [[ " $* " == *" --output=streamed_jsonproto "* ]]; then
 		cat <<'JSON'
-{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"go_test","attribute":[{"name":"args","stringListValue":["$(rootpath //m:inner_test)"]},{"name":"data","stringListValue":["//m:inner_test","//m:manual_test"]}]}}
+{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/go:wrapper.sh"]},{"name":"args","stringListValue":["$(rootpath //m:inner_test)","$(rootpath //m:manual_test)"]},{"name":"data","stringListValue":["//m:inner_test","//m:manual_test"]}]}}
 {"type":"RULE","rule":{"name":"//m:inner_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
 {"type":"RULE","rule":{"name":"//m:manual_test","ruleClass":"go_test","attribute":[{"name":"tags","stringListValue":["manual","ci-inner"]}]}}
 JSON
@@ -195,7 +195,11 @@ func planCommandOnCheckout(t *testing.T, noArm, dirty, manualTest bool) {
 		t.Fatal(err)
 	}
 	var m buildManifest
-	if err := json.Unmarshal(manifest, &m); err != nil || m.Pod != "pod" || m.JobUID != "uid-job" || len(m.Objects) != 1 || m.Objects[0].Size != int64(len(data)) || m.Objects[0].Generation != 7 {
+	expected := []buildManifestObject{
+		{Name: "all-targets.json", Size: int64(len(objects)), Generation: 7, SHA256: sha256Hex(objects)},
+		{Name: "plan.json", Size: int64(len(data)), Generation: 7, SHA256: sha256Hex(data)},
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil || m.Pod != "pod" || m.JobUID != "uid-job" || !slices.Equal(m.Objects, expected) {
 		t.Fatalf("manifest %s (%v)", manifest, err)
 	}
 	digest, err := os.ReadFile(filepath.Join(temp, "legion-remote-test-manifest.sha256"))

@@ -462,7 +462,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 			for _, section := range e.CommandLine.Sections {
 				for _, option := range section.Options.Options {
 					switch option.Name {
-					case "test_filter", "test_size_filters", "test_tag_filters", "test_lang_filters", "test_timeout_filters":
+					case "test_arg", "test_filter", "test_size_filters", "test_tag_filters", "test_lang_filters", "test_timeout_filters":
 						if option.Value != "" {
 							run.filter = option.Name
 						}
@@ -582,13 +582,12 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 		return buildPartOutcome{}, fmt.Sprintf("part %d: %v", part.Part, err)
 	}
 	if len(want) > 0 {
-		_, boundOutput := objects[buildTargetTags]
 		switch {
 		case run.filter != "":
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP applies --%s; the full run requires unfiltered tests", part.Part, run.filter)
-		case (boundOutput || run.commit != "") && run.commit != s.SHA:
+		case run.commit != s.SHA:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP ran commit %q, want %s", part.Part, run.commit, s.SHA)
-		case (boundOutput || run.base != "") && run.base != p.Base:
+		case run.base != p.Base:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP used base %q, want %s", part.Part, run.base, p.Base)
 		case !run.finished:
 			return buildPartOutcome{}, fmt.Sprintf("part %d's BEP has no buildFinished event: the build did not end", part.Part)
