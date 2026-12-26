@@ -639,9 +639,9 @@ func TestAnObservationReadsTheEventWritersAfterItsMark(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	before := commitHorizonEvent(ctx, t, database)
-	gate := holdObservationGate(ctx, t, database)
 	observation := storetest.NewRunningStatements(pausedObservationStatement)
 	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil)}
+	gate := holdObservationGate(ctx, t, database)
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)
@@ -699,9 +699,9 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	}
 	open := insertHorizonEvent(ctx, t, writer)
 	committed := commitHorizonEvent(ctx, t, database)
-	gate := holdObservationGate(ctx, t, database)
 	observation := storetest.NewRunningStatements(pausedXactIDFunction)
 	db := &pausedHorizonDB{Pool: storetest.Traced(t, database.Pool, observation, nil), withinWriters: true}
+	gate := holdObservationGate(ctx, t, database)
 	db.armed.Store(true)
 	horizon := newHeldHorizon(db)
 	answered := safeInBackground(ctx, horizon)

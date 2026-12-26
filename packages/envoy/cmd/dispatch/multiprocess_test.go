@@ -97,8 +97,8 @@ const (
 
 func (p *dispatchPair) startNamed(t *testing.T, env map[string]string, settleA, settleB time.Duration) {
 	t.Helper()
-	p.a = p.startProcessSettling(t, namedApplication(env, pairApplicationA), settleA)
-	p.b = p.startProcessSettling(t, namedApplication(env, pairApplicationB), settleB)
+	p.a = p.startProcessSettling(t, namedApplication(t, env, p.databaseURL(t), pairApplicationA), settleA)
+	p.b = p.startProcessSettling(t, namedApplication(t, env, p.databaseURL(t), pairApplicationB), settleB)
 	p.a.waitHealthy(t)
 	p.b.waitHealthy(t)
 }
@@ -7435,7 +7435,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 
 	step := keywordFillStepper(t, database, keywordFillFirstApplication)
 	options := keywordFillFailoverOptions()
-	options.Env = namedApplication(options.Env, keywordFillFirstApplication)
+	options.Env = namedApplication(t, options.Env, url, keywordFillFirstApplication)
 	first := startDispatchProcessWith(t, url, options)
 	firstHolder := keywordFillHolder(t, first, patience())
 	left := step.through(t, ids[checkpoint-1])

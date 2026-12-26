@@ -35,9 +35,9 @@ func RunningQueuedBehind(ctx context.Context, holder pgx.Tx, running *RunningSta
 // WaitForRunningQueuedBehind waits until a backend that runs one of running's statements queues
 // behind a lock holder's transaction owns (RunningQueuedBehind), polling through holder's own
 // connection, and returns that backend's pid. It returns the call's answer and true if the call
-// answers on answered before such a backend has queued: such a call never waited on the lock, and
-// the caller fails with what it answered. It fails the test if neither ever happens, naming each
-// backend that ran one of the statements at the last try and the locks it waited for
+// answers on answered before a poll observes such a backend. The caller decides whether that
+// early answer is allowed. It fails the test if neither ever happens, naming each backend that
+// ran one of the statements at the last try and the locks it waited for
 // (LockWaitsOf).
 func WaitForRunningQueuedBehind[T any](t testing.TB, holder pgx.Tx, running *RunningStatements, answered <-chan T) (uint32, T, bool) {
 	t.Helper()

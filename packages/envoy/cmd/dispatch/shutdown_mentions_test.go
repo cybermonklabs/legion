@@ -353,8 +353,8 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	database := storetest.Open(t)
 	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", Env: map[string]string{"ENVOY_URL": listener.url}}
 	oldOptions, successorOptions := options, options
-	oldOptions.Env = namedApplication(options.Env, rollingOldApplication)
-	successorOptions.Env = namedApplication(options.Env, rollingSuccessorApplication)
+	oldOptions.Env = namedApplication(t, options.Env, database.Pool.Config().ConnString(), rollingOldApplication)
+	successorOptions.Env = namedApplication(t, options.Env, database.Pool.Config().ConnString(), rollingSuccessorApplication)
 	old := startDispatchProcessWith(t, database.Pool.Config().ConnString(), oldOptions)
 	old.waitHealthy(t)
 	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), successorOptions)
@@ -362,10 +362,10 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	key, artifactID := old.createIssue(t)
 	waitForSettlementOwed(t, database, artifactID, false)
 
+	releaseLeases := holdLeases(t, database, rollingQuietLeases...)
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
 	listener.awaitSends(t, old, 1)
 	queued := old.mention(t, key, "Queued behind it.", "session:s1")
-	releaseLeases := holdLeases(t, database, rollingQuietLeases...)
 	holder := lockIssue(t, database, key)
 	type posted struct {
 		id  string

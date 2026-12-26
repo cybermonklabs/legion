@@ -48,6 +48,21 @@ func raceAgainstDelete(t *testing.T, project string, write listWrite) {
 	if err, early := storetest.WaitForQueuedBehind(t, open, deletePID, deleted); early {
 		t.Fatalf("the delete of crew finished (%v) while a write naming its group held the group's name lock; want it to wait", err)
 	}
+	var groupWait bool
+	if err := open.QueryRow(ctx, `
+		select exists (
+			select 1 from pg_locks
+			where pid = $1 and not granted and locktype = 'advisory' and objsubid = 1
+			  and database = (select oid from pg_database where datname = current_database())
+			  and classid = ((hashtextextended('access_group:crew', 0) >> 32) & 4294967295)::oid
+			  and objid = (hashtextextended('access_group:crew', 0) & 4294967295)::oid
+			  and pg_backend_pid() = any(pg_blocking_pids(pid))
+		)`, deletePID).Scan(&groupWait); err != nil {
+		t.Fatalf("read whether the delete of crew waits on its group's name lock: %v", err)
+	}
+	if !groupWait {
+		t.Fatalf("the delete of crew on backend %d waits on a lock other than its group's name lock", deletePID)
+	}
 	if _, _, err := write(ctx, open, broker, project, PrincipalGroup, "crew", by); err != nil {
 		t.Fatalf("write crew on %s's list while its delete waits: %v", project, err)
 	}

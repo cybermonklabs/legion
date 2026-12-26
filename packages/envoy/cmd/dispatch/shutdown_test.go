@@ -1543,12 +1543,32 @@ type dispatchOptions struct {
 	Without         []string
 }
 
-func namedApplication(env map[string]string, application string) map[string]string {
+func namedApplication(t *testing.T, env map[string]string, databaseURL, application string) map[string]string {
+	t.Helper()
 	named := maps.Clone(env)
 	if named == nil {
 		named = map[string]string{}
 	}
-	named["PGAPPNAME"] = application
+	if configured, ok := named["DATABASE_URL"]; ok {
+		databaseURL = configured
+	}
+	connection, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatal("the test database's connection string does not parse as a URL")
+	}
+	var kept []string
+	for _, pair := range strings.Split(connection.RawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		key, _, _ := strings.Cut(pair, "=")
+		if name, err := url.PathUnescape(key); err == nil && name == "application_name" {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	connection.RawQuery = strings.Join(append(kept, "application_name="+strings.ReplaceAll(url.QueryEscape(application), "+", "%20")), "&")
+	named["DATABASE_URL"] = connection.String()
 	return named
 }
 

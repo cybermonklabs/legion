@@ -1489,6 +1489,8 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 		deleteWindow: [2]string{"ask_part", "ask_part/oracle#current"},
 		editIssue:    "ORCL-2", embedIssue: "ORCL-12", deleteIssue: "LIVE-00", deleteComponent: "live-00"}
 
+	statements := storetest.NewRunningStatements(countsBaseWrite)
+	runStore := storetest.TracedStore(t, database, statements)
 	begin := func(what string) pgx.Tx {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -1516,8 +1518,6 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, fill bool, run func(CountsD
 	}
 
 	ran := make(chan error, 1)
-	statements := storetest.NewRunningStatements(countsBaseWrite)
-	runStore := storetest.TracedStore(t, database, statements)
 	go func() { ran <- run(CountsDeps{Store: runStore}, ctx) }()
 	if _, err, early := storetest.WaitForRunningQueuedBehind(t, hold, statements, ran); early {
 		t.Fatalf("the statement ended (%v) before it queued behind the hold", err)
@@ -1600,6 +1600,8 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			fillCounts(t, database)
 			// A component's delta row, so the fold too writes the component's base row.
 			insertComponent(t, database.Pool, "TURN", "turns", 904)
+			first := storetest.NewRunningStatements(countsBaseWrite)
+			firstStore := storetest.TracedStore(t, database, first)
 			hold, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the hold: %v", err)
@@ -1608,8 +1610,6 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			mustExec(t, hold, `select 1 from search_coverage_counts where kind = 'component' for update`)
 
 			ended := make(chan error, 2)
-			first := storetest.NewRunningStatements(countsBaseWrite)
-			firstStore := storetest.TracedStore(t, database, first)
 			go func() { ended <- ops[order[0]](CountsDeps{Store: firstStore}, ctx) }()
 			firstPID, err, early := storetest.WaitForRunningQueuedBehind(t, hold, first, ended)
 			if early {

@@ -509,15 +509,24 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 
 const seedApplication = "graphcensus-seed-run"
 
-func seedDatabaseURL(t *testing.T, database *store.Store) string {
+func seedDatabaseURL(t *testing.T, databaseURL string) string {
 	t.Helper()
-	named, err := url.Parse(database.Pool.Config().ConnString())
+	named, err := url.Parse(databaseURL)
 	if err != nil {
 		t.Fatal("the test database's connection string does not parse as a URL")
 	}
-	query := named.Query()
-	query.Set("application_name", seedApplication)
-	named.RawQuery = query.Encode()
+	var kept []string
+	for _, pair := range strings.Split(named.RawQuery, "&") {
+		if pair == "" {
+			continue
+		}
+		key, _, _ := strings.Cut(pair, "=")
+		if name, err := url.PathUnescape(key); err == nil && name == "application_name" {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	named.RawQuery = strings.Join(append(kept, "application_name="+seedApplication), "&")
 	return named.String()
 }
 
@@ -612,7 +621,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		Drive: func(t *testing.T) {
 			t.Helper()
 			process = cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
-				"--database-url", seedDatabaseURL(t, database), "--scale", seedScale, "--no-migrate"))
+				"--database-url", seedDatabaseURL(t, database.Pool.Config().ConnString()), "--scale", seedScale, "--no-migrate"))
 			queuedAt(t, asks, "asks", "insert into asks")
 		},
 		// The issues' nodes, which the seed writes before their documents, each document's node,

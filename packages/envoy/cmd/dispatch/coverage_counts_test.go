@@ -95,8 +95,9 @@ func endHold(t *testing.T, hold pgx.Tx) {
 
 const coverageApplication = "dispatch-coverage"
 
-func coverageOptions(options dispatchOptions) dispatchOptions {
-	options.Env = namedApplication(options.Env, coverageApplication)
+func coverageOptions(t *testing.T, database *store.Store, options dispatchOptions) dispatchOptions {
+	t.Helper()
+	options.Env = namedApplication(t, options.Env, database.Pool.Config().ConnString(), coverageApplication)
 	return options
 }
 
@@ -282,7 +283,7 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			t.Parallel()
 			database := coverageDatabase(t)
 			hold := coverageHold(t, database, "components")
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), coverageOptions(run.options))
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), coverageOptions(t, database, run.options))
 			server := coverageServer{process, run.host}
 			requireHeld(t, database, hold, "fill")
 			requireHealthy(t, process)
@@ -304,7 +305,7 @@ func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
 	hold := coverageHold(t, database, "components")
-	first := startDispatchProcessWith(t, database.Pool.Config().ConnString(), coverageOptions(dispatchOptions{}))
+	first := startDispatchProcessWith(t, database.Pool.Config().ConnString(), coverageOptions(t, database, dispatchOptions{}))
 	first.waitHealthy(t)
 	requireHeld(t, database, hold, "fill")
 	first.Terminate(t)
@@ -330,7 +331,7 @@ func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 		t.Fatalf("fill the counts before the start: %v", err)
 	}
 	hold := coverageHold(t, database, "components")
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), coverageOptions(dispatchOptions{}))
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), coverageOptions(t, database, dispatchOptions{}))
 	server := coverageServer{dispatchProcess: process}
 	process.waitHealthy(t)
 	requireHeld(t, database, hold, "recount")
