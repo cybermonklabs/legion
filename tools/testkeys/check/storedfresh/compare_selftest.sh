@@ -53,9 +53,9 @@ build() { # workdir
 		echo 0 >"$inv.subtests.status"
 		# One own package of the binary changed at C2; a second own package did not, and is the
 		# package the read-nothing run analyses and the kept run does not.
-		printf '%s\tpackages/envoy/fixture\t\n%s/other\tpackages/envoy/other\t\n' "$PKG" "$PKG" >"$W/meta/$c.$SLUG.plain.deps"
+		printf '%s\tpackages/envoy/fixture\t\ta.go|\t\n%s/other\tpackages/envoy/other\t\tb.go|\t\n' "$PKG" "$PKG" >"$W/meta/$c.$SLUG.plain.deps"
 		echo 0 >"$W/meta/$c.$SLUG.plain.deps.status"
-		printf 'packages/envoy/fixture\n' >"$W/meta/$c.changed-dirs"
+		printf 'packages/envoy/fixture/a.go\n' >"$W/meta/$c.changed-files"
 	done
 	# The read-nothing arm must analyse every own package, the other one included.
 	for c in "$C1" "$C2"; do
@@ -126,6 +126,26 @@ printf '%s\tbody-only\t-\tone body\n%s\t-\ttype-change\tone type\n' "$C1" "$C2" 
 build "$W"
 rm -rf "$W/results" "$W/inventory" "$W/meta"
 expect "a run that judged nothing it could read" INCOMPLETE "a run has no output" "$W"
+
+build "$W"
+printf 'packages/envoy/other/b_test.go\n' >>"$W/meta/$C2.changed-files"
+expect "an edit to a dependency's tests, which this binary does not hold" PASS "c-stored-equals-fresh: PASS" "$W"
+
+build "$W"
+printf 'packages/envoy/other/b.go\n' >>"$W/meta/$C2.changed-files"
+expect "a changed package that the kept run did not analyse" FAIL "did not type-check 1 changed package" "$W"
+
+build "$W"
+sed -i 's/b\.go|/b.go|gone.go|/' "$W/meta/$C1.$SLUG.plain.deps"
+expect "a package that lost a file, which the kept run did not analyse" FAIL "did not type-check 1 changed package" "$W"
+
+build "$W"
+printf 'parse\t/w/trees/%s/packages/envoy/other/b.go\n' "$C2" >>"$W/results/$C2/$SLUG.plain.kept.trace"
+expect "the kept run only parsed a package outside the changed ones" FAIL "outside the changed ones" "$W"
+
+build "$W"
+rm -f "$W/meta/$C1.$SLUG.plain.deps"
+expect "no package list at the commit before" INCOMPLETE "no go list -deps package list" "$W"
 
 echo
 echo "compare.py self-test: $pass of $((pass + fail)) cases as wanted"

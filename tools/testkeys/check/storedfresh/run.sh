@@ -161,7 +161,7 @@ inventory() { # commit dir variant tree cgo goflags...
 	# checkout is written relative to its root, so a package of the module cache is the one whose
 	# directory stays absolute.
 	(cd "$tree" && CGO_ENABLED=$cgo GOFLAGS= go list -deps -test "$@" \
-		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}' "$dir") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
+		-f '{{.ImportPath}}	{{.Dir}}	{{join .Deps " "}}	{{range .GoFiles}}{{.}}|{{end}}{{range .CgoFiles}}{{.}}|{{end}}{{range .CFiles}}{{.}}|{{end}}{{range .HFiles}}{{.}}|{{end}}{{range .SFiles}}{{.}}|{{end}}{{range .EmbedFiles}}{{.}}|{{end}}	{{range .IgnoredGoFiles}}{{.}}|{{end}}{{range .IgnoredOtherFiles}}{{.}}|{{end}}' "$dir") 2>"$W/meta/$commit.$slug.$variant.deps.err" |
 		awk -F'\t' -v OFS='\t' -v r="$tree/" '{ if (index($2, r) == 1) $2 = substr($2, length(r) + 1); print }' \
 			>"$W/meta/$commit.$slug.$variant.deps"
 	echo "${PIPESTATUS[0]}" >"$W/meta/$commit.$slug.$variant.deps.status"
@@ -269,7 +269,7 @@ store_program() {
 	shopt -s nullglob
 	files=("done/$slug.$variant")
 	for c in "${COMMITS[@]}"; do
-		files+=("$W/results/$c/$slug.$variant".* "$W/inventory/$c/$slug.$variant".* "$W/meta/$c.$slug.$variant".*)
+		files+=("$W/results/$c/$slug.$variant".* "$W/inventory/$c/$slug.$variant".* "$W/meta/$c.$slug.$variant".* "$W/meta/$c".changed-*)
 	done
 	((had_nullglob)) || shopt -u nullglob
 	if ((${#files[@]} < 2)); then

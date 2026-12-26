@@ -74,18 +74,22 @@ def keys_of(path):
     return out
 
 
-def trace_of(path):
+def trace_of(path, commit):
+    """(packages type-checked, names opened, directories whose files were parsed). To analyse is to
+    parse or to type-check, so both count. A directory of the checkout is relative to its root."""
     text = read(path)
     if text is None:
         return None
-    checked, opens = {}, []
+    checked, opens, parsed = {}, [], set()
     for line in text.splitlines():
         parts = line.split("\t")
         if parts[0] == "check" and len(parts) >= 3:
             checked.setdefault(plain(parts[1]), set()).add(parts[2])
+        elif parts[0] == "parse" and len(parts) >= 2:
+            parsed.add(os.path.dirname(parts[1].split("/trees/%s/" % commit)[-1]))
         elif parts[0] == "open" and len(parts) >= 2:
             opens.append(parts[1])
-    return checked, opens
+    return checked, opens, parsed
 
 
 def store_reads(opens, store):
@@ -167,19 +171,20 @@ def subtest_names(path):
 
 
 def packages_of(path):
-    """ImportPath -> (dir, deps) from go list -deps -test. A directory of the checkout is written
-    relative to its root, so a package of the module cache is the one with an absolute directory."""
+    """ImportPath -> (dir, deps, files, ignored) from go list -deps -test; None unless it exited 0.
+    A directory of the checkout is relative to its root, so a package of the module cache is the one
+    with an absolute directory. files are those this build compiles or embeds, the test files of a
+    test variant among them; ignored are those its build constraints leave out."""
     text = read(path)
-    if text is None:
+    if text is None or status_of(path + ".status") != "0":
         return None
     out = {}
     for line in text.splitlines():
         parts = line.split("\t")
-        if len(parts) < 2:
-            continue
-        deps = parts[2].split() if len(parts) > 2 and parts[2] else []
-        out[parts[0]] = (parts[1], deps)
-    return out
+        if len(parts) != 5:
+            return None
+        out[parts[0]] = (parts[1], parts[2].split(), *({f for f in p.split("|") if f} for p in parts[3:]))
+    return out or None
 
 
 verdicts = []
@@ -201,8 +206,8 @@ for index, commit in enumerate(COMMITS):
         notes, bad, incomplete = [], [], []
 
         kept, fresh = keys_of(base + ".kept.keys"), keys_of(base + ".fresh.keys")
-        kept_trace = trace_of(base + ".kept.trace")
-        fresh_trace = trace_of(base + ".fresh.trace")
+        kept_trace = trace_of(base + ".kept.trace", commit)
+        fresh_trace = trace_of(base + ".fresh.trace", commit)
         if kept is None or fresh is None:
             incomplete.append("a run has no output")
         for arm in ("kept", "fresh"):
@@ -303,37 +308,44 @@ for index, commit in enumerate(COMMITS):
                 notes.append("%d keys equal" % len(kept))
 
         # ------------------------------------------------ what each arm analysed, from the trace
-        pkgs = packages_of("%s/meta/%s.%s.%s.deps" % (W, commit, slug(program), variant))
-        changed_dirs = read("%s/meta/%s.changed-dirs" % (W, commit))
-        if pkgs is None or changed_dirs is None or status_of("%s/meta/%s.%s.%s.deps.status" % (W, commit, slug(program), variant)) != "0":
-            incomplete.append("no go list -deps package list for the expected analysis")
+        deps_of = lambda c: packages_of("%s/meta/%s.%s.%s.deps" % (W, c, slug(program), variant))
+        pkgs = deps_of(commit)
+        before = deps_of(COMMITS[index - 1]) if index > 0 else {}
+        changed_files = read("%s/meta/%s.changed-files" % (W, commit))
+        if pkgs is None or before is None or changed_files is None:
+            incomplete.append("no go list -deps package list or no diff for the expected analysis")
         elif kept_trace is not None and fresh_trace is not None:
-            changed_set = set(changed_dirs.split())
-            changed = {p for p, (d, _) in pkgs.items() if d in changed_set}
-            upper = set(changed)
-            for p, (_, deps) in pkgs.items():
-                if any(c in deps for c in changed):
-                    upper.add(p)
-            own = {plain(p) for p, (d, _) in pkgs.items() if not d.startswith("/")}
-            # The lower bound is per changed directory, not per package of it: a commit that edits
-            # only a file of the external test package leaves the other packages of the directory
-            # unchanged, and this list does not say which files each package compiles.
-            by_dir = {}
-            for p, (d, _) in pkgs.items():
-                if d in changed_set:
-                    by_dir.setdefault(d, set()).add(plain(p))
+            # A package changed where the diff names one of its own files, or where its files or its
+            # directory are not those of the commit before: a file added or removed, a module moved.
+            # A test file belongs to the test variant alone, so an edit to the tests of a dependency
+            # changes no package of this binary. must holds what this build compiles; may adds the
+            # files its constraints leave out, which are the package's files all the same.
+            diff = set(changed_files.splitlines())
+
+            def moved(p, *columns):
+                if p not in before:
+                    return True
+                return pkgs[p][0] != before[p][0] or any(
+                    pkgs[p][i] != before[p][i] or any(pkgs[p][0] + "/" + f in diff for f in pkgs[p][i]) for i in columns)
+
+            # <path>.test is the main package go generates: it has no file of the repository.
+            sources = [p for p in pkgs if index > 0 and not p.endswith(".test")]
+            must = {p for p in sources if moved(p, 2)}
+            changed = {p for p in sources if moved(p, 2, 3)}
+            upper = changed | {p for p, v in pkgs.items() if changed & set(v[1])}
+            own = {plain(p) for p, v in pkgs.items() if not v[0].startswith("/")}
             lower_plain = {plain(p) for p in changed}
             upper_plain = {plain(p) for p in upper}
             analysed = set(kept_trace[0])
             fresh_analysed = set(fresh_trace[0])
             if index > 0:
-                outside = sorted(analysed - upper_plain)
+                outside = sorted(analysed - upper_plain) + sorted(kept_trace[2] - {pkgs[p][0] for p in upper})
                 if outside:
-                    bad.append("the kept run type-checked %d package(s) outside the changed ones and their dependants: %s"
+                    bad.append("the kept run analysed %d package(s) or directory(ies) outside the changed ones and their dependants: %s"
                                % (len(outside), outside[:5]))
-                unanalysed = sorted(d for d, ps in by_dir.items() if not ps & analysed)
+                unanalysed = sorted({plain(p) for p in must} - analysed)
                 if unanalysed:
-                    bad.append("the kept run type-checked no package of %d changed directory(ies): %s" % (len(unanalysed), unanalysed[:5]))
+                    bad.append("the kept run did not type-check %d changed package(s): %s" % (len(unanalysed), unanalysed[:5]))
                 spared = sorted(own - upper_plain)
                 by_fresh = len(set(spared) & fresh_analysed)
                 by_kept = len(set(spared) & analysed)

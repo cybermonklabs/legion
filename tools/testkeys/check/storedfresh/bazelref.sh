@@ -4,10 +4,13 @@
 #   tools/testkeys/check/storedfresh/bazelref.sh <commit> <labels.tsv> <workdir>
 #
 # The expected subtests are those "that an unchanged, uncached full run reports". No --script or
-# --go build Job of this repository can make such a run for a program that needs a service: the
-# runner starts PostgreSQL and NATS only for a manifest-backed Job, and .github/ci-images.yaml
-# exists at no commit. Bazel's rules bring each target's services, so the reference is `bazel test`
-# at the commit itself: the Job's --ref is <commit>, never the head of the tool.
+# --go build Job can make such a run for a program that needs a service: the runner starts
+# PostgreSQL and NATS only for a manifest-backed Job, and `ad0ac473f84` (2026-12-24, #11787)
+# deleted .github/ci-images.yaml from main, so no commit of main since then holds one, the ten of
+# this window among them. Other branches add the file back and do get the servers, but that is no
+# help here: the reference must run AT each window commit, which has none. Bazel's rules bring each
+# target's services, so the reference is `bazel test` at the commit itself: the Job's --ref is
+# <commit>, never the head of the tool.
 #
 # labels.tsv holds the targets that exist AT <commit>, one row per program and variant:
 #

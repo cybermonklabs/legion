@@ -5,8 +5,9 @@
 #
 # This answers one question with a number: if the executed reference of c-stored-equals-fresh were
 # made inside a --script pod, how much of each program would it reach? The runner starts PostgreSQL
-# and NATS for a manifest-backed Job alone, and .github/ci-images.yaml exists at no commit of this
-# repository, so this pod has neither. For each program it builds the test binary, lists its names,
+# and NATS for a manifest-backed Job alone, and `ad0ac473f84` (2026-12-24, #11787) deleted
+# .github/ci-images.yaml from main, so a pod at a commit of main since then has neither. For each
+# program it builds the test binary, lists its names,
 # runs it uncached and verbose, and prints: the names -test.list gives, the names the run reported,
 # and how many tests passed, failed, skipped or never reported a result at all.
 #

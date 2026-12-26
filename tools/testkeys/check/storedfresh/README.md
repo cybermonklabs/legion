@@ -75,9 +75,12 @@ without a checkout and the Go build cache is shared.
 ## Why the reference comes from Bazel
 
 The expected subtests are those "that an unchanged, uncached full run reports". No `--script` or
-`--go` build Job of this repository can make such a run for a program that needs a service: the
-runner starts PostgreSQL and NATS only for a manifest-backed Job, and `.github/ci-images.yaml`
-exists at no commit. `measure.sh` reports what such a pod does give. Bazel's rules bring each
+`--go` build Job can make such a run for a program that needs a service: the runner starts
+PostgreSQL and NATS only for a manifest-backed Job, and `ad0ac473f84` (2026-12-24, #11787) deleted
+`.github/ci-images.yaml` from `main`, so no commit of `main` since then holds one, the ten of this
+window among them. Other branches add the file back and do get the servers; that does not help
+here, because the reference must run **at each window commit**, which has none.
+`measure.sh` reports what such a pod does give. Bazel's rules bring each
 target's services, so the reference is `bazel test` **at each commit**, with the runner's own
 `--nocache_test_results` and `--test_arg=-test.v`; `bazelref.sh` turns each target's `test.log` into
 the same `run.jsonl` the judge already reads. A program split into parts names every part, since a
