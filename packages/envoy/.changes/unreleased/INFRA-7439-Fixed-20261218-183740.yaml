@@ -38,8 +38,9 @@ body: |-
   strict and loose best reading. A changed block needs agreement from every strict and edited
   best reading, membership in every longest in-order run with no edit pinned, and no loose best
   reading that keeps its live block unchanged elsewhere. Containers follow the same rule.
-  The anchor's quote must also have an identifiable occurrence inside its stand-in. No comment
-  moves to other text; ambiguous blocks and unfinished comparisons can leave comments orphaned.
+  For changed blocks, the marked text must have one exact occurrence inside each matched span,
+  at its live marked range. Uploads do not reinterpret that text as Markdown. No comment moves
+  to other text; ambiguous blocks and unfinished comparisons can leave comments orphaned.
   An upload that rewrites a commented paragraph as
   front matter is taken and the comment orphaned, where it was refused with a 400: the two blocks
   differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins

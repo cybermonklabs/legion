@@ -278,6 +278,15 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string) (uploadCorpu
 	pmdoc.EnsureBlockIDs(base)
 	baseMarks := uploadCorpusRemark(t, name, base, rows, marks, nil)
 	headMarks := uploadCorpusRemark(t, name, head, rows, marks, headPlaces)
+	for _, ref := range refs {
+		if mark, placed := headMarks[ref]; placed {
+			intended, decided := headPlaces[ref]
+			if !decided || mark.Range != intended || mark.Quote != marks[ref].Quote {
+				t.Fatalf("%s: HEAD mark %s has quote bytes %d (live %d, equal %t) at %v, want decided %v (decided %t)",
+					name, ref.ID, len(mark.Quote), len(marks[ref].Quote), mark.Quote == marks[ref].Quote, mark.Range, intended, decided)
+			}
+		}
+	}
 	if counts.unread == 0 {
 		return counts, false
 	}
@@ -329,7 +338,7 @@ func uploadCorpusCompare(t *testing.T, name, earlier, later string) (uploadCorpu
 		if !kept || place.Quote != marks[ref].Quote || len(baseBlocks[index]) != 1 {
 			continue
 		}
-		if _, placed := headMarks[ref]; placed {
+		if head, placed := headMarks[ref]; placed && head.Quote == marks[ref].Quote {
 			continue
 		}
 		class := writtenClass[held]

@@ -208,6 +208,32 @@ func (f *QuoteFinder) FindPlain(quote string, occurrence *int) (Range, error) {
 	return match.Range, nil
 }
 
+// FindPlainIn returns the only literal match wholly inside span.
+// A match counts only where its first and last characters are the document's own text:
+// the space that stands between two separated text runs may lie inside a match, never at its edge.
+// It returns false without an error when there is not exactly one match.
+func (f *QuoteFinder) FindPlainIn(quote string, span Range) (Range, bool, error) {
+	if err := f.prepare(); err != nil {
+		return Range{}, false, err
+	}
+	edges := strings.HasPrefix(quote, " ") || strings.HasSuffix(quote, " ")
+	var found Range
+	unique := false
+	for _, match := range exactQuoteMatches(f.text, quote) {
+		if match.From < span.From || match.To > span.To {
+			continue
+		}
+		if edges && (!f.text.ownText(match.textFrom) || !f.text.ownText(match.textTo-1)) {
+			continue
+		}
+		if unique {
+			return Range{}, false, nil
+		}
+		found, unique = match.Range, true
+	}
+	return found, unique, nil
+}
+
 func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelling, error) {
 	if err := f.prepare(); err != nil {
 		return Range{}, Spelling{}, err
@@ -543,6 +569,8 @@ type textForms struct {
 	doc            *Node
 	endSpaces      []Range
 	endSpacesDone  bool
+	texts          []Range
+	textsDone      bool
 }
 
 func (t flattenedText) units16() []uint16 {
@@ -606,6 +634,27 @@ func (t flattenedText) throughEndSpace(matches []quoteMatch) []quoteMatch {
 		matches[index].To = spaces[at].To
 	}
 	return matches
+}
+
+func (t flattenedText) ownText(at int) bool {
+	if !t.forms.textsDone {
+		t.forms.texts = textRanges(t.forms.doc)
+		t.forms.textsDone = true
+	}
+	pos, texts := t.positions[at], t.forms.texts
+	index := sort.Search(len(texts), func(index int) bool { return texts[index].To > pos })
+	return index < len(texts) && texts[index].From <= pos
+}
+
+func textRanges(doc *Node) []Range {
+	var texts []Range
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "text" && pos < end {
+			texts = append(texts, Range{From: pos, To: end})
+		}
+		return true
+	})
+	return texts
 }
 
 func flattenedTextSize(doc *Node) (units, bytes int) {

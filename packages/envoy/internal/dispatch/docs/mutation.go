@@ -948,19 +948,19 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*p
 		}, true, nil
 	}
 	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
-	live, err := quoteMatchesIn(u.liveQuotes, found.Quote, lay)
-	if err != nil || len(live) != 1 {
+	live, unique, err := u.liveQuotes.FindPlainIn(found.Quote, lay)
+	if err != nil || !unique || live != found.Range {
 		return pmdoc.Range{}, false, err
 	}
 	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}
-	uploaded, err := quoteMatchesIn(u.uploaded, found.Quote, stand)
-	if err != nil || len(uploaded) != 1 {
+	uploaded, unique, err := u.uploaded.FindPlainIn(found.Quote, stand)
+	if err != nil || !unique {
 		return pmdoc.Range{}, false, err
 	}
-	if last > 0 && (uploaded[0].From >= standing[0].Content.To || uploaded[0].To <= standing[last].Content.From) {
+	if last > 0 && (uploaded.From >= standing[0].Content.To || uploaded.To <= standing[last].Content.From) {
 		return pmdoc.Range{}, false, nil
 	}
-	return uploaded[0], true, nil
+	return uploaded, true, nil
 }
 
 func textblockOrder(tree *pmdoc.Node, blocks [][]pmdoc.BlockSpan) map[*pmdoc.Node]int {
@@ -1010,23 +1010,6 @@ func (u uploadAnchors) keptBlock(row anchoredMark, at map[pmdoc.MarkRef]int,
 		return lost
 	}
 	return kept
-}
-
-func quoteMatchesIn(finder *pmdoc.QuoteFinder, quote string, span pmdoc.Range) ([]pmdoc.Range, error) {
-	matches, err := finder.NearestFirst(quote, span.From)
-	if errors.Is(err, pmdoc.ErrTargetNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	inside := make([]pmdoc.Range, 0, len(matches))
-	for _, match := range matches {
-		if span.From <= match.From && match.To <= span.To {
-			inside = append(inside, match)
-		}
-	}
-	return inside, nil
 }
 
 func blocksHoldingIDs(tree *pmdoc.Node, ids map[string]struct{}) map[string][]*pmdoc.Node {

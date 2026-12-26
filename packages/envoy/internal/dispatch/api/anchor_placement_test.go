@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -858,6 +859,44 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig.requireComment(t, "after a peer changed the marked text and the upload followed it", comment.ID,
 			placement{quote: "R", block: new(kept), anchorBlock: kept})
 	})
+
+	for _, literal := range []struct {
+		name, seed, marked, becomes, upload string
+	}{
+		{
+			name: "an upload cannot reinterpret a peer's literal marked text as Markdown",
+			seed: "red Q; blue **bold**.\n", marked: "Q", becomes: "**bold**", upload: "blue **bold**.\n",
+		},
+		{
+			name: "an upload cannot end a peer's mark on an inline image separator",
+			seed: "red X; blue # Q.\n", marked: "X", becomes: "# Q ", upload: "blue # Q![x](u).\n",
+		},
+		{
+			name: "an upload cannot start a peer's mark on an inline image separator",
+			seed: "red X; blue # R.\n", marked: "X", becomes: " # Q", upload: "blue ![x](u)# Q.\n",
+		},
+	} {
+		t.Run(literal.name, func(t *testing.T) {
+			rig := newPeerAnchorRig(t, literal.seed)
+			comment := rig.comment(t, "On the red text.", literal.marked, nil)
+			held := *comment.Anchor.BlockID
+			peer := rig.peer(t)
+
+			peer.edit(t, func(tree *pmdoc.Node) error {
+				return retypeMarkedRun(tree, literal.marked, literal.becomes, "red", "red")
+			})
+			peer.barrier(t)
+			rig.upload(t, literal.upload)
+			rig.settlePeerUpdates(t)
+
+			rig.requireComment(t, "after the upload deleted the literal marked text", comment.ID,
+				placement{quote: literal.marked, orphaned: true})
+			rig.requireCleared(t, "after the upload deleted the literal marked text", "comments", comment.ID, held)
+			if anchor, err := rig.documents.VerifyMark(context.Background(), rig.spec, docs.MarkComment, comment.Anchor.MarkID); !errors.Is(err, docs.ErrAnchorMissing) {
+				t.Errorf("after the upload the deleted text's mark reads %+v, %v; want ErrAnchorMissing", anchor, err)
+			}
+		})
+	}
 
 	for _, nested := range []struct {
 		name, seed, upload string
@@ -1721,6 +1760,29 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig := newPeerAnchorRig(t, seedShort)
 		comment := rig.comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
+		rig.edit(t, "insert an unopened question and a paragraph citing it",
+			map[string]any{"op": "insert", "after": "end", "markdown": ":::ask{#q1}\nWhich way?\n:::\n\nThe paragraph cites #q1.\n"})
+		var unopened int
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select count(*) from asks where block_artifact_id = $1 and block_id = 'q1'`, rig.spec).Scan(&unopened); err != nil {
+			t.Fatalf("count the question before settlement: %v", err)
+		}
+		if unopened != 0 {
+			t.Fatalf("before explicit settlement q1 has %d asks, want none", unopened)
+		}
+		var beforeMarkdown string
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, rig.spec).Scan(&beforeMarkdown); err != nil {
+			t.Fatalf("read the latest stored Markdown before settlement: %v", err)
+		}
+		if live := rig.markdown(t); live != beforeMarkdown {
+			t.Fatalf("before settlement the live Markdown is %q, want stored %q", live, beforeMarkdown)
+		}
+		var beforeEvent int64
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select coalesce(max(id), 0) from events where issue_key = $1`, rig.key).Scan(&beforeEvent); err != nil {
+			t.Fatalf("read the event baseline before settlement: %v", err)
+		}
 		versions := rig.versions(t)
 		peer := rig.peer(t)
 
@@ -1731,11 +1793,40 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		if after := rig.versions(t); after != versions {
 			t.Fatalf("the settlement left %d versions, want the %d it started from: the markdown did not change", after, versions)
 		}
+		var afterMarkdown, question string
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, rig.spec).Scan(&afterMarkdown); err != nil {
+			t.Fatalf("read the latest stored Markdown after settlement: %v", err)
+		}
+		live := rig.markdown(t)
+		if afterMarkdown != beforeMarkdown || live != beforeMarkdown {
+			t.Fatalf("the no-version settlement changed the stored or live Markdown: stored %q, live %q, want %q",
+				afterMarkdown, live, beforeMarkdown)
+		}
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select id from asks where block_artifact_id = $1 and block_id = 'q1' and state = 'open'`, rig.spec).Scan(&question); err != nil {
+			t.Fatalf("read q1 opened by the no-version settlement: %v", err)
+		}
+		if edges := questionEdges(t, rig.database, "artifact", rig.spec, question); edges != 1 {
+			t.Errorf("the no-version settlement left %d document edges to q1, want one before any index drain", edges)
+		}
+		response := dispatchRequest(t, rig.handler, http.MethodGet,
+			"/api/v1/issues/"+rig.key+"/asks?state=all&document="+rig.spec+"&include_issue_open=1", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read q1's document backlink count: status=%d body=%s", response.Code, response.Body.String())
+		}
+		if counts := listedCounts(t, response.Body.Bytes(), []string{question})[question]; len(counts) != 1 || counts[0] != 1 {
+			t.Errorf("q1's backlinks immediately after settlement = %v, want [1]", counts)
+		}
 		stood := placement{quote: "beta", orphaned: true}
 		rig.requireComment(t, "after a settlement that wrote no version followed a peer's rewrite",
 			comment.ID, stood)
 		rig.requireCleared(t, "after a settlement that wrote no version followed a peer's rewrite",
 			"comments", comment.ID, held)
+		requireEventCarriesTheRowsAnchor(t, rig.database, "comment.anchor_refreshed",
+			anchoredEventWrite{table: "comments", id: comment.ID, after: beforeEvent})
+		requireOrphanedBefore(t, rig.database, "after the no-version settlement opened the cited question",
+			"comment.anchor_refreshed", comment.ID, beforeEvent, false)
 		rig.requireOrphanStaysPut(t, comment.ID, stood)
 	})
 

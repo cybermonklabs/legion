@@ -29,7 +29,8 @@ The three share one module, which pins their dependency versions, and one image;
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block a comment may follow come from the same comparison.
-  Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings and an identifiable occurrence of its quote.
+  Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
+  When a matched span changes, its marked text must occur exactly once in each span, at the marked range in the live span, without Markdown interpretation.
   The document service reads the parse's stand-ins rather than aligning again, so one work budget covers both operations.
   Each step of the search is charged to that budget before it is built, so an upload's alignment stops at its share instead of after the work that passes it.
   The trees are cut into parts only where no best reading crosses the cut, so the parts aligned apart give the readings of the whole.
