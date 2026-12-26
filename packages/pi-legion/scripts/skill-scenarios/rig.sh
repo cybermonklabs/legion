@@ -1168,6 +1168,17 @@ view_bind() {
   bound+=("$2")
 }
 
+docker_refusal_view() {
+  local staged=$1 target=${2:-${LEGION_E2E_DOCKER_GUARD:-}}
+  [ -n "${LEGION_E2E_DOCKER_GUARD:-}" ] || return 0
+  # Call after every other mount: a later parent mount can hide the refusal.
+  # Stage outside any checkout under test; mount only these two executables.
+  install -d -m 0700 -- "$staged" &&
+    install -m 0555 -- "$LEGION_E2E_DOCKER_GUARD"/{docker,docker-compose} "$staged/" ||
+    fail "cannot stage the Docker refusal programs for the sandbox"
+  view_bind --ro-bind "$staged" "$target"
+}
+
 system_view() {
   local dir link target
   view_bind --ro-bind /usr
@@ -1279,14 +1290,7 @@ agent_view() {
   pane_path=$(sed -n 's/^PATH=//p' "$R/pane.env" | tail -n 1)
   data=$(sed -n 's/^MISE_DATA_DIR=//p' "$R/pane.env" | tail -n 1)
   for tool in "${agent_tools[@]}"; do view_tool "$tool" "$pane_path" "$data"; done
-  if [ -n "${LEGION_E2E_DOCKER_GUARD:-}" ]; then
-    # Bind last so a mount over a parent such as /tmp cannot hide the refusal.
-    # The source is staged outside the label checkout, so PATH can stay unchanged.
-    install -d -m 0700 -- "$R/docker-path" &&
-      install -m 0555 -- "$LEGION_E2E_DOCKER_GUARD"/{docker,docker-compose} "$R/docker-path/" ||
-      fail "cannot stage the Docker refusal programs for the pane"
-    view_bind --ro-bind "$R/docker-path" "$LEGION_E2E_DOCKER_GUARD"
-  fi
+  docker_refusal_view "$commands/docker-path"
   view_check_checkouts agent
 }
 
@@ -2250,7 +2254,7 @@ judge_hard_grace() {
 }
 
 judge_run_bwrap() {
-  local view=() bound=() index
+  local view=() bound=() index docker_path=/opt/rig/docker-path
   system_view
   judge_check_system_view
   view+=(--perms 01777 --tmpfs /tmp --perms 0700 --tmpfs "$h")
@@ -2261,17 +2265,18 @@ judge_run_bwrap() {
   view_bind --ro-bind "$agent" /opt/profile
   view_bind --ro-bind "$keys" /opt/key
   [ -z "$key_file" ] || view_bind --ro-bind "$key_file"
-  for index in "${!bound[@]}"; do bound[index]=$(realpath -m -- "${bound[index]}"); done
-  view_check_checkouts judge
   pid_view
   view+=(--chdir "$dir")
+  docker_refusal_view "$judge_docker" "$docker_path"
+  for index in "${!bound[@]}"; do bound[index]=$(realpath -m -- "${bound[index]}"); done
+  view_check_checkouts judge
   local grace hard_timeout
   grace=$(judge_hard_grace) || exit 1
   hard_timeout=$((omp_timeout + grace))
   ((hard_timeout > omp_timeout)) ||
     fail "judge-omp: SKILL_SCENARIOS_TIMEOUT plus SKILL_SCENARIOS_JUDGE_GRACE is too large for a hard timeout"
   late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus $grace s)"
-  bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
+  bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env "${judge_env[@]}" PATH="$docker_path:/usr/bin:/bin" \
     "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
 
@@ -2279,13 +2284,13 @@ judge_run_bwrap() {
 stop_judge() {
   local cleanup_status=0
   memory_cap_remove || cleanup_status=1
-  [ $# = 0 ] || rm -rf -- "$1"
+  [ $# = 0 ] || rm -rf -- "$@"
   [ "$cleanup_status" = 0 ] || exit 1
 }
 
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
-  local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
+  local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge judge_docker=''
   local omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500} docker_timeout cap=() run_judge
   local bwrap=${SKILL_SCENARIOS_JUDGE_BWRAP:-}
   local late='' late_refusal docker_refusal=''
@@ -2324,7 +2329,12 @@ cmd_judge_omp() {
   agent=$P/home/.omp/profiles/judge-$kind/agent
   keys=$dir.key
   rm -rf -- "$keys"
-  on_exit "$(printf 'stop_judge %q' "$keys")"
+  if [ "$run_judge" = judge_run_bwrap ]; then
+    judge_docker=$(mktemp -d "$work/judge-docker.XXXXXXXX") || exit 1
+    on_exit "$(printf 'stop_judge %q %q' "$keys" "$judge_docker")"
+  else
+    on_exit "$(printf 'stop_judge %q' "$keys")"
+  fi
   key_file=$(judge_keys "$P" "$agent" "$keys") || exit 1
   printf 'model %s\nthinking %s\n' "$judge_model" "$judge_thinking" >"$dir/judge-model.txt"
   mkdir -p "$dir/sessions"

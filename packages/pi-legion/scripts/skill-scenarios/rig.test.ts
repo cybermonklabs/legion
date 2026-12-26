@@ -64,6 +64,128 @@ function viewOf(text: string) {
   return { binds, others };
 }
 
+function expectRefusalVisible(text: string, guard: string) {
+  const others: string[] = [];
+  const mounts = mountsOf(text.trimEnd().split("\n"), others, true);
+  // Classify new Bubblewrap options before trusting a complete mount reading.
+  expect(
+    others.filter(
+      (arg) =>
+        !/^--(?:unshare-user|unshare-pid|die-with-parent|chdir|perms|size|overlay-src)( |$)/.test(
+          arg
+        )
+    )
+  ).toEqual([]);
+  const at = mounts.findIndex(({ mode, dest }) => mode === "--ro-bind" && dest === guard);
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(
+    mounts.slice(at + 1).filter(({ dest }) => {
+      const target = path.posix.normalize(dest);
+      return [guard, `${guard}/docker`, `${guard}/docker-compose`].some(
+        (file) => target === "/" || file === target || file.startsWith(`${target}/`)
+      );
+    })
+  ).toEqual([]);
+}
+
+test("the ordered mount reading includes source-less and file-producing Bubblewrap options", () => {
+  expect(
+    mountsOf(
+      [
+        "--bind",
+        "/a",
+        "/b",
+        "--ro-bind",
+        "/c",
+        "/d",
+        "--tmpfs",
+        "/e",
+        "--dir",
+        "/f",
+        "--symlink",
+        "target",
+        "/g",
+        "--proc",
+        "/h",
+        "--dev",
+        "/i",
+        "--file",
+        "3",
+        "/j",
+        "--mqueue",
+        "/k",
+        "--dev-bind",
+        "/dev/x",
+        "/l",
+        "--bind-try",
+        "/try",
+        "/m",
+        "--ro-bind-try",
+        "/try",
+        "/n",
+        "--dev-bind-try",
+        "/try",
+        "/o",
+        "--bind-data",
+        "4",
+        "/p",
+        "--ro-bind-data",
+        "5",
+        "/q",
+        "--bind-fd",
+        "6",
+        "/r",
+        "--ro-bind-fd",
+        "7",
+        "/s",
+        "--overlay-src",
+        "/lower",
+        "--overlay",
+        "/upper",
+        "/workdir",
+        "/t",
+        "--tmp-overlay",
+        "/u",
+        "--ro-overlay",
+        "/v",
+        "--remount-ro",
+        "/w",
+        "--chmod",
+        "700",
+        "/x",
+        "--lock-file",
+        "/y",
+      ],
+      undefined,
+      true
+    ).map(({ mode, dest }) => [mode, dest])
+  ).toEqual([
+    ["--bind", "/b"],
+    ["--ro-bind", "/d"],
+    ["--tmpfs", "/e"],
+    ["--dir", "/f"],
+    ["--symlink", "/g"],
+    ["--proc", "/h"],
+    ["--dev", "/i"],
+    ["--file", "/j"],
+    ["--mqueue", "/k"],
+    ["--dev-bind", "/l"],
+    ["--bind-try", "/m"],
+    ["--ro-bind-try", "/n"],
+    ["--dev-bind-try", "/o"],
+    ["--bind-data", "/p"],
+    ["--ro-bind-data", "/q"],
+    ["--bind-fd", "/r"],
+    ["--ro-bind-fd", "/s"],
+    ["--overlay", "/t"],
+    ["--tmp-overlay", "/u"],
+    ["--ro-overlay", "/v"],
+    ["--remount-ro", "/w"],
+    ["--chmod", "/x"],
+    ["--lock-file", "/y"],
+  ]);
+});
+
 function systemMountSources() {
   const sources = ["/usr"];
   for (const dir of ["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"])
@@ -1160,6 +1282,7 @@ bounded_call 5 bash -c 'printf "client ran\\n"; printf "diagnostic\\n" >&2; exit
       "cut",
       "dirname",
       "env",
+      "install",
       "find",
       "flock",
       "git",
@@ -1283,14 +1406,50 @@ exec "\${argv[@]}"
     expect(read("out.txt")).toBe("judged\nexit=3\n");
   });
 
+  test.each([0, 3])("the judge removes its staged refusals after status %s", (status) => {
+    const { exitCode, read, rigWork } = judgeHost(true, "memory\n", ({ rigWork }) => {
+      const omp = path.join(rigWork, "install/bin/omp");
+      writeFileSync(omp, `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 });
+      return { SKILL_SCENARIOS_JUDGE_OMP: omp };
+    });
+    expect(exitCode).toBe(status);
+    expect(read("out.txt")).toBe(`exit=${status}\n`);
+    expect(readdirSync(rigWork).filter((name) => name.startsWith("judge-docker."))).toEqual([]);
+  });
   test("judge-image diagnoses a missing Docker client rather than running the refusal program", () => {
     const { exitCode, stderr } = judgeHost(false, undefined, undefined, "judge-image");
     expect(exitCode).toBe(1);
     expect(stderr.toString()).toContain("judge-image: docker is not on PATH");
   });
 
+  test("the Bubblewrap judge mounts its Docker refusal after every covering mount", () => {
+    const { exitCode, stderr, read, rigWork } = judgeHost(true, "memory\n");
+    expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 3, stderr: "" });
+    const guard = "/opt/rig/docker-path";
+    const mount = mountsOf(read("view").trimEnd().split("\n")).find(({ dest }) => dest === guard);
+    expect(mount?.mode).toBe("--ro-bind");
+    if (!mount?.source) throw Error("the judge received no Docker refusal source");
+    expect(path.dirname(mount.source)).toBe(rigWork);
+    expect(path.basename(mount.source)).toStartWith("judge-docker.");
+    expectRefusalVisible(read("view"), guard);
+    expect(existsSync(mount.source)).toBe(false);
+  });
+
+  test("the Bubblewrap judge looks up Docker on its guarded search path", () => {
+    const { exitCode, stderr, read } = judgeHost(true, "memory\n", () => ({
+      SKILL_SCENARIOS_JUDGE_ENV: "PATH=/usr/bin:/bin",
+    }));
+    expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 3, stderr: "" });
+    expect(
+      read("sandbox-command")
+        .split("\n")
+        .filter((line) => line.startsWith("PATH="))
+        .at(-1)
+    ).toBe("PATH=/opt/rig/docker-path:/usr/bin:/bin");
+    expect(read("answer.json")).toContain("PATH=/opt/rig/docker-path:/usr/bin:/bin\n");
+  });
   test("a delegated cgroup caps a judge whose view holds only its inputs, profile and key", () => {
-    const { exitCode, stderr, read, parent, dir, agent, keys, key, ompBin } = judgeHost(
+    const { exitCode, stderr, read, parent, dir, agent, keys, key, ompBin, rigWork } = judgeHost(
       true,
       "memory pids\n"
     );
@@ -1315,6 +1474,14 @@ exec "\${argv[@]}"
     );
     const system = systemMountSources();
     const own = binds.filter(({ mode, source, dest }) => {
+      // The dedicated refusal row checks the source and destination of this bind.
+      if (
+        dest === "/opt/rig/docker-path" &&
+        mode === "--ro-bind" &&
+        path.dirname(source) === rigWork &&
+        path.basename(source).startsWith("judge-docker.")
+      )
+        return false;
       const index = system.indexOf(source);
       if (!/^--ro-bind$/.test(mode) || source !== dest || index < 0) return true;
       system.splice(index, 1);
@@ -1580,6 +1747,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "pinned_omp_sha256",
       "rig_omp",
       "view_bind",
+      "docker_refusal_view",
       "system_view",
       "pid_view",
       "view_tool",
@@ -1615,7 +1783,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     mkdirSync(guard, { recursive: true });
     for (const name of ["docker", "docker-compose"])
       writeFileSync(path.join(guard, name), "#!/bin/sh\nexit 126\n", { mode: 0o755 });
-    const { code, read, run, stdout, stderr } = launchRun(
+    const { code, read, run, work, stdout, stderr } = launchRun(
       "",
       { LEGION_E2E_DOCKER_GUARD: guard },
       ({ run, profile }) => {
@@ -1633,35 +1801,40 @@ sleep() { open_gate; command sleep 0.05; }`;
       .find((line) => line.startsWith("PATH="));
     if (!panePath) throw Error("the launcher passed no PATH to Bubblewrap");
     expect(panePath).toStartWith(`PATH=${guard}:`);
+    const staged = path.join(work, "commands", path.basename(run), "docker-path");
     const binds = viewOf(read("view")).binds;
     const mounts = binds.filter(({ dest }) => dest === guard);
-    expect(mounts).toEqual([
-      { mode: "--ro-bind", source: path.join(run, "docker-path"), dest: guard },
-    ]);
-    expect(readdirSync(path.join(run, "docker-path")).sort()).toEqual(["docker", "docker-compose"]);
+    expect(mounts).toEqual([{ mode: "--ro-bind", source: staged, dest: guard }]);
+    expect(readdirSync(staged).sort()).toEqual(["docker", "docker-compose"]);
+    expect(existsSync(path.join(run, "docker-path"))).toBe(false);
     // Replay the generated mount list in order, including the pane's /tmp.
     // This lookup needs no new PID namespace or /proc mount.
     if (process.env.LEGION_TEST_PANE_NAMESPACE === "1") {
       const bwrap = hostTool("bwrap");
       const docker = hostTool("docker");
-      if (!bwrap || !docker?.startsWith("/usr/")) throw Error("need bwrap and Docker under /usr");
+      if (!bwrap || !docker) throw Error("need Bubblewrap and a Docker client");
+      const clientMount = docker.startsWith("/usr/")
+        ? []
+        : ["--ro-bind", path.dirname(docker), "/opt/test-docker"];
+      const fallback = clientMount.length ? "/opt/test-docker/docker" : docker;
       const args = read("view").trimEnd().split("\n");
       const proc = args.indexOf("--proc");
       expect(args.slice(proc, proc + 2)).toEqual(["--proc", "/proc"]);
       args.splice(proc, 2);
       const unshare = args.indexOf("--unshare-pid");
       if (unshare !== -1) args.splice(unshare, 1);
-      const at = args.indexOf(path.join(run, "docker-path")) - 1;
-      expect(args.slice(at, at + 3)).toEqual(["--ro-bind", path.join(run, "docker-path"), guard]);
+      const at = args.indexOf(staged) - 1;
+      expect(args.slice(at, at + 3)).toEqual(["--ro-bind", staged, guard]);
       const tempGuard = "/tmp/test-checkout/scripts/e2e/lib/docker-path";
       for (const dest of [guard, tempGuard]) {
-        const search = `${panePath.slice(5).replace(`${guard}:`, () => `${dest}:`)}:${path.dirname(docker)}`;
+        const search = `${panePath.slice(5).replace(`${guard}:`, () => `${dest}:`)}:${path.dirname(fallback)}`;
         for (const mounted of [false, true]) {
           const replay = [...args];
           if (mounted) replay[at + 2] = dest;
           else replay.splice(at, 3);
           const ran = Bun.spawnSync([
             bwrap,
+            ...clientMount,
             ...replay,
             "--setenv",
             "PATH",
@@ -1674,7 +1847,7 @@ sleep() { open_gate; command sleep 0.05; }`;
           const lookup = ran.stdout.toString().trim();
           expect({ code: ran.exitCode, lookup, stderr: ran.stderr.toString() }).toEqual({
             code: 0,
-            lookup: mounted ? `${dest}/docker` : docker,
+            lookup: mounted ? `${dest}/docker` : fallback,
             stderr: "",
           });
           console.log(
@@ -1683,11 +1856,10 @@ sleep() { open_gate; command sleep 0.05; }`;
         }
       }
     }
-    // A checkout can be under /tmp. A later /tmp mount hides the refusal.
-    expect(binds.at(-1)?.dest).toBe(guard);
+    expectRefusalVisible(read("view"), guard);
   });
 
-  test("launch still refuses a bind taken from the label checkout when the refusal is staged", () => {
+  test("launch still refuses a bind taken from the label checkout", () => {
     const guard = freshDir("separate-pane-docker-guard");
     for (const name of ["docker", "docker-compose"])
       writeFileSync(path.join(guard, name), "#!/bin/sh\nexit 126\n", { mode: 0o755 });
@@ -1700,7 +1872,6 @@ sleep() { open_gate; command sleep 0.05; }`;
     expect(`${stdout}\n${stderr}`).toMatch(
       /label checkout .* holds .*\/pin, which the agent's view binds/
     );
-    expect(readdirSync(path.join(run, "docker-path")).sort()).toEqual(["docker", "docker-compose"]);
     expect(existsSync(path.join(run, "view"))).toBe(false);
   });
 

@@ -33,7 +33,9 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   The bounded runner skips the refusal program when it looks up the client to launch it.
   An unexercised code path that calls Docker directly is invisible until it runs.
   A call outside the guarded `PATH` is not checked: it can name an absolute executable, replace `PATH`, or enter a mount namespace that cannot read the refusal program.
-  The skill rig makes the refusal directory visible read-only in its pane's mount namespace.
+  The skill rig mounts read-only copies after the other mounts in both its Bubblewrap pane and Bubblewrap judge.
+  The copies must be first on the search path and reachable in the process's own mount namespace.
+  This checks which client starts; it does not check access to a daemon.
   The `rig-docker` suite exercises the four drivers' startup and the search path passed to their scratch Dispatch child.
   The `rig-services`, `rig-containers`, `leftovers`, and `single-node-docker` suites cover service and cleanup paths with stand-in clients, not a real Compose project.
   The skill-scenario `rig` and `docker-daemon` suites cover the skill batch and controller preflight.

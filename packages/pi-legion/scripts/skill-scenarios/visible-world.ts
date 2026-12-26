@@ -956,13 +956,35 @@ interface Mount {
 }
 const bindRoots = new WeakMap<Mount, string>();
 
-export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
+export function mountsOf(
+  args: readonly string[],
+  others?: string[],
+  includePathOperations = false
+): Mount[] {
   const mounts: Mount[] = [];
   for (let at = 0; at < args.length; ) {
     const mode = args[at] ?? "";
     const bind = /^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(mode);
+    const mount = /^--(?:tmpfs|dev|proc)$/.test(mode);
+    const place =
+      includePathOperations &&
+      /^--(?:dir|mqueue|file|(?:ro-)?bind-fd|overlay|tmp-overlay|ro-overlay|remount-ro|chmod|lock-file)$/.test(
+        mode
+      );
     const n =
-      bind || mode === "--symlink" ? 2 : Number(/^--(?:tmpfs|dev|proc|chdir|perms)$/.test(mode));
+      includePathOperations && mode === "--overlay"
+        ? 3
+        : bind ||
+            mode === "--symlink" ||
+            mode === "--file" ||
+            (place && /^--(?:(?:ro-)?bind-fd|chmod)$/.test(mode))
+          ? 2
+          : Number(
+              mount ||
+                place ||
+                /^--(?:dir|mqueue|chdir|perms|size)$/.test(mode) ||
+                (includePathOperations && mode === "--overlay-src")
+            );
     if (bind) {
       const source = args[at + 1] ?? "";
       const mount = { mode, dest: args[at + 2] ?? "", source };
@@ -973,9 +995,12 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
     } else {
       if (mode === "--symlink")
         mounts.push({ mode, dest: args[at + 2] ?? "", link: args[at + 1] ?? "" });
-      else if (mode === "--tmpfs" || mode === "--dev" || mode === "--proc")
-        mounts.push({ mode, dest: args[at + 1] ?? "" });
-      if (others !== undefined) others.push(args.slice(at, at + n + 1).join(" "));
+      else if (mount || place) mounts.push({ mode, dest: args[at + n] ?? "" });
+      if (
+        others !== undefined &&
+        (!includePathOperations || !(mount || place || mode === "--symlink"))
+      )
+        others.push(args.slice(at, at + n + 1).join(" "));
     }
     at += n + 1;
   }

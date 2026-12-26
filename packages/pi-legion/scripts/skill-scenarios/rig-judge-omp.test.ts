@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -191,6 +192,86 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       "dbus-set": "denied",
     });
     expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
+  });
+
+  test("the Bubblewrap judge resolves the refusal only when its directory is mounted", () => {
+    if (!bubblewrap) throw new Error("the judge lookup fixture needs Bubblewrap");
+    const fixture = freshDir("judge-docker-lookup");
+    const systemBin = path.join(fixture, "usr-bin");
+    mkdirSync(systemBin);
+    for (const tool of ["bash", "sh", "env", "mkdir", "cp", "timeout"]) {
+      writeFileSync(path.join(systemBin, tool), readFileSync(`/usr/bin/${tool}`), { mode: 0o555 });
+    }
+    const client = path.join(systemBin, "docker");
+    const probe = path.join(fixture, "omp");
+    const wrapper = path.join(fixture, "bwrap");
+    // This is client lookup: the namespace receives no daemon socket.
+    const realClient = process.env.LEGION_TEST_JUDGE_DOCKER;
+    if (realClient) writeFileSync(client, readFileSync(realClient), { mode: 0o555 });
+    else
+      writeFileSync(client, '#!/bin/sh\n[ "$*" = "--version" ] && echo "fixture Docker client"\n', {
+        mode: 0o755,
+      });
+    writeFileSync(
+      probe,
+      `#!/bin/bash
+{
+  printf 'path %s\\n' "$PATH"
+  printf 'lookup %s\\n' "$(command -v docker)"
+  status=0
+  docker --version 2>&1 || status=$?
+  printf 'status %s\\n' "$status"
+} >answer.json
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      wrapper,
+      `#!/bin/bash
+set -eu
+[[ $1 = --args && $3 = -- ]]
+mapfile -d '' -t view <&"$2"
+shift 3
+mounts=() guard=0
+while (( \${#view[@]} )); do
+  if [[ \${view[0]} = --ro-bind && \${view[2]:-} = /opt/rig/docker-path ]]; then
+    (( guard += 1 ))
+    if [ -e ${JSON.stringify(path.join(fixture, "omit"))} ]; then
+      view=("\${view[@]:3}")
+      continue
+    fi
+  fi
+  mounts+=("\${view[0]}")
+  view=("\${view[@]:1}")
+done
+[[ $guard = 1 ]]
+exec ${JSON.stringify(bubblewrap)} "\${mounts[@]}" --ro-bind ${JSON.stringify(systemBin)} /usr/bin -- "$@"
+`,
+      { mode: 0o755 }
+    );
+    const results: string[] = [];
+    for (const mounted of [true, false]) {
+      if (!mounted) writeFileSync(path.join(fixture, "omit"), "");
+      const dir = judgeDir();
+      const result = judge("bare", dir, "answer.json", {
+        SKILL_SCENARIOS_JUDGE_BWRAP: wrapper,
+        SKILL_SCENARIOS_JUDGE_OMP: probe,
+      });
+      expect(judged(result)).toEqual(judgedCleanly);
+      results.push(readFileSync(path.join(dir, "answer.json"), "utf8"));
+      expect(readdirSync(work).filter((name) => name.startsWith("judge-docker."))).toEqual([]);
+    }
+    const [mounted, omitted] = results;
+    expect(mounted).toContain("lookup /opt/rig/docker-path/docker\n");
+    expect(mounted).toContain("status 126\n");
+    expect(mounted).toContain("rig_docker");
+    expect(omitted).toContain("lookup /usr/bin/docker\n");
+    expect(omitted).toContain(realClient ? "Docker version " : "fixture Docker client\n");
+    expect(omitted).toContain("status 0\n");
+    expect(mounted?.split("\n")[0]).toBe("path /opt/rig/docker-path:/usr/bin:/bin");
+    expect(omitted?.split("\n")[0]).toBe(mounted?.split("\n")[0]);
+    if (realClient)
+      console.log(`judge lookup with the bind:\n${mounted}judge lookup without it:\n${omitted}`);
   });
 
   function stalledDocker(hang: "version" | "image" | "pull" | "run" | "none", inspect = 0) {
