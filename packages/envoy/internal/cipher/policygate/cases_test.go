@@ -1,6 +1,7 @@
 package policygate
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -76,4 +77,39 @@ func TestRecordsModeWithoutANamedGroupStaysSupported(t *testing.T) {
 	if len(report.Unknown) != 0 || report.Sources["groups"] != 0 || report.ExitCode() != 0 {
 		t.Fatalf("a records-only gate that names no group: exit %d, %+v", report.ExitCode(), report)
 	}
+}
+
+// fixtureDirectory is a configured directory: the gate reads each group it holds, with the
+// members given, and reports any other name as one it could not read.
+type fixtureDirectory struct{ groups map[string][]string }
+
+func (d fixtureDirectory) Membership(group, login string) (bool, bool) {
+	members, read := d.groups[group]
+	return slices.Contains(members, login), read
+}
+
+func (d fixtureDirectory) GroupsOf(login string) []string { return d.groupsOf(login) }
+
+func (d fixtureDirectory) GroupsListing(login string) []string { return d.groupsOf(login) }
+
+func (d fixtureDirectory) groupsOf(login string) []string {
+	var names []string
+	for name, members := range d.groups {
+		if slices.Contains(members, login) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func (d fixtureDirectory) Want([]string) {}
+
+func (d fixtureDirectory) ReadAll(context.Context) {}
+
+func (d fixtureDirectory) WaitReads(context.Context) {}
+
+func (d fixtureDirectory) Members(group string) ([]string, bool) {
+	members, read := d.groups[group]
+	return members, read
 }

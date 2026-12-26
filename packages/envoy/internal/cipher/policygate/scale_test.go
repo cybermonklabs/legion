@@ -37,7 +37,12 @@ func productionShapeInputs(t testing.TB, recordedProjects bool) Inputs {
 		profiles = append(profiles, fmt.Sprintf(`{"name":"FILE_%d","source":%q,"github":{"accounts":[%q],"repositories":["%s/widgets"],"permissions":{"metadata":"read","pull_requests":"read"},"value":"token"}}`, i, name, account, account))
 		appIDs[name], owners[name] = fmt.Sprint(321+i), tableOwner
 	}
+	// Production serves this shape with a directory account, so the group the owner table names
+	// is one the gate reads. It lists nobody here, as the fixture's people hold their Apps by
+	// name: the gate knows the group's members rather than assuming it has none.
+	directory := fixtureDirectory{groups: map[string][]string{"scale@example.invalid": nil}}
 	loader := policytest.Loader(memory.New(stored...))
+	loader.Groups = directory
 	loader.Profiles = policytest.Profiles(t, policytest.Declaring(policytest.ProfilesFile(profiles...), "scale"))
 	raw, err := loader.Load(t.Context())
 	if err != nil {
@@ -46,6 +51,7 @@ func productionShapeInputs(t testing.TB, recordedProjects bool) Inputs {
 	in := Inputs{
 		Inputs:       cedarconvert.Inputs{Set: loader.ApplyProfiles(raw), Profiles: loader.Profiles, Sources: raw.Secrets, AppIDs: appIDs, Owners: owners},
 		JudgeEnabled: true,
+		Groups:       directory,
 		Served:       func(name string) bool { return appIDs[name] != "" },
 		Repositories: func(_ context.Context, _, owner string) (RepositorySample, error) {
 			return RepositorySample{Names: []string{owner + "/widgets", owner + "/tools"}, Total: 2}, nil
