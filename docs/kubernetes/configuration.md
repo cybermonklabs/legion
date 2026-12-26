@@ -649,7 +649,45 @@ The daemon's own NATS connection can present the daemon's projected ServiceAccou
 `nats_daemon_service_token_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_SERVICE_TOKEN_FILE` in the daemon's environment (its path taken as given), names the token's file, and every connect then presents user `service` with that token as its password.
 Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of at most 3600:
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
-The broker lists the daemon's ServiceAccount under a `daemon/-/*` entry of `BROKER_NATS_SERVICES` (`daemon/-/*=system:serviceaccount:<namespace>:<name>`), which the auth service answers with the daemon's whole grant, the subjects above.
+With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
+For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
+The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
+Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
+Once it runs with the new calls, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
+Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.
+Check that both pending and unacknowledged counts are zero.
+This includes the separate rank and access-change consumers and the three private intake consumers.
+If the publishers cannot stop or a consumer has work left, keep scoped intake on.
+
+Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
+Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
+Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
+The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
+Use a scratch NATS auth callout configuration that places the daemon in the global account.
+Give the proof's NATS administrator permission to publish fixture wakes and make the stream and consumer reads below, but do not grant it an acknowledgement subject.
+Start `packages/envoy/internal/testnats/cmd/calloutd` with `-keys <scratch-keys>`, `-nats <loopback-url>`, `-services daemon/-/-=<account>`, `-service-tokens <scratch-tokens>` and `-daemon-projects '<account>=<KEY>'`.
+The daemon presents the scratch token from the file named `<account>` in `<scratch-tokens>`.
+Give the scratch notification stream both wake subjects and enable direct reads.
+Start the daemon with a scratch wake boundary so it opens its own project durable.
+Give only that daemon write access to the disposable PostgreSQL database named after the hub with hyphens replaced by underscores.
+Give the proof's reader access to `public.processed_events`.
+The proof verifies the running build and reply inbox, stores one wake for each project, and requires both an acknowledgement and the daemon database's exact applied event.
+It also checks the broker refuses foreign consumer creation, stored message reads, and reply subscriptions.
+As the control, run a release without the scoped calls on the same grant in a fresh scratch instance.
+It must fail before the proof reports a pass.
+
+The narrower grant keeps the shared wake and public role-delivery exceptions.
+It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects only for the account's exchange projects.
+Each intake consumer has one filter.
+Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
+The private wake consumer starts at the old shared wake consumer's floor plus one.
+Boot then updates the Dispatch and GitHub filters without changing their positions.
+For waiting-message metadata, the daemon opens a short-lived, bounded probe on the consumer's own filter.
+It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
+Before turning private project intake on, move every daemon sharing the account off the `*` grant.
+A daemon still on `*` can read other clients' replies through `_INBOX.>`.
+The listener family retains that access until its account is separate.
 No mode is held against the file, since the kubelet mounts a projected token 0644 unless its volume says otherwise.
 The daemon reads the file at boot, for the account its token names, and again at every connect and reconnect, so a reconnect presents the token the kubelet wrote last.
 The token is refused beside any setting of the daemon's own seed (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE` or `NATS_DAEMON_NKEY_SEED`, a variable set but empty included) before any seed is read, the pane seed's file included, naming the setting that wins on each side:

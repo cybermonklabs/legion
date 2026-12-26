@@ -1,0 +1,5 @@
+kind: Added
+body: A broker entry `daemon/-/-` limits private intake to the daemon account's exchange projects and uses an account-specific reply inbox. Public Dispatch and GitHub intake and the shared wake remain readable. A `daemon/-/*` entry keeps its existing grant.
+time: 2026-12-23T09:36:49Z
+custom:
+  Issue: INFRA-9380

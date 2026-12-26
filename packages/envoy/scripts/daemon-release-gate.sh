@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   [ -z "${1:-}" ] || echo "daemon-release-gate.sh: $1" >&2
-  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--listeners | --clients [--dotfiles <dir>]] <commit>" >&2
+  echo "usage: daemon-release-gate.sh --deployment <owner/repo> [--project <KEY> | --listeners | --clients [--dotfiles <dir>]] <commit>" >&2
   echo "  <owner/repo> is the deployment repository whose Pulumi stacks pin the readers' images" >&2
   echo "  <commit> is the cybermonklabs/legion commit, 7 to 40 hex digits, every reader must run at or after" >&2
   echo "  <dir> is the developer box's dotfiles, whose client pins --clients reads (default ~/.dotfiles)" >&2
@@ -16,10 +16,12 @@ dotfiles=${HOME:+${HOME}/.dotfiles}
 dotfiles_given=0
 listeners=0
 clients=0
+target_project=""
 while [ "$#" -gt 1 ]; do
   case "$1" in
     --listeners) listeners=1; shift ;;
     --clients) clients=1; shift ;;
+    --project) [ -n "$2" ] || usage "--project must not be empty"; target_project=$2; shift 2 ;;
     --deployment) deployment=$2; shift 2 ;;
     --deployment=*) deployment=${1#--deployment=}; shift ;;
     --dotfiles) dotfiles=$2; dotfiles_given=1; shift 2 ;;
@@ -33,6 +35,10 @@ done
 [[ $deployment =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "--deployment ${deployment} is not <owner>/<repo>"
 [ "$listeners$clients" != 11 ] || usage "--listeners and --clients read different readers; give one"
 [ "$dotfiles_given" = 0 ] || [ "$clients" = 1 ] || usage "--dotfiles is read only by --clients"
+if [ -n "$target_project" ]; then
+  [[ $target_project =~ ^[A-Z][A-Z0-9]{1,9}$ ]] || usage "--project must be a Dispatch project key"
+  [ "$listeners$clients" = 00 ] || usage "--project selects a daemon, not listeners or clients"
+fi
 [ "$listeners" = 0 ] || mode=listeners
 [ "$clients" = 0 ] || mode=clients
 readonly commit=$1 deployment dotfiles mode
@@ -816,6 +822,9 @@ else
     unknown=$((unknown + 1))
   fi
   while IFS=$'\t' read -r key what detail golden; do
+    if [ -n "$target_project" ] && [ "$key" != "$target_project" ]; then
+      continue
+    fi
     case "$what:$mode" in
       SKIP:*) printf 'SKIPPED: %s runs no daemon (%s)\n' "$key" "$detail" ;;
       READ:clients) client_image "$key" "$detail" ;;
@@ -848,7 +857,11 @@ else
     esac
   done <"$work/pins"
   if [ "$compared" -eq 0 ] && [ "$unknown" -eq 0 ]; then
-    echo "UNKNOWN: the deployment's Legion projects run no daemon, so no pin was read"
+    if [ -n "$target_project" ]; then
+      printf 'UNKNOWN: %s has no running daemon with a readable pin\n' "$target_project"
+    else
+      echo "UNKNOWN: the deployment's Legion projects run no daemon, so no pin was read"
+    fi
     unknown=1
   fi
   if [ "$mode" = clients ]; then

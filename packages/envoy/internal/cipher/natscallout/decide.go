@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -26,6 +27,7 @@ import (
 type Deps struct {
 	Introspect       func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken     func(ctx context.Context, raw string) (identity.Caller, error)
+	DaemonProjects   func(account string) ([]string, bool)
 	Now              func() time.Time
 	Clock            clock.Clock
 	Log              *slog.Logger
@@ -53,6 +55,7 @@ type Request struct {
 	Nonce              string
 	Token, Sig         string
 	User, Password     string
+	ClientName         string
 	Host               string
 }
 
@@ -414,7 +417,23 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	var grant natsgrant.Permissions
+	if entry.Kind == config.NATSDaemon && !entry.AllProjects && deps.DaemonProjects != nil {
+		projects, ok := deps.DaemonProjects(caller.Account.Address)
+		if !ok || len(projects) == 0 {
+			return Decision{}, refuse(labelHeldToProjects, "daemon account has no exchange projects")
+		}
+		if strings.HasPrefix(req.ClientName, "legion-go-") && strings.Contains(req.ClientName, "/") {
+			grant, err = natsgrant.DaemonGenerationGrant(projects, caller.Account.Address, req.ClientName)
+		} else {
+			grant, err = natsgrant.WithinProjects(natsgrant.Daemon(), projects, caller.Account.Address)
+		}
+		if err != nil {
+			return Decision{}, refuse(labelHeldToProjects, "daemon account's exchange projects cannot scope its grant").because(err)
+		}
+	} else {
+		grant, err = scopeGrant(*entry, serviceGrant(*entry))
+	}
 	if err != nil {
 		return Decision{}, err
 	}

@@ -140,6 +140,7 @@ type Config struct {
 	PrepushRepositories         []string
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
+	ScopedNATSIntake            bool
 	Hooks                       []Hook
 	Warnings                    []string
 }
@@ -254,6 +255,7 @@ type fileConfig struct {
 	PodUpdateRoundsPerMinute    *int
 	Controller                  *string
 	ConsumerNames               *string
+	ScopedNATSIntake            *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
@@ -1125,6 +1127,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	if err := resolveConsumerNames(file, &cfg); err != nil {
 		return Config{}, err
+	}
+	if file.ScopedNATSIntake != nil {
+		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err

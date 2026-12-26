@@ -6,7 +6,10 @@ CHECK_STATES_TESTS = [
     "TestTheIntakeDecodesACheckStateChangedEvent",
 ]
 
-_SOURCE_WALK = ["TestTheVocabularyNamesEveryFactType"]
+_SOURCE_WALK = [
+    "TestTheIntakeReadsTheStreamOnlyThroughReadNotificationStream",
+    "TestTheVocabularyNamesEveryFactType",
+]
 
 go_library(
     name = "intake",
@@ -36,6 +39,7 @@ go_library(
         "rank.go",
         "reads.go",
         "replay.go",
+        "scoped_read.go",
         "settle.go",
         "status_change.go",
         "statuses.go",
@@ -69,6 +73,7 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/subjectforms",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -182,6 +187,8 @@ go_test(
         "replay_test.go",
         "resolved_decode_test.go",
         "review_kind_test.go",
+        "scoped_intake_test.go",
+        "scoped_read_test.go",
         "status_change_test.go",
         "status_changed_test.go",
         "stream_decode_test.go",

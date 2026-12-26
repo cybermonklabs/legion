@@ -116,6 +116,17 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 
 type Option func(testing.TB, *natscallout.Deps)
 
+func DaemonProjects(account string, projects ...string) Option {
+	return func(_ testing.TB, deps *natscallout.Deps) {
+		deps.DaemonProjects = func(caller string) ([]string, bool) {
+			if caller != account {
+				return nil, false
+			}
+			return slices.Clone(projects), true
+		}
+	}
+}
+
 func Held() Option {
 	return func(t testing.TB, deps *natscallout.Deps) {
 		t.Helper()
