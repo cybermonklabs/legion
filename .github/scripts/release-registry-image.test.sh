@@ -25,8 +25,14 @@ run() {
     DIGEST=sha256:4444444444444444444444444444444444444444444444444444444444444444 \
     STATE="$1" VERIFIED="$work/verified" "$root/release-registry-image.sh" ghcr.io/example/worker:1.2.3 worker-image.yaml "${@:2}"
 }
-[ -z "$(run missing)" ]
+status=0
+run missing > "$work/output" 2>"$work/error" || status=$?
+if [ "$status" != 0 ] || [ -s "$work/output" ] || [ -s "$work/error" ]; then
+  printf 'FAIL: missing image without a final newline must exit 0 with no output (exit %s)\n' "$status" >&2
+  exit 1
+fi
 [ ! -e "$work/verified" ]
+echo 'PASS: missing image without a final newline exits 0 and emits no output'
 message=$'  ::notice::registry response\nERROR: failed to fetch anonymous token: 404 Not Found ##[notice]fixture'
 previous_token=
 for ending in '' $'\n'; do
