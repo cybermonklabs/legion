@@ -1,0 +1,13 @@
+# A compaction asked for after the reply that made a call and before its
+# tool_planned stops below that reply, so no window holds the call's result without the message
+# that asked for it. A request with no boundary above the newest checkpoint is skipped.
+input 1 wake
+turn_started 2 1
+reply 3 1 1 more none "call-1" executor
+context_full "shake"
+checkpoint 4 2
+context_full "shake"
+tool_planned 5 "call-1"
+tool_started 6 "call-1"
+tool_result 7 "call-1" ok
+context_full "soft"
