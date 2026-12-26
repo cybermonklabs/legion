@@ -10,7 +10,7 @@ import (
 )
 
 // TestTheEventCountersOnTheSeedsPoolWaitOutALockPastTheRolesDefault holds the seed's pool
-// (openSeedDatabase) to starting every connection with no statement_timeout. The role gets a
+// (openSeedStore) to starting every connection with no statement_timeout. The role gets a
 // default of storetest.LockWaitRoleDefault in the test's database before the pool opens, a
 // transaction of the test's own holds the row of the project whose counter the step writes, and
 // it lets the row go storetest.LockWaitPastTheDefault after the step queued behind it: the step
@@ -39,7 +39,7 @@ func TestTheEventCountersOnTheSeedsPoolWaitOutALockPastTheRolesDefault(t *testin
 		t.Fatalf("hold the project's row: %v", err)
 	}
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	seeding, err := openSeedDatabase(ctx, databaseURLOf(t, database))
+	seeding, err := openSeedStore(ctx, databaseURLOf(t, database))
 	if err != nil {
 		t.Fatalf("open the seed's pool: %v", err)
 	}

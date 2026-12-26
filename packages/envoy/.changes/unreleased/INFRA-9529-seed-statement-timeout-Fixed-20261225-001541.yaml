@@ -3,7 +3,7 @@ body: |-
   `dispatch-seed` starts every connection of its pool with no `statement_timeout`, as its vacuum
   already did, so the 30 s default the role has in a migrated database no longer cancels its long
   steps over a full data set, such as the event counters, with `SQLSTATE 57014`.
-  `store.WithoutStatementTimeout` opens a store that way.
+  The seed sets `statement_timeout=0` as a database startup parameter.
 time: 2026-12-25T00:15:41Z
 custom:
     Issue: INFRA-9529

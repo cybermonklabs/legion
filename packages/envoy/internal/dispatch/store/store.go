@@ -68,7 +68,6 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
-	noStatementTimeout bool
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -82,16 +81,6 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
-	}
-}
-
-// WithoutStatementTimeout starts every connection of the store's pools with statement_timeout = 0,
-// a startup parameter, which takes precedence over the default the role has in its database
-// (RoleStatementTimeout). It is for a tool whose statements over a whole data set rightly run past
-// that default, such as dispatch-seed.
-func WithoutStatementTimeout() OpenOption {
-	return func(options *openOptions) {
-		options.noStatementTimeout = true
 	}
 }
 
@@ -113,10 +102,10 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options)
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, options openOptions) (*Store, error) {
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -134,12 +123,9 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 		return nil, err
 	}
 	config.MaxConns = sizes.Shared
-	if options.maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = options.maxConnIdleTime
-		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
-	}
-	if options.noStatementTimeout {
-		config.ConnConfig.RuntimeParams["statement_timeout"] = "0"
+	if maxConnIdleTime > 0 {
+		config.MaxConnIdleTime = maxConnIdleTime
+		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -153,11 +139,11 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, options open
 	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
 }
 
-var sessionSettings = map[string]string{"jit": "off"}
+var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
-		config.RuntimeParams[name] = value
+		pgdsn.SetRuntimeParam(config.RuntimeParams, name, value)
 	}
 }
 
@@ -219,7 +205,8 @@ func (s *Store) MigrateForServing(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.applyPending(ctx, migrations, func(version int) bool { return !deferredIndexVersion(version) })
+	_, err = s.applyPending(ctx, migrations, func(version int) bool { return !deferredIndexVersion(version) })
+	return err
 }
 
 func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
@@ -249,7 +236,7 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 		if !deferredIndexVersion(migration.Version) || recorded[migration.Version] {
 			continue
 		}
-		if err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration); err != nil {
+		if _, err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration); err != nil {
 			failures = append(failures, fmt.Errorf("apply migration %d: %w", migration.Version, err))
 			if ctx.Err() != nil {
 				break
@@ -281,14 +268,9 @@ func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 
 func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, applied map[int]string) error {
 	return s.migrateSet(ctx, func() ([]pgmigrate.Migration, error) {
-		migrations, err := pgmigrate.LoadBuilt(set, "migrations")
-		if err != nil {
-			return nil, err
-		}
-		if err := pgmigrate.RecordEarlierTexts(migrations, pgmigrate.EarlierTexts{Versions: applied}); err != nil {
-			return nil, err
-		}
-		return migrations, nil
+		return loadMigrationsWithTexts(set, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+			return pgmigrate.EarlierTexts{Versions: applied}
+		})
 	}, math.MaxInt)
 }
 
@@ -297,24 +279,48 @@ func Migrations() fs.FS {
 }
 
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	return loadMigrationsWithTexts(migrationFiles, "migrations", func([]pgmigrate.Migration) pgmigrate.EarlierTexts {
+		return earlierTexts
+	})
+})
+
+func loadMigrationsWithTexts(fsys fs.FS, dir string, texts func([]pgmigrate.Migration) pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+	if err := pgmigrate.RecordEarlierTexts(set, texts(set)); err != nil {
 		return nil, err
 	}
 	return set, nil
-})
+}
 
-func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
+func loadDirectoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	return loadMigrationsWithTexts(fsys, ".", func(set []pgmigrate.Migration) pgmigrate.EarlierTexts {
+		texts := earlierTexts
+		texts.Versions = map[int]string{}
+		for i := range set {
+			version := set[i].Version
+			if checksum, ok := earlierTexts.Versions[version]; ok {
+				texts.Versions[version] = checksum
+			}
+		}
+		return texts
+	})
+}
+
+// MigrateVersions applies the migrations of fsys, or the embedded set where fsys is nil, whose
+// versions are listed, or every migration where versions is nil. It answers the versions this
+// call recorded, in the order it recorded them, also when it fails part way: a version another
+// runner recorded first is not among them.
+func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
+		load = func() ([]pgmigrate.Migration, error) { return loadDirectoryMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if versions == nil {
 		return s.applyPending(ctx, migrations, func(int) bool { return true })
@@ -337,9 +343,9 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 	if len(unknown) > 0 {
 		slices.Sort(unknown)
 		if fsys == nil {
-			return fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+			return nil, fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
 		}
-		return fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
+		return nil, fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
 	}
 	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
 }
@@ -429,7 +435,8 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	return s.applyPending(ctx, migrations, pgmigrate.Through(version))
+	_, err = s.applyPending(ctx, migrations, pgmigrate.Through(version))
+	return err
 }
 
 func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate.Migration, error) {
@@ -443,42 +450,48 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 	return migrations, nil
 }
 
-func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
 		if s.beforeBaseline != nil {
 			if err := s.beforeBaseline(ctx); err != nil {
-				return err
+				return applied, err
 			}
 		}
-		rewritten, err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
+		rewritten, versions, err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
 		if err != nil {
-			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
+			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
+		applied = append(applied, versions...)
 		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
-			return fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
+			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
-			return err
+			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
 	}
 	for _, migration := range plan.Steps {
-		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
-			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
+		ran, err := s.applyMigrationWith(ctx, run, migrations, migration)
+		if ran {
+			applied = append(applied, migration.Version)
+		}
+		if err != nil {
+			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return nil
+	return applied, nil
 }
 
-func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, err error) {
+func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
 	err = locking.RetryLockTimeouts(ctx, baseline.Name, func(ctx context.Context) error {
-		rewritten = nil
+		rewritten, recorded = nil, nil
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
@@ -493,14 +506,15 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 			if err := locking.ExecBaseline(ctx, tx, baseline, s.Pool.Config().BeforeConnect); err != nil {
 				return executeError{err}
 			}
-			if err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline); err != nil {
+			versions, err := pgmigrate.RecordBaseline(ctx, tx, versionTable, migrations, baseline)
+			if err != nil {
 				return err
 			}
 			tables, err := rewrittenTables(ctx, tx)
 			if err != nil {
 				return err
 			}
-			rewritten = tables
+			rewritten, recorded = tables, versions
 			if s.inBaseline != nil {
 				return s.inBaseline(ctx)
 			}
@@ -508,9 +522,9 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 		})
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return rewritten, nil
+	return rewritten, recorded, nil
 }
 
 func rewrittenTables(ctx context.Context, tx pgx.Tx) ([]pgx.Identifier, error) {
@@ -729,26 +743,33 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return s.applyMigrationWith(ctx, s.locking, migrations, migration)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration)
+	return err
 }
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+	var ran bool
 	attempt := func(ctx context.Context) error {
-		return s.applyMigrationOnce(ctx, locking, migrations, migration)
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration)
+		ran = ran || recorded
+		return err
 	}
 	if migration.Name == documentBlockPositionMigration {
-		return locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
+		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
+		return ran, err
 	}
-	return locking.RetryLockTimeouts(ctx, migration.Name, attempt)
+	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
+	return ran, err
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
 	}
 	var fixes []pgmigrate.Fix
+	var ran bool
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
@@ -761,6 +782,7 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if applied {
 			return nil
 		}
+		ran = true
 		if migration.Baseline != nil {
 			missing, err := pgmigrate.UnrecordedCovers(ctx, tx, versionTable, migration)
 			if err != nil {
@@ -785,10 +807,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
-	return nil
+	return ran, nil
 }
 
 type executeError struct{ err error }
@@ -797,10 +819,10 @@ func (e executeError) Error() string { return "execute migration: " + e.err.Erro
 
 func (e executeError) Unwrap() error { return e.err }
 
-func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (err error) {
+func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (ran bool, err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	conn := pooled.Conn()
 	key, lockName, keyName := migrationLockKey, migrationLockName, migrationKeyName
@@ -812,7 +834,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}
 	if err := s.pollSessionKey(ctx, conn, key, lockName); err != nil {
 		closeAndDrop(ctx, pooled, s.lockTimeout())
-		return err
+		return false, err
 	}
 	defer func() {
 		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {
@@ -820,23 +842,26 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		}
 	}()
 	if err := locking.PinSession(ctx, conn); err != nil {
-		return fmt.Errorf("pin the runner's settings: %w", err)
+		return false, fmt.Errorf("pin the runner's settings: %w", err)
 	}
 	applied, fixes, err := pgmigrate.RecheckRecorded(ctx, conn, versionTable, migrations, migration)
 	if err != nil {
-		return fmt.Errorf("check migration: %w", err)
+		return false, fmt.Errorf("check migration: %w", err)
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
 	if applied {
-		return nil
+		return false, nil
 	}
 	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
-		return err
+		return false, err
 	}
 	if s.afterNonTransactionalStatement != nil {
 		if err := s.afterNonTransactionalStatement(ctx, conn); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return pgmigrate.Record(ctx, conn, versionTable, migration)
+	if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
+		return false, err
+	}
+	return true, nil
 }
