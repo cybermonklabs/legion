@@ -45,7 +45,7 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   - a name it trusts, given a new meaning: an alias that makes `note` or `echo` run `eval`, `hash -p/usr/bin/docker note` with the path joined to the flag or `hash -p ./wrapper.sh note` that points a never-runs name at a script that runs docker, a function that shadows `type`, `which`, `command` or `hash`, `rig_docker` defined outside `rig-services.sh`, or `docker_call` redefined in the skill-scenario rig.
 
   It cannot see what exists only at run time: a docker program built from pieces (`d=dock; d+=er`), printed by a command other than the PATH lookups, read from a file, or brought in by the environment the rig starts with; a name computed at run time (`${!name}`, `declare -n`); text `eval` runs that the rig computes; and a script the rig writes and then runs.
-  It follows a script a rig runs only where the command's own words spell its path (`bash "$root/scripts/e2e/x.sh"`), not one named through a variable or inside a shell string.
+  It follows only paths the command itself spells out and checks named paths such as `bash "$root/scripts/e2e/x.sh"` or `sh "$here/x.sh"` without trying another directory.
 
 - `rig_psql [-i] DATABASE PSQL_ARG...` runs `psql PSQL_ARG...` on the run's database `DATABASE`: in the Postgres container through `rig_docker`, with `-i` handing it stdin, or on `pg_url` where the run chose host services.
   It is the one place a rig's query branches on `rig_backend`.

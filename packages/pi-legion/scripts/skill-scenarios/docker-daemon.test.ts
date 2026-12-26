@@ -58,6 +58,14 @@ test("dockerDaemonAnswers is false with no docker on PATH", () => {
 });
 
 test("dockerDaemonAnswers refuses a version prefix while its writer still holds stdout", () => {
+  const ready = pathWith(clients["a client whose daemon answers"]);
+  const beforeBaseline = performance.now();
+  const readyAnswered = dockerDaemonAnswers({ PATH: probePath(ready) });
+  const baselineMs = Math.ceil(performance.now() - beforeBaseline);
+  expect(readyAnswered).toBe(true);
+  // Allow for launch and delivery overhead without letting a 40-second deadline pass.
+  const limitMs = 30_000 + Math.min(4 * baselineMs + 500, 9_000);
+
   const dir = pathWith(`test "$*" = "version --format {{.Server.Version}}" || exit 2
 printf 29
 "$PROBE_PYTHON" -c 'import os, sys, time
@@ -69,10 +77,12 @@ exit 0`);
   const writer = path.join(dir, "writer");
   const started = performance.now();
   let answered: boolean;
+  let elapsedMs: number;
   let writerPid: number | undefined;
   let writerHeldOutput = false;
   try {
     answered = dockerDaemonAnswers({ PATH: probePath(dir), PROBE_PYTHON: python, WRITER: writer });
+    elapsedMs = performance.now() - started;
     const pid = Number(readFileSync(writer, "utf8"));
     expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
     writerPid = pid;
@@ -81,9 +91,10 @@ exit 0`);
     if (writerHeldOutput && writerPid !== undefined) process.kill(writerPid, "SIGKILL");
   }
   console.log(
-    `held Docker version writer: answered=${answered}, stdout open=${writerHeldOutput}, ${Math.round(performance.now() - started)} ms`
+    `held Docker version writer: answered=${answered}, stdout open=${writerHeldOutput}, ${Math.round(elapsedMs)} ms (baseline ${baselineMs} ms, limit ${limitMs} ms)`
   );
   expect(answered).toBe(false);
+  expect(elapsedMs).toBeLessThan(limitMs);
 });
 
 const shellExits: Record<keyof typeof clients, number> = {

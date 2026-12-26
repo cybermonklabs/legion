@@ -3,6 +3,7 @@ package rigdocker
 import (
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -245,14 +246,26 @@ func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
 func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 	const child = "packages/pi-legion/scripts/skill-scenarios/review-fixture/child.sh"
 	const invocation = `bash "$root/` + child + `"` + "\n"
+	const hereChild = "scripts/e2e/lib/rig.sh"
+	scriptDir := path.Dir(skillRig)
 	for _, tc := range []struct {
-		name string
-		rig  string
-		body string
-		want []string
+		name      string
+		rig       string
+		body      string
+		alternate string
+		want      []string
 	}{
 		{name: "missing", rig: invocation, want: []string{child + ":0"}},
 		{name: "missing sh with flags", rig: `sh -e -- "$here/review-fixture/child.sh"`, want: []string{child + ":0"}},
+		{name: "missing after bash plus option", rig: `bash +e "$root/` + child + `"`, want: []string{child + ":0"}},
+		{
+			name: "missing root child with readable alternate", rig: invocation,
+			alternate: path.Join(scriptDir, child), want: []string{child + ":0"},
+		},
+		{
+			name: "missing script-directory child with readable alternate", rig: `bash "$here/` + hereChild + `"`,
+			alternate: hereChild, want: []string{path.Join(scriptDir, hereChild) + ":0"},
+		},
 		{name: "raw Docker", rig: invocation, body: "docker ps\n", want: []string{child + ":1"}},
 		{name: "harmless", rig: invocation, body: "exit 0\n"},
 		{name: "shell string argument", rig: `bash -c ':' "$root/` + child + `"`},
@@ -262,6 +275,9 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 			files := map[string]string{skillRig: tc.rig}
 			if tc.body != "" {
 				files[child] = tc.body
+			}
+			if tc.alternate != "" {
+				files[tc.alternate] = "exit 0\n"
 			}
 			v := judgeRigs(files, skillRig)
 			if got := sortedLocations(v.violations); !slices.Equal(got, tc.want) {

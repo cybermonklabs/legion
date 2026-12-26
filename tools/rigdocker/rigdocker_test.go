@@ -453,7 +453,7 @@ func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool)
 		break
 	}
 	if len(call.Args) > 1 {
-		paths, _ := wordPaths(file, call.Args[1])
+		paths, _ := wordPaths(file, call.Args[1], false)
 		candidates = append(candidates, paths...)
 	}
 	for _, p := range candidates {
@@ -467,13 +467,11 @@ func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool)
 	return "", false
 }
 
-// wordPaths are the files of the checkout a word that ends in .sh can name, likeliest first. A
-// path after the checkout's root ($root/…, $repo_root/…, $co/…, $checkout/…) is the repository's;
-// one after $(dirname …), ${BASH_SOURCE…}, $here or another expansion is the file's own
-// directory's. A relative literal path is the repository's or the directory's; an absolute one is
-// outside the checkout. The flag says whether the base is named, rather than a guess for
-// a runtime expansion; a guessed path can find a readable file but cannot prove one missing.
-func wordPaths(file string, word *syntax.Word) ([]string, bool) {
+// wordPaths returns the candidate checkout paths of a .sh word, likeliest first.
+// A shell's script operand with a named base resolves to that path alone.
+// Relative literals may be relative to the checkout or to the file's directory.
+// Runtime expansions may yield a readable path but cannot prove one missing.
+func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bool) {
 	dir := path.Dir(file)
 	text := rendered(word, "\x00")
 	if !strings.HasSuffix(text, ".sh") || strings.HasPrefix(text, "/") {
@@ -490,15 +488,18 @@ func wordPaths(file string, word *syntax.Word) ([]string, bool) {
 	if q, ok := parts[0].(*syntax.DblQuoted); ok && len(q.Parts) > 0 {
 		parts = q.Parts
 	}
+	fromDir, fromRoot := path.Join(dir, tail), path.Clean(tail[1:])
+	primary, alternate := fromDir, fromRoot
 	named := strings.HasPrefix(text, "\x00") && strings.Count(text, "\x00") == 1
 	switch first := parts[0].(type) {
 	case *syntax.ParamExp:
 		if first.Param != nil {
 			name := first.Param.Value
 			if strings.HasSuffix(name, "root") || name == "co" || name == "checkout" {
-				return []string{path.Clean(tail[1:]), path.Join(dir, tail)}, named
+				primary, alternate = fromRoot, fromDir
+			} else {
+				named = named && (name == "here" || name == "BASH_SOURCE")
 			}
-			named = named && (name == "here" || name == "BASH_SOURCE")
 		} else {
 			named = false
 		}
@@ -511,7 +512,10 @@ func wordPaths(file string, word *syntax.Word) ([]string, bool) {
 	default:
 		named = false
 	}
-	return []string{path.Join(dir, tail), path.Clean(tail[1:])}, named
+	if scriptOperand && named {
+		return []string{primary}, true
+	}
+	return []string{primary, alternate}, named
 }
 
 func (c *checker) sourcesOf(file string) []source {
@@ -563,7 +567,7 @@ func (c *checker) runsOf(file string) []source {
 				operand = shellScriptOperand(call.Args[1:])
 			}
 			for _, a := range call.Args {
-				candidates, named := wordPaths(file, a)
+				candidates, named := wordPaths(file, a, a == operand)
 				if i := slices.IndexFunc(candidates, func(p string) bool { _, ok := c.files[p]; return ok }); i >= 0 {
 					found = append(found, source{candidates[i], call.Pos().Line()})
 				} else if len(candidates) > 0 && ((a == operand && named) || !isJudged(candidates[0])) {
@@ -592,9 +596,9 @@ func shellScriptOperand(args []*syntax.Word) *syntax.Word {
 			if word == "--rcfile" || word == "--init-file" {
 				i++
 			}
-		case strings.HasPrefix(word, "-") && word != "-":
+		case len(word) > 1 && (word[0] == '-' || word[0] == '+'):
 			flags := word[1:]
-			if strings.ContainsAny(flags, "cs") {
+			if strings.Contains(flags, "c") || (word[0] == '-' && strings.Contains(flags, "s")) {
 				return nil
 			}
 			if strings.HasSuffix(flags, "o") || strings.HasSuffix(flags, "O") {
