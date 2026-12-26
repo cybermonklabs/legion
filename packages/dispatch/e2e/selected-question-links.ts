@@ -1755,7 +1755,7 @@ export async function installSelectedQuestionFault(
     ]);
   try {
     await page.route(matches, handler);
-    if (/^https?:/u.test(page.url())) await untilRoutesSeeRequests(page);
+    await untilRoutesSeeRequests(page);
   } catch (error) {
     return releaseAfter(async () => {
       throw error;
@@ -1908,7 +1908,7 @@ export async function installSelectedQuestionSurfaceFault(
     ]);
   try {
     await page.route(matches, handler);
-    if (/^https?:/u.test(page.url())) await untilRoutesSeeRequests(page);
+    await untilRoutesSeeRequests(page);
   } catch (error) {
     return releaseAfter(async () => {
       throw error;
