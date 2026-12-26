@@ -131,30 +131,45 @@ def shaped_manifests(files, problems, where):
 BUN_CONDITIONS = frozenset(("import", "bun", "node", "node-addons"))
 
 
+NO_MATCH = object()
+
+
 def export_target(value, conditions=BUN_CONDITIONS):
     """The `./` string target a package export's value resolves to for a reader whose active
-    conditions are `conditions`, or None.
+    conditions are `conditions`, or None where it resolves to nothing.
 
-    Order is the manifest's own, as Node and Bun resolve it: the keys of a condition object are
-    tried in the order the manifest declares them and the first whose name the reader matches
-    wins, with "default" always matching; a fallback array is tried in its own order. A fixed
-    preference of this reader's own would take a target the runtime does not.
+    What Bun resolves, read from Bun 1.4.5 on 2026-12-26 by importing a package whose exports
+    hold each shape (`bun -e 'import("probe")'`):
 
-    An explicit stack walks it, so no nesting can overflow a call stack, and a value the reader
-    does not use, a null, a boolean, a number, a target that is no relative path or a condition
-    it does not match, is skipped, never a refusal: the rule is strict only in what it reads."""
+    * a condition object resolves by its own declared order: the first key in the active set is
+      the answer, and a key outside that set is passed over. `{"node": null, "default": "./x.js"}`
+      with node active is blocked, not "./x.js": a null is an explicit block, never a miss.
+    * an object with no active key at all is no match, and a fallback array goes on to its next
+      entry: `[{"types": "./t.ts"}, "./x.js"]` resolves "./x.js".
+    * a fallback array stops at the first entry that is not a miss: `[null, "./x.js"]` and
+      `[{"node": null}, "./x.js"]` are both blocked, where `[{"types": ...}, "./x.js"]` is not.
+    * a value that is no string, object, array or null, a number among them, resolves to nothing.
+
+    An explicit stack walks it, so no nesting can overflow a call stack, and nothing here refuses
+    a manifest or raises: the rule is strict only in the target it reads."""
     stack = [value]
     while stack:
         current = stack.pop(0)
         if isinstance(current, str):
-            if current.startswith("./"):
-                return current
-        elif isinstance(current, dict):
-            matched = [held for name, held in current.items()
-                       if isinstance(name, str) and (name == "default" or name in conditions)]
-            stack[0:0] = matched
-        elif isinstance(current, list):
+            return current if current.startswith("./") else None
+        if current is None:
+            return None
+        if isinstance(current, dict):
+            chosen = next((held for name, held in current.items()
+                           if isinstance(name, str) and (name == "default" or name in conditions)), NO_MATCH)
+            if chosen is NO_MATCH:
+                continue
+            stack.insert(0, chosen)
+            continue
+        if isinstance(current, list):
             stack[0:0] = current
+            continue
+        return None
     return None
 
 

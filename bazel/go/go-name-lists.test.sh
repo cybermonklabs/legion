@@ -888,6 +888,7 @@ import random
 import sys
 
 import go_name_lists as g
+from casecap import bun_timeouts
 from casecap.bun_timeouts import export_target, manifest_commands, shaped_manifests, workspace_exports
 
 seed = 6759
@@ -929,6 +930,9 @@ named = [
     {'.': {'node': './node.ts', 'default': './d.ts'}},
     # r36: only module-sync, which Bun does not activate, so the reader finds no usable target.
     {'.': {'module-sync': './m.ts'}},
+    # r37: node is active and its value is null, which Bun reads as a block, not a miss: the
+    # export resolves to nothing, not to the later default.
+    {'.': {'node': None, 'default': './d.ts'}},
 ]
 deep = './i.ts'
 for _ in range(9000):
@@ -973,16 +977,39 @@ order = [
     ("module-sync is not active, so only it finds no target", {'module-sync': './m.ts'}, None),
     ("require is not active, so the reader falls to default",
      {'require': './r.ts', 'default': './d.ts'}, './d.ts'),
-    ("a fallback array keeps its own order", [None, './first.ts', './second.ts'], './first.ts'),
+    # Bun reads a matched key whose value is null as an explicit block, not a miss: it resolves
+    # to nothing and does not fall through. Read from Bun 1.4.5 on this box.
+    ("a node null blocks, not falls through to default",
+     {'node': None, 'default': './d.ts'}, None),
+    ("an inactive key that is null falls through", {'types': None, 'default': './d.ts'}, './d.ts'),
+    ("a fallback array stops at a null", [None, './second.ts'], None),
+    ("a fallback array goes on past an object with no active key",
+     [{'types': './t.ts'}, './second.ts'], './second.ts'),
+    ("a fallback array of non-null first takes it", ['./first.ts', './second.ts'], './first.ts'),
     ("nested: the declared order inside a fallback",
      [{'default': './runtime.ts', 'bun': './other.ts'}], './runtime.ts'),
 ]
+# The mutation this case refuses: a walk that falls through a matched null to a later target.
+def fall_through(value, conditions=bun_timeouts.BUN_CONDITIONS):
+    stack = [value]
+    while stack:
+        current = stack.pop(0)
+        if isinstance(current, str):
+            if current.startswith('./'):
+                return current
+        elif isinstance(current, dict):
+            stack[0:0] = [held for name, held in current.items()
+                          if isinstance(name, str) and (name == 'default' or name in conditions)]
+        elif isinstance(current, list):
+            stack[0:0] = current
+    return None
+mutation_blocked = fall_through({'node': None, 'default': './d.ts'}) == './d.ts'
 in_order = [which for which, exports, want in order if export_target(exports) != want]
-print(len(exports_values), raised, refused_over_exports, lost, in_order, sep='|')
+print(len(exports_values), raised, refused_over_exports, lost, in_order, mutation_blocked, sep='|')
 INNER
 ) || status=$?
-check "over 1006 exports values of every shape, none raises or refuses, and each resolves as Bun does" \
-  "$(is "$status:$out" '0:1006|0|0|0|[]')"
+check "over 1007 exports values of every shape resolve as Bun does, and a matched null blocks not falls through" \
+  "$(is "$status:$out" '0:1007|0|0|0|[]|True')"
 
 echo "case: two group files read end to end, framed as the inventory reads them, with a NUL in one file's bytes"
 printf 'GROUPS = [\n    "TestGoneCarried",\n]\nX = "a\000b" + unread\n' > "$root/$dir/test_groups.bzl"
