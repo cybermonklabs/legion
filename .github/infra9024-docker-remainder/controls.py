@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import types
 
 sys.dont_write_bytecode = True
 HOME = Path(__file__).resolve().parent
@@ -34,7 +35,7 @@ def refusing(name, action, part):
     raise AssertionError(name + ': accepted')
 
 
-def synthetic_packet(selected, out):
+def synthetic_packet(selected, out, graph):
     shutil.copytree(selected, out)
     shutil.rmtree(out / 'runs')
     (out / 'runs').mkdir()
@@ -89,6 +90,18 @@ def synthetic_packet(selected, out):
     write_json(out / 'budgets.json', r.LIMITS)
     write_json(out / 'source-inputs.json', r.binding()['source_inputs'])
     write_json(out / 'build-budget.json', dict(cpus=4, slots=11, required_seconds=150, remaining_seconds=850))
+    historical_source = identity['tested_source_sha']
+    metadata = ['identities.json', 'commands.jsonl', 'source-checks.jsonl', 'source/head.stdout.log',
+                'runs/remainder/bep.json', 'runs/remainder/ci-failed-targets.json']
+    metadata.extend(str(path.relative_to(out)) for path in (out / 'runs').glob('*/command.json'))
+    for relative in metadata:
+        path = out / relative
+        path.write_text(path.read_text().replace(historical_source, r.SOURCE))
+    identity['tested_source_sha'] = r.SOURCE
+    state = read_json(HOME / 'catchup-state.json')
+    write_json(out / 'state.json', state)
+    write_json(out / 'compiled-deal.json', dict(shards=state['shards'], declared=state['source_names'], deal=state['deal']))
+    shutil.copy2(graph, out / 'runs/graph/stdout.log')
     return row, identity, recorded_out
 
 
@@ -96,21 +109,240 @@ def synthetic_empty(selected, out):
     out.mkdir()
     reports = out / 'reports/empty'
     reports.mkdir(parents=True)
-    state = read_json(selected / 'state.json')
+    state = read_json(HOME / 'catchup-state.json')
     (reports / 'declared-tests.txt').write_text(''.join(name + '\n' for name in state['source_names']))
     (reports / 'shard-tests.txt').write_text(''.join(name + '\n' for name in r.MEMBERS))
     (reports / 'casecap').mkdir()
     (reports / 'casecap/go-1.jsonl').write_text('{"complete":true}\n')
     (reports / 'test.xml').write_text('<testsuites></testsuites>\n')
-    (reports / 'test.log').write_text('wrapper.sh: shard 436 of 679: 2 of the 1458 tests catchup_inner declares\n')
+    (reports / 'test.log').write_text(
+        f"wrapper.sh: shard 436 of {state['shards']}: {len(r.MEMBERS)} of the {len(state['source_names'])} tests catchup_inner declares\n")
     attempt = dict(identity=dict(label=r.EMPTY, attempt=1, run=1, shard=1), result=dict(status='PASSED'), directory='reports/empty')
     return attempt, state, reports
+
+
+def historical_selected(selected):
+    with r.environment(dict(PROOF_HOME=str(selected / 'orchestration'), PROOF_OUT=str(selected))):
+        proof = r.load_module('historical_proof_', selected / 'orchestration/proof.py')
+    r.recorded_roots(proof, 'inventory')
+    proof.RECORDED_HOME = proof.RECORDED_OUT.parent / 'selected-tail-driver'
+    evidence = r.load_module('historical_evidence_', selected / 'orchestration/evidence.py')
+    identity = read_json(selected / 'identities.json')
+    with r.environment(dict(GITHUB_SHA=identity['orchestration_sha'], GITHUB_RUN_ID=identity['run_id'],
+                            GITHUB_RUN_ATTEMPT=identity['run_attempt'], GITHUB_REPOSITORY='cybermonklabs/legion',
+                            GITHUB_JOB='selected-tail-proof')):
+        if evidence.qualify(proof) != 0:
+            raise AssertionError('original frozen selected-tail qualifier refused the historical packet')
+    print('PASS frozen original qualifier at the historical source only; no current-source credit')
+
+
+def collection_controls(out):
+    state = read_json(HOME / 'catchup-state.json')
+    case = 'TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations'
+    page = 'TestAPageThatEndsAtItsSendsBeforeItsGapsCopyAnswersUnavailable'
+    part = '//packages/envoy/internal/catchup:catchup_natslive_collection_cycles_test'
+    shard = '//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_210'
+    if state['parts'] != {part: case} or state['labels'][page] != shard:
+        raise AssertionError('collection/page effective owners differ')
+    if set(state['deal'][shard]) & set(state['tagged_names']) != {case, page}:
+        raise AssertionError('raw page-shard deal differs')
+    directory = out / 'synthetic-collection-interface'
+    directory.mkdir()
+    def report(label, names):
+        reports = directory / label.rsplit(':', 1)[1]
+        reports.mkdir()
+        (reports / 'casecap').mkdir()
+        (reports / 'casecap/go-1.jsonl').write_text(
+            ''.join(json.dumps(dict(case=name, status='pass', seconds=1)) + '\n' for name in names)
+            + '{"complete":true}\n')
+        (reports / 'test.xml').write_text('<testsuites><testsuite>' +
+            ''.join(f'<testcase name="{name}"/>' for name in names) + '</testsuite></testsuites>\n')
+        (reports / 'test.log').write_text('')
+        attempt = dict(identity=dict(label=label), result=dict(status='PASSED'), directory=reports.name)
+        return reports, attempt
+    reports, attempt = report(shard, [case, page])
+    (reports / 'declared-tests.txt').write_text(''.join(name + '\n' for name in state['source_names']))
+    (reports / 'shard-tests.txt').write_text(''.join(name + '\n' for name in state['deal'][shard]))
+    (reports / 'test.log').write_text(
+        f"wrapper.sh: shard 209 of {state['shards']}: {len(state['deal'][shard])} of the {len(state['source_names'])} tests catchup_inner declares\n")
+    refusing('shard 210 reports collection case', lambda: r.judge_case(directory, attempt, state, {}),
+             'Go ledger missing, duplicate or unexpected case')
+    (reports / 'casecap/go-1.jsonl').write_text(json.dumps(dict(case=page, status='pass', seconds=1)) + '\n{"complete":true}\n')
+    (reports / 'test.xml').write_text(f'<testsuites><testsuite><testcase name="{page}"/></testsuite></testsuites>\n')
+    if r.judge_case(directory, attempt, state, {})['cases'] != [page]:
+        raise AssertionError('complete page-only shard refused')
+    print('PASS synthetic complete page-only shard with unchanged raw lists')
+    reports, attempt = report(part, [case])
+    if r.judge_case(directory, attempt, state, {})['cases'] != [case]:
+        raise AssertionError('complete single-case collection part refused')
+    print('PASS synthetic complete collection part without shard lists or shard wrapper mode')
+    (reports / 'declared-tests.txt').write_text(''.join(name + '\n' for name in state['source_names']))
+    (reports / 'shard-tests.txt').write_text(case + '\n')
+    refusing('collection part writes shard lists', lambda: r.judge_case(directory, attempt, state, {}),
+             'part unexpectedly has shard inventory or wrapper mode')
+    (reports / 'declared-tests.txt').unlink()
+    (reports / 'shard-tests.txt').unlink()
+    (reports / 'test.log').write_text('wrapper.sh: shard 209 of 679: 2 tests\n')
+    refusing('collection part reports shard wrapper mode', lambda: r.judge_case(directory, attempt, state, {}),
+             'part unexpectedly has shard inventory or wrapper mode')
+    (reports / 'test.log').write_text('')
+    (reports / 'casecap/go-1.jsonl').write_text(json.dumps(dict(case=page, status='pass', seconds=1)) + '\n{"complete":true}\n')
+    refusing('collection part reports page case', lambda: r.judge_case(directory, attempt, state, {}),
+             'Go ledger missing, duplicate or unexpected case')
+
+
+def packing_controls(out):
+    original_home = r.HOME
+    changed = out / 'synthetic-overfull-packing'
+    changed.mkdir()
+    for name in ('binding.json', 'catchup-state.json', 'packing.json'):
+        shutil.copy2(original_home / name, changed / name)
+    shutil.copytree(original_home / 'selection', changed / 'selection')
+    packing = read_json(changed / 'packing.json')
+    full = next(row for row in packing['units'] if row['id'] == 'catchup-1')
+    part = '//packages/envoy/internal/catchup:catchup_natslive_collection_cycles_test'
+    values = r.labels(changed / full['targets']['path']) + [part]
+    (changed / full['targets']['path']).write_text(''.join(label + '\n' for label in values))
+    full['targets'].update(count=len(values), sha256=r.sha(changed / full['targets']['path']))
+    packing['units'] = [row for row in packing['units'] if row['id'] != 'collection']
+    write_json(changed / 'packing.json', packing)
+    r.HOME = changed
+    try:
+        refusing('collection part added to full unit', r.partition,
+                 'packing omits compile/inventory allowance or changes deadlines')
+        full['execution_cap_seconds'] += 60
+        full['preparation_allowance_seconds'] -= 60
+        write_json(changed / 'packing.json', packing)
+        refusing('full unit steals preparation allowance', r.partition,
+                 'packing omits compile/inventory allowance or changes deadlines')
+        full.update(assumed_cpus=8, assumed_slots=23, execution_cap_seconds=360,
+                    preparation_allowance_seconds=830)
+        write_json(changed / 'packing.json', packing)
+        refusing('full unit invents more runner slots', r.partition,
+                 'packing omits compile/inventory allowance or changes deadlines')
+    finally:
+        r.HOME = original_home
+
+
+def ownership_controls(out):
+    state = read_json(HOME / 'catchup-state.json')
+    r.effective_owners(state)
+    stale = copy.deepcopy(state)
+    case = 'TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations'
+    stale['labels'][case] = '//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_210'
+    refusing('raw deal used as effective owner', lambda: r.effective_owners(stale),
+             'effective case owners differ from raw deal and parts')
+    reordered = copy.deepcopy(state)
+    label = reordered['public']['1']
+    reordered['deal'][label].reverse()
+    refusing('reordered raw compiled deal', lambda: r.effective_owners(reordered),
+             'compiled raw deal differs from declaration order')
+    duplicate = copy.deepcopy(state)
+    second = '//packages/envoy/internal/catchup:duplicate_part_test'
+    duplicate['parts'][second] = case
+    duplicate['labels'][case] = second
+    refusing('two parts own the same tagged case', lambda: r.effective_owners(duplicate),
+             'part or tagged ownership is invalid')
+
+
+def source_pin_controls(out):
+    original_home = r.HOME
+    changed = out / 'synthetic-changed-binding'
+    changed.mkdir()
+    for name in ('binding.json', 'catchup-state.json', 'packing.json'):
+        shutil.copy2(original_home / name, changed / name)
+    shutil.copytree(original_home / 'selection', changed / 'selection')
+    held = read_json(changed / 'binding.json')
+    original = copy.deepcopy(held)
+    held['source_sha'] = '0' * 40
+    write_json(changed / 'binding.json', held)
+    r.HOME = changed
+    try:
+        refusing('binding changes source without source pin', r.partition, 'product source differs')
+        held = copy.deepcopy(original)
+        values = r.labels(changed / held['inventories']['D']['path'])
+        values.reverse()
+        target = changed / held['inventories']['D']['path']
+        target.write_text(''.join(label + '\n' for label in values))
+        held['inventories']['D']['sha256'] = r.sha(target)
+        write_json(changed / 'binding.json', held)
+        refusing('binding changes D without inventory pin', r.partition,
+                 'D is not the source-bound expanded inventory')
+    finally:
+        r.HOME = original_home
+
+
+def bind_controls(out):
+    original_home = r.HOME
+    work = out / 'synthetic-push'
+    (work / '.github/workflows').mkdir(parents=True)
+    shutil.copy2(HOME.parent / 'workflows/infra9024-docker-remainder.yaml', work / '.github/workflows')
+    orchestration = 'b' * 40
+    held = r.binding()
+    write_json(work / 'event.json', dict(ref=held['branch'], after=orchestration))
+    push = dict(GITHUB_EVENT_PATH=str(work / 'event.json'), GITHUB_EVENT_NAME='push', GITHUB_REF=held['branch'],
+                GITHUB_SHA=orchestration, GITHUB_REPOSITORY='cybermonklabs/legion', GITHUB_JOB='docker-remainder',
+                GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='1')
+    def checkout(name):
+        return types.SimpleNamespace(OUT=work / name, ROOT=work, command=lambda argv, stem: types.SimpleNamespace(
+            stdout=orchestration + '\n' if 'rev-parse' in argv else ''))
+    row = r.unit('collection')
+    renewed = work / 'renewed-home'
+    renewed.mkdir()
+    for name in ('catchup-state.json', 'packing.json'):
+        shutil.copy2(original_home / name, renewed / name)
+    shutil.copytree(original_home / 'selection', renewed / 'selection')
+    held['selected']['source_sha'] = r.SOURCE
+    write_json(renewed / 'binding.json', held)
+    with r.environment(push):
+        refusing('push while S is at an older source', lambda: r.bind(checkout('refused'), row), 'no test may start')
+        if (work / 'refused').exists():
+            raise AssertionError('refused push wrote a packet')
+        r.HOME = renewed
+        try:
+            r.bind(checkout('renewed'), row)
+        finally:
+            r.HOME = original_home
+    if read_json(work / 'renewed/identities.json')['tested_source_sha'] != r.SOURCE:
+        raise AssertionError('renewed S did not bind')
+    print('PASS the same synthetic push binds once S is declared at the bound source')
+
+
+def old_selected_control(artifact, selected):
+    refusing('old-source selected evidence', lambda: r.selected_evidence(artifact, selected),
+             'selected source/orchestration/run differs')
+    source = read_json(selected / 'identities.json')['tested_source_sha']
+    if source == r.SOURCE:
+        raise AssertionError('old-source control uses the current source')
+    return source
+
+
+def join_controls(out, old_source):
+    sets = r.partition()
+    real_units = r.units()
+    fabricated = [dict(qualified=True, source_sha=r.SOURCE, unit=item['id'], targets=r.labels(HOME / item['targets']['path']),
+                 behavioral_passes=[label for label in r.labels(HOME / item['targets']['path']) if label != r.EMPTY],
+                 expected_empty_wrappers=[r.EMPTY] if r.EMPTY in r.labels(HOME / item['targets']['path']) else []) for item in real_units]
+    joined = r.merge_results(sets, fabricated, [item['id'] for item in real_units])
+    if not joined['qualified'] or len(joined['behavioral_passes']) != len(sets['D']) - 1 or joined['all_behavior_obligations_closed']:
+        raise AssertionError('positive synthetic final join differs')
+    if r.merge_results(sets, fabricated[:-1], [item['id'] for item in real_units])['qualified']:
+        raise AssertionError('missing execution unit accepted')
+    changed_source = copy.deepcopy(fabricated)
+    changed_source[0]['source_sha'] = old_source
+    if r.merge_results(sets, changed_source, [item['id'] for item in real_units])['qualified']:
+        raise AssertionError('old-source remainder unit accepted')
+    print('REFUSED old-source remainder unit')
+    write_json(out / 'synthetic-join.json', joined)
+    print(f"PASS explicitly synthetic complete {len(sets['D'])}-label interface join: "
+          f"{len(sets['D']) - 1} behavior labels, 1 expected-empty wrapper, 2 pending ordinary cases")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--selected-artifact', required=True)
     parser.add_argument('--out', required=True)
+    parser.add_argument('--graph', type=Path, required=True)
     args = parser.parse_args()
     out = Path(args.out)
     if out.exists():
@@ -118,9 +350,18 @@ def main():
     out.mkdir(parents=True)
     selected = out / 'selected'
     r.partition()
-    r.selected_evidence(args.selected_artifact, selected)
+    if r.sha(args.graph) != r.binding()['inventory_inputs']['catchup_graph_sha256']:
+        raise AssertionError('control graph differs from prepared inventory input')
+    print('PASS graph-derived D/S/R partition and bounded seven-unit packing')
+    packing_controls(out)
+    collection_controls(out)
+    ownership_controls(out)
+    source_pin_controls(out)
+    bind_controls(out)
+    historical = old_selected_control(args.selected_artifact, selected)
+    historical_selected(selected)
     packet = out / 'synthetic-target-file-packet'
-    row, identity, recorded_out = synthetic_packet(selected, packet)
+    row, identity, recorded_out = synthetic_packet(selected, packet, args.graph)
     original_home = r.HOME
     control_home = out / 'control-home'
     control_home.mkdir()
@@ -170,6 +411,24 @@ def main():
     negative('missing-cleanup', lambda p: (p / 'cleanup.json').unlink(), 'No such file')
     negative('budget-override', lambda p: mutate_json(p / 'budgets.json', lambda value: value.update(bazel_seconds=1191)), 'budget override or missing budget')
     negative('failed-case-ledger', lambda p: (p / relative_ledger).write_text((p / relative_ledger).read_text().replace('"pass"', '"skip"', 1)), 'Go case failed, skipped or exceeded deadline')
+    held = read_json(packet / 'state.json')
+    part = next(iter(held['parts']))
+    def change_graph(path, change):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        change(rows)
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    def rule(rows, label):
+        return next(row['rule'] for row in rows if row.get('type') == 'RULE' and row['rule']['name'] == label)
+    def filter_first(rows, label, flag):
+        arguments = next(attr['stringListValue'] for attr in rule(rows, label)['attribute'] if attr['name'] == 'args')
+        arguments[1:1] = [flag, '^TestOther$$']
+    for name, label, flag in (('filter-before-shard-binary', held['public']['1'], '-test.skip'),
+                              ('filter-before-part-binary', part, '-test.run')):
+        negative(name, lambda p, label=label, flag=flag: change_graph(p / 'runs/graph/stdout.log',
+                 lambda rows: filter_first(rows, label, flag)), 'a test filter stands before the compiled binary')
+    negative('another-binary-runner', lambda p: change_graph(p / 'runs/graph/stdout.log', lambda rows: rows.append(
+             dict(type='RULE', rule=dict(copy.deepcopy(rule(rows, part)), name=part + '_again')))),
+             'graph has another target that runs the compiled binary')
     wait_packet = out / 'synthetic-slot-wait-packet'
     shutil.copytree(packet, wait_packet)
     wait_ledger = wait_packet / relative_ledger
@@ -224,22 +483,12 @@ def main():
     refusing('wrong empty source', lambda: r.empty_mapping(source='0' * 40), 'expected-empty source or retained state digest differs')
     additional = copy.deepcopy(empty_attempt)
     additional['identity']['label'] = '//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_438'
-    (reports / 'test.log').write_text('wrapper.sh: shard 437 of 679: 2 of the 1458 tests catchup_inner declares\n')
+    (reports / 'test.log').write_text(
+        f"wrapper.sh: shard 437 of {state['shards']}: {len(r.MEMBERS)} of the {len(state['source_names'])} tests catchup_inner declares\n")
     altered = copy.deepcopy(state)
     altered['deal'][additional['identity']['label']] = r.MEMBERS
     refusing('additional empty', lambda: r.judge_case(empty_out, additional, altered, allowed), 'unexpected empty tagged intersection')
-    sets = r.partition()
-    real_units = r.units()
-    fabricated = [dict(qualified=True, source_sha=r.SOURCE, unit=item['id'], targets=r.labels(original_home / item['targets']['path']),
-                 behavioral_passes=[label for label in r.labels(original_home / item['targets']['path']) if label != r.EMPTY],
-                 expected_empty_wrappers=[r.EMPTY] if r.EMPTY in r.labels(original_home / item['targets']['path']) else []) for item in real_units]
-    joined = r.merge_results(sets, fabricated, [item['id'] for item in real_units])
-    if not joined['qualified'] or len(joined['behavioral_passes']) != 684 or joined['all_behavior_obligations_closed']:
-        raise AssertionError('positive synthetic final join differs')
-    if r.merge_results(sets, fabricated[:-1], [item['id'] for item in real_units])['qualified']:
-        raise AssertionError('missing execution unit accepted')
-    write_json(out / 'synthetic-join.json', joined)
-    print('PASS explicitly synthetic complete 685-label interface join: 684 behavior labels, 1 expected-empty wrapper, 2 pending ordinary cases')
+    join_controls(out, historical)
     print('PASS all offline controls; no product command executed')
 
 

@@ -29,11 +29,12 @@
       "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_663": 16.513
     },
     "orchestration_to_docker_start_seconds": 325.567669,
-    "prediction": "At an assumed 4 CPUs, floor(4/0.34)=11 slots and 132 catchup labels require 12*60=720 seconds; 6 fixtures require ceil(6/4)*60=120 seconds. Runtime records affinity CPU count and refuses before behavior unless the corresponding caps plus a 30-second invocation allowance remain. No runner-size or deadline increase.",
+    "prediction": "Five 132-label catchup units use 12*60=720 seconds at 11 assumed slots. The dedicated one-label collection unit uses 60 seconds at the same booking. Six fixtures use ceil(6/4)*60=120 seconds. Each unit retains its 1190-second budget and 30-second invocation allowance; the runtime gate records actual affinity and time left.",
     "reached_5_seconds": 12.055155,
     "resource_basis": "catchup declares resources:cpu:0.34; fixtures declare no CPU override and reserve the Bazel default 1 CPU",
     "source": "original selected-tail artifact runs/{graph,inventory,baseline,reached}/command.json and attempts.json",
-    "unmeasured_remainder_labels": 666
+    "source_sha": "cabfb900dbff5584d2337073909d245d33dd319d",
+    "unmeasured_remainder_labels": 667
   },
   "schema": 1,
   "units": [
@@ -110,6 +111,21 @@
         "count": 132,
         "path": "selection/catchup-5.txt",
         "sha256": "b4b395cd0f89e9aef47698fd1588216e3a1fc73dced76dd1654557645d6dd8c2"
+      }
+    },
+    {
+      "assumed_cpus": 4,
+      "assumed_slots": 11,
+      "cpu_per_target": 0.34,
+      "execution_cap_seconds": 60,
+      "id": "collection",
+      "invocation_allowance_seconds": 30,
+      "package": "catchup",
+      "preparation_allowance_seconds": 1130,
+      "targets": {
+        "count": 1,
+        "path": "selection/collection.txt",
+        "sha256": "ebe249fb0510ac00472e313798211ec4915c5654c90c2e49989d85448117919a"
       }
     },
     {

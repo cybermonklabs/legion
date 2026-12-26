@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        unit: [catchup-1, catchup-2, catchup-3, catchup-4, catchup-5, testnats]
+        unit: [catchup-1, catchup-2, catchup-3, catchup-4, catchup-5, collection, testnats]
     env:
       REMAINDER_UNIT: ${{ matrix.unit }}
     steps:
@@ -72,7 +72,7 @@ jobs:
       - name: Start isolated test Docker
         run: python3 "$PROOF_HOME/remainder.py" docker-start
 
-      - name: Inventory build and execute assigned full public shards once
+      - name: Inventory build and execute assigned full public targets once
         timeout-minutes: 20
         run: bash "$PROOF_HOME/run.sh"
 

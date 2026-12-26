@@ -18,8 +18,8 @@ import zipfile
 sys.dont_write_bytecode = True
 HOME = Path(__file__).resolve().parent
 SHARED = HOME.parent / 'infra9024-selected-tail-proof'
-SOURCE = 'cabfb900dbff5584d2337073909d245d33dd319d'
-STATE_SHA = '7cbc0b6e0a1d9ca6bfa148bcdf09d0c01e4bad9ef4c3b8102f050d19467e6d49'
+BOUND = json.loads((HOME / 'source-binding.json').read_text())
+SOURCE, STATE_SHA = BOUND['source_sha'], BOUND['state_sha256']
 EMPTY = '//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_437'
 MEMBERS = ['TestHandBuiltSettingsRefuseAnInvalidFollowsRate', 'TestATurnEntryGoesWithItsLastRequest']
 LIMITS = dict(job_minutes=45, measurement_minutes=20, bazel_seconds=1190, collection_minutes=4,
@@ -91,10 +91,28 @@ def unit(identity=None):
     return matches[0]
 
 
+def effective_owners(state):
+    public, deal, parts = state['public'], state['deal'], state['parts']
+    require(set(deal) == set(public.values()) and len(public) == state['shards'],
+            'compiled public labels or raw deal differ')
+    require(all(deal[label] == state['source_names'][int(number) - 1::state['shards']]
+                for number, label in public.items()), 'compiled raw deal differs from declaration order')
+    require(len(state['source_names']) == len(set(state['source_names']))
+            and set(state['tagged_names']) <= set(state['source_names'])
+            and len(parts.values()) == len(set(parts.values()))
+            and set(parts.values()) <= set(state['tagged_names'])
+            and not set(parts) & set(deal), 'part or tagged ownership is invalid')
+    owners = {name: label for label, members in deal.items() for name in members}
+    owners.update({name: label for label, name in parts.items()})
+    require(state['labels'] == owners, 'effective case owners differ from raw deal and parts')
+    return owners
+
+
 def empty_mapping(state_path=HOME / 'catchup-state.json', source=SOURCE):
     require(source == SOURCE and sha(state_path) == STATE_SHA, 'expected-empty source or retained state digest differs')
     state = load(state_path)
-    empty = {label: members for label, members in state['deal'].items() if not set(members) & set(state['tagged_names'])}
+    effective_owners(state)
+    empty = {label: members for label, members in state['deal'].items() if not OWED(state, label)}
     require(empty == {EMPTY: MEMBERS}, 'expected-empty compiled members or tagged declarations differ')
     return empty
 
@@ -103,22 +121,24 @@ def partition():
     held = binding()
     require(held['source_sha'] == SOURCE, 'product source differs')
     require(all(sha(SHARED / name) == digest for name, digest in held['shared'].items()), 'frozen selected-tail helper changed')
-    require(sha(HOME / 'catchup-state.json') == held['selected']['state_sha256'] == STATE_SHA, 'retained compiled state changed')
+    require(sha(HOME / 'catchup-state.json') == held['state_sha256'] == STATE_SHA, 'retained compiled state changed')
     empty_mapping()
     selected = load(HOME / 'catchup-state.json')
     sets = {name: labels(HOME / row['path']) for name, row in held['inventories'].items()}
     for name, values in sets.items():
         row = held['inventories'][name]
         require(len(values) == row['count'] and sha(HOME / row['path']) == row['sha256'], 'D/S/R selection identity differs')
-    require(held['inventories']['D']['sha256'] == 'fca31ab2ec9a8fe2fa70aaec5db8d81457f9d7cf1825bbd41f9e4e413a959082',
-            'D is not the authorized expanded inventory')
+    require(held['inventories']['D']['sha256'] == BOUND['docker_inventory_sha256'],
+            'D is not the source-bound expanded inventory')
     d, s, r = (set(sets[name]) for name in ('D', 'S', 'R'))
     require(s == set(selected['baseline'] + selected['reached']) and len(selected['baseline'] + selected['reached']) == len(s),
             'S differs from the retained complete compiled baseline/reached union')
     require(not s & r and s | r == d and r == d - s, 'D/S/R is not an exact disjoint partition')
-    require(set(selected['deal']) == {label for label in d if '/catchup:' in label}, 'compiled catchup labels differ from D')
-    fixtures = {label for label in d if '/testnats:' in label}
-    require(len(fixtures) == 6 and fixtures <= r and len(d) == 685 and len(s) == 19 and len(r) == 666,
+    require(set(selected['deal']) | set(selected['parts']) == {label for label in d if '/catchup:' in label},
+            'compiled catchup labels and parts differ from D')
+    fixtures = set(held['fixture_public'])
+    require(fixtures == {label for label in d if '/testnats:' in label} and fixtures <= r and len(fixtures) == 6
+            and len(d) == selected['shards'] + len(selected['parts']) + len(fixtures),
             'exact remainder or all six fixtures differ')
     joined = []
     for row in units():
@@ -128,9 +148,11 @@ def partition():
         require(all(f'/{row["package"]}:' in label for label in values), 'packed package differs')
         require(row['cpu_per_target'] == (0.34 if row['package'] == 'catchup' else 1), 'package CPU resource differs')
         slots = max(1, math.floor(row['assumed_cpus'] / row['cpu_per_target']))
-        require(row['assumed_slots'] == slots and row['execution_cap_seconds'] == math.ceil(len(values) / slots) * 60
-                and row['invocation_allowance_seconds'] == 30
-                and row['preparation_allowance_seconds'] + row['execution_cap_seconds'] == 1190,
+        cap = math.ceil(len(values) / slots) * 60
+        require(row['assumed_cpus'] == 4 and row['assumed_slots'] == slots
+                and row['execution_cap_seconds'] == cap and row['invocation_allowance_seconds'] == 30
+                and row['preparation_allowance_seconds'] + row['execution_cap_seconds'] == 1190
+                and row['preparation_allowance_seconds'] >= (470 if row['package'] == 'catchup' else 1070),
                 'packing omits compile/inventory allowance or changes deadlines')
         joined.extend(values)
     require(collections.Counter(joined) == collections.Counter(sets['R']), 'packed units repeat or omit R')
@@ -145,6 +167,9 @@ def proof_module(out, selected_home=None):
     return proof
 
 
+OWED = proof_module(HOME).owed_cases
+
+
 def runtime(out=None, row=None):
     row = row or unit()
     out = Path(out or os.environ['PROOF_OUT']).resolve()
@@ -152,6 +177,8 @@ def runtime(out=None, row=None):
     proof.PACKAGE = 'packages/envoy/internal/' + row['package']
     proof.BASE = f'//{proof.PACKAGE}:{row["package"]}_natslive_sharded_test'
     proof.INVENTORY = proof.BASE + '_shards_test'
+    if row['package'] == 'testnats':
+        proof.PARTS = {}
     proof.SEEDS = []
     command = proof.command
     def package_command(argv, *args, **kwargs):
@@ -216,13 +243,14 @@ def source(proof):
 def graph_resources(proof, row):
     rules = {event['rule']['name']: event['rule'] for event in proof.events(proof.OUT / 'runs/graph/stdout.log') if event.get('type') == 'RULE'}
     held = proof.state()
-    for label in held['public'].values():
+    for label in set(held['public'].values()) | set(held['parts']):
         attrs = {attr['name']: attr for attr in rules[label]['attribute']}
         tags = attrs['tags']['stringListValue']
         require([tag for tag in tags if tag.startswith('resources:cpu:')] ==
                 (['resources:cpu:0.34'] if row['package'] == 'catchup' else []), 'public CPU resource differs')
         require(not {'local', 'no-sandbox', 'block-network'} & set(tags), 'public Docker isolation differs')
-    require(set(held['public'].values()) == {label for label in labels(HOME / 'selection/D.txt') if f'/{row["package"]}:' in label},
+    require(set(held['public'].values()) | set(held['parts']) ==
+            {label for label in labels(HOME / 'selection/D.txt') if f'/{row["package"]}:' in label},
             'actual package public graph differs from D')
 
 
@@ -231,9 +259,10 @@ def graph(proof, row):
     graph_resources(proof, row)
     if row['package'] == 'catchup':
         held, retained = proof.state(), load(HOME / 'catchup-state.json')
-        require(all(held[key] == retained[key] for key in ('shards', 'source_names', 'tagged_names', 'public')),
+        require(all(held[key] == retained[key] for key in ('shards', 'source_names', 'tagged_names', 'public', 'parts')),
                 'fresh catchup source/graph differs from retained compiled mapping')
-        held['deal'] = retained['deal']
+        held.update(deal=retained['deal'], labels=retained['labels'])
+        effective_owners(held)
         save(proof.OUT / 'state.json', held)
         save(proof.OUT / 'compiled-deal.json', dict(shards=held['shards'], declared=held['source_names'], deal=held['deal']))
 
@@ -351,17 +380,22 @@ def judge_case(directory, attempt, state, empty_allowed):
     require(reports.is_relative_to(directory.resolve()), 'report path escapes invocation')
     declared, shard, records = (list(reports.rglob(pattern)) for pattern in
                                 ('declared-tests.txt', 'shard-tests.txt', 'casecap/go-*.jsonl'))
-    require(len(declared) == len(shard) == len(records) == 1, 'missing or duplicate inventory/ledger report')
-    require(declared[0].read_text().splitlines() == state['source_names']
-            and shard[0].read_text().splitlines() == state['deal'][label], 'compiled declaration/deal mismatch')
-    number = next(int(number) for number, public in state['public'].items() if public == label)
+    require(len(records) == 1, 'missing or duplicate inventory/ledger report')
     log = (reports / 'test.log').read_text()
-    require(log.count(f"wrapper.sh: shard {number - 1} of {state['shards']}: {len(state['deal'][label])} of the {len(state['source_names'])} tests ") == 1,
-            'complete unfiltered public wrapper mode is missing')
+    if label in state['parts']:
+        require(not declared and not shard and 'wrapper.sh: shard ' not in log,
+                'part unexpectedly has shard inventory or wrapper mode')
+    else:
+        require(len(declared) == len(shard) == 1, 'missing or duplicate inventory/ledger report')
+        require(declared[0].read_text().splitlines() == state['source_names']
+                and shard[0].read_text().splitlines() == state['deal'][label], 'compiled declaration/deal mismatch')
+        number = next(int(number) for number, public in state['public'].items() if public == label)
+        require(log.count(f"wrapper.sh: shard {number - 1} of {state['shards']}: {len(state['deal'][label])} of the {len(state['source_names'])} tests ") == 1,
+                'complete unfiltered public wrapper mode is missing')
+    expected = OWED(state, label)
     ledger = [json.loads(line) for line in records[0].read_text().splitlines()]
     require(ledger and ledger[-1] == {'complete': True} and sum('complete' in row for row in ledger) == 1, 'incomplete Go case ledger')
     ledger = ledger[:-1]
-    expected = set(state['deal'][label]) & set(state['tagged_names'])
     is_empty = not expected
     require(not is_empty or (empty_allowed == {EMPTY: MEMBERS} and label == EMPTY and state['deal'][label] == MEMBERS),
             'unexpected empty tagged intersection')
@@ -391,7 +425,8 @@ def judge_case(directory, attempt, state, empty_allowed):
         require(cases, 'all compiled cases were filtered away')
     return dict(classification='expected empty tagged intersection' if is_empty else 'behavioral pass', behavioral_pass=not is_empty,
                 cases=cases, xml_sha256=sha(reports / 'test.xml'), log_sha256=sha(reports / 'test.log'),
-                ledger_sha256=sha(records[0]), declared_sha256=sha(declared[0]), shard_sha256=sha(shard[0]))
+                ledger_sha256=sha(records[0]), declared_sha256=sha(declared[0]) if declared else None,
+                shard_sha256=sha(shard[0]) if shard else None)
 
 
 def case_evidence(directory, targets, state, empty_allowed):
@@ -479,7 +514,7 @@ def qualify(proof, row, identity):
         state = proof.state()
         if row['package'] == 'catchup':
             retained = load(HOME / 'catchup-state.json')
-            require(all(state[key] == retained[key] for key in ('shards', 'public', 'source_names', 'tagged_names', 'deal')),
+            require(all(state[key] == retained[key] for key in ('shards', 'public', 'parts', 'source_names', 'tagged_names', 'deal', 'labels')),
                     'catchup compiled declaration/deal mismatch')
             allowed = empty_mapping()
         else:
@@ -517,7 +552,9 @@ def qualify(proof, row, identity):
 
 
 def bind(proof, row):
-    partition()
+    sets = partition()
+    require(not sets['S'] or binding()['selected']['source_sha'] == SOURCE,
+            'selected labels have no evidence at the bound source; no test may start')
     event = load(os.environ['GITHUB_EVENT_PATH'])
     orchestration = os.environ['GITHUB_SHA']
     require(os.environ['GITHUB_EVENT_NAME'] == 'push' and os.environ['GITHUB_REF'] == binding()['branch']

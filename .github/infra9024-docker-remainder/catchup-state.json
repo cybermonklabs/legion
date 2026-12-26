@@ -3702,7 +3702,7 @@
     "TestCollectionMarkersExpireAndRegistrationReplacesAStandingMarker": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_195",
     "TestCollectionProtectsARecentlyTouchedTextOutsideTheAcceptedSet": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_190",
     "TestCollectionPurgeMarkerIsNotAContextRecord": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_200",
-    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_210",
+    "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations": "//packages/envoy/internal/catchup:catchup_natslive_collection_cycles_test",
     "TestCollectionRefreshesNeededNonheadKeysWhileOwnersAreStopped": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_196",
     "TestCollectionRejectsAnInvalidContextWithoutWriting": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_213",
     "TestCollectionRestoresAKeyDeletedAfterStepTwoReadIt": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_215",
@@ -4292,6 +4292,9 @@
     "TestUnderAHoldingLatchAKeyAtAnotherPlacePagesOnce": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_40",
     "TestWithEveryPingReplyDroppedEachReplicaTriesToHoldAll72": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_562",
     "TestWritesBetweenTwoPagesAppearInTheNextRead": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_142"
+  },
+  "parts": {
+    "//packages/envoy/internal/catchup:catchup_natslive_collection_cycles_test": "TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations"
   },
   "public": {
     "1": "//packages/envoy/internal/catchup:catchup_natslive_sharded_test",

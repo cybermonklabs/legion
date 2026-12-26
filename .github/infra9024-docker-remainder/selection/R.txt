@@ -1,3 +1,4 @@
+//packages/envoy/internal/catchup:catchup_natslive_collection_cycles_test
 //packages/envoy/internal/catchup:catchup_natslive_sharded_test
 //packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_10
 //packages/envoy/internal/catchup:catchup_natslive_sharded_test_shard_100
