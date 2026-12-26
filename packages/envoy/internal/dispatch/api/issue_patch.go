@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -112,16 +113,55 @@ type issuePatchAnswer struct {
 
 type issueAdmissionRecovery struct {
 	Reply    string  `json:"admission_reply"`
+	Issue    string  `json:"admission_issue"`
+	Project  string  `json:"admission_project"`
+	Revision int     `json:"admission_revision"`
 	EventIDs []int64 `json:"event_ids"`
 }
 
 func (s *server) replayIssueAdmission(w http.ResponseWriter, r *http.Request, point issueAdmissionRecovery, _ []byte) {
-	reply, _, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, http.StatusOK, []byte(point.Reply))
+	ctx := r.Context()
+	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, recipientJSON{body: reply, recipients: s.writeRecipients(r.Context(), point.EventIDs)})
+	if !writer.provesProjectDaemon(point.Project) {
+		s.writeHandlerError(w, r, errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can recover its admission receipt"))
+		return
+	}
+	reply, _, err := projectKeptIssueKeys(ctx, s.deps.Store.Pool, http.StatusOK, []byte(point.Reply))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reply, err = projectAdmissionLinks(ctx, s.deps.Store.Pool, reply)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	eventIDs, err := s.visibleAdmissionEventIDs(ctx, point.EventIDs)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, recipientJSON{body: reply, recipients: s.writeRecipients(ctx, eventIDs)})
+}
+
+func (s *server) visibleAdmissionEventIDs(ctx context.Context, ids []int64) ([]int64, error) {
+	if !viewerHidesRows(ctx) || len(ids) == 0 {
+		return ids, nil
+	}
+	viewer, _ := viewerFrom(ctx)
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select e.id from unnest($1::bigint[]) with ordinality r(id, place)
+		join events e on e.id = r.id
+		where e.issue_key is not null and `+access.IssueProjectClause("e.issue_key", "$2")+`
+		order by r.place`, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read visible admission receipt events: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 type issueWriteCall struct {
@@ -1114,8 +1154,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return fmt.Errorf("encode the checked admission reply: %w", err)
 			}
+			reply, err = projectAdmissionLinks(ctx, tx, reply)
+			if err != nil {
+				return err
+			}
 			admissionReply = reply
-			point := issueAdmissionRecovery{Reply: string(reply)}
+			point := issueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
 			for _, event := range appended {
 				if event.ID != 0 && !slices.Contains(point.EventIDs, event.ID) {
 					point.EventIDs = append(point.EventIDs, event.ID)
