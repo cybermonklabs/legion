@@ -45,6 +45,7 @@ ALONE = {
     ],
     "judging_test": [
         "TestADeadlineNamesEachMigrationItLeftUnjudged",
+        "TestAFillThroughAViewPassesUnderHoldersOnTheViewAndItsTable",
         "TestAnAddedBaselineIsRecordedNotJudged",
         "TestAnAddedMigrationThatFailsStopsTheOnesAfterIt",
         "TestEachAddedMigrationIsJudgedAndNoBaseMigrationIs",
@@ -60,7 +61,6 @@ ALONE = {
     "retry_proof_test": [
         "TestACreateTableWhoseDefaultComputesItsSequenceNeedsNoRetryProof",
         "TestAbsentConcurrentDropStillRunsItsEventTriggerEffects",
-        "TestAFillThroughAViewPassesUnderHoldersOnTheViewAndItsTable",
         "TestAnExistingValidConcurrentIndexSurvivesTheRetryProof",
         "TestConcurrentDropUsesTheExactQualifiedTarget",
         "TestProbeLifecycle",
