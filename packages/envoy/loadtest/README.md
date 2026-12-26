@@ -343,15 +343,15 @@ Submit and judge that run before printing the second; the judge holds the pair t
 
 ## The GitHub fake and the results check
 
-`loadgen github-fake` is the load stack's GitHub.
-It answers each REST call and GraphQL query Dispatch's code sends (its test derives them from that code), at a sample of real GitHub reads' delays or at once, with one installation for each owner of the copy's repositories and production's installation's rate-limit headers.
-It answers 501, and counts as unhandled, a path it has no route for and a GraphQL query it cannot read or answer.
-It counts every other request by endpoint and token, and each installation's two budgets, for the run to read at the window's start and end.
-On the cluster copy, `cluster.sh up --github-fake sample|0 --github-fake-image <ref>` runs it beside the copy and gives the copy's Dispatch a throwaway App that calls it.
-With it, the copy also runs production's merge window for the repositories it holds, whose conflict questions `loadgen stub-merge-window` answers, and the copy's listener runs production's GitHub route with `ENVOY_CI_VERIFY=on` and a throwaway webhook secret kept in state.json.
+`loadgen github-fake` answers Dispatch's REST calls and GraphQL queries at sampled GitHub delays or immediately.
+Its test derives requests from server code. Unknown paths and queries answer 501 and count as unhandled.
+It counts requests by endpoint/token and installation budgets between window snapshots.
+`cluster.sh up --github-fake sample|0 --github-fake-image <ref>` gives the copy a throwaway App, one installation per repository owner and production-shaped rate-limit headers.
+The copy runs production's merge window with `stub-merge-window` answering conflicts; its listener uses production's GitHub route, `ENVOY_CI_VERIFY=on` and a throwaway webhook secret in state.json.
 
-`loadgen pr-heads` writes each replica issue's heads into `pull_request_heads`, with the source issue's heads and the fake's shas; *seeded-heads.json* lists those heads and their checks.
-On the copy of a seed, which holds none, `-seed-repos` first gives each clone issue one.
+`loadgen pr-heads` replicates source heads at the fake's SHAs; *seeded-heads.json* lists heads and checks.
+Replicas remap typed commit keys and matching cached head identities, preserve parser versions and NULL debt, and replace reusable input digests with `''`.
+On a headless seed copy, `-seed-repos` first creates clone heads with that no-input sentinel.
 The fake (`-pg-file`) reads open, closed and merged heads from the copy's database, lists open heads, answers closed heads closed, and finds merged heads in searches.
 
 `results-load.sh` runs the results check on one machine, with its own NATS, listener, token issuer, fake, a small project of heads and checks, and the judge.

@@ -782,7 +782,7 @@
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
 #       the cluster autoscaler may not evict (safe-to-evict false), the --image (the loadtest image,
-#       built from packages/envoy/docker/Dockerfile's loadtest stage) carrying cluster.sh,
+#       built from packages/envoy/docker/loadtest.Dockerfile) carrying cluster.sh,
 #       its manifests, kubectl, jq, a static loadgen and fixturebuckets, resources for cluster.sh
 #       alone, and the command cluster.sh <args...> in
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret
@@ -793,7 +793,7 @@
 # Outside in-cluster mode, up resolves --dispatch-commit to
 # ghcr.io/cybermonklabs/legion/envoy:<full sha> by digest, or else to envoy:test-<full sha>.
 # These listener images do not supply run-job's loadtest image: give --image a separately built
-# digest from packages/envoy/docker/Dockerfile's loadtest stage, containing cluster.sh, its
+# digest from packages/envoy/docker/loadtest.Dockerfile, containing cluster.sh, its
 # manifests, kubectl, jq, loadgen and fixturebuckets. A listener candidate tag does not imply
 # a corresponding loadtest tag.
 # If neither envoy image is available, up refuses before creating anything and looks for the
@@ -7400,7 +7400,7 @@ cmd_run_job() {
   [ -n "$name" ] || die "run-job: --name <job> is required: the Job's name (up makes the run id)"
   [[ $name =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] ||
     die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
-  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: a digest of packages/envoy/docker/Dockerfile's loadtest stage carrying cluster.sh, kubectl, jq, loadgen and fixturebuckets"
+  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: a digest of packages/envoy/docker/loadtest.Dockerfile carrying cluster.sh, kubectl, jq, loadgen and fixturebuckets"
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
   [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"

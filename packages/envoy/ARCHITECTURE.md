@@ -236,6 +236,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
+- The load-test runner uses `docker/loadtest.Dockerfile`, independently of the Envoy server image: a listener candidate tag implies no runner tag.
+  `loadtest/cluster/cluster.sh run-job` requires the runner image by digest.
+
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
 - A restore of the role bucket `envoy_roles` runs `envoy-listener raise-holder-epochs` after the restore and before any listener serves the restored store, so no epoch answered before the restore is answered again.

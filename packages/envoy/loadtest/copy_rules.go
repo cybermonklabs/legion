@@ -854,13 +854,15 @@ var copyRules = map[string]copyTableRule{
 	"pull_request_heads": {
 		Table:             copyRuleGlobal,
 		MetaTextCols:      []string{"state", "attribution_source"},
-		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha"},
+		IDCols:            []string{"head_sha", "merge_commit_sha", "ci_read_sha", "ci_gave_up_sha", "head_before_sha", "base_ref", "commit_keys_head", "commit_keys_base"},
 		RepoCols:          []string{"repo", "url", "read_via"},
+		KeyCols:           []string{"commit_keys", "commit_trailer_keys"},
 		IssueKeyCol:       "issue_key",
-		TextCols:          []string{"head_ref", "base_ref", "title"},
+		TextCols:          []string{"head_ref", "title"},
+		KeptCols:          map[string]copyKeptField{"read_inputs_digest": {Why: "a server-written proof of the attribution inputs, not prose; a copy writer that changes those inputs replaces a non-NULL proof with the empty no-input sentinel"}},
 		PKCols:            []string{"repo", "number"},
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
-		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key",
+		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue; repo is half of the key that pull_request_texts and pull_request_former_heads name by foreign key; commit keys retain their parser version and nullable arrays, and their head and base use the same identity mapping as the row they prove",
 	},
 	"merge_bot_pull_request_claims": {
 		Table:             copyRuleGlobal,

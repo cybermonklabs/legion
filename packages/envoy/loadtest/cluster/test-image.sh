@@ -5,7 +5,7 @@ part_image_tenfold_seed() {
 
 local envimg oldimg mix_args incluster_args seed_fake_args image=$tmp/loadtest-image
 tenfold_seed_setup
-loadtest_image_tree "$image" || fail "could not lay out the files of docker/Dockerfile's loadtest stage in $image"
+loadtest_image_tree "$image" || fail "could not lay out the files of docker/loadtest.Dockerfile in $image"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-image-tenfold-seed FAKE_FAST_SLEEP="15 $replay_fast_sleep" FAKE_COPY_SOURCE=seed
 export "${pod_dsn_env[@]}"
@@ -14,7 +14,7 @@ run_cluster_at "$image/usr/local/bin/cluster.sh" tenfold "${incluster_args[@]}" 
 grep -qF -- '-c -- the commit-time trigger of loadgen trigger-sql' "$fake/kubectl.log" ||
   fail "tenfold --seed, run from the loadtest image's files alone, did not install loadgen trigger-sql's commit trigger"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed, run from the loadtest image's files alone, did not run down (the lock is still there)"
-pass "tenfold --seed, run from the files docker/Dockerfile's loadtest stage copies into the image alone, resets the copy with loadgen trigger-sql's commit trigger and runs to its end"
+pass "tenfold --seed, run from the files docker/loadtest.Dockerfile copies into the image alone, resets the copy with loadgen trigger-sql's commit trigger and runs to its end"
 }
 
 part_image_open_docs() {
@@ -23,7 +23,7 @@ part_image_open_docs() {
 local envimg oldimg mix_args incluster_args seed_fake_args image=$tmp/loadtest-image self run_dir
 local manifest=$here/../replay-2026-10-26.json
 tenfold_seed_setup
-loadtest_image_tree "$image" || fail "could not lay out the files of docker/Dockerfile's loadtest stage in $image"
+loadtest_image_tree "$image" || fail "could not lay out the files of docker/loadtest.Dockerfile in $image"
 self=$image/usr/local/bin/cluster.sh
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-image-open-docs FAKE_FAST_SLEEP="1 10 $replay_fast_sleep"
@@ -79,5 +79,5 @@ set -e
 
 run_cluster_at "$self" down --namespace "$ns"
 ((RC == 0)) || fail "down, run from the loadtest image's files alone, exited $RC: $(tail -n 3 "$tmp/out")"
-pass "open-docs, step --open-docs and replay-prepare with its default manifest, run in-cluster from the files the loadtest stage copies into the image alone, hold the reading and read the replay manifest loadgen carries"
+pass "open-docs, step --open-docs and replay-prepare with its default manifest, run in-cluster from the files docker/loadtest.Dockerfile copies into the image alone, hold the reading and read the replay manifest loadgen carries"
 }

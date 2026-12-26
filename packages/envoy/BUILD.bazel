@@ -40,7 +40,7 @@ exports_files(
 
 # keep
 exports_files(
-    ["docker/Dockerfile"],
+    ["docker/loadtest.Dockerfile"],
     visibility = ["//packages/envoy/loadtest:__pkg__"],
 )
 

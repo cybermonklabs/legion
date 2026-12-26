@@ -1632,7 +1632,7 @@ filegroup(
         "open-docs-2026-11-30.json",
         "replay-2026-10-26.json",
         ":common_scripts",
-        "//packages/envoy:docker/Dockerfile",
+        "//packages/envoy:docker/loadtest.Dockerfile",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
 )

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Use `docker/loadtest.Dockerfile` as the sole Dispatch load-test runner image.
+  Update its shell consumers and Bazel data exports without changing the Envoy server image.
+  Preserve typed pull-request commit keys and cached head/base joins in copied data and seeded
+  replicas. Invalidate input digests only when copy writers change their inputs, preserve NULL
+  reconciliation debt, and mark synthetic clone heads with the defined no-input sentinel.
+time: 2026-12-26T08:37:34Z
+custom:
+  Issue: INFRA-7159

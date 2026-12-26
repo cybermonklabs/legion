@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -132,6 +135,121 @@ func TestTheIDRuleReplacesOnlyAPrivateRowsOwnWords(t *testing.T) {
 	}
 	if tuple != endsAt || !rowSame {
 		t.Errorf("the private interaction ends at %q in its value tuple after the scrub (its row the same instant: %v), want %s in both", tuple, rowSame, endsAt)
+	}
+}
+
+func TestTheCopyKeepsHeadCommitKeysJoinedWithoutKeepingChangedReadInputs(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`insert into projects (key, name, default_assignee, visibility) values
+			('HPUB', 'Public', 'alice', 'public'), ('HPRIV', 'Private', 'alice', 'private')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('HPUB-1', 'HPUB', 1, 'Public', 'todo', '{"kind":"user","id":"alice"}', 'a'),
+			('HPRIV-1', 'HPRIV', 1, 'Private', 'todo', '{"kind":"user","id":"alice"}', 'a')`,
+		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title,
+			commit_keys_head, commit_keys_base, commit_keys, commit_trailer_keys, commit_keys_version, read_inputs_digest) values
+			('octo/app', 1, repeat('c0ffee00', 5), 'quokkaledger', 'release/quokkabase', 'open', 'HPRIV-1', 'Private work',
+				repeat('c0ffee00', 5), 'release/quokkabase', '{HPRIV-1,HPUB-1,HPRIV-1}', '{HPRIV-1}', 1, repeat('a', 64)),
+			('octo/app', 2, repeat('b', 40), 'public', 'main', 'open', 'HPUB-1', 'HPUB-1: public work',
+				repeat('b', 40), 'main', '{HPUB-1}', '{}', 1, repeat('a', 64)),
+			('octo/app', 3, repeat('c0ffee00', 5), 'quokkaledger', 'release/quokkabase', 'open', 'HPRIV-1', 'Private work',
+				null, null, null, null, null, null),
+			('octo/app', 4, repeat('c0ffee00', 5), 'quokkaledger', 'release/quokkabase', 'open', 'HPRIV-1', 'Private work',
+				repeat('c0ffee00', 5), 'release/quokkabase', '{}', '{}', 1, ''),
+			('octo/app', 5, repeat('c0ffee00', 5), 'quokkaledger', 'release/quokkabase', 'open', 'HPRIV-1', 'Private work',
+				repeat('d15ea5ed', 5), 'former/quokkabase', '{HPRIV-1}', null, 0, repeat('e', 64)),
+			('octo/app', 6, repeat('b', 40), 'public', 'main', 'open', 'HPUB-1', 'HPRIV-1: linked private work',
+				repeat('b', 40), 'main', '{HPRIV-1,HPUB-1}', '{}', 1, repeat('a', 64)),
+			('octo/app', 7, repeat('b', 40), '', '', 'open', 'HPRIV-1', '',
+				null, null, null, null, null, repeat('a', 64)),
+			('octo/app', 8, repeat('b', 40), '', 'quokkaidentityonly', 'open', 'HPRIV-1', '',
+				repeat('b', 40), 'quokkaidentityonly', '{}', '{}', 1, repeat('a', 64)),
+			('octo/app', 9, repeat('b', 40), 'public', 'main', 'open', 'HPRIV-1', 'Private title only',
+				null, null, null, null, null, repeat('a', 64)),
+			('octo/app', 10, repeat('b', 40), 'public', 'main', 'open', 'HPUB-1', 'HPUB-1: public work',
+				null, null, null, null, null, repeat('a', 64)),
+			('octo/app', 11, repeat('b', 40), '', '', 'open', 'HPRIV-1', '',
+				null, null, null, null, null, repeat('a', 64))`,
+		`insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body) values
+			('octo/app', 10, repeat('b', 40), 'public', 'octo/app', 'main', 'HPUB-1: public work', 'HPRIV-1'),
+			('octo/app', 11, repeat('b', 40), '', 'octo/app', '', '', 'Private body only')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	_, ids, err := scrubPrivateData(ctx, database, nil, 7, nil)
+	if err != nil {
+		t.Fatalf("scrubPrivateData: %v", err)
+	}
+	privateKey := ids.key("HPRIV") + "-1"
+	rows, err := database.Pool.Query(ctx, `
+		select number, to_jsonb(h) from pull_request_heads h order by number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (map[string]any, error) {
+		var number int
+		var head map[string]any
+		err := r.Scan(&number, &head)
+		return head, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(heads) != 11 {
+		t.Fatalf("the copy holds %d heads, want 11", len(heads))
+	}
+	for i, head := range heads {
+		raw, err := json.Marshal(head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "HPRIV") || strings.Contains(string(raw), "quokkaledger") || strings.Contains(string(raw), "quokkabase") || strings.Contains(string(raw), "quokkaidentityonly") {
+			t.Errorf("head #%d keeps a private input: %s", i+1, raw)
+		}
+	}
+	for _, index := range []int{0, 3, 7} {
+		head := heads[index]
+		if head["head_sha"] != head["commit_keys_head"] || head["base_ref"] != head["commit_keys_base"] ||
+			head["head_sha"] == strings.Repeat("c0ffee00", 5) || head["base_ref"] == "release/quokkabase" {
+			t.Errorf("head #%d lost its cached head/base join or kept a private identity: %v", index+1, head)
+		}
+	}
+	if got := heads[0]["commit_keys"]; !reflect.DeepEqual(got, []any{privateKey, "HPUB-1", privateKey}) {
+		t.Errorf("the private head's commit keys are %v, want [%s HPUB-1 %s]", got, privateKey, privateKey)
+	}
+	if got := heads[0]["commit_trailer_keys"]; !reflect.DeepEqual(got, []any{privateKey}) {
+		t.Errorf("the private head's trailer keys are %v, want [%s]", got, privateKey)
+	}
+	if heads[0]["commit_keys_version"] != float64(1) || !reflect.DeepEqual(heads[3]["commit_keys"], []any{}) ||
+		!reflect.DeepEqual(heads[3]["commit_trailer_keys"], []any{}) || heads[4]["commit_trailer_keys"] != nil {
+		t.Errorf("private commit key versions, empty arrays or NULL trailers changed: %v, %v, %v", heads[0], heads[3], heads[4])
+	}
+	for _, index := range []int{0, 3, 4, 5, 7, 8, 9, 10} {
+		if got := heads[index]["read_inputs_digest"]; got != "" {
+			t.Errorf("head #%d stores read inputs %v after its inputs changed, want the empty no-input sentinel", index+1, got)
+		}
+	}
+	for _, column := range []string{"commit_keys_head", "commit_keys_base", "commit_keys", "commit_trailer_keys", "commit_keys_version", "read_inputs_digest"} {
+		if heads[2][column] != nil {
+			t.Errorf("head #3's %s is %v, want NULL kept", column, heads[2][column])
+		}
+	}
+	if heads[4]["commit_keys_head"] == heads[4]["head_sha"] || heads[4]["commit_keys_base"] == heads[4]["base_ref"] || heads[4]["commit_keys_version"] != float64(0) {
+		t.Errorf("the stale commit keys became current: %v", heads[4])
+	}
+	for _, index := range []int{1, 6} {
+		if got := heads[index]["read_inputs_digest"]; got != strings.Repeat("a", 64) {
+			t.Errorf("head #%d's unchanged inputs lost their digest: %v", index+1, got)
+		}
+	}
+	if heads[1]["head_sha"] != strings.Repeat("b", 40) || heads[1]["commit_keys_head"] != strings.Repeat("b", 40) ||
+		heads[1]["base_ref"] != "main" || heads[1]["commit_keys_base"] != "main" || heads[1]["title"] != "HPUB-1: public work" ||
+		!reflect.DeepEqual(heads[1]["commit_keys"], []any{"HPUB-1"}) || !reflect.DeepEqual(heads[1]["commit_trailer_keys"], []any{}) {
+		t.Errorf("the public head lost its typed commit state: %v", heads[1])
 	}
 }
 

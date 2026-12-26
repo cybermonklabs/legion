@@ -22,8 +22,6 @@ skills/AGENTS.md
 **/out
 
 **/testdata/**
-!packages/envoy/internal/testnats/testdata/host-permissions.json
-!packages/envoy/internal/testnats/testdata/listener-permissions.json
 
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
