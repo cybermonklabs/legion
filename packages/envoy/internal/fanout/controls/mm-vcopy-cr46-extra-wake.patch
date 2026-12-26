@@ -2,7 +2,7 @@ Control mm-vcopy-cr46-extra-wake of marks-v-copy (15), CR46: partition 0 stores 
 under another id beside the one first_wake_owed owes, so a re-created key stores more than the one
 owed wake and every owner republishes for nothing.
 It must fail TestEachWakeKeyCreateStoresTheRestoreWake, its CR46 row, then TestMarksVCopy15CR46:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestEachWakeKeyCreateStoresTheRestoreWake$/^the_first_create_on_a_stack$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go

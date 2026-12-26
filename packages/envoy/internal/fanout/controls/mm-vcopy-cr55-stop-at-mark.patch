@@ -1,6 +1,6 @@
 Control mm-vcopy-cr55-stop-at-mark of marks-v-copy (CR55): a partition that stops at a mark it may not decide, until the mark state reads.
 It must fail TestRefusedOffComesAheadOfEveryHold:
-  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestRefusedOffComesAheadOfEveryHold$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestRefusedOffComesAheadOfEveryHold$/^a_partition_set_on_meets_a_mark_before_partition_0,_still_off,_has_created_wake-key$' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
