@@ -99,8 +99,6 @@ test("an HTML file runs its script without reading its parent and can enter full
 test("an HTML dashboard runs its scripts but cannot open a tab or export @firefox @webkit", async ({
   browser,
 }, testInfo) => {
-  const stage = (name: string) =>
-    console.log(`dashboard-control[${testInfo.project.name}]: ${name}`);
   test.setTimeout(60_000);
   const canaries = syntheticCanaries();
   const recorder = await startRecordingServer();
@@ -113,7 +111,6 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       { __RECORDER__: recorder.origin },
       "dashboard.html"
     );
-    stage("fixture uploaded");
     await withAlice(browser, async (page) => {
       const browserErrors: string[] = [];
       page.on("pageerror", (error) => browserErrors.push(`pageerror: ${error.message}`));
@@ -158,31 +155,25 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
               ?.url() ?? ""
         )
         .toContain("#tab=two");
-      stage("frame ready and tab switched");
 
       await page.getByRole("button", { name: "Full screen" }).click();
       await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
       await page.keyboard.press("Escape");
       await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
-      stage("fullscreen exited");
 
       const opened: Page[] = [];
       const downloads: string[] = [];
       page.context().on("page", (created) => opened.push(created));
       page.on("download", (download) => downloads.push(download.suggestedFilename()));
       await frame.getByRole("button", { name: "Submit form" }).click();
-      stage("sandbox form attempted");
       await frame.getByRole("link", { name: "Open link" }).click({ noWaitAfter: true });
-      stage("sandbox popup attempted");
       await frame.getByRole("button", { name: "Export CSV" }).click();
-      stage("sandbox CSV attempted");
       await sleep(2_000);
       expect(opened).toEqual([]);
       expect(downloads).toEqual([]);
       expect(recorder.requests().filter((request) => request.path === "/form")).toEqual([]);
       expect(recorder.markerWasWritten()).toBe(false);
       expect(recorder.requests().filter((request) => request.path === "/link")).toEqual([]);
-      stage("blocked actions checked");
 
       // An identical synthetic POST from a parent-page form reaches the recorder.
       await page.evaluate(
@@ -215,7 +206,6 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         expect.arrayContaining([expect.objectContaining({ method: "POST", path: "/form" })])
       );
       await expect.poll(() => recorder.markerWasWritten()).toBe(true);
-      stage("parent form control observed");
 
       // A user click on the same kind of link in the parent must emit the event.
       await page.evaluate((href) => {
@@ -237,7 +227,6 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       expect(recorder.requests()).toEqual(
         expect.arrayContaining([expect.objectContaining({ method: "GET", path: "/link" })])
       );
-      stage("parent popup control observed");
       await pageControl.close();
 
       // The ordinary Download link must save this same uploaded fixture.
@@ -251,7 +240,6 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
         fixtureText("dashboard-interactions.html").replaceAll("__RECORDER__", recorder.origin)
       );
       expect(downloads).toEqual(["dashboard.html"]);
-      stage("ordinary download observed");
 
       // The same Blob-and-anchor action under a parent-page user click must save a file.
       const csvText = fixtureText("dashboard-control.csv");
@@ -277,7 +265,6 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       if (csvPath === null) throw new Error("parent CSV control has no local file");
       expect(await readFile(csvPath, "utf8")).toBe(csvText);
       expect(downloads).toEqual(["dashboard.html", "rows.csv"]);
-      stage("parent CSV control observed");
 
       // Both controls use one real loopback responder and one URL. Its port differs from the
       // Dispatch version endpoint, whose original answer is checked separately below.
@@ -418,12 +405,9 @@ test("an HTML dashboard runs its scripts but cannot open a tab or export @firefo
       await page
         .locator('iframe[title="attachment control"]')
         .evaluate((element) => element.remove());
-      stage(`attachment frame control observed: ${domObservation}`);
     });
   } finally {
-    stage("stopping recorder");
     await recorder.stop();
-    stage("recorder stopped");
   }
 });
 
