@@ -64,7 +64,8 @@ go_test(
 go_control_test(
     name = "control_composed_workflows_v87_drop_owner_hint",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = ":prompts",
+    historical_source = True,
+    library = "@legion_v35_2_2_source//packages/daemon/internal/prompts:prompts",
     patch = "//scripts:e2e/controls/composed-workflows/v87-drop-owner-hint.patch",
 )
 
