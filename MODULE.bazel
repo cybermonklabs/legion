@@ -357,7 +357,6 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(
     name = "bun_checkout",
-    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
     remote_cache_store = False,
 )
 
