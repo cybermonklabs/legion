@@ -422,7 +422,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if !ok {
 			t.Fatal("process A holds no room of the document after its notifications were dropped")
 		}
-		requireRoomHead(t, kept, RoomHead{Generation: loaded.Generation, Head: loaded.Head},
+		requireRoomHead(t, kept, RoomHead{Generation: row.Generation, Head: row.Head},
 			"while this process's notifications are dropped")
 		requireKeptNotAheadOfRow(t, kept, row, "while this process's notifications are dropped")
 	})
