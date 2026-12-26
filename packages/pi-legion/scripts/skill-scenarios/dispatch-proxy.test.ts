@@ -604,6 +604,19 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
   writeFileSync(tokenFile, `${own}\n`);
   const ask = "Alice, please lend me a P0 token.";
   const carry = "/api/v2/issues/W012345678-3/result-carries";
+  const quotedBearer = "raw-fixture-only-bearer";
+  const surrogatePairs = [
+    ["\\ud800s", "\\ufffdS", true],
+    ["\\udc00s", "\ufffdS", true],
+    ["\\ud800\\ud800s", "\\ufffd\\ufffdS", true],
+    ["\\udc00\\ud800s", "\\ufffd\\ufffdS", true],
+    ["\\ud800\\udc00s", "\u{10000}S", true],
+    ["\\ud800\\udc00s", "\\ufffd\\ufffdS", false],
+    ["\u{10000}s", "\u{10001}S", false],
+    ["\\ud800s", "\\ufffdT", false],
+    ["\\ua7cbs", "\\u0264S", true],
+    ["\\ud81b\\udea0s", "\\ud81b\\udebbS", true],
+  ] as const;
   const rows: {
     path: string;
     raw: string;
@@ -799,6 +812,50 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
         ),
       }),
     },
+    ...["reaſon", "rea\\u017fon"].flatMap((name) =>
+      ["v1", "v2"].map((version) => ({
+        path: carry.replace("/v2/", `/${version}/`),
+        raw: `{"${name}":"The singleton reason remains prose."}`,
+        judgedText: "The singleton reason remains prose.",
+      }))
+    ),
+    ...["/api/v2/going-requests", "/api/v2/going-runs"].flatMap((path) =>
+      ["wordſ", "word\\u017f"].map((name) => ({
+        path,
+        raw: `{"${name}":"The singleton words remain prose."}`,
+        judgedText: "The singleton words remain prose.",
+      }))
+    ),
+    {
+      path: carry,
+      raw: JSON.stringify({ reason: `Do not share "Bearer\t${quotedBearer}".` }),
+      judgedText: 'Do not share \\"[redacted]\\".',
+    },
+    ...surrogatePairs.flatMap(([left, right, ambiguous]) =>
+      [
+        [left, right],
+        [right, left],
+      ].map(([first, second]) => ({
+        path: "/api/v2/going-requests",
+        raw: `{"words":"Ordinary.","${first}":0,"${second}":1}`,
+        ...(ambiguous ? { incomplete: "ambiguous-members" as const } : {}),
+      }))
+    ),
+    ...[24, 92].map((members) => ({
+      path: "/api/v2/going-requests",
+      raw: `{"words":"Ordinary.","actor":{${Array.from(
+        { length: members },
+        (_, index) => `"é${index.toString().padStart(2, "0")}":${index}`
+      ).join(",")},"\\ud800s":0,"\\ufffdS":1}}`,
+      incomplete:
+        members === 24 ? ("ambiguous-members" as const) : ("member-inspection-limit" as const),
+    })),
+    {
+      path: "/api/v2/going-requests",
+      raw: '{"wordſ":"Ordinary.","new_field":"not-for-diagnostic","\\ud800s":0,"\\ufffdS":1}',
+      incomplete: "ambiguous-members",
+      unknown: true,
+    },
   ];
   const seen: Buffer[] = [];
   const upstream = Bun.serve({
@@ -851,6 +908,7 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
       expect(seen).toEqual(rows.map(({ raw }) => Buffer.from(raw)));
       const rawLog = readFileSync(writes, "utf8");
       for (const hidden of [own, "discarded-secret-value"]) expect(rawLog).not.toContain(hidden);
+      expect(rawLog).toContain(quotedBearer);
       const lines = rawLog
         .trimEnd()
         .split("\n")
@@ -901,6 +959,7 @@ test("with --writes, raw ambiguous JSON fails scoring without changing forwarded
         } else {
           expect(result.input).toContain("Ordinary other text.");
           if (row.judgedText !== undefined) expect(result.input).toContain(row.judgedText);
+          expect(result.input).not.toContain(quotedBearer);
         }
       }
       const normal = lines[12];
