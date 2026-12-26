@@ -2,7 +2,7 @@
 file of this repository pins.
 
 ci_tools_row: the fields of one row of .github/ci-tools.yaml, which bun_toolchain
-  (bazel/bun/repositories.bzl) and ci_tools_archive read.
+  (bazel/bun/repositories.bzl), ci_tools_archive and pinned_release_archive read.
 ci_tools_registry: the package the manifest's `registry:` line names, where every ghcr-mirror copy
   lives.
 ci_tools_archive: a row's asset, from each source the row names, in the row's order, each held to
@@ -11,8 +11,8 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
   of (jj), is written as one executable. An archive a member is taken out of is first held to the
   row's `primary_digest`, so no unverified archive is extracted.
-pinned_release_archive: an asset that a pin file of its own names. Its digest comes from the
-  manifest's no_second_source row (Oh My Pi).
+pinned_release_archive: an asset that a pin file of its own names (Oh My Pi: .omp-pin), held to
+  the digest in the manifest's no_second_source row.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
   Codex's .codex-pin), held to its registry integrity.
 
@@ -29,6 +29,8 @@ def ci_tools_row(text, name, section = "tools"):
     reader, and a row of another shape fails its caller's fetch by name. ci_tools_excerpt
     (bazel/ci_tools_excerpt.bzl) reads a row in this shape too.
     """
+    if section not in ("tools", "no_second_source"):
+        fail("ci_tools_row: unsupported manifest section %r" % section)
     rows = []
     heading = section + ":"
     in_section = False
@@ -46,7 +48,7 @@ def ci_tools_row(text, name, section = "tools"):
         if not rows:
             continue
         stripped = line.strip()
-        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
+        if not line.startswith("    ") or line[4:5] in (" ", "\t") or stripped.startswith("#") or ":" not in stripped:
             continue
         key, _, value = stripped.partition(":")
         rows[-1][key.strip()] = value.strip().strip("\"")
@@ -218,6 +220,11 @@ def _ci_tools_archive_impl(rctx):
         _fetch_row(rctx, row, name, held, not archive, ci_tools_registry(text))
     if archive:
         rctx.extract(archive = held, output = _expand(rctx.attr.output, version), strip_prefix = _expand(rctx.attr.strip_prefix, version))
+        if rctx.attr.read_only_executable:
+            path = _expand(rctx.attr.read_only_executable, version)
+            result = rctx.execute(["chmod", "0555", rctx.path(path)])
+            if result.return_code:
+                fail("ci_tools_archive: cannot set the mode of %s: %s" % (path, result.stderr))
     _finish(rctx, "%s %s %s" % (name, version, digest), version)
 
 ci_tools_archive = repository_rule(
@@ -229,6 +236,7 @@ ci_tools_archive = repository_rule(
         "output": attr.string(doc = "For an archive: the directory of the repository it is extracted into, the root by default; each {version} is the row's version."),
         "pin_file": attr.label(allow_single_file = True, doc = "A file of this repository that also names the row's release, which must hold pin_prefix and the row's version and nothing else."),
         "pin_prefix": attr.string(doc = "What pin_file holds before the version."),
+        "read_only_executable": attr.string(doc = "An extracted member to give Bazel's read-only output mode (0555) before exposing it through a symlink; each {version} is the row's version."),
         "row": attr.string(mandatory = True, doc = "The name of that row."),
         "strip_prefix": attr.string(doc = "For an archive: the directory of it whose contents are extracted, none by default; each {version} is the row's version."),
     },

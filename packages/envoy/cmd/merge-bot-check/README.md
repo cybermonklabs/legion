@@ -8,7 +8,8 @@ go run ./cmd/merge-bot-check required-set
 git fetch origin main && go run ./cmd/merge-bot-check writer --day YYYY-MM-DD
 go run ./cmd/merge-bot-check private-names --day YYYY-MM-DD --record private-names.json
 go run ./cmd/merge-bot-check goal --from <the cutover time, RFC 3339> --days 7
-go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --record verdict-time.json
+go run ./cmd/merge-bot-check verdict-time --day YYYY-MM-DD --source-manifest sources.json --record verdict-time.json
+go run ./cmd/merge-bot-check staging --ref-prefix automation/merge-bot/ --since <RFC 3339> --until <RFC 3339>
 ```
 
 These commands only read. The default repository is `cybermonklabs/legion`.
@@ -22,8 +23,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 - `staging` checks GitHub Actions evidence for a merge bot's staging push of
   `.github/workflows/ci.yaml`: a `push` run on `automation/merge-bot/<staging>/<n>` at the staged
-  commit. The current workflow has no staging-push trigger. This command does not read the
-  deployment's `legion/full-suite` status.
+  commit. This command does not read the deployment's `legion/full-suite` status.
   The check reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
   5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
   identity fails, and a missing or unreadable one gives UNKNOWN. The run and its verdict job
@@ -61,11 +61,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   when it requires zero approving reviews. A missing `pull_request` rule or
   an explicit false fails. A record that lacks the policy, the merge methods,
   the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
-  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
+  `always`. An empty list fails, as do a second entry, any other actor type
+  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
+  another), id or mode (`pull_request`, `exempt` or another), and missing or
+  null `bypass_actors` gives UNKNOWN. It holds
   the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
   every active ruleset at any level) to the same set, and fails a required
   check there from any ruleset but 12331919, and a `merge_queue` or
@@ -76,12 +77,81 @@ Both help forms accept `-h` and exit successfully without reading an API.
   a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
-  token. The pull-request workflow must trigger on `pull_request` and may also trigger on
-  pushes to `main`. With a push trigger, `ci` runs only on pull requests and `main-cache`
-  runs only on pushes to `main`. Neither job may wait for the other or change its check name.
+  token. The pull-request workflow must trigger on `pull_request` and on pushes to
+  `automation/merge-bot/**`, with `branches: ['automation/merge-bot/**']` as the push trigger's
+  whole filter. The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`
+  and judging that push's run, so a workflow with no such trigger fails, and so does a push
+  trigger for any other branch, tag or path. GitHub lists a skipped job in a run, and the bot
+  judges a staging run only when it lists `ci` alone, so `ci` is the workflow's one job:
+  `main-cache` and `ci-ok` fail like any other job. `ci` waits for no job and runs on every staging
+  push and every pull request that is not a draft, at each of its heads:
+  - Under the name `ci`, or with no name, it has no `if`. Its `pull_request` trigger's `types`
+    include `opened`, `synchronize` and `reopened`, GitHub's default when `types` is left out.
+  - To skip a draft, it must be `main`'s job: the name
+    `${{ (github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft) && 'ci' || 'ci (not run)' }}`,
+    which GitHub evaluates only when the job runs, with
+    `if: github.event_name == 'push' || github.event_name == 'pull_request' && !github.event.pull_request.draft`.
+    Its `types` also include `ready_for_review`, since a draft marked ready with no new commit
+    starts only a `ready_for_review` run.
+
+  Any other `if` fails. GitHub reports a skipped job as a passing check, so the draft `if`
+  under the name `ci` fails, and so does the draft name with any other `if`. Other types
+  beside the required ones pass.
+
+  A `pull_request` filter applies to the whole workflow, and `ci` must run for every pull
+  request into `main`, so the trigger takes no branch or path filter: `branches`,
+  `branches-ignore`, `paths` or `paths-ignore` fails with any value, an empty list included.
+  The check does not read filter patterns. A `pull_request` trigger or `types` the check cannot
+  read gives UNKNOWN, and so does any other key under the trigger.
   A recorded split workflow must have a `merge_group` trigger. The check resolves YAML aliases
   and verifies that the recorded file is `ci.yaml` at `main` and its text matches its Git blob
   hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
+- `staging --ref-prefix <prefix> --since <time> --until <time>` judges a window of the GitHub
+  tester instead of one run. It refuses `--run` and `--sha`, and needs `--since` before
+  `--until`, each RFC 3339, and a prefix that ends in `/`. It lists the pushes from GitHub's
+  repository activity (`GET /repos/{repo}/activity`, newest first, followed by its `Link` cursor
+  until an entry older than `--since`), independently of the journal: each `push`, `force_push`
+  or `branch_creation` of a ref under `refs/heads/<prefix>` timed from `--since` through
+  `--until`. A recorded push outside that population fails. For each push it reads the runs of
+  every workflow on that branch at that commit (`GET /repos/{repo}/actions/runs?branch=&head_sha=`)
+  with their `total_count`, each run's attempt-1 jobs with their steps and `total_count`, and the
+  run's `bazel-bep` artifact, both `bep.json` and, where the test invocation followed a separate
+  build invocation, `build.json`. It reads the bot's journal (`GET /api/v2/merge-bot/staging`)
+  for each UTC day from the day before `--since` through the day of `--until`.
+  The window fails when it holds no push; when a push started no run of `ci.yaml`, more than
+  one, or a run of another workflow; when the push moved its ref to another commit than its
+  staging's; when a run of `ci.yaml` tests another commit, has an event other than `push`, an
+  actor other than the bot user, or lists any job but the one job `ci`; when a run ended and no
+  journal staging pushed its ref; and when the journal names another run for a push, or no run
+  for the push a staging ended on. The stagings of the window are those with activity in it:
+  they started in it, or a push of them was intended or sent in it, also a first push still
+  pending at `--until` of a staging that started before `--since`. Each must have settled by
+  `--until`: a verdict and an `ended_at` no later than `--until`, and no push after it, as a
+  window that ends at the cutover needs while a GitHub staging or its restart is in flight.
+  The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
+  needs the `ci` job's success, and `lands`, `leaves`, `splits` and `unknown` (a failed run whose
+  evidence names no member, or is incomplete) need its failure. The other verdicts,
+  `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
+  `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
+  run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose
+  `Build and test` step concluded `success` or `failure` with no such artifact, also where the
+  journal records it lost: a later push of the same staging has the reason `outside_cancel` or
+  `retry`. A lost run with no artifact passes only where its attempt-1 job record shows why: a
+  step before `Build and test` failed, a job was cancelled, or a job failed with no failed step,
+  the lost runner. Each Bazel invocation in a run's `bazel-bep` must use the shared cache, as
+  above. The artifact must hold the build invocation that `ci.yaml` runs before its test, and,
+  where the `Build and test` step succeeded, its test invocation too; a red run's artifact may
+  hold the build invocation alone. UNKNOWN: a read that fails; a record whose activity, runs,
+  jobs or journal were not read; an activity read that ended before `--since`; a journal push
+  under the prefix sent inside the window that the activity read does not list; a journal row
+  with no list of pushes, or with a verdict a run gives and no push; a verdict the check does not
+  know; a run list or a job list shorter than its `total_count`, or with no `total_count`; a run
+  that has not completed or records no status; a job with no status; a run with no artifact whose
+  jobs hold no steps; a `bazel-bep` artifact with no build invocation, or with no test invocation
+  where `Build and test` succeeded; and a run whose latest attempt is not 1, since the check reads
+  attempt 1's jobs. Window mode does not test that a BEP stream ran to its end; it reads each
+  invocation's command options.
+  `--record` writes a window record with `ref_prefix`, which `--from-file` tells from a run record.
 - `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
   (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
   `--main-ref` (default `origin/main`) was fetched after the day's end. It reads that ref's whole
@@ -324,6 +394,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   required at each run's time, at the heads it held, and
   Dispatch's event log, its writes of issues' plans and acceptance runs
   (`GET /api/v2/workflow-changes`), design-gate changes and stagings by start and by end day.
+  For a live run, `--source-manifest` names a JSON object with `repo` (owner/repository), `day`
+  (the same UTC date), and an `events` array with every source event of the day. Capture that
+  list separately from GitHub and Dispatch; do not use the decision journal or the checker's
+  recording to make it. Each event has `source` (`github` or `dispatch`), `kind`, `source_id`
+  (the source identifier, or an empty string if none), `number` (the pull request number, or
+  `0` for `main_push`), `head` (the commit), and `at` (the source time in RFC 3339, preserving
+  fractional seconds). An absent, unreadable, empty, or incomplete capture gives UNKNOWN. A
+  captured event missing from the timing inputs fails the check. `--record` saves the capture
+  with the evidence so `--from-file` replays it without another capture.
   Each event needs a decided row in `GET /api/v2/merge-window/decisions`, joined by `source_id`
   or else by number, kind, head and time within 2 seconds, and a Dispatch row must carry
   Dispatch's time: its source's own, or for a plan or acceptance write up to 2 seconds after it,
@@ -335,10 +414,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   merged before, or closed unmerged, the day is UNKNOWN. Any other failure of the route is UNKNOWN.
   An unread source, a fork that no longer exists or a day with no event gives
   UNKNOWN, and the check reads every source whatever another's read gave, so one run names each
-  source it could not read. A Dispatch change of an issue is checked for the one pull request
-  `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
-  one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
-  a pull request only its links name, the journal's rows of those go unchecked. The required
+  source it could not read. For an issue-scoped event, the checker reads all pull requests credited
+  to the issue from `GET /api/v2/issues/{key}/pull-requests` and rewinds later credit changes to
+  find which ones were credited at the event time. An external link alone does not credit a pull
+  request. Each page must give the same list `revision`; missing or different revisions give
+  UNKNOWN even when the count stays the same. The required
   checks are those of the version of each branch ruleset in force at a run's time. A ruleset last
   written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
   GitHub App token may read. A ruleset written later is read from its history
@@ -359,19 +439,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 `github-stack` writes. It lands a group of one plain pull request and a native GitHub stack the
 way the merge bot does, and runs three negative cases. It needs a scratch repository whose `main`
-rules hold linear history, squash as the one merge method, no `merge_queue` rule, no requirement
-that branches be up to date (`strict_required_status_checks_policy` false: the plain squash moves
-`main` before the stack merges), and `merge-bot` required from App 5341240. GitHub sends only the
+rules are those of the profile `cutover` (`--profile cutover`, the default and the one profile),
+the rules legion's `main` holds from the cutover: linear history, squash as the one merge method,
+no `merge_queue` rule, no requirement that branches be up to date
+(`strict_required_status_checks_policy` false: the plain squash moves `main` before the stack
+merges), and `merge-bot` from App 5341240 alone as the required check. GitHub sends only the
 rules of an active ruleset in `main`'s rules, so a disabled or evaluate-only ruleset leaves them
-unmet. Other required checks may stand: the run waits for each of them at every head before it
-posts. Its `pull_request` rule must require exactly one approving review with a code owner's review
+unmet. Any other required check, from any App or none (`ci`, `ci-ok` or `pr-title` among them),
+is not the profile's and refuses the run before its first write, as a record of it gives UNKNOWN.
+Its `pull_request` rule must require exactly one approving review with a code owner's review
 (`required_approving_review_count` 1 and `require_code_owner_review` true), as legion's ruleset
 12331919 does: the run approves every pull request it merges, once, as App 5341240, and under a rule
 that needs no approval GitHub merges without one, so a pass would not show that the approval
 counts. Any other count, a rule that records none, or a rule without the code owner's review
-refuses the run before its first write. Rules that the three identities cannot meet refuse it too:
-reviewers required by name (`required_reviewers`), or another required check pinned to App 5341240,
-which posts only `merge-bot` in the run. A required-checks rule that records no
+refuses the run before its first write. Reviewers required by name (`required_reviewers`), which
+the three identities cannot meet, refuse it too. A required-checks rule that records no
 `strict_required_status_checks_policy` gives UNKNOWN.
 
 The code owner's review stands only while no code owner owns the run's files, which all sit under
@@ -402,8 +484,8 @@ environment; no flag takes a token, and none reaches the record:
 The run refuses before any write when one of the three is empty.
 
 ```sh
-go run ./cmd/merge-bot-check github-stack --repo owner/scratch --layers 3 --record stack.json
-go run ./cmd/merge-bot-check github-stack --from-file stack.json --layers 3
+go run ./cmd/merge-bot-check github-stack --repo owner/scratch --profile cutover --layers 3 --record stack.json
+go run ./cmd/merge-bot-check github-stack --from-file stack.json --profile cutover --layers 3
 ```
 
 The command refuses `cybermonklabs/legion` and a `--repo` left to its default before it sends a
@@ -412,9 +494,12 @@ it as `cybermonklabs/legion`, by full name or by id, under another name than `--
 default branch other than `main`: GitHub answers a renamed repository's old name with the repository
 it names now, and sends writes there too. It follows no redirect of a write, since a 307 re-sends
 the write, its token and its body to where it points. It then reads the rules GitHub applies to
-`main` (`GET /repos/<repo>/rules/branches/main`) and records them; a rule above that is not met
-refuses the run before its first write, and so does CODEOWNERS that owns the run's files; a record
-of such rules or such a read gives UNKNOWN. Every read of a pull request asks API version
+`main` (`GET /repos/<repo>/rules/branches/main`) and `main`'s classic branch protection
+(`GET /repos/<repo>/branches/main/protection`) and records both. A rule above that is not met
+refuses the run before its first write, and so do a `workflows` rule, a classic protection that
+requires a status check, a classic protection the token cannot read (any answer but a 200 or a
+404 `Branch not protected`) and CODEOWNERS that owns the run's files; a record of such rules or
+such a read gives UNKNOWN. Every read of a pull request asks API version
 `2022-11-28`: GitHub's default version, `2026-03-10`, answers no `merge_commit_sha`.
 
 Before its first write it also reads, with `GH_TOKEN`, each ruleset that applies one of those rules
@@ -557,6 +642,35 @@ the head in the checkout, and passes only when `mergebot.FindCause` finds the gr
 reaching no failed target of a complete run with no job cancelled. `--from-file untouched.json`
 replays a reading.
 
+## The released writer and its executed inputs
+
+Each `legion-envoy-vX.Y.Z` release holds `merge-bot-check-amd64.tar.gz` and
+`merge-bot-check-arm64.tar.gz`. Each holds the static binary `merge-bot-check` and its
+`THIRD_PARTY_NOTICES`, and the release's `SHA256SUMS` lists its SHA-256. The archive is for
+Dispatch's build-service part Jobs to download by that digest and run the writer from, so that a
+staging commit that breaks the writer's own build still gets its failed-target file. To check an
+archive by hand:
+
+```sh
+gh release download legion-envoy-vX.Y.Z --repo cybermonklabs/legion \
+  --pattern merge-bot-check-amd64.tar.gz --pattern SHA256SUMS
+grep ' merge-bot-check-amd64.tar.gz$' SHA256SUMS | sha256sum --check
+```
+
+`executed-inputs` writes `ci-executed.json`, the `--executed` input of `failed-targets`. It lists
+the checkout's files that the part's command runs outside Bazel: each `--entry`, and each
+script that those files name. A change to one of them reaches every failed target of the part.
+The scan reads text, so it can list a script that a run skips; `failed-targets` adds the
+checkout root's Bazel files (`MODULE.bazel`, `.bazelrc` and the like) on its own.
+
+```sh
+merge-bot-check executed-inputs --workspace "$PWD" --entry bazel/stage-change-base.py \
+  --out ci-executed.json
+```
+
+Where its `Tools` list is not empty, `failed-targets` also needs `--tools`, a Bazel query of
+those tools' inputs.
+
 ## Replay a staging failure
 
 ```sh
@@ -614,3 +728,7 @@ The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date
 
 The fixture tests cover the failing controls. Transport tests collect and replay
 inputs through local HTTP servers. They do not write to GitHub.
+
+The reset-wait cases share a test-controlled clock with their GitHub stand-ins so
+the early-request assertions do not depend on machine speed.
+The command uses the real clock outside those cases.

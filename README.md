@@ -192,7 +192,6 @@ Set `commit` to the full pushed commit ID and `label` to the Bazel test label.
 Run `"$LEGION_REMOTE_TEST" --help` for other modes.
 If the path is unset or is not executable, ask the deployment operator for the runner.
 Pull requests build affected targets and run their small tests.
-On a push to main, continuous integration runs the full suite on native x86-64 and Arm runners.
 Follow the project's deployment instructions if they specify a different place for heavy runs.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
@@ -289,6 +288,9 @@ After a merge of `main` that touched `bun.lock`, take one side whole
 the difference holds just the lines the change explains, `lockfileVersion` has not moved, and no
 entry names a registry other than npm's: a configured mirror writes its own address into every
 entry.
+
+The Superpowers and Compound Engineering packages use direct codeload archives rather than GitHub's archive API.
+Keep both workspace manifests on the same archive URLs and keep each archive's SHA-512 integrity in `bun.lock`.
 
 A package's own commands are in its `README.md` where it has one, and the `AGENTS.md` at the root
 and beside most packages holds the rules for working in that part; `skills/AGENTS.md` covers the

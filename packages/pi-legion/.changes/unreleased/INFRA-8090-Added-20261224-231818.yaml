@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `LEGION_REGISTER_RETRY_BUDGET_MS` shortens how long a worker's claim boot waits for an unreachable daemon to answer `claims/register` before the worker exits (20 s by default), and never lengthens it. It takes a whole number of milliseconds from 1 to 20000 written in digits; any other value, an empty one aside, leaves the default with one warning naming it. No deployment sets it.
+time: 2026-12-24T23:18:18Z
+custom:
+  Issue: INFRA-8090
