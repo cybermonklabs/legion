@@ -657,6 +657,69 @@ func TestMainFailureRecordsKeepGroupAndMainRunsSeparate(t *testing.T) {
 	}
 }
 
+// The first bound terminal result of a run decides its verdict (acceptedMainBuildResult orders by
+// id and takes one row), so a second result for the SAME repository, staging and push cannot change
+// what was already accepted. The neighbouring table proves a run is not accepted when the result
+// names a different subject; this proves the other direction, which is the one an operator or a
+// retrying caller can reach: appending a contradicting verdict to a run that already has one.
+func TestMainBuildRunsAtKeepsTheFirstResultOfTheSameRun(t *testing.T) {
+	t.Parallel()
+	s, _ := openStore(t)
+	cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test"}}}
+	for _, tc := range []struct {
+		name          string
+		first, second string
+		wantRed       int
+	}{
+		{name: "failed-then-passed", first: "failed", second: "passed", wantRed: 1},
+		{name: "passed-then-failed", first: "passed", second: "failed", wantRed: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			g := pushedBuildStaging(t, s, "acme/"+tc.name, true)
+			id := intendBuildLanding(t, s, g)
+			ref := mergebot.BuildRunRef{Staging: g.ID, Push: 3}
+			result := func(verdict string) mergebot.BuildEvent {
+				e := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult,
+					Result: verdict, MainCommit: "last-landed", MainBase: "first-landed", MainTree: "tested-tree"}
+				if verdict == "failed" {
+					e.Cause = cause
+				}
+				return e
+			}
+			if err := s.ConfirmMerge(ctx, id, buildLandingLayers(), true); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.FinishLanding(ctx, g.Repo, g.ID); !ok || err != nil {
+				t.Fatalf("FinishLanding = %t, %v", ok, err)
+			}
+			if err := s.AppendBuildEvent(ctx, result(tc.first)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.MainBuildRunsAt(ctx, g.Repo, "last-landed"); err != nil || !slices.Equal(got, []mergebot.BuildRunRef{ref}) {
+				t.Fatalf("control: the first result was not accepted: MainBuildRunsAt = %+v, %v", got, err)
+			}
+			if err := s.AppendBuildEvent(ctx, result(tc.second)); err != nil {
+				t.Fatal(err)
+			}
+			// Both results are journalled; only the first decides. A store that refused the second
+			// write instead would pass the verdict checks below while losing the contradiction.
+			events, err := s.BuildEvents(ctx, g.Repo, ref.Staging, ref.Push)
+			if err != nil || len(events) != 3 || events[1].Result != tc.first || events[2].Result != tc.second {
+				t.Fatalf("BuildEvents = %+v, %v; want the intent and both results in order", events, err)
+			}
+			if got, err := s.MainBuildRunsAt(ctx, g.Repo, "last-landed"); err != nil || !slices.Equal(got, []mergebot.BuildRunRef{ref}) {
+				t.Fatalf("MainBuildRunsAt after the second result = %+v, %v", got, err)
+			}
+			batches, err := s.PendingMainFailureRecords(ctx, g.Repo, 0, 5)
+			if err != nil || len(batches) != tc.wantRed {
+				t.Fatalf("PendingMainFailureRecords = %+v, %v; want %d, decided by the first result %q",
+					batches, err, tc.wantRed, tc.first)
+			}
+		})
+	}
+}
+
 func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
