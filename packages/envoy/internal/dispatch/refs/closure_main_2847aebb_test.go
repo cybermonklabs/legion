@@ -42,8 +42,11 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 			}
 		}
 	}
-	nodes, err := resolveNodesWith(ctx, tagged, who, true, allScopes, lookups, main2847aebbRegistry(frozen))
+	nodes, err := resolveNodesWith(ctx, tagged, who, true, noScopes, lookups, main2847aebbRegistry(frozen))
 	if err != nil {
+		return References{}, err
+	}
+	if err := incorporatedClosureDocuments(ctx, tagged, who, nodes); err != nil {
 		return References{}, err
 	}
 	members := []Member{}
@@ -68,6 +71,189 @@ func frozenClosure(ctx context.Context, q store.Queryer, who model.Actor, issueK
 		Links:      related(out, nodes, origins),
 		LinkedFrom: related(in, nodes, origins),
 	}, nil
+}
+
+func incorporatedClosureDocuments(ctx context.Context, q store.Queryer, who model.Actor, nodes map[[2]string]resolvedNode) error {
+	comments, err := incorporatedCommentScopes(ctx, q, who, nodes)
+	if err != nil {
+		return err
+	}
+	scopes := map[Target]model.NamedDocument{}
+	named := func(kind, id string) (model.NamedDocument, error) {
+		key := Target{kind, id}
+		if held, found := scopes[key]; found {
+			return held, nil
+		}
+		var document string
+		var err error
+		switch kind {
+		case "artifact":
+			document = id
+		case "comment":
+			document = comments[id]
+		case "ask", "message":
+			var scope ScopeMeta
+			scope, err = ScopeOf(ctx, q, who, kind, id)
+			document = scope.Document
+		}
+		if err != nil {
+			return model.NamedDocument{}, fmt.Errorf("name the document of %s %s: %w", kind, id, err)
+		}
+		scope := model.NamedDocument{QuestionDocument: model.TextScope{Named: true, Document: document}}
+		scopes[key] = scope
+		return scope, nil
+	}
+	for key, node := range nodes {
+		switch key[0] {
+		case "issue", "artifact", "ask", "comment", "message", "block", "ask_block", "comment_block", "message_block":
+		default:
+			continue
+		}
+		node.NamedDocument = model.NamedDocument{}
+		switch node.Kind {
+		case "artifact", "ask", "comment", "message":
+			var err error
+			node.NamedDocument, err = named(node.Kind, node.ID)
+			if err != nil {
+				return err
+			}
+		}
+		if node.Parent != nil {
+			parent := *node.Parent
+			kind, id := parent.Kind, parent.ID
+			if kind == "block" {
+				holder, item, _, ok := ParseItemBlockNode(id)
+				kind, id = "", ""
+				if ok {
+					kind, id = string(holder), item
+				}
+				if node.Kind == "message" {
+					var replyTo *string
+					if err := q.QueryRow(ctx, `select in_reply_to::text from messages where id = $1::uuid`, node.ID).Scan(&replyTo); err != nil {
+						return fmt.Errorf("read the parent of message %s: %w", node.ID, err)
+					}
+					kind, id = "", ""
+					if replyTo != nil {
+						kind, id = "message", *replyTo
+					}
+				}
+			}
+			var err error
+			parent.NamedDocument, err = named(kind, id)
+			if err != nil {
+				return err
+			}
+			node.Parent = &parent
+		}
+		nodes[key] = node
+	}
+	return nil
+}
+
+type closureCommentScope struct {
+	own, parent, spec                *string
+	visible, ownVisible, specVisible bool
+}
+
+func incorporatedCommentScopes(ctx context.Context, q store.Queryer, who model.Actor, nodes map[[2]string]resolvedNode) (map[string]string, error) {
+	ids := map[string]bool{}
+	add := func(id string) {
+		if canonical, ok := canonicalUUID(id); ok {
+			ids[canonical] = true
+		}
+	}
+	for _, node := range nodes {
+		if node.Kind == "comment" {
+			add(node.ID)
+		}
+		if node.Parent != nil {
+			if node.Parent.Kind == "comment" {
+				add(node.Parent.ID)
+			}
+			if node.Parent.Kind == "block" {
+				kind, id, _, ok := ParseItemBlockNode(node.Parent.ID)
+				if ok && kind == ItemComment {
+					add(id)
+				}
+			}
+		}
+	}
+	held := map[string]closureCommentScope{}
+	pending := make([]string, 0, len(ids))
+	for id := range ids {
+		pending = append(pending, id)
+	}
+	for len(pending) > 0 {
+		rows, err := q.Query(ctx, `
+			select c.id::text, `+commentOwnScope+`::text, c.reply_to::text, cs.id::text,
+			       `+VisibleKind("comment", "c.id::text", "$2")+`,
+			       `+VisibleKind("artifact", "own.ref_key", "$2")+`,
+			       `+VisibleKind("artifact", "cs.ref_key", "$2")+`
+			from comments c `+commentOwnScopeJoin+` `+commentSpecJoin+`
+			left join artifacts own on own.id = `+commentOwnScope+`
+			where c.id = any($1::uuid[])`, pending, VisibilityArg(who))
+		if err != nil {
+			return nil, fmt.Errorf("read the frozen oracle's comment scope rows: %w", err)
+		}
+		pending = nil
+		for rows.Next() {
+			var id string
+			var row closureCommentScope
+			if err := rows.Scan(&id, &row.own, &row.parent, &row.spec, &row.visible, &row.ownVisible, &row.specVisible); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan the frozen oracle's comment scope rows: %w", err)
+			}
+			held[id] = row
+			if row.visible && row.own == nil && row.parent != nil && !ids[*row.parent] {
+				ids[*row.parent] = true
+				pending = append(pending, *row.parent)
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	resolved := map[string]string{}
+	for start := range ids {
+		id := start
+		path := map[string]bool{}
+		var document string
+	walk:
+		for {
+			if cached, found := resolved[id]; found {
+				document = cached
+				break
+			}
+			if path[id] {
+				break
+			}
+			path[id] = true
+			row, found := held[id]
+			if !found || !row.visible {
+				break
+			}
+			switch {
+			case row.own != nil:
+				if row.ownVisible {
+					document = *row.own
+				}
+				break walk
+			case row.parent != nil:
+				id = *row.parent
+			default:
+				if row.spec != nil && row.specVisible {
+					document = *row.spec
+				}
+				break walk
+			}
+		}
+		for id := range path {
+			resolved[id] = document
+		}
+	}
+	return resolved, nil
 }
 
 func main2847aebbRegistry(frozen refstest.Main2847aebbClosureStatements) map[string]nodeKind {

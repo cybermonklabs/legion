@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strconv"
@@ -110,6 +111,13 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 						t.Errorf("the pages %s joins answer the comment anchored to a document of PRIV with the parent %+v (a version %t); want none",
 							read.reader.name, node.Parent, node.ParentVersion != nil)
 					}
+					if found {
+						want := ""
+						if read.named {
+							want = fixture.privateDocument
+						}
+						assertReferencedByScopeJSON(t, "the anchored comment of "+read.reader.name, node, want)
+					}
 				}
 				readsCount, err := ReferencedByCount(ctx, fixture.database.Pool, privateAuthor, readsQuery)
 				if err != nil {
@@ -176,6 +184,203 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 			}
 		}
 	})
+}
+
+func assertReferencedByScopeJSON(t *testing.T, name string, value any, document string) {
+	t.Helper()
+	body, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode %s: %v", name, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatalf("decode %s: %v", name, err)
+	}
+	want := "null"
+	if document != "" {
+		want = `"` + document + `"`
+	}
+	if got, named := fields["question_document"]; !named || string(got) != want {
+		t.Errorf("%s has question_document %s (present %t); want %s", name, got, named, want)
+	}
+}
+
+func TestReferencedByScopeDocumentsRespectReaderAccess(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seed := beginReferencedBySeed(t, database)
+	createReferenceProject(t, seed.tx, "ACME")
+	createPrivateReferenceProject(t, seed.tx, "PRIV")
+	for _, issue := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "PRIV-1"} {
+		seed.issue(issue, nil, seed.at(0))
+	}
+	spec := insertScopeDocument(t, seed.tx, "ACME-2", "spec", true)
+	messageSpec := insertScopeDocument(t, seed.tx, "ACME-3", "spec", true)
+	projectDocument, _ := seed.documentIn("PRIV", "", "private-md", seed.at(1))
+	reservedDocument, reservedAddress := seed.document("", "reserved-scope-md", seed.at(1))
+	compoundDocument, compoundAddress := seed.documentIn("PRIV", "", "reserved-private-md", seed.at(1))
+	reserveForAuthor(t, seed.tx, "artifact", reservedAddress)
+	reserveForAuthor(t, seed.tx, "artifact", compoundAddress)
+	reserveForAuthor(t, seed.tx, "artifact", documentAddress(t, seed.tx, messageSpec))
+	execFixture(t, seed.tx, "place the scope conversation in PRIV", `
+		insert into session_projects (session_id, project_key) values ('scope-conversation', 'PRIV')`)
+	execFixture(t, seed.tx, "tie the scope conversation to alice", `
+		insert into session_owners (session_id, login) values ('scope-conversation', 'alice')`)
+	conversationDocument := scanFixture(t, seed.tx, "write the conversation's scope document", `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('scope-conversation', 'scope-md', 'Scope', 'doc', '{"kind":"user","id":"alice"}') returning id::text`)
+	hiddenFromBob := func(reader referencedByReader) bool { return reader.who == privateReader }
+	var items []referencedByItem
+	for _, document := range []string{projectDocument, reservedDocument, compoundDocument, conversationDocument, messageSpec} {
+		items = append(items, referencedByHiddenDocument("the withheld scope document", hiddenFromBob, document))
+	}
+
+	type fieldCase struct {
+		name, kind, id, alice, bob string
+		parentKind, parentID       string
+		parent                     bool
+	}
+	var cases []fieldCase
+	minute := 200
+	cite := func(kind, id string) {
+		minute--
+		seed.mention(kind, id, "ACME-1", seed.at(minute))
+	}
+	for _, shape := range []struct {
+		name, issue, document, bob string
+	}{
+		{"project-hidden anchor", "ACME-2", projectDocument, spec},
+		{"reservation-hidden anchor", "ACME-2", reservedDocument, ""},
+		{"reserved and project-hidden anchor", "ACME-2", compoundDocument, ""},
+		{"conversation-hidden anchor", "ACME-2", conversationDocument, spec},
+		{"project-hidden anchor without a fallback", "ACME-4", projectDocument, ""},
+	} {
+		ask := insertScopeAsk(t, seed.tx, shape.issue, "anchor", shape.document)
+		comment := insertScopeComment(t, seed.tx, scopeComment{issueKey: shape.issue, anchor: shape.document})
+		for _, item := range []struct{ kind, id string }{{"ask", ask}, {"comment", comment}} {
+			cite(item.kind, item.id)
+			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind, kind: item.kind, id: item.id, alice: shape.document, bob: shape.bob})
+			replySource := scopeComment{issueKey: shape.issue, askID: item.id}
+			if item.kind == "comment" {
+				replySource.askID, replySource.replyTo = "", item.id
+			}
+			reply := insertScopeComment(t, seed.tx, replySource)
+			cite("comment", reply)
+			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind + " parent", kind: "comment", id: reply,
+				alice: shape.document, bob: shape.bob, parentKind: item.kind, parentID: item.id, parent: true})
+
+			var holder string
+			if item.kind == "comment" {
+				holder = insertScopeComment(t, seed.tx, scopeComment{issueKey: shape.issue, anchor: shape.document})
+			} else {
+				holder = insertScopeAsk(t, seed.tx, shape.issue, "anchor", shape.document)
+			}
+			block := seed.itemBlockLink(ItemKind(item.kind), holder, "b1", 0, "ACME-1", seed.at(minute))
+			minute--
+			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind + " block holder", kind: "block", id: block,
+				alice: shape.document, bob: shape.bob, parentKind: item.kind, parentID: holder, parent: true})
+			blockReply := insertScopeComment(t, seed.tx, scopeComment{issueKey: shape.issue})
+			execFixture(t, seed.tx, "reply to the anchored item's block", `
+				update comments set replies_to_block = $2 where id = $1::uuid`, blockReply, block)
+			cite("comment", blockReply)
+			cases = append(cases, fieldCase{name: shape.name + "/" + item.kind + " block parent", kind: "comment", id: blockReply,
+				alice: shape.document, bob: shape.bob, parentKind: "block", parentID: block, parent: true})
+		}
+	}
+	for _, reserved := range []bool{false, true} {
+		root := insertScopeComment(t, seed.tx, scopeComment{issueKey: "PRIV-1", anchor: projectDocument})
+		ask := insertScopeAsk(t, seed.tx, "PRIV-1", "anchor", projectDocument)
+		if reserved {
+			reserveForAuthor(t, seed.tx, "comment", root)
+			reserveForAuthor(t, seed.tx, "ask", ask)
+		}
+		want := spec
+		if reserved {
+			want = ""
+		}
+		for _, parent := range []struct{ kind, id string }{{"comment", root}, {"ask", ask}} {
+			reply := insertScopeComment(t, seed.tx, scopeComment{issueKey: "ACME-2"})
+			column := "reply_to"
+			if parent.kind == "ask" {
+				column = "ask_id"
+			}
+			execFixture(t, seed.tx, "reply through a private scope source", `update comments set `+column+` = $2::uuid where id = $1::uuid`, reply, parent.id)
+			cite("comment", reply)
+			if parent.kind == "comment" {
+				items = append(items, referencedByItem{name: "the private intermediate comment", hidden: hiddenFromBob,
+					removal: referencedByHiddenPost(ItemComment, parent.id)})
+			} else {
+				items = append(items, referencedByItem{name: "the private intermediate ask", hidden: hiddenFromBob,
+					removal: referencedByHiddenPost(ItemAsk, parent.id)})
+			}
+			cases = append(cases, fieldCase{name: "an inaccessible intermediate " + parent.kind, kind: "comment", id: reply, alice: projectDocument, bob: want})
+		}
+	}
+	message := seed.message("ACME-3", seed.at(1))
+	cite("message", message)
+	cases = append(cases, fieldCase{name: "message scope", kind: "message", id: message, alice: messageSpec})
+	messageReply := seed.message("ACME-3", seed.at(1))
+	execFixture(t, seed.tx, "reply to the message", `update messages set in_reply_to = $2::uuid where id = $1::uuid`, messageReply, message)
+	cite("message", messageReply)
+	cases = append(cases, fieldCase{name: "message parent scope", kind: "message", id: messageReply, alice: messageSpec,
+		parentKind: "message", parentID: message, parent: true})
+	messageHolder := seed.message("ACME-3", seed.at(1))
+	messageBlock := seed.itemBlockLink(ItemMessage, messageHolder, "b1", 0, "ACME-1", seed.at(minute))
+	minute--
+	cases = append(cases, fieldCase{name: "message block holder scope", kind: "block", id: messageBlock, alice: messageSpec,
+		parentKind: "message", parentID: messageHolder, parent: true})
+	blockReply := seed.message("ACME-3", seed.at(1))
+	execFixture(t, seed.tx, "reply to the message's block", `
+		update messages set replies_to_block = $2, in_reply_to = $3::uuid where id = $1::uuid`, blockReply, messageBlock, messageHolder)
+	cite("message", blockReply)
+	cases = append(cases, fieldCase{name: "message block parent scope", kind: "message", id: blockReply, alice: messageSpec,
+		parentKind: "block", parentID: messageBlock, parent: true})
+	seed.commit()
+
+	for _, surface := range referencedBySurfaces {
+		for _, reader := range []referencedByReader{referencedByAlice, referencedByBob} {
+			t.Run(string(surface)+"/"+reader.name, func(t *testing.T) {
+				query := referencedByQueryFor("ACME-1", surface, reader)
+				joined, pages := joinPages(t, ctx, database.Pool, reader.who, query, 20)
+				if len(pages) < 2 {
+					t.Fatalf("read %d pages; want scope fields on first and later pages", len(pages))
+				}
+				if len(joined) != len(cases) {
+					t.Errorf("read %d rows; want every one of the %d visible sources", len(joined), len(cases))
+				}
+				for _, test := range cases {
+					at := slices.IndexFunc(joined, func(edge Edge) bool { return edge.Node.Kind == test.kind && edge.Node.ID == test.id })
+					if at < 0 {
+						t.Errorf("%s: no readable source row %s %s", test.name, test.kind, test.id)
+						continue
+					}
+					node := joined[at].Node
+					want := test.bob
+					if reader.who == privateAuthor {
+						want = test.alice
+					}
+					if test.parent {
+						if node.Parent == nil || node.Parent.Kind != test.parentKind || node.Parent.ID != test.parentID {
+							t.Errorf("%s: parent %+v; want readable %s %s", test.name, node.Parent, test.parentKind, test.parentID)
+							continue
+						}
+						assertReferencedByScopeJSON(t, test.name+" parent", node.Parent, want)
+					} else {
+						assertReferencedByScopeJSON(t, test.name+" node", node, want)
+					}
+				}
+				want := referencedByR3(t, database.Pool, reader, query, 0, items...)
+				if !reflect.DeepEqual(joined, want.list.edges) {
+					t.Errorf("the pages differ from the whole read without hidden scope sources:%s", firstDifferingRow(joined, want.list.edges))
+				}
+				count, err := ReferencedByCount(ctx, database.Pool, reader.who, query)
+				if err != nil || count != len(joined) {
+					t.Errorf("count %d, error %v; want the %d readable rows", count, err, len(joined))
+				}
+			})
+		}
+	}
 }
 
 // Of 17 documents that each cite an issue from a block whose excerpt calls a footnote, the second

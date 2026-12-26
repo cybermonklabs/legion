@@ -1,4 +1,12 @@
-import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { heldPress } from "../../components/held-press";
@@ -42,12 +50,13 @@ export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
   readonly more: (count: number, options?: ListMore) => ReactNode;
+  readonly reveal: (count: number) => void;
 }
 
 export interface ListMore {
   readonly entry?: (index: number) => Element | null | undefined;
   readonly className?: string;
-  readonly next?: () => Promise<unknown>;
+  readonly next?: () => Promise<number | false>;
   readonly counted?: boolean;
 }
 
@@ -55,9 +64,11 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
   const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
+  const reveal = useCallback((count: number) => setDrawn(Math.max(LIST_PAGE, count)), []);
   return {
     drawn,
     list,
+    reveal,
     more: (
       count,
       {
@@ -73,13 +84,23 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
           className={className}
           held={busy}
           left={counted && count > drawn ? count - drawn : undefined}
-          onMore={() =>
+          onMore={() => {
+            let available: number | false = next === undefined ? drawn + LIST_PAGE : false;
             void press({
-              draw: () => setDrawn(drawn + LIST_PAGE),
-              focusTarget: () => entry(drawn),
-              read: next,
-            })
-          }
+              draw: () => {
+                if (available !== false) {
+                  reveal(Math.min(drawn + LIST_PAGE, available));
+                }
+              },
+              focusTarget: () => (available === false ? undefined : entry(drawn)),
+              read:
+                next === undefined
+                  ? undefined
+                  : async () => {
+                      available = await next();
+                    },
+            });
+          }}
         />
       );
     },

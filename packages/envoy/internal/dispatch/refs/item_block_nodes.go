@@ -58,7 +58,11 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	if kind == ItemAsk {
 		part = "b.type"
 	}
-	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] })
+	args := []any{ids, includeRemoved, VisibilityArg(who)}
+	viewer := scopes.reader(&args)
+	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] }, viewer, func() string {
+		return loaderScopeColumn(string(kind), "t.id", "$3", viewer)
+	})
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
@@ -69,7 +73,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
-		and `+seen, ids, includeRemoved, VisibilityArg(who))
+		and `+seen, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
 	}
@@ -124,17 +128,22 @@ var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).asS
 
 func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
+	args := []any{ids, VisibilityArg(who)}
+	viewer := scopes.reader(&args)
+	scope := scopes.column(messageBlockNodeScope, viewer, func() string {
+		return loaderScopeColumn("message", "m.id", "$2", viewer)
+	})
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
 		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
 		       `+ItemMessage.postMarkColumns("m")+`,
-		       `+scopes.column(messageBlockNodeScope)+`
+		       `+scope+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
 		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
-		and `+seen, ids, VisibilityArg(who))
+		and `+seen, args...)
 	if err != nil {
 		return fmt.Errorf("load message block nodes: %w", err)
 	}

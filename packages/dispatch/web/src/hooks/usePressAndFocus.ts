@@ -1,7 +1,8 @@
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import { focusEntry } from "../features/shell/roving";
+import { holdHandOff, pressLive, pressOfWrite } from "../components/focus-place";
+import { focusEntry, watchFocusLeaving } from "../features/shell/roving";
 
 export interface Press<T> {
   readonly read?: () => Promise<T>;
@@ -21,18 +22,36 @@ export function usePressAndFocus(): PressAndFocus {
     busy,
     press: async <T>({ draw, focusTarget, read }: Press<T>) => {
       if (pressing.current) return;
-      let answer: T | undefined;
-      if (read !== undefined) {
-        pressing.current = true;
-        setBusy(true);
-        answer = await read().catch(() => undefined);
-        pressing.current = false;
+      const owned = pressOfWrite();
+      const answered = holdHandOff(owned);
+      const origin = document.activeElement;
+      let left = false;
+      const stopWatching =
+        owned === null
+          ? watchFocusLeaving(
+              (into) => into === origin,
+              () => {
+                left = true;
+              }
+            )
+          : () => undefined;
+      try {
+        let answer: T | undefined;
+        if (read !== undefined) {
+          pressing.current = true;
+          setBusy(true);
+          answer = await read().catch(() => undefined);
+          pressing.current = false;
+        }
+        flushSync(() => {
+          setBusy(false);
+          draw?.();
+        });
+        if (owned === null ? !left : pressLive(owned)) focusEntry(focusTarget(answer));
+      } finally {
+        stopWatching();
+        answered();
       }
-      flushSync(() => {
-        setBusy(false);
-        draw?.();
-      });
-      focusEntry(focusTarget(answer));
     },
   };
 }

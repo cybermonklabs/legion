@@ -57,7 +57,8 @@
         "parent": {
           "kind": "artifact",
           "id": "<uuid-1>",
-          "ref": "dispatch://ACME/artifact/design-notes"
+          "ref": "dispatch://ACME/artifact/design-notes",
+          "question_document": "<uuid-1>"
         },
         "parent_version": 2,
         "state": "live",
@@ -326,7 +327,8 @@
         "parent": {
           "kind": "message",
           "id": "<uuid-8>",
-          "ref": "dispatch://ACME-3/message/<uuid-8>"
+          "ref": "dispatch://ACME-3/message/<uuid-8>",
+          "question_document": "<uuid-9>"
         },
         "parent_version": null,
         "state": "live",
@@ -344,10 +346,10 @@
       "direction": "in",
       "node": {
         "kind": "ask",
-        "id": "<uuid-9>",
+        "id": "<uuid-10>",
         "issue_key": "ACME-2",
         "project": "ACME",
-        "ref": "dispatch://ACME-2/ask/<uuid-9>",
+        "ref": "dispatch://ACME-2/ask/<uuid-10>",
         "made_by": [
           {
             "kind": "user",
@@ -367,11 +369,13 @@
         "parent": {
           "kind": "issue",
           "id": "ACME-2",
-          "ref": "dispatch://ACME-2"
+          "ref": "dispatch://ACME-2",
+          "question_document": null
         },
         "parent_version": null,
         "state": "live",
-        "visibility": "project"
+        "visibility": "project",
+        "question_document": "<uuid-11>"
       },
       "excerpt": {
         "text": "Does dispatch://ACME-1 need a review?"
@@ -384,11 +388,11 @@
       "direction": "in",
       "node": {
         "kind": "block",
-        "id": "ask/<uuid-10>#b1",
+        "id": "ask/<uuid-12>#b1",
         "block_id": "b1",
         "issue_key": "ACME-2",
         "project": "ACME",
-        "ref": "dispatch://ACME-2/ask/<uuid-10>#b-b1",
+        "ref": "dispatch://ACME-2/ask/<uuid-12>#b-b1",
         "changed_version": 1,
         "made_by": [
           {
@@ -408,8 +412,9 @@
         "changed_at": "2026-01-01T09:09:00Z",
         "parent": {
           "kind": "ask",
-          "id": "<uuid-10>",
-          "ref": "dispatch://ACME-2/ask/<uuid-10>"
+          "id": "<uuid-12>",
+          "ref": "dispatch://ACME-2/ask/<uuid-12>",
+          "question_document": "<uuid-11>"
         },
         "parent_version": 1,
         "state": "live",
@@ -427,10 +432,10 @@
       "direction": "in",
       "node": {
         "kind": "comment",
-        "id": "<uuid-12>",
+        "id": "<uuid-14>",
         "issue_key": "ACME-3",
         "project": "ACME",
-        "ref": "dispatch://ACME-3/comment/<uuid-12>",
+        "ref": "dispatch://ACME-3/comment/<uuid-14>",
         "made_by": [
           {
             "kind": "user",
@@ -450,11 +455,13 @@
         "parent": {
           "kind": "issue",
           "id": "ACME-3",
-          "ref": "dispatch://ACME-3"
+          "ref": "dispatch://ACME-3",
+          "question_document": null
         },
         "parent_version": null,
         "state": "live",
-        "visibility": "project"
+        "visibility": "project",
+        "question_document": "<uuid-9>"
       },
       "excerpt": {
         "text": "Waiting on dispatch://ACME-1 to land."
@@ -467,11 +474,11 @@
       "direction": "in",
       "node": {
         "kind": "block",
-        "id": "comment/<uuid-13>#b1",
+        "id": "comment/<uuid-15>#b1",
         "block_id": "b1",
         "issue_key": "ACME-1",
         "project": "ACME",
-        "ref": "dispatch://ACME-1/comment/<uuid-13>#b-b1",
+        "ref": "dispatch://ACME-1/comment/<uuid-15>#b-b1",
         "changed_version": 1,
         "made_by": [
           {
@@ -491,8 +498,9 @@
         "changed_at": "2026-01-01T09:06:00Z",
         "parent": {
           "kind": "comment",
-          "id": "<uuid-13>",
-          "ref": "dispatch://ACME-1/comment/<uuid-13>"
+          "id": "<uuid-15>",
+          "ref": "dispatch://ACME-1/comment/<uuid-15>",
+          "question_document": "<uuid-16>"
         },
         "parent_version": 1,
         "state": "live",
@@ -510,7 +518,7 @@
       "direction": "in",
       "node": {
         "kind": "artifact",
-        "id": "<uuid-14>",
+        "id": "<uuid-17>",
         "project": "ACME",
         "ref": "dispatch://ACME/artifact/old-notes",
         "made_by": [
@@ -532,7 +540,8 @@
         "parent": null,
         "parent_version": null,
         "state": "live",
-        "visibility": "project"
+        "visibility": "project",
+        "question_document": "<uuid-17>"
       },
       "excerpt": {
         "block_id": "old-notes-2",
@@ -571,7 +580,8 @@
         "parent": {
           "kind": "artifact",
           "id": "<uuid-1>",
-          "ref": "dispatch://ACME/artifact/design-notes"
+          "ref": "dispatch://ACME/artifact/design-notes",
+          "question_document": "<uuid-1>"
         },
         "parent_version": 1,
         "state": "live",
@@ -614,7 +624,8 @@
         "parent": {
           "kind": "artifact",
           "id": "<uuid-1>",
-          "ref": "dispatch://ACME/artifact/design-notes"
+          "ref": "dispatch://ACME/artifact/design-notes",
+          "question_document": "<uuid-1>"
         },
         "parent_version": 1,
         "state": "live",
@@ -691,7 +702,8 @@
         "parent": {
           "kind": "issue",
           "id": "ACME-1",
-          "ref": "dispatch://ACME-1"
+          "ref": "dispatch://ACME-1",
+          "question_document": null
         },
         "parent_version": null,
         "state": "live",
@@ -708,7 +720,7 @@
       "direction": "in",
       "node": {
         "kind": "artifact",
-        "id": "<uuid-15>",
+        "id": "<uuid-16>",
         "issue_key": "ACME-1",
         "project": "ACME",
         "ref": "dispatch://ACME-1/spec",
@@ -731,11 +743,13 @@
         "parent": {
           "kind": "issue",
           "id": "ACME-1",
-          "ref": "dispatch://ACME-1"
+          "ref": "dispatch://ACME-1",
+          "question_document": null
         },
         "parent_version": null,
         "state": "live",
-        "visibility": "project"
+        "visibility": "project",
+        "question_document": "<uuid-16>"
       },
       "excerpt": {
         "text": "spec.md"

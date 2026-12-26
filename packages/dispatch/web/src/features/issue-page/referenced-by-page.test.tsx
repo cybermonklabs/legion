@@ -27,6 +27,7 @@ import { citesFromIssueConversation } from "../refs/referenced-by-keys";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { useListPages } from "./details-leaves";
 import { referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import type { IssueField } from "./IssueFieldForms";
@@ -294,7 +295,7 @@ function renderDetails(drawer: MarginDrawer) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { unmount: view.unmount };
+  return { queryClient, unmount: view.unmount };
 }
 
 function CachedIssue({
@@ -474,3 +475,154 @@ test("Details' Referenced by draws 20 rows at a time as one list across its sour
     restore();
   }
 });
+
+test.each(["Retry", "close and reopen"] as const)(
+  "Details' Referenced by recovers a failed next read with %s without skipping rows",
+  async (recovery) => {
+    const user = userEvent.setup();
+    const restore = stubDetailsReads({ ...issue, referenced_by_count: 45 });
+    const edges = Array.from({ length: 45 }, (_, index) => otherIssueComment(index + 1));
+    const getReferences = spyOn(api, "getReferences").mockResolvedValue({ edges, node: READ.node });
+    const reads = answerPages(edges, 45);
+    const drawer: MarginDrawer = {
+      closedByReader: () => false,
+      open: true,
+      setOpen: () => undefined,
+      setPage: () => undefined,
+    };
+    const { queryClient, unmount } = renderDetails(drawer);
+    const restoreFocus = emulateChromiumFocusFixup();
+
+    try {
+      await user.click(
+        await screen.findByRole("button", { name: referencedByControlName(undefined) })
+      );
+      const toggle = await screen.findByRole("button", { name: referencedByControlName(45) });
+      const list = () => screen.getByRole("region", { name: "Referenced by" });
+      const rows = () => [...list().querySelectorAll<HTMLElement>("[data-reference-rows]")];
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      const more = within(list()).getByRole("button", { name: SHOW_MORE });
+      expect(more.textContent).toBe(showMoreName(25));
+      const second = Promise.withResolvers<ReferencedByPage>();
+      reads.page.mockImplementationOnce(() => second.promise);
+
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(reads.page.mock.calls.at(-1)?.[0].offset).toBe(20));
+      expect(more).toHaveAttribute("aria-disabled", "true");
+      expect(rows()).toHaveLength(20);
+      await act(async () => second.reject(new Error("the next page is down")));
+      const retry = await within(list()).findByRole("button", { name: "Retry" });
+      await waitFor(() => expect(retry).toHaveFocus());
+      expect(rows()).toHaveLength(20);
+      expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+
+      let resume = retry;
+      if (recovery === "close and reopen") {
+        await user.click(toggle);
+        expect(screen.queryByRole("region", { name: "Referenced by" })).toBeNull();
+        await user.click(toggle);
+        await waitFor(() => expect(rows()).toHaveLength(20));
+        resume = within(list()).getByRole("button", { name: SHOW_MORE });
+        expect(resume.textContent).toBe(showMoreName(25));
+      }
+      const again = Promise.withResolvers<ReferencedByPage>();
+      reads.page.mockImplementationOnce(() => again.promise);
+      act(() => resume.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(resume).toHaveAttribute("aria-disabled", "true"));
+      expect(resume).toHaveFocus();
+      expect(rows()).toHaveLength(20);
+      await act(async () => again.resolve(referencedByPageAt(READ.node, edges, 20)));
+      await waitFor(() => expect(rows()).toHaveLength(40));
+      expect(rows()[20]?.textContent).toContain("CORE-2's comment 21 cites CORE-1.");
+      expect(document.activeElement).toBe(
+        rows()[20]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
+      );
+      expect(within(list()).queryByRole("button", { name: "Retry" })).toBeNull();
+      const last = within(list()).getByRole("button", { name: SHOW_MORE });
+      expect(last.textContent).toBe(showMoreName(5));
+
+      await user.click(last);
+      await waitFor(() => expect(rows()).toHaveLength(45));
+      expect(rows()[40]?.textContent).toContain("CORE-2's comment 41 cites CORE-1.");
+      expect(within(list()).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      expect(document.activeElement).toBe(
+        rows()[40]?.closest("[data-reference-card]")?.querySelector("a[href]") ?? null
+      );
+      expect(reads.page.mock.calls.map(([read]) => read.offset)).toEqual([0, 20, 20, 40]);
+    } finally {
+      restoreFocus();
+      unmount();
+      queryClient.clear();
+      getReferences.mockRestore();
+      reads.restore();
+      restore();
+    }
+  }
+);
+
+test.each(["refused", "rejected"] as const)(
+  "Details' list pagination leaves a %s next read at the same row for another press",
+  async (failure) => {
+    const user = userEvent.setup();
+    let answer = Promise.withResolvers<number | false>();
+    const entries = Array.from({ length: 45 }, (_, index) => index + 1);
+    function List() {
+      const pages = useListPages<HTMLUListElement>();
+      const [held, setHeld] = useState(20);
+      return (
+        <section aria-label="Paged references">
+          <ul ref={pages.list}>
+            {entries.slice(0, Math.min(held, pages.drawn)).map((row) => (
+              <li key={row}>
+                <a href={`#row-${row}`}>Row {row}</a>
+              </li>
+            ))}
+          </ul>
+          {pages.more(45, {
+            next: async () => {
+              const available = await answer.promise;
+              if (available !== false) setHeld(available);
+              return available;
+            },
+          })}
+        </section>
+      );
+    }
+    const view = render(<List />);
+
+    try {
+      const list = screen.getByRole("region", { name: "Paged references" });
+      const more = within(list).getByRole("button", { name: SHOW_MORE });
+      await user.click(more);
+      expect(more).toHaveAttribute("aria-disabled", "true");
+      await act(async () => {
+        if (failure === "refused") answer.resolve(false);
+        else answer.reject(new Error("the next page is down"));
+      });
+      await waitFor(() => expect(more).not.toHaveAttribute("aria-disabled"));
+      expect(more.textContent).toBe(showMoreName(25));
+      expect(within(list).getAllByRole("link")).toHaveLength(20);
+      expect(more).toHaveFocus();
+
+      answer = Promise.withResolvers<number | false>();
+      await user.keyboard("{Enter}");
+      expect(more).toHaveAttribute("aria-disabled", "true");
+      await act(async () => answer.resolve(40));
+      await waitFor(() => expect(within(list).getAllByRole("link")).toHaveLength(40));
+      expect(more.textContent).toBe(showMoreName(5));
+      expect(within(list).getByRole("link", { name: "Row 21" })).toHaveFocus();
+
+      answer = Promise.withResolvers<number | false>();
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await act(async () => answer.resolve(45));
+      await waitFor(() => expect(within(list).getAllByRole("link")).toHaveLength(45));
+      expect(within(list).queryByRole("button", { name: SHOW_MORE })).toBeNull();
+      expect(within(list).getByRole("link", { name: "Row 41" })).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);

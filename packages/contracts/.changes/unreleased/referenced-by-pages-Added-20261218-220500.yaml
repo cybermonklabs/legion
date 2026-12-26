@@ -7,6 +7,7 @@ body: |-
   `ReferencedBySourceRead` of `key` and `nodes`, and `more`), and `GET /api/v1/reference-row-count`
   and `GET /api/v2/reference-row-count`, how many rows that list holds (`ReferencedByCountV2`,
   `{count}`), so the rendered types reach the dashboard with no shape written by hand.
+  Both v2 operations declare the `DEPLOYS_ONLY_TOKEN` refusal for deployment-only credentials.
 time: 2026-12-18T22:05:00Z
 custom:
     Issue: referenced-by-pages

@@ -15,10 +15,13 @@ body: |-
   conversation the caller may not read, or is a person, a session or a role the caller may not
   read, or a Dispatch page of such a role or session, or is reserved for its author, a document's
   block with its document and an item's block with its item; a page names no parent and no issue
-  the caller may not read; each reads the caller's grants in the same snapshot as its rows; and
-  both answer `404 NOT_FOUND` for an issue
-  whose project the caller may not read, as for one that does not exist. Every existing route
-  answers as before.
+  the caller may not read. Scope-document fields use the next accessible source where project or
+  conversation access excludes an anchor; an author-reserved source still ends resolution with no
+  document. Each read uses the caller's grants in the same snapshot as its rows, and both answer
+  `404 NOT_FOUND` for an issue whose project the caller may not read, as for one that does not
+  exist. Every existing route answers as before.
+  A failed next-page read preserves the drawn rows and remaining count through Retry and reopening.
+  A delayed page answer draws its rows without reclaiming focus after the reader leaves the control.
 time: 2026-12-18T22:05:00Z
 custom:
     Issue: referenced-by-pages

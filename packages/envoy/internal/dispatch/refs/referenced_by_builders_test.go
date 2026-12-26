@@ -154,10 +154,25 @@ func referencedByHiddenDocument(name string, hidden func(referencedByReader) boo
 		item.removal = append(item.removal, referencedByWrittenTuples(tuples))
 	}
 	item.removal = append(item.removal,
+		referencedByRemoval{`
+			update comments set anchor = anchor - 'artifact_id'
+			where anchor->>'artifact_id' = $1 and not exists (
+				select 1 from artifacts a join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key
+				where a.id = $1::uuid and n.visibility = 'author')`, []any{document}},
+		referencedByRemoval{`
+			update asks set anchor = anchor - 'artifact_id'
+			where anchor->>'artifact_id' = $1 and not exists (
+				select 1 from artifacts a join graph_nodes n on n.kind = 'artifact' and n.id = a.ref_key
+				where a.id = $1::uuid and n.visibility = 'author')`, []any{document}},
 		referencedByRemoval{`delete from refs where from_kind = 'artifact' and from_id = $1`, []any{document}},
-		referencedByRemoval{`delete from graph_nodes where kind = 'artifact' and id = (select ref_key from artifacts where id = $1::uuid)`, []any{document}},
+		referencedByRemoval{`
+			delete from graph_nodes where kind = 'artifact' and id = (select ref_key from artifacts where id = $1::uuid)
+			and visibility <> 'author'`, []any{document}},
 		referencedByRemoval{`delete from artifact_versions where artifact_id = $1::uuid`, []any{document}},
-		referencedByRemoval{`delete from artifacts where id = $1::uuid`, []any{document}},
+		referencedByRemoval{`delete from document_blocks where artifact_id = $1::uuid`, []any{document}},
+		referencedByRemoval{`
+			delete from artifacts where id = $1::uuid and not exists (
+				select 1 from graph_nodes n where n.kind = 'artifact' and n.id = artifacts.ref_key and n.visibility = 'author')`, []any{document}},
 	)
 	return item
 }
@@ -221,7 +236,16 @@ func referencedByHiddenItemBlocks(kind ItemKind, item string) []referencedByRemo
 func referencedByHiddenPost(kind ItemKind, item string) []referencedByRemoval {
 	tables, _ := kind.tables()
 	return append(referencedByHiddenItemBlocks(kind, item),
+		referencedByRemoval{`
+			update comments set reply_to = null
+			where $1 = 'comment' and reply_to = $2::uuid and not exists (
+				select 1 from graph_nodes n where n.kind = $1 and n.id = $2 and n.visibility = 'author')`, []any{string(kind), item}},
+		referencedByRemoval{`
+			update comments set ask_id = null
+			where $1 = 'ask' and ask_id = $2::uuid and not exists (
+				select 1 from graph_nodes n where n.kind = $1 and n.id = $2 and n.visibility = 'author')`, []any{string(kind), item}},
 		referencedByRemoval{`delete from refs where from_kind = $1 and from_id = $2`, []any{string(kind), item}},
-		referencedByRemoval{`delete from graph_nodes where kind = $1 and id = $2`, []any{string(kind), item}},
-		referencedByRemoval{`delete from ` + tables.items + ` where id = $1::uuid`, []any{item}})
+		referencedByRemoval{`delete from graph_nodes where kind = $1 and id = $2 and visibility <> 'author'`, []any{string(kind), item}},
+		referencedByRemoval{`delete from ` + tables.items + ` where id = $1::uuid and not exists (
+			select 1 from graph_nodes n where n.kind = $2 and n.id = $1 and n.visibility = 'author')`, []any{item, string(kind)}})
 }

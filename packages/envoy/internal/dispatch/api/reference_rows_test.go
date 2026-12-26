@@ -73,16 +73,12 @@ type referenceRowsEdge struct {
 	raw  json.RawMessage
 	Kind string `json:"kind"`
 	Node struct {
-		Kind     string  `json:"kind"`
-		ID       string  `json:"id"`
-		Ref      string  `json:"ref"`
-		Document string  `json:"document"`
-		IssueKey *string `json:"issue_key"`
-		Parent   *struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
-			Ref  string `json:"ref"`
-		} `json:"parent"`
+		Kind     string            `json:"kind"`
+		ID       string            `json:"id"`
+		Ref      string            `json:"ref"`
+		Document string            `json:"document"`
+		IssueKey *string           `json:"issue_key"`
+		Parent   *model.NodeParent `json:"parent"`
 	} `json:"node"`
 	Excerpt *struct {
 		Text     string          `json:"text"`
@@ -385,7 +381,7 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	ofReply := func(edge referenceRowsEdge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == reply.ID }
 	withoutParent := func(t *testing.T, edge referenceRowsEdge) referenceRowsEdge {
 		t.Helper()
-		parent, err := json.Marshal(model.NodeParent{Kind: edge.Node.Parent.Kind, ID: edge.Node.Parent.ID, Ref: edge.Node.Parent.Ref})
+		parent, err := json.Marshal(edge.Node.Parent)
 		if err != nil {
 			t.Fatalf("encode the parent of %s: %v", edge.name(), err)
 		}

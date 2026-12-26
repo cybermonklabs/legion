@@ -1,10 +1,11 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
+import { pressLive, pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ShowMore } from "../../components/ShowMore";
@@ -300,10 +301,11 @@ interface ReferencedByProps {
       count: number,
       options: {
         readonly entry: RowAt;
-        readonly next?: () => Promise<unknown>;
+        readonly next?: () => Promise<number | false>;
         readonly counted?: boolean;
       }
     ) => ReactNode;
+    readonly reveal?: (count: number) => void;
   };
   reference: string;
   retried?: RefObject<boolean>;
@@ -361,6 +363,19 @@ function PagedList({
   const paged = page ? pages : undefined;
   const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
   const drawn = paged?.drawn ?? ownDrawn;
+  const previousRows = useRef<{ readonly reference: string; readonly held: number } | null>(null);
+  const reveal = paged?.reveal;
+  const loaded = query.data !== undefined;
+  useLayoutEffect(() => {
+    if (!loaded) return;
+    const before = previousRows.current;
+    previousRows.current = { held, reference };
+    if (before !== null && before.reference === reference && held >= before.held) return;
+    const available = Math.max(REFERENCED_BY_PAGE_ROWS, held);
+    if (drawn <= available) return;
+    if (reveal === undefined) setOwnDrawn(available);
+    else reveal(available);
+  }, [drawn, held, loaded, reference, reveal]);
   const { busy, press } = usePressAndFocus();
   const nextRetry = useRef<HTMLButtonElement>(null);
   const [failedAt, setFailedAt] = useState<number>();
@@ -368,7 +383,8 @@ function PagedList({
   const pageFailed = failedAt !== undefined && more && pagesHeld <= failedAt;
   if (!pageFailed && failedAt !== undefined) setFailedAt(undefined);
 
-  const readNext = async (wanted: number): Promise<boolean> => {
+  const readNext = async (wanted: number): Promise<number | false> => {
+    const owned = pressOfWrite();
     const pressedFrom = document.activeElement;
     const before = queryClient.getQueryData(pagesRead.queryKey)?.pages.length ?? 0;
     let answer = await query.fetchNextPage({ cancelRefetch: false });
@@ -380,24 +396,52 @@ function PagedList({
     ) {
       answer = await query.fetchNextPage({ cancelRefetch: false });
     }
-    if (!answer.isFetchNextPageError) return true;
+    if (!answer.isFetchNextPageError) {
+      return answer.data?.pages.reduce((slots, page) => slots + (page.items?.length ?? 0), 0) ?? 0;
+    }
     flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
-    if (pressedFrom instanceof HTMLElement && !pressedFrom.isConnected) nextRetry.current?.focus();
+    if (pressLive(owned) && pressedFrom instanceof HTMLElement && !pressedFrom.isConnected) {
+      nextRetry.current?.focus();
+    }
     return false;
   };
   const pressOwn = (rowAt: RowAt) => {
     const first = ownDrawn;
+    const wanted = first + REFERENCED_BY_PAGE_ROWS;
+    const reading = held < wanted && more;
+    let answer: number | false | undefined;
     return press({
-      draw: () => setOwnDrawn(first + REFERENCED_BY_PAGE_ROWS),
-      focusTarget: () => rowAt(first),
-      read:
-        held < first + REFERENCED_BY_PAGE_ROWS && more
-          ? () => readNext(first + REFERENCED_BY_PAGE_ROWS)
-          : undefined,
+      draw: () => {
+        if (!reading) setOwnDrawn(Math.min(wanted, held));
+        else if (typeof answer === "number") setOwnDrawn(Math.min(wanted, answer));
+      },
+      focusTarget: () =>
+        !reading || typeof answer === "number" ? rowAt(Math.min(first, held)) : undefined,
+      read: reading
+        ? async () => {
+            answer = await readNext(wanted);
+            return answer;
+          }
+        : undefined,
     });
   };
-  const retryNext = (rowAt: RowAt) =>
-    press({ focusTarget: (read) => (read ? rowAt(held) : undefined), read: () => readNext(drawn) });
+  const retryNext = (rowAt: RowAt) => {
+    const wanted = drawn + REFERENCED_BY_PAGE_ROWS;
+    let answer: number | false | undefined;
+    return press({
+      draw: () => {
+        if (typeof answer !== "number") return;
+        const next = Math.min(wanted, answer);
+        if (paged === undefined) setOwnDrawn(next);
+        else paged.reveal?.(next);
+      },
+      focusTarget: () => (typeof answer === "number" ? rowAt(Math.min(drawn, held)) : undefined),
+      read: async () => {
+        answer = await readNext(wanted);
+        return answer;
+      },
+    });
+  };
   const known = more ? (count !== undefined && count > held ? count : undefined) : held;
   const tokens = LIST_TOKENS[page ? "page" : "app"];
   return (
@@ -428,9 +472,9 @@ function PagedList({
           );
         }
         if (paged !== undefined) {
-          return paged.more(known ?? held, {
+          return paged.more(known === undefined ? held : known + Math.max(0, drawn - held), {
             counted: known !== undefined,
-            entry: rowAt,
+            entry: (index) => rowAt(Math.min(index, held)),
             next:
               more && held < paged.drawn + REFERENCED_BY_PAGE_ROWS
                 ? () => readNext(paged.drawn + REFERENCED_BY_PAGE_ROWS)

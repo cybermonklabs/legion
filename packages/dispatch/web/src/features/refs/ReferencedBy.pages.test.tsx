@@ -515,6 +515,62 @@ for (const form of FORMS) {
 }
 
 for (const form of FORMS) {
+  for (const returns of [false, true]) {
+    test(`${form.name}: a next page arriving after the reader leaves${returns ? " and returns" : ""} draws its rows without moving focus`, async () => {
+      const user = userEvent.setup();
+      const reads = stubReads();
+      openList(form, reads);
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      const second = reads.hold(20);
+      const more = controlOf(form);
+      await user.click(more);
+      await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+      const elsewhere = linkOfRow(0);
+      if (!(elsewhere instanceof HTMLElement)) throw new Error("the first row has no link");
+      act(() => {
+        elsewhere.focus();
+        if (returns) more.focus();
+      });
+      const focused = document.activeElement;
+
+      await act(async () => second.resolve(referencedByPageAt(ISSUE, LIST, 20)));
+      await waitFor(() => expect(rows()).toHaveLength(40));
+      expect(document.activeElement).toBe(focused);
+      expect(more).not.toHaveAttribute("aria-disabled");
+    });
+
+    test(`${form.name}: a next page failing after the reader leaves${returns ? " and returns" : ""} draws Retry without taking focus`, async () => {
+      const user = userEvent.setup();
+      const reads = stubReads();
+      openList(form, reads);
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      const second = reads.hold(20);
+      const more = controlOf(form);
+      await user.click(more);
+      await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+      const elsewhere = linkOfRow(0);
+      if (!(elsewhere instanceof HTMLElement)) throw new Error("the first row has no link");
+      act(() => {
+        elsewhere.focus();
+        if (returns) more.focus();
+      });
+      const focused = document.activeElement;
+
+      await act(async () => second.reject(new Error("the next page is down")));
+      const retry = await within(panel()).findByRole("button", { name: "Retry" });
+      expect(rows()).toHaveLength(20);
+      expect(control(form)).toBeNull();
+      if (returns) {
+        expect(more.isConnected).toBe(false);
+        expect(retry).not.toHaveFocus();
+      } else {
+        expect(document.activeElement).toBe(focused);
+      }
+    });
+  }
+}
+
+for (const form of FORMS) {
   test(`${form.name}: a press while the next page's read is out joins it and reads nothing more`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
@@ -585,6 +641,41 @@ for (const form of FORMS) {
 }
 
 for (const form of FORMS) {
+  for (const returns of [false, true]) {
+    test(`${form.name}: Retry succeeding after the reader leaves${returns ? " and returns" : ""} draws its rows without taking focus`, async () => {
+      const user = userEvent.setup();
+      const reads = stubReads();
+      openList(form, reads);
+      await waitFor(() => expect(rows()).toHaveLength(20));
+      reads.page.mockRejectedValueOnce(new Error("the next page is down"));
+      await user.click(controlOf(form));
+      const retry = await within(panel()).findByRole("button", { name: "Retry" });
+      const again = reads.hold(20);
+      await user.click(retry);
+      await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 20]));
+      const elsewhere = linkOfRow(0);
+      if (!(elsewhere instanceof HTMLElement)) throw new Error("the first row has no link");
+      act(() => {
+        elsewhere.focus();
+        if (returns) retry.focus();
+      });
+      const focused = document.activeElement;
+
+      await act(async () => again.resolve(referencedByPageAt(ISSUE, LIST, 20)));
+      await waitFor(() => expect(rows()).toHaveLength(40));
+      expect(within(panel()).queryByRole("button", { name: "Retry" })).toBeNull();
+      if (returns) {
+        expect(retry.isConnected).toBe(false);
+        expect(document.activeElement).not.toBe(linkOfRow(20) ?? null);
+      } else {
+        expect(document.activeElement).toBe(focused);
+      }
+      expect(controlOf(form).textContent).toBe(form.page ? showMoreName(5) : "Show more");
+    });
+  }
+}
+
+for (const form of FORMS) {
   test(`${form.name}: a refresh during the next page's read waits for it, then reads every page held again in order`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
@@ -634,6 +725,47 @@ for (const form of FORMS) {
     ).toHaveAttribute("href", "/issues/CORE-3/artifacts/notes-md");
   });
 }
+
+for (const form of FORMS) {
+  test(`${form.name}: a shifted page counts only unique drawn rows as shown and the next press focuses its first new row`, async () => {
+    const user = userEvent.setup();
+    const before = [notesBlock("b1"), ...comments(1, 44)];
+    const reads = stubReads(before);
+    reads.count.mockResolvedValue({ count: 45 });
+    openList(form, reads);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    if (form.page) await waitFor(() => expect(controlOf(form).textContent).toBe(showMoreName(25)));
+
+    reads.rows = [notesBlock("b0"), ...before];
+    await user.click(controlOf(form));
+    await waitFor(() => expect(rows()).toHaveLength(39));
+    if (form.page) expect(controlOf(form).textContent).toBe(showMoreName(6));
+    await user.click(controlOf(form));
+    await waitFor(() => expect(rows()).toHaveLength(45));
+    expect(document.activeElement).toBe(linkOfRow(39) ?? null);
+    expect(reads.offsets()).toEqual([0, 20, 40]);
+    expect(control(form)).toBeNull();
+  });
+}
+
+test("the new page's Details: a refresh fills a shifted page's successful row budget and counts its unique rows", async () => {
+  const user = userEvent.setup();
+  const before = [notesBlock("b1"), ...comments(1, 44)];
+  const reads = stubReads(before);
+  reads.count.mockResolvedValue({ count: 45 });
+  const { client } = openList(DETAILS, reads);
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(25)));
+
+  reads.rows = [notesBlock("b0"), ...before];
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(39));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(6));
+
+  act(() => refreshQueries(client, eventRefreshTargets(CITATION, "alice")));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(5)));
+});
 
 for (const form of FORMS) {
   test(`${form.name}: a first page whose read failed draws today's failure line and Retry, which reads it again`, async () => {

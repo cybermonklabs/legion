@@ -19,9 +19,11 @@ var closureOrigins = text.NewOrigins("https://dispatch.example")
 
 // The references read (Closure) answers, for every reader of edgeReaders, what main 2847aebb's
 // read answers (main2847aebbClosure): its out and in statements and its loaders, frozen as that
-// build rendered them and assembled as it assembled them. The answers are compared as the JSON
-// the routes write of them, byte for byte: the members, the links and the linked-from rows, each
-// with its node, its name, its kinds and its via.
+// build rendered them and assembled as it assembled them, with the question_document members the
+// incorporated main adds named from each source's own scope beside them
+// (incorporatedClosureDocuments). The answers are compared as the JSON the routes write of them,
+// byte for byte: the members, the links and the linked-from rows, each with its node, its name,
+// its kinds, its via and its named documents.
 //
 // The comparison runs on the three shapes of issue (seedReferencesShape: the issue with the 2nd
 // most 503s on production, about 12,000 links in and 8,000 comments linking it; a sparse issue; an
@@ -99,6 +101,148 @@ func TestTheReferencesReadAnswersAsMain2847aebb(t *testing.T) {
 			requireMainsAnswer(t, ctx, database.Pool, model.Actor{}, graph.issue)
 		}
 	})
+}
+
+// TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument uses literal scope expectations so
+// a shared mistake in the current loader and the frozen oracle cannot make their JSON agree.
+func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ACME")
+	for number, issue := range []string{"ACME-1", "ACME-2", "ACME-3"} {
+		insertResolverIssue(t, tx, issue, number+1)
+	}
+	spec := insertScopeDocument(t, tx, "ACME-2", "spec", true)
+	notes := insertScopeDocument(t, tx, "ACME-2", "notes", false)
+	secret := insertScopeDocument(t, tx, "ACME-2", "secret", false)
+	project, _ := createReferenceArtifact(t, tx, "", "ACME", "handbook")
+	reserveForAuthor(t, tx, "artifact", documentAddress(t, tx, secret))
+	documentBlock := documentAddress(t, tx, notes) + "#b1"
+	insertDocumentBlock(t, tx, notes, "b1", documentBlock)
+
+	root := insertIndexedItem(t, tx, ItemComment, "ACME-2", "A comment with a block.")
+	if _, err := tx.Exec(ctx, `update comments set anchor = jsonb_build_object('artifact_id', $2::text) where id = $1`, root, notes); err != nil {
+		t.Fatal(err)
+	}
+	commentBlock := "comment/" + root + "#b1"
+	child := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: spec, replyTo: root})
+	inherited := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-3", replyTo: root})
+	quoted := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: spec, replyTo: root})
+	if _, err := tx.Exec(ctx, `update comments set replies_to_block = $2 where id = $1`, quoted, commentBlock); err != nil {
+		t.Fatal(err)
+	}
+	bare := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-3"})
+	reserved := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: secret})
+	privateRoot := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: notes})
+	reserveForAuthor(t, tx, "comment", privateRoot)
+	privateReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", replyTo: privateRoot})
+	loop := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2"})
+	if _, err := tx.Exec(ctx, `update comments set reply_to = id where id = $1`, loop); err != nil {
+		t.Fatal(err)
+	}
+	ask := insertAsk(t, tx, "ACME-2", "Which document?", model.AskOption{Label: "Use the notes"})
+	indexAskPartsAt(t, tx, ask, 1)
+	if _, err := tx.Exec(ctx, `
+		update asks set anchor = jsonb_build_object('artifact_id', $2::text),
+		                block_artifact_id = $3::uuid, block_id = 'q1'
+		where id = $1`, ask.ID, spec, notes); err != nil {
+		t.Fatal(err)
+	}
+	askReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: spec, askID: ask.ID})
+	message := insertIndexedItem(t, tx, ItemMessage, "ACME-2", "A message with a block.")
+	messageBlock := "message/" + message + "#b1"
+	messageReply := insertScopeMessage(t, tx, "ACME-3")
+	directMessage := insertScopeMessage(t, tx, "")
+	messageQuote := insertScopeMessage(t, tx, "ACME-3")
+	if _, err := tx.Exec(ctx, `
+		update messages set in_reply_to = $1::uuid,
+		                    replies_to_block = case when id = $3::uuid then $4::text end
+		where id = any($2::uuid[])`, message, []string{messageReply, messageQuote}, messageQuote, messageBlock); err != nil {
+		t.Fatal(err)
+	}
+
+	absent := model.TextScope{}
+	none := model.TextScope{Named: true}
+	inSpec := model.TextScope{Named: true, Document: spec}
+	inNotes := model.TextScope{Named: true, Document: notes}
+	cases := []struct {
+		kind, id             string
+		scope                model.TextScope
+		parentKind, parentID string
+		parentScope          model.TextScope
+	}{
+		{"issue", "ACME-2", absent, "", "", absent},
+		{"artifact", notes, inNotes, "issue", "ACME-2", none},
+		{"artifact", project, model.TextScope{Named: true, Document: project}, "", "", absent},
+		{"block", documentBlock, absent, "artifact", notes, inNotes},
+		{"ask", ask.ID, inNotes, "artifact", spec, inSpec},
+		{"ask_block", "ask/" + ask.ID + "#b1", absent, "ask", ask.ID, inNotes},
+		{"comment", root, inNotes, "artifact", notes, inNotes},
+		{"comment", child, inSpec, "comment", root, inNotes},
+		{"comment", inherited, inNotes, "comment", root, inNotes},
+		{"comment", quoted, inSpec, "block", commentBlock, inNotes},
+		{"comment", bare, none, "issue", "ACME-3", none},
+		{"comment", reserved, none, "artifact", secret, model.TextScope{Named: true, Document: secret}},
+		{"comment", privateReply, none, "comment", privateRoot, none},
+		{"comment", loop, none, "comment", loop, none},
+		{"comment", askReply, inSpec, "ask", ask.ID, inNotes},
+		{"comment_block", commentBlock, absent, "comment", root, inNotes},
+		{"message", message, inSpec, "issue", "ACME-2", none},
+		{"message", messageReply, none, "message", message, inSpec},
+		{"message", directMessage, none, "", "", absent},
+		{"message", messageQuote, none, "block", messageBlock, inSpec},
+		{"message_block", messageBlock, absent, "message", message, inSpec},
+	}
+	for _, source := range cases {
+		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")
+	}
+	for _, who := range edgeReaders {
+		want, err := main2847aebbClosure(t, ctx, tx, who, "ACME-1", closureOrigins)
+		if err != nil {
+			t.Fatalf("frozen read for %s: %v", edgeReaderName(who), err)
+		}
+		for _, source := range cases {
+			index := slices.IndexFunc(want.LinkedFrom, func(link model.ReferenceLink) bool {
+				return link.Node.ID == source.id
+			})
+			if index < 0 {
+				t.Errorf("frozen read for %s omits %s %s", edgeReaderName(who), source.kind, source.id)
+				continue
+			}
+			node := want.LinkedFrom[index].Node
+			scope := source.scope
+			parentScope := source.parentScope
+			if source.id == reserved && who.Kind == "user" && who.ID == "alice" {
+				scope = model.TextScope{Named: true, Document: secret}
+			}
+			if source.id == privateReply && who.Kind == "user" && who.ID == "alice" {
+				scope, parentScope = inNotes, inNotes
+			}
+			if node.QuestionDocument != scope {
+				t.Errorf("%s %s for %s names scope %#v, want %#v", source.kind, source.id, edgeReaderName(who), node.QuestionDocument, scope)
+			}
+			if source.parentKind == "" {
+				if node.Parent != nil {
+					t.Errorf("%s %s names parent %#v, want none", source.kind, source.id, node.Parent)
+				}
+			} else if node.Parent == nil || node.Parent.Kind != source.parentKind || node.Parent.ID != source.parentID || node.Parent.QuestionDocument != parentScope {
+				t.Errorf("%s %s for %s names parent %#v, want %s %s with scope %#v", source.kind, source.id, edgeReaderName(who), node.Parent, source.parentKind, source.parentID, parentScope)
+			}
+		}
+		got, err := Closure(ctx, tx, who, "ACME-1", closureOrigins)
+		if err != nil {
+			t.Fatalf("current read for %s: %v", edgeReaderName(who), err)
+		}
+		if marshalReferences(t, got) != marshalReferences(t, want) {
+			t.Errorf("named documents for %s differ from the frozen read:\n%s", edgeReaderName(who), referencesDiff(t, got, want))
+		}
+	}
 }
 
 func requireShapeAnswersAsMain2847aebb(t *testing.T, shape referencesShape, readers []model.Actor) {
