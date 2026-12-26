@@ -61,6 +61,7 @@ type Ledger struct {
 	askParts     map[string]refs.ItemIndex
 	askBlocks    map[string]map[string]model.Ask
 	owedAuthors  map[string]map[string]model.Actor
+	owedRows     map[string]queuedOwedRow
 	askAuthors   map[string]map[string]model.Actor
 	restored     []string
 	settledAsks  map[string]asks.Settled
@@ -294,6 +295,22 @@ func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	}
 }
 
+func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastActor bool, person *model.Actor, setPerson bool) {
+	if l.owedRows == nil {
+		l.owedRows = make(map[string]queuedOwedRow, len(rooms))
+	}
+	for _, room := range rooms {
+		row := l.owedRows[room]
+		if setLastActor {
+			row.sourceSet, row.source = true, lastActor
+		}
+		if setPerson {
+			row.personSet, row.person = true, person
+		}
+		l.owedRows[room] = row
+	}
+}
+
 func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor) {
 	if l.askAuthors == nil {
 		l.askAuthors = make(map[string]map[string]model.Actor, 1)
@@ -495,6 +512,7 @@ func pendingBlockAsk(blockID string, ask model.Ask) refs.PendingBlockAsk {
 func (l *Ledger) QueueAskParts(
 	ctx context.Context,
 	ask model.Ask,
+	indexed refs.AskText,
 	origins text.Origins,
 	document *refs.PendingDocument,
 	at time.Time,
@@ -509,7 +527,7 @@ func (l *Ledger) QueueAskParts(
 	}
 	ctx = l.ReadContext(ctx)
 	reader := refs.NewReaderInScope(ctx, l.writer, ask.Author, "ask", ask.ID, origins, document)
-	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, at, questionReconciled, beside)
+	changes, parts, err := planAskPartsCounted(ctx, l.writer, reader, ask, indexed, at, questionReconciled, beside)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -832,7 +850,7 @@ func (l *Ledger) takeRoomCursors() {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
+		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
 			taken[flush] = true
 			advanceRoomCursorThrough(flush.cursor, flush.appended(write.versions))
 		} else {
@@ -922,6 +940,7 @@ func (l *Ledger) Discard() {
 	l.askParts = nil
 	l.askBlocks = nil
 	l.owedAuthors = nil
+	l.owedRows = nil
 	l.askAuthors = nil
 	l.anchors = nil
 	l.approvals = nil

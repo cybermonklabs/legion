@@ -46,7 +46,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: role, State: supervise.StateQueued}, "")
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -513,7 +513,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -863,7 +863,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -947,7 +947,7 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -993,7 +993,7 @@ func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept sup
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", Budgets: supervise.Budgets{Deaths: 3}, Pending: &kept,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create the held implementer: %v", err)
 	}
@@ -1102,13 +1102,26 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				PlanTask: "t-pr-b", Phase: phase.Implementing, Generation: issue.Generation, QueuedAt: time.Now(), Interrupted: true}
 			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: state, Generation: 3, GivenEntry: 1, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-				Pending: &kept}, "")
+				Pending: &kept})
 			if err != nil {
 				t.Fatalf("create the %s implementer: %v", state, err)
 			}
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
+			version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: "plan-" + issue.Key, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+			tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, PlanVersion: 1,
+				BlockText: "Build the mechanism.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+			steps := []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, Position: 1,
+				Role: string(claim.RoleImplementer), Type: "implementation"}}
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return seedRunningPlan(ctx, tx, records, version, tasks, steps,
+					map[string]record.RunEntry{replacing.PlanTask: {Entry: replacing.Entry, Task: replacing.Task, Given: replacing.Task}},
+					map[string]claim.Token{replacing.PlanTask: token})
+			}); err != nil {
+				t.Fatalf("seed the plan of %s whose %s the implementer runs: %v", issue.Key, replacing.PlanTask, err)
+			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
 			conn := fake.NewConn()

@@ -75,6 +75,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		}
 	}
 	updates = updates[:admitted]
+	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
+		return 0, 0, err
+	}
 	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, owes)
 	if err != nil {
 		return 0, 0, err
@@ -161,10 +164,8 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		version := head + int64(index) + 1
 		versions[index], contents[index], classes[index] = version, appended.Update, appended.ContentChanged
 		updateAuthors, updateActor, include := appended.Credit.take()
-		if include && (len(updateAuthors) > 0 || updateActor != nil) {
-			owed.credit(updateActor, anyPerson(updateAuthors))
-		}
 		if include {
+			owed.fold(updateActor, updateAuthors)
 			authors = append(authors, pendingAuthorsAt(updateAuthors, persistence.Version(version))...)
 		}
 		for block, actor := range appended.Credit.takeAskAuthors() {
@@ -208,11 +209,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 	if !owes {
 		return plan, nil
 	}
-	owedStatement, err := updateOwedStatement(room, owed)
-	if err != nil {
+	if err := queueOwedUpdates(ctx, tx, &plan, room, owed); err != nil {
 		return appendPlan{}, err
 	}
-	plan.add(owedStatement)
 	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 		return appendPlan{}, err
 	}

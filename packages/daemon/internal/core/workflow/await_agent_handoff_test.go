@@ -78,7 +78,7 @@ func TestAnAgentBusyAgainBeforeItsStartKeepsOneObligationAndStartsOnce(t *testin
 			t.Parallel()
 			open := map[string]bool{}
 			for _, o := range c.start.Owed {
-				open[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
+				open[episodeOf(ObligationStep, SubjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
 			}
 			for _, w := range c.start.AgentWaiters {
 				if w.Episode != 0 {

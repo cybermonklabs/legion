@@ -34,6 +34,7 @@ import {
   type TestInfo,
   test,
 } from "./test";
+import { activityAfterFrames } from "./traffic";
 import { type Dist, distCommit, readDist } from "./two-builds-pair";
 import { asUser } from "./users";
 
@@ -458,7 +459,6 @@ function browserExposure(): DOMExposure {
             rects.push(...boxes);
           }
         } else if (child instanceof Element) {
-          // ProseMirror's chrome markers cannot change during this synchronous snapshot.
           const nonEditable = child.getAttribute("contenteditable") === "false";
           if (nonEditable || child.classList.value.includes("collab-cursor")) continue;
           const nested = content(child);
@@ -509,7 +509,6 @@ function readDOMShape(
     PRE: "code_block",
   };
   const chrome = (element: Element): boolean => {
-    // ProseMirror's chrome markers stay fixed throughout this synchronous DOM snapshot.
     const nonEditable = element.getAttribute("contenteditable") === "false";
     return nonEditable || element.classList.value.includes("collab-cursor");
   };
@@ -539,7 +538,6 @@ function readDOMShape(
         drawn = true;
         continue;
       }
-      // The node type marker stays fixed throughout this synchronous DOM snapshot.
       const kind = kinds[child.tagName] ?? child.getAttribute("data-proof-block-type");
       if (kind === undefined || kind === null) {
         drawn = walk(child, path, level) || drawn;
@@ -717,7 +715,6 @@ function readGeometry(
   const exposure = makeExposure();
   const chrome = (element: Element): boolean => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
-      // Chrome markers cannot change during this synchronous geometry read.
       if (at.getAttribute("contenteditable") === "false") return true;
     }
     return false;
@@ -1267,15 +1264,38 @@ export async function settledBlocks(editor: Locator, timeout: number): Promise<B
       timeout,
     })
     .toBe(0);
-  const text = await settledValue(
-    "the document's blocks",
-    () =>
-      readDOMSnapshot(editor, (exposure) =>
-        editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
-      ),
-    { intervals: [250], timeout }
-  );
-  return JSON.parse(text) as BlockReading;
+  if ((await activityAfterFrames(editor.page())) === null) {
+    const text = await settledValue(
+      "the document's blocks",
+      () =>
+        readDOMSnapshot(editor, (exposure) =>
+          editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
+        ),
+      { intervals: [250], timeout }
+    );
+    return JSON.parse(text) as BlockReading;
+  }
+  const failure =
+    "the document's blocks: the page's reads never all ended with two reads a frame apart agreeing";
+  let previous: string | undefined;
+  let settled: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const activity = await activityAfterFrames(editor.page());
+        const blocks = await readDOMSnapshot(editor, (exposure) =>
+          editor.evaluate(readBlockBoxes, { argument: undefined, exposure })
+        );
+        const quiet = activity !== null && Object.values(activity).every((count) => count === 0);
+        settled = quiet && blocks === previous ? blocks : undefined;
+        previous = blocks;
+        return settled !== undefined;
+      },
+      { intervals: [0], message: failure, timeout }
+    )
+    .toBe(true);
+  if (settled === undefined) throw new Error(failure);
+  return JSON.parse(settled) as BlockReading;
 }
 
 export async function readBlocks(editor: Locator): Promise<BlockReading> {
@@ -1351,7 +1371,6 @@ function deepestEnd(
   const levels = new Set(root.querySelectorAll(selectors.levels));
   const chrome = (element: Element): boolean => {
     for (let at: Element | null = element; at !== null && at !== root; at = at.parentElement) {
-      // Chrome markers cannot change during this synchronous click-target selection.
       if (at.getAttribute("contenteditable") === "false") return true;
     }
     return false;

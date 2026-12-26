@@ -346,12 +346,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_silence_minutes", Default: "`30`", RequiredBy: "no",
-			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the daemon sends it its phase's task again; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
+			Description: "How many minutes a phase worker that is up, between turns and holding no task may go with no recorded step before the controller's tick lists it as silent; decimals allowed, and a value under 6 is refused, since a healthy worker that has not completed its phase stays quiet for 5 minutes before its own reminder comes again.",
 			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.WorkerSilence = v }),
 		},
 		{
 			Name: "worker_background_hours", Default: "`4`", RequiredBy: "no",
-			Description: "Hours before the daemon notifies the architect of background work a session has reported running in every report since it began. A report that nothing runs ends that count. Decimals are allowed. The value must exceed `worker_silence_minutes`.",
+			Description: "Hours before the controller's tick lists as silent a worker whose session has reported background work running in every report since it began. A report that nothing runs ends that count. Decimals are allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.WorkerBackground = v }),
 		},
 		{
@@ -373,6 +373,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "stalled_tree_notice_hours", Default: "`6`", RequiredBy: "no",
 			Description: "How many hours a tree this daemon runs may be quiet — no issue of it moving and no agent of it stepping — before the project's controller is told once that the tree has stopped; decimals allowed. A tree with a role at work is never told, and neither is one whose every quiet issue waits by design while the project's line can still move.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.StalledTreeNotice = v }),
+		},
+		{
+			Name: "goal_check_interval_minutes", Default: "`60`", RequiredBy: "no",
+			Description: "How many minutes apart the daemon wakes a root's architect for its goal check while the root's goal is open; decimals allowed.",
+			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.GoalCheckInterval = v }),
 		},
 		{
 			Name: "pod_update_max_open_rounds", Default: "no limit at all: the daemon opens a round for any number of issues at once", RequiredBy: "no",
@@ -419,12 +424,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "prompt_failure_limit", RequiredBy: "no",
-			Description: "How many prompts a worker may acknowledge without taking a turn before the daemon fails its claim.",
+			Description: "How many prompts in a row a worker may acknowledge without taking a turn or answering before the daemon retires its process; a prompt the worker answered is not counted and ends the run. It is also how many sends of one task may fail with an answer other than a busy answer before the issue's architect is told, once for the task, with a worker-stalled notice.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.PromptFailureLimit }},
 		},
 		{
 			Name: "prompt_retire_limit", RequiredBy: "no",
-			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn before the daemon fails its claim.",
+			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn or answering before the daemon fails its claim; an answer leaves the count as it is, and it goes back to zero only when a turn starts, when the pending task is delivered (a turn took it), or when a production check look's report is recorded.",
 			Positive:    &positiveKey{Value: 2, Count: func(c *Config) *int { return &c.PromptRetireLimit }},
 		},
 		{
@@ -1041,6 +1046,8 @@ var nestedKeys = []memberGroup{
 			Description: "The cluster's Workload Identity pool, `<PROJECT_ID>.svc.id.goog`: the projected token's audience, and the account and project the endpoint answers."},
 		{Name: "identity_provider", Default: "none: a block that names no provider is refused", RequiredBy: "yes",
 			Description: "The cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`, which with the pool makes the token exchange's audience."},
+		{Name: "service_account", Default: "the endpoint serves the federated token", RequiredBy: "no",
+			Description: "Google service account email. The launcher uses the exchanged token to mint an access token for this account. Its policy must authorize the pod's workload identity."},
 	}},
 	{Path: kubernetesKey + ".sandbox.virtual", Members: []member{
 		{Name: "issues", Default: "`[]`", RequiredBy: "no",
@@ -1053,6 +1060,8 @@ var nestedKeys = []memberGroup{
 			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
 		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
 			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
+		{Name: "warm_pool", Default: "`{}`: no warm pod", RequiredBy: "no",
+			Description: "How many pods of each repository, `owner/name: N` for a repository `repositories` names, the daemon keeps started with no issue, in a virtual workspace's shape: a new issue of that repository whose pod mounts a virtual workspace takes one in place of a new pod, its launcher given the issue's secrets over the daemon's connection and its workspace provisioned then; the daemon starts another in its place."},
 	}},
 }
 

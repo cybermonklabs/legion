@@ -10,52 +10,55 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type Notice struct {
-	Kind             NoticeKind      `json:"kind"`
-	Role             claim.Role      `json:"role,omitempty"`
-	Claim            claim.Token     `json:"claim,omitempty"`
-	Phase            phase.Phase     `json:"phase,omitempty"`
-	Summary          string          `json:"summary,omitempty"`
-	Verdict          string          `json:"verdict,omitempty"`
-	Version          int             `json:"version,omitempty"`
-	Reason           string          `json:"reason,omitempty"`
-	Topic            string          `json:"topic,omitempty"`
-	Obligation       *ObligationRef  `json:"obligation,omitempty"`
-	Failure          *NoticeFailure  `json:"failure,omitempty"`
-	Escalation       string          `json:"escalation,omitempty"`
-	StoppedBy        claim.Token     `json:"stoppedBy,omitempty"`
-	Resends          int             `json:"resends,omitempty"`
-	PacedAt          time.Time       `json:"paced_at,omitzero"`
-	PacedFrom        time.Time       `json:"paced_from,omitzero"`
-	PacedTurns       int             `json:"paced_turns,omitempty"`
-	PacedDue         time.Time       `json:"paced_due,omitzero"`
-	PacedPassedBy    int             `json:"paced_passed_by,omitempty"`
-	PacedLeftAhead   int             `json:"paced_left_ahead,omitempty"`
-	PacedLate        time.Duration   `json:"paced_late,omitempty"`
-	ResendOf         int64           `json:"resend_of,omitempty"`
-	CatchUp          *CatchUp        `json:"catch_up,omitempty"`
-	OpenCapabilities []string        `json:"openCapabilities,omitempty"`
-	Question         *AgentQuestion  `json:"question,omitempty"`
-	AgentDecision    *AgentDecision  `json:"agent_decision,omitempty"`
-	Blocked          []BlockedIssue  `json:"blocked,omitempty"`
-	Held             []HeldIssue     `json:"held,omitempty"`
-	Silent           []SilentIssue   `json:"silent,omitempty"`
-	StalledMerges    []StalledMerge  `json:"stalledMerges,omitempty"`
-	Slots            *SlotsReading   `json:"slots,omitempty"`
-	Actor            string          `json:"actor,omitempty"`
-	Ref              string          `json:"ref,omitempty"`
-	Review           EventMark       `json:"review,omitzero"`
-	Artifact         string          `json:"artifact,omitempty"`
-	Decision         DecisionKind    `json:"decision,omitempty"`
-	Root             string          `json:"root,omitempty"`
-	Update           *UpdateStalled  `json:"update,omitempty"`
-	Pause            *ProjectPause   `json:"pause,omitempty"`
-	Volume           *VolumeNearFull `json:"volume,omitempty"`
-	Count            int             `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp  `json:"giveUps,omitempty"`
-	OwnerStep        *NoticeStep     `json:"ownerStep,omitempty"`
+	Kind             NoticeKind       `json:"kind"`
+	Role             claim.Role       `json:"role,omitempty"`
+	TreeGeneration   uint64           `json:"treeGeneration,omitempty"`
+	Claim            claim.Token      `json:"claim,omitempty"`
+	Phase            phase.Phase      `json:"phase,omitempty"`
+	Summary          string           `json:"summary,omitempty"`
+	Verdict          string           `json:"verdict,omitempty"`
+	Version          int              `json:"version,omitempty"`
+	Reason           string           `json:"reason,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	Obligation       *ObligationRef   `json:"obligation,omitempty"`
+	GoalCheck        *NoticeGoalCheck `json:"goalCheck,omitempty"`
+	Failure          *NoticeFailure   `json:"failure,omitempty"`
+	Escalation       string           `json:"escalation,omitempty"`
+	StoppedBy        claim.Token      `json:"stoppedBy,omitempty"`
+	Resends          int              `json:"resends,omitempty"`
+	PacedAt          time.Time        `json:"paced_at,omitzero"`
+	PacedFrom        time.Time        `json:"paced_from,omitzero"`
+	PacedTurns       int              `json:"paced_turns,omitempty"`
+	PacedDue         time.Time        `json:"paced_due,omitzero"`
+	PacedPassedBy    int              `json:"paced_passed_by,omitempty"`
+	PacedLeftAhead   int              `json:"paced_left_ahead,omitempty"`
+	PacedLate        time.Duration    `json:"paced_late,omitempty"`
+	ResendOf         int64            `json:"resend_of,omitempty"`
+	CatchUp          *CatchUp         `json:"catch_up,omitempty"`
+	OpenCapabilities []string         `json:"openCapabilities,omitempty"`
+	Question         *AgentQuestion   `json:"question,omitempty"`
+	AgentDecision    *AgentDecision   `json:"agent_decision,omitempty"`
+	Blocked          []BlockedIssue   `json:"blocked,omitempty"`
+	Held             []HeldIssue      `json:"held,omitempty"`
+	Silent           []SilentIssue    `json:"silent,omitempty"`
+	StalledMerges    []StalledMerge   `json:"stalledMerges,omitempty"`
+	Slots            *SlotsReading    `json:"slots,omitempty"`
+	Actor            string           `json:"actor,omitempty"`
+	Ref              string           `json:"ref,omitempty"`
+	Review           EventMark        `json:"review,omitzero"`
+	Artifact         string           `json:"artifact,omitempty"`
+	Decision         DecisionKind     `json:"decision,omitempty"`
+	Root             string           `json:"root,omitempty"`
+	Update           *UpdateStalled   `json:"update,omitempty"`
+	Pause            *ProjectPause    `json:"pause,omitempty"`
+	Volume           *VolumeNearFull  `json:"volume,omitempty"`
+	Count            int              `json:"count,omitempty"`
+	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
+	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 }
 
 func (n Notice) validateObligation(issue string) error {
@@ -76,12 +79,7 @@ func (n Notice) validateObligation(issue string) error {
 	return nil
 }
 
-type NoticeStep struct {
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
-	Place  int    `json:"place"`
-	Starts int64  `json:"starts"`
-}
+type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}

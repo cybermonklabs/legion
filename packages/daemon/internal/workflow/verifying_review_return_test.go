@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -84,38 +85,50 @@ func TestARejectedReviewWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	t.Parallel()
 	rig, _ := walkedReviewerBesideA(t, true)
-	mustTake(t, "the owner's stop of r", applyFactsRaw(t, rig.pool, rig.engine)("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
+	mustTake(t, "the architect's stop of r", rig.fact(ownersStop(t, rig.issue(waitRoot), "r")))
 	if issue := rig.issue(waitRoot); issue.Phase != phase.Held || issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after the stop of r the issue stands in %s with own state %q, want held with own state verifying: m's merge still verifies",
 			issue.Phase, issue.OwnState)
 	}
 	issue := rig.issue(waitRoot)
-	todo := intake.DispatchIssue{Key: waitRoot, ResolvedRepo: "sjawhar/legion", Seq: issue.LastDispatchSeq + 1, Type: "issue.updated",
-		Status: "todo", Title: issue.Title, Rank: issue.Rank}
-	mustTake(t, "a person's todo on the stopped root", applyFactsRaw(t, rig.pool, rig.engine)("todo", todo))
+	todoAsTheReleaseBefore(t, rig, intake.DispatchIssue{Key: waitRoot, ResolvedRepo: "sjawhar/legion", Seq: issue.LastDispatchSeq + 1,
+		Type: "issue.updated", Status: "todo", Title: issue.Title, Rank: issue.Rank})
 	if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after the todo the issue stands in %s with own state %q, want own state verifying: a person's restart of r ends no verifying",
 			issue.Phase, issue.OwnState)
 	}
 	tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
 	r := tasks["r"]
-	if r.State != record.TaskRunning || r.StepWait != record.StepWaitJoin || r.Place != stepPlace(1) {
-		t.Fatalf("after the todo r = %s at %+v waiting for %q, want running again at its review step, waiting for its join", r.State, r.Place, r.StepWait)
+	if r.State != record.TaskRunning || r.StepWait != record.StepWaitNone || r.Place != stepPlace(1) {
+		t.Fatalf("after the todo r = %s at %+v waiting for %q, want running again at its review step", r.State, r.Place, r.StepWait)
+	}
+	if r.JoinAttempt != 1 || r.JoinedHead != "" || r.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("restarted reviewer = %+v, want attempt 1 with A pinned and no proved head", r)
 	}
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 		t.Fatalf("after the todo a = %s, pass %d; want it passed: the restart of r returns nothing", a.State, a.Counts.Pass)
 	}
-	joined := intake.TaskJoined{Issue: waitRoot, Generation: r.Generation, Task: "r", Branch: r.BranchOf(waitRoot), Needs: r.Needs,
-		Attempt: r.JoinAttempt, Head: "head-r", SourceHeads: map[string]string{"a": "head-a"}, Inputs: map[string]string{"a": "head-a"}}
-	mustTake(t, "r's join after the restart", applyFactsRaw(t, rig.pool, rig.engine)("r-rejoined", joined))
-	if r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]; r.State != record.TaskRunning || r.StepWait != record.StepWaitNone {
-		t.Fatalf("after r's join r = %s waiting for %q, want running at its review step with no wait", r.State, r.StepWait)
-	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().SetJoinedHeads(t.Context(), tx, waitRoot, r.Generation, "r", "head-r", map[string]string{"a": "head-a"})
+	})
 	deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
+	run := taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer)
 	startsBefore := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 	rejection := intake.PullRequestReview{Repo: waitRepo, Number: 45, State: "changes_requested", CommitID: "head-r", HeadSHA: "head-r",
 		Author: "maintainer", AuthorCanWrite: true, Body: "A fails its review."}
 	mustTake(t, "the request for changes on r's round", applyFactsRaw(t, rig.pool, rig.engine)("r-rejects-a", rejection))
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		evidence, err := record.NewStore().Attestations(t.Context(), tx, waitRoot, r.Generation)
+		if err != nil {
+			return err
+		}
+		failed, ok := evidenceOf(evidence, "a", "r", 1)
+		if !ok || failed.Verdict != "fail" || failed.Attempt != r.JoinAttempt || failed.Entry != run.Entry.Entry ||
+			failed.SourceHead != "head-a" || failed.ReadHead != "head-r" {
+			t.Fatalf("the rejection did not record a failure at the current reviewer entry and attempt: %+v", evidence)
+		}
+		return nil
+	})
 	a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]
 	starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a"))
 	if a.State != record.TaskPassed || a.StepWait != record.StepWaitVerifying || a.Counts.Pass != 0 || starts != startsBefore {
@@ -143,7 +156,11 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 			verifies := tc.want == record.IssueVerifying
 			rig, gen := walkedReviewerBesideA(t, verifies)
 			apply := applyFactsRaw(t, rig.pool, rig.engine)
-			mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, rig.issue(waitRoot), "a")))
+			stop := func(task string) {
+				t.Helper()
+				mustTake(t, "the owner's stop of "+task, apply("stop-"+task, ownersStop(t, rig.issue(waitRoot), task)))
+			}
+			stop("a")
 			rPlace := stepPlace(1)
 			if tc.beforeStep {
 				r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]
@@ -152,9 +169,9 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 					return record.NewStore().MoveTask(t.Context(), tx, r.ID, rPlace, record.TaskWaiting)
 				})
 			}
-			mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
+			stop("r")
 			if !verifies {
-				mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
+				stop("m")
 			}
 			stopped := rig.issue(waitRoot)
 			if stopped.Phase != phase.Held || stopped.OwnState != tc.want {
@@ -167,7 +184,11 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 
 			todo := personsTodo(waitRoot)
 			todo.Seq = stopped.LastDispatchSeq + 1
-			mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
+			if verifies {
+				todoAsTheReleaseBefore(t, rig, todo)
+			} else {
+				mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
+			}
 			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 			assertTask(t, tasks, "r", record.TaskWaiting, record.TaskPlace{})
@@ -175,20 +196,92 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 				t.Errorf("after the todo, with r waiting at no act, the issue's own state = %q, want %q", issue.OwnState, tc.want)
 			}
 
-			joinsEnd(t, rig.pool, rig.engine, waitRoot)
 			deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
+			rStarts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleReviewer, "r"))
 			again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
 			again.Generation, again.Commit, again.HandoffRecord = gen, "head-a", "a-again"
 			again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry
 			mustTake(t, "a's implementation again at head-a", apply("a-again", again))
 			tasks = tasksOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasks, "a", record.TaskPassed, stepPlace(1))
-			assertTask(t, tasks, "r", record.TaskRunning, stepPlace(1))
-			if issue := rig.issue(waitRoot); issue.OwnState != tc.want {
-				t.Errorf("after a passed and r started, the issue's own state = %q, want %q", issue.OwnState, tc.want)
+			if verifies {
+				assertTask(t, tasks, "r", record.TaskWaiting, record.TaskPlace{})
+				if starts := len(startsOfTask(t, rig.pool, waitRoot, claim.RoleReviewer, "r")); starts != rStarts {
+					t.Errorf("a's pass while m verifies queued %d starts of r after %d, want none: no task starts while a task verifies", starts, rStarts)
+				}
+			} else {
+				assertTask(t, tasks, "r", record.TaskRunning, stepPlace(1))
 			}
+			if issue := rig.issue(waitRoot); issue.OwnState != tc.want {
+				t.Errorf("after a passed, the issue's own state = %q, want %q", issue.OwnState, tc.want)
+			}
+			if !verifies {
+				return
+			}
+			releaseIntoNextChange(t, rig, gen, "r")
 		})
 	}
+}
+
+func TestANextChangeStartsACarriedTaskThatWaitsOnAPassedNeed(t *testing.T) {
+	t.Parallel()
+	rig, gen := walkedReviewerBesideA(t, true)
+	r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().MoveTask(t.Context(), tx, r.ID, record.TaskPlace{}, record.TaskWaiting)
+	})
+	if issue := rig.issue(waitRoot); issue.OwnState != record.IssueVerifying {
+		t.Fatalf("setup: with r waiting at no act the issue's own state = %q, want verifying", issue.OwnState)
+	}
+	changed := releaseIntoNextChange(t, rig, gen, "r")
+	var run *record.RunRetro
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		run, err = record.NewStore().RunRetro(t.Context(), tx, waitRoot, changed.Generation)
+		return err
+	})
+	if run == nil || !run.TaskAttestations {
+		t.Fatalf("the change's run after its gate = %+v, want a row that attests, the rules carried from m's run", run)
+	}
+}
+
+func releaseIntoNextChange(t *testing.T, rig *waitRig, gen uint64, task string) record.Issue {
+	t.Helper()
+	execSQL(t, rig.pool, "update issues set merger_completion_owed = false where key = $1", waitRoot)
+	rig.seedDefect(waitRoot, "The page is blank after a save.")
+	rig.ranOut(waitRoot, "close_read")
+	rig.readAt(waitRoot, gen, record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: waitRoot}})
+	changed := rig.issue(waitRoot)
+	if changed.Generation == gen || changed.NextChange != changed.Generation || changed.OwnState == record.IssueVerifying {
+		t.Fatalf("the read with a reported defect left %s in %s at generation %d with change %d and own state %q; want its next change open past %d",
+			waitRoot, changed.Phase, changed.Generation, changed.NextChange, changed.OwnState, gen)
+	}
+	carried := planOf(t, rig, waitRoot, changed.Generation)
+	a, _ := carried.TaskOf("a")
+	waiting, _ := carried.TaskOf(task)
+	t.Logf("the change's plan at generation %d: attests %t; a %s at %+v (ended unmerged %t); %s %s at %+v", changed.Generation,
+		carried.TaskAttestations, a.State, a.Place, a.EndedUnmerged, task, waiting.State, waiting.Place)
+	if !carried.TaskAttestations || waiting.State != record.TaskWaiting || waiting.Place.Started() {
+		t.Errorf("the change's plan at generation %d attests %t with %s %s at %+v; want it attesting, %s waiting at no act",
+			changed.Generation, carried.TaskAttestations, task, waiting.State, waiting.Place, task)
+	}
+	firstStepRaw(t, rig.pool, rig.engine, waitRoot)
+	tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
+	if a = tasks["a"]; a.State != record.TaskRunning || a.Place != stepPlace(1) {
+		t.Fatalf("after the next change's gate a = %s at %+v and %s = %s at %+v: nothing runs that %s waits for, and nothing starts, a stall",
+			a.State, a.Place, task, tasks[task].State, tasks[task].Place, task)
+	}
+	assertTask(t, tasks, task, record.TaskWaiting, record.TaskPlace{})
+	deliverStart(t, rig.pool, waitRoot, "a", claim.RoleImplementer)
+	again := completedBy(t, waitRoot, claim.RoleImplementer, "impl-a", "a", "")
+	again.Generation, again.Commit, again.HandoffRecord = changed.Generation, "head-a2", "a-in-the-change"
+	again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry
+	mustTake(t, "a's implementation in the change", applyFactsRaw(t, rig.pool, rig.engine)("a-in-the-change", again))
+	if got := tasksOf(t, rig.pool, rig.engine, waitRoot)[task]; got.State != record.TaskRunning || got.Place != stepPlace(1) {
+		t.Fatalf("after a passed in the change %s = %s at %+v waiting for %q, want it started at its first step once no task verifies",
+			task, got.State, got.Place, got.StepWait)
+	}
+	return changed
 }
 
 func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
@@ -212,9 +305,7 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 			}
 			restartAttester(t, rig, tc.merged)
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleReviewer)
-			report := completedBy(t, waitRoot, claim.RoleReviewer, "rev-r", "r", "")
-			report.Generation, report.Commit, report.HandoffRecord = gen, "head-r", "r-reviewed"
-			report.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleReviewer).Entry.Entry
+			report := restartedAttesterReport(t, rig, gen, claim.RoleReviewer, "rev-r", "", "r-reviewed")
 			mustTake(t, "r's review of head-r", apply("r-reviewed", report))
 			mustTake(t, "the approval of r's round", apply("r-approved", intake.PullRequestReview{
 				Repo: waitRepo, Number: 45, State: "approved", CommitID: "head-r", HeadSHA: "head-r",
@@ -252,9 +343,39 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	}
 	todo := personsTodo(waitRoot)
 	todo.Seq = stopped.LastDispatchSeq + 1
-	mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
-	joinEnds(t, rig.pool, rig.engine, waitRoot, "r")
+	if merged {
+		todoAsTheReleaseBefore(t, rig, todo)
+	} else {
+		mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
+	}
 }
+
+func restartedAttesterReport(t *testing.T, rig *waitRig, gen uint64, role claim.Role, agent claim.Agent, verdict, report string) intake.HandoffComplete {
+	t.Helper()
+	r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]
+	if r.State != record.TaskRunning || r.Place != stepPlace(1) || r.StepWait != record.StepWaitNone ||
+		r.JoinAttempt != 1 || r.JoinedHead != "" || r.JoinedInputs["a"] != "head-a" {
+		t.Fatalf("restarted attester = %+v, want running at the first step of attempt 1 with A pinned and no proved head", r)
+	}
+	done := completedBy(t, waitRoot, role, agent, "r", verdict)
+	done.Generation, done.Commit, done.HandoffRecord = gen, "head-r", report
+	done.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", role).Entry.Entry
+	done.AttestationRead = &intake.AttestationRead{Task: "r", Position: 1, Entry: done.Entry, Attempt: r.JoinAttempt,
+		Head: "head-r", Inputs: map[string]string{"a": "head-a"}}
+	return done
+}
+
+func todoAsTheReleaseBefore(t *testing.T, rig *waitRig, todo intake.DispatchIssue) {
+	t.Helper()
+	events := rig.engine.coreEvents
+	rig.engine.coreEvents = noTaskVerifies{events}
+	defer func() { rig.engine.coreEvents = events }()
+	mustTake(t, "a person's todo on the stopped root, as a build without #11316 took it", applyFactsRaw(t, rig.pool, rig.engine)("todo", todo))
+}
+
+type noTaskVerifies struct{ CoreEvents }
+
+func (noTaskVerifies) TaskVerifies(context.Context, pgx.Tx, string) (bool, error) { return false, nil }
 
 func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.T) {
 	t.Parallel()
@@ -277,9 +398,7 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 			}
 			restartAttester(t, rig, tc.merged)
 			deliverStart(t, rig.pool, waitRoot, "r", claim.RoleTester)
-			test := completedBy(t, waitRoot, claim.RoleTester, "test-r", "r", "pass")
-			test.Generation, test.Commit, test.HandoffRecord = gen, "head-r", "r-tested"
-			test.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "r", claim.RoleTester).Entry.Entry
+			test := restartedAttesterReport(t, rig, gen, claim.RoleTester, "test-r", "pass", "r-tested")
 			mustTake(t, "r's passing test at its first step", apply("r-tested", test))
 			tasks := tasksOf(t, rig.pool, rig.engine, waitRoot)
 			assertTask(t, tasks, "r", record.TaskRunning, stepPlace(2))

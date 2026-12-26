@@ -408,18 +408,19 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 			t.Fatalf("round 3's task = %q, want it to name %s: round 2 decided nothing, so round 1's review is the last", task, headOne)
 		}
 	})
-	t.Run("the retry of a held reviewing phase", func(t *testing.T) {
+	t.Run("the operator's retry of the current review entry", func(t *testing.T) {
 		pool, _, apply := reviewRoundTwo(t)
-		entry := reviewerEntry(t, pool)
-		held := issueRecord(t, pool, "LEGION-208")
-		held.Hold = &record.Hold{From: phase.Reviewing}
-		seedAt(t, pool, *held, phase.Held)
+		run := reviewerEntry(t, pool)
 		outboxRan(t, pool)
-		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
-		task := onlyReviewerStart(t, pool).Task
-		if want := reviewedPartOf(headOne); !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, want) ||
-			reviewerEntry(t, pool).Entry.Entry != entry.Entry.Entry {
-			t.Fatalf("the retry's task = %q, want the reviewing task ending with %q without raising the entry", task, want)
+		mustTake(t, "the current reviewer's retry", apply("retry", intake.RestartPhase{
+			Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: run.Claim,
+		}))
+		task := deliveredTask(t, pool, "operator retry")
+		readsReviewingTask(t, "operator retry", task, 2)
+		want := reviewedPartOf(headOne) + reviewOperatorRetrySuffix
+		if start := onlyReviewerStart(t, pool); !strings.HasSuffix(task, want) ||
+			!start.ResendEntry || start.Entry != run.Entry.Entry || reviewerEntry(t, pool).Ref != run.Ref {
+			t.Fatalf("the retry queued %+v; want its original review entry %d with text ending %q", start, run.Entry.Entry, want)
 		}
 	})
 	t.Run("a ready worker's catch-up", func(t *testing.T) {
@@ -443,19 +444,6 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		bootResumesTheReviewer(t, pool, engine)
 		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
 			t.Fatalf("the resume's task = %q, want it to end with %q", task, want)
-		}
-	})
-	t.Run("the silence repair", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		entry, issue := reviewerEntry(t, pool), issueRecord(t, pool, "LEGION-208")
-		outboxRan(t, pool)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: entry.Entry.Entry}}, entry,
-				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
-				reviewTestedAt.Add(2*time.Hour))
-		})
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
-			t.Fatalf("the silence repair's task = %q, want it to end with %q", task, want)
 		}
 	})
 	t.Run("a carried hand-over's promotion", func(t *testing.T) {

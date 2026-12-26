@@ -330,9 +330,7 @@ func waveClaimsFrom(t *testing.T, cfg config.Config, role claim.Role, first, cou
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	tokens := make([]claim.Token, 0, count)
 	for i := first; i < first+count; i++ {
 		issue := fmt.Sprintf("%s-%d", cfg.Project, i)

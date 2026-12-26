@@ -15,10 +15,10 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
@@ -74,12 +74,12 @@ func newHourRig(t *testing.T) *hourRig {
 	return newHourRigOn(t, testnats.URL(t))
 }
 
-func newHourRigOn(t *testing.T, uri string) *hourRig {
+func newHourRigOn(t *testing.T, uri string, options ...bus.ConnectOption) *hourRig {
 	t.Helper()
 	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		routeClock := heldToTheGiveUp(t)
-		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
+		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri, options...), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -307,7 +307,7 @@ func outboxCopy(role, sender, summary string) contracts.Envelope {
 
 func (r *hourRig) keep(role string, item contracts.Envelope) laneCopy {
 	r.t.Helper()
-	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role)); err != nil {
+	if err := r.client().PublishStoredAs(r.ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)); err != nil {
 		r.t.Fatalf("write event %s to role %s's kept lane: %v", item.EventID, role, err)
 	}
 	stored, err := r.client().LastStoredMessage(r.ctx, bus.KeptRoleSubject(role))
@@ -1222,7 +1222,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			}
 		}
 		if delivered := rig.count(deliveredSeries("delivered")); delivered != copies {
-			t.Fatalf("envoy_messages_delivered_total counts %d delivered, want %d", delivered, copies)
+			t.Fatalf("envoy_listener_durable_outcomes_total counts %d delivered, want %d", delivered, copies)
 		}
 		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != copies {
 			t.Fatalf("the holder's agent subject holds %d copies, want %d", len(stored), copies)

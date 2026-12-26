@@ -60,10 +60,12 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $2
+		and ((kind = $1 and payload->>'kind' = $3) or (kind = $8 and payload->>'op' = 'start'))
 		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
 		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
-		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
+		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts,
+		string(OutboxKindSupervise)).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
 	return pending, nil
@@ -76,16 +78,6 @@ func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue s
 		return false, fmt.Errorf("read whether %s has a person's handover pending: %w", issue, err)
 	}
 	return pending, nil
-}
-
-func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
-		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
-	}
-	return queued, nil
 }
 
 func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error) {
@@ -101,7 +93,7 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 func outboxDueArgs(now time.Time, own ...any) []any {
-	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise), string(OutboxKindIssueBranch),
+	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise),
 		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
 }
 
@@ -171,10 +163,7 @@ func (s *Postgres) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds [
 	return *next, true, nil
 }
 
-func (s *Postgres) BranchQueued(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	return s.OutboxQueued(ctx, tx, issue, OutboxKindIssueBranch)
-}
-
+// backing off.
 func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
@@ -191,16 +180,6 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 			and payload->>'role' = $2 and payload->'conflict' is null)`,
 		issue, role, id).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, role, err)
-	}
-	return queued, nil
-}
-
-func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4 and coalesce((payload->>'attempt')::int, 0) = $5)`,
-		issue, string(OutboxKindTaskBranch), int64(generation), task, attempt).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the branch row of task %s of %s at generation %d, attempt %d, is still queued: %w", task, issue, generation, attempt, err)
 	}
 	return queued, nil
 }
@@ -224,16 +203,6 @@ func (s *Postgres) ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue,
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
 		and payload->>'id' = $3)`, issue, string(OutboxKindForwardMergeRead), id).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether the forward-merge read %s of %s is queued: %w", id, issue, err)
-	}
-	return queued, nil
-}
-
-func (s *Postgres) StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error) {
-	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and payload->>'op' = 'step_stop' and id < $3)`,
-		issue, string(OutboxKindSupervise), before).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether a step stop of %s queued before row %d is still in the outbox: %w", issue, before, err)
 	}
 	return queued, nil
 }
@@ -283,6 +252,8 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
+// state shows held is exactly what the lanes hold back. A start fenced behind an issue release
+// is listed while the teardown runs, but not while it waits for its retry. Board rows are never held by
 func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -390,7 +361,7 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage:
 		token, err := rowClaimOf(project, row.Issue, claim.Role(role), named)
 		if err != nil {
 			return ""

@@ -20,6 +20,7 @@ type MaintenancePass struct {
 	Started      time.Time `json:"started"`
 	HeldSeconds  float64   `json:"held_seconds"`
 	TotalSeconds float64   `json:"total_seconds"`
+	DroppedStore bool      `json:"dropped_store,omitempty"`
 	Error        string    `json:"error,omitempty"`
 }
 
@@ -70,6 +71,19 @@ func SetStallBound(h http.Handler, stall time.Duration) error {
 		return fmt.Errorf("a stall bound is at least one second, not %s", stall)
 	}
 	wh.stall = stall
+	return nil
+}
+
+// PauseConflictWork makes a handler NewHandler made call pause with each conflicts request that has
+// answers still to work out, and how many, once it has fetched the request's commits and before it
+// enters the request's base or works out an answer. The request holds no lock of the repository
+// while pause runs, so a base move can land then; its work goes on when pause returns.
+func PauseConflictWork(h http.Handler, pause func(req Request, pending int)) error {
+	wh, ok := h.(*handler)
+	if !ok || wh.unchanged {
+		return fmt.Errorf("%T is not a handler NewHandler made", h)
+	}
+	wh.pause = pause
 	return nil
 }
 func WaitMaintenance(h http.Handler) {

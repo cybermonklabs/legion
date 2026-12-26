@@ -245,6 +245,7 @@ func defaultsFor(port int) Config {
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          30 * time.Minute,
 		StalledTreeNotice:       6 * time.Hour,
+		GoalCheckInterval:       time.Hour,
 		WorkerSilence:           30 * time.Minute,
 		WorkerBackground:        4 * time.Hour,
 		ControllerLaunch:        ControllerLaunchOperator,
@@ -493,12 +494,6 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	}
 }
 
-// Under runtime tmux `dispatch_token_broker: true` is the daemon's own credential and each Oh My
-// Pi pane's own session, and dispatch_token_file stays beside it as the bearer each Claude Code
-// pane presents, which the tmux runtime requires beside dispatch_url; the setting needs no
-// exchange audience. Without dispatch_token_file it is refused, naming the key and why; with it
-// the file loads beside the setting, its path resolved against the configuration's directory, and
-// without dispatch_url the setting is refused as under kubernetes.
 func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 	withFile := minimalFile + brokerOn
 	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
@@ -2305,8 +2300,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "a hook naming a move the daemon does not count",
-			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
+			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, planning-planning], roles: [tester], prompt: Words.}"),
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in a step that runs again at its own place: step-step, implementing-implementing, testing-testing or reviewing-reviewing`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",
@@ -2350,27 +2345,47 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
+func TestLoadIgnoresTheRolesSettingWithOneWarningAndDefinesNoRoleFromIt(t *testing.T) {
 	t.Parallel()
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	load := func(body string) (Config, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path, noEnv)
+	}
+	without, err := load(minimalFile)
+	if err != nil || without.Warnings != nil {
+		t.Fatalf("Load without roles = warnings %q, %v; want the file to load with no warning", without.Warnings, err)
+	}
 	for _, value := range []string{
 		"{checker: {type: testing, prompt_file: checker.md}}",
 		"{}",
 		"null",
 		"checker",
 	} {
-		_, err := Load(writeConfigFile(t, minimalFile+"roles: "+value+"\n"), noEnv)
-		if err == nil {
-			t.Errorf("Load with roles: %s succeeded, want a refusal", value)
+		cfg, err := load(minimalFile + "roles: " + value + "\n")
+		if err != nil {
+			t.Errorf("Load with roles: %s = %v, want the file to load", value, err)
+			continue
+		}
+		if len(cfg.Warnings) != 1 {
+			t.Errorf("Load with roles: %s warned %q, want one warning", value, cfg.Warnings)
 			continue
 		}
 		for _, named := range []string{"roles ", "plan_role", ".legion/roles/<role>.md"} {
-			if !strings.Contains(err.Error(), named) {
-				t.Errorf("Load with roles: %s refused with %q, which does not name %q", value, err, named)
+			if !strings.Contains(cfg.Warnings[0], named) {
+				t.Errorf("Load with roles: %s warned %q, which does not name %q", value, cfg.Warnings[0], named)
 			}
 		}
+		cfg.Warnings = nil
+		if !reflect.DeepEqual(cfg, without) {
+			t.Errorf("Load with roles: %s settles\n%+v\nwant what the file without the key settles\n%+v", value, cfg, without)
+		}
 	}
-	if _, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv); err != nil {
-		t.Errorf("Load without roles: %v, want the file to load", err)
+	if _, err := load(minimalFile + "role_types: [security]\n"); err != nil {
+		t.Errorf("Load with role_types and no roles: %v, want the file to load", err)
 	}
 }
 
@@ -2563,6 +2578,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
+		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},

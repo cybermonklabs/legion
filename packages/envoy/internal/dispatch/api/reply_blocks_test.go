@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -169,7 +169,8 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 
 	replyRef := "dispatch://" + issue.Key + "/comment/" + reply.ID
 	if node := readGraph(t, handler, url.Values{"from": {replyRef}}).Node; node.Parent == nil ||
-		*node.Parent != (model.NodeParent{Kind: "block", ID: beta.Node, Ref: beta.Ref}) {
+		*node.Parent != (model.NodeParent{Kind: "block", ID: beta.Node, Ref: beta.Ref,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {
 		t.Fatalf("the reply's node %#v, want its parent block b2 of comment %s", node, x.ID)
 	}
 	if edges := readGraph(t, handler, url.Values{"to": {beta.Ref}, "kind": {"replies_to"}}).Edges; len(edges) != 1 || edges[0].Node.ID != reply.ID {

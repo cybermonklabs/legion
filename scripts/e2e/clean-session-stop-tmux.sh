@@ -366,7 +366,7 @@ clean_stop_recorded() {
 spawn_claim() {
   local spawned
   spawned=$(legion claims spawn --json --tree "$tree" --issue "$1" --role "$2" \
-    --prompt-file "$work/role-prompt.md" 2>>"$evidence/logs/legion-cli.log") ||
+    2>>"$evidence/logs/legion-cli.log") ||
     return 1
   printf '%s\n' "$spawned" >"$evidence/answers/spawn-$1-$2.json"
   jq -er .token <<<"$spawned"
@@ -463,6 +463,7 @@ echo "ok prerequisites"
 
 begin build
 go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion || fail "./cmd/legion did not build"
+go -C "$root/packages/daemon" build -o "$work/bin/legiond" ./cmd/legiond || fail "./cmd/legiond did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
@@ -470,7 +471,7 @@ go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/
 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 while IFS= read -r line; do note "$line"; done < <(
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/envoy-listener"
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/legiond" "$work/bin/envoy-listener"
 ) || fail "lib/built-from.sh could not say what the run built"
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/bun-install.log" 2>&1 ||
   fail "bun install failed; see $evidence/logs/bun-install.log"
@@ -598,10 +599,6 @@ runtime:
       XDG_CACHE_HOME: "$state_dir/home/.cache"
       XDG_DATA_HOME: "$state_dir/home/.local/share"
       XDG_STATE_HOME: "$state_dir/home/.local/state"
-EOF
-cat >"$work/role-prompt.md" <<'EOF'
-You are a role in a Legion proof of the daemon's clean session stop. You have no work to do. Reply
-to every message with the single word `ready`, run no tools, and wait.
 EOF
 claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 (

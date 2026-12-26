@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/legion/daemon/internal/agenthistory"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -44,6 +45,8 @@ type supervision struct {
 	alerts                  *fleetalert.Writer
 	refreshGate             supervise.RefreshAdmitter
 	planRole                planRoleReader
+	recorder                agenthistory.Recorder
+	restoreRegistry         func(context.Context)
 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
 	afterPauseHoldsRead     func()
 	afterMachinesRead       func()
@@ -75,13 +78,14 @@ type supervision struct {
 	owedStopsLoggedMu       sync.Mutex
 	owedStopsLogged         map[claim.Token][]int64
 	reportStore             capabilityReportStore
-	applySweepFacts         func(ctx context.Context, facts []sweptFact) error
-	openRuns                func(ctx context.Context, issues []string) (map[string]record.Run, error)
 	finalKept               func(ctx context.Context, tx pgx.Tx) error
+	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
 	backstopMu              sync.Mutex
 	backstopOwed            map[claim.Token]stallNoticeOwed
 
 	cancel         context.CancelFunc
+	confirmMu      sync.Mutex
+	confirmClosed  bool
 	draining       context.Context
 	endDrain       context.CancelFunc
 	decided        *api.RouteDecisions
@@ -93,6 +97,7 @@ type supervision struct {
 	wg             sync.WaitGroup
 	stopOnce       sync.Once
 	sessionStops   *sessionStopsInFlight
+	endConfirming  context.CancelFunc
 	reviewRolePods *reviewRolePods
 }
 
@@ -165,12 +170,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	var sessionStops sessionStopsInFlight
+	conns, specs := stagedSupervision(listener,
+		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
-		Conns:                   listener,
-		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Conns:                   conns,
+		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
+		WorkerEventsWith:        p.workerEventsWith,
 		WorkerPrompt:            p.workerPrompt,
 		WorkerRelease:           p.workerRelease,
 		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
@@ -194,7 +203,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		WorkingCopy:             p.workingCopy,
 		TreeClosable:            p.treeClosable,
 		ClaimActivity:           st.ClaimActivity,
-		TaskConfirmed:           p.taskConfirmed,
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
@@ -234,6 +242,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		ProjectReleaseHolds: p.release.held,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 	}
+	recorder := registryRecorder(cfg, p, st, log)
+	restoreRegistry := func(ctx context.Context) {
+		// A session registered while the restore runs starts after this read, so no session the
+		// restore dates at the read can rank above it.
+		read := recorder
+		readAt := read.Now()
+		read.Now = func() time.Time { return readAt }
+		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
+	}
+	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
@@ -250,8 +268,23 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	supervisionOf.cancel, supervisionOf.draining, supervisionOf.endDrain, supervisionOf.decided = cancel, draining, endDrain, api.NewRouteDecisions()
 	supervisionOf.stopping, supervisionOf.beginStop, supervisionOf.sessionStops = stopping, beginStop, &sessionStops
-	supervisionOf.planRole = planRole
+	supervisionOf.planRole, supervisionOf.recorder, supervisionOf.restoreRegistry = planRole, recorder, restoreRegistry
+	if confirmed := p.taskConfirmed; confirmed != nil {
+		confirming, endConfirming := context.WithCancel(background)
+		supervisionOf.endConfirming = endConfirming
+		sup.deps.TaskConfirmed = func(c supervise.Claim) {
+			if c.Issue == "" || c.Role == claim.RoleController {
+				return
+			}
+			supervisionOf.confirmMu.Lock()
+			if !supervisionOf.confirmClosed && confirming.Err() == nil {
+				supervisionOf.wg.Go(func() { confirmed(confirming, c) })
+			}
+			supervisionOf.confirmMu.Unlock()
+		}
+	}
 	sup.deps.StallBackstopped = supervisionOf.stallBackstopped
+	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
 	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil
@@ -387,6 +420,16 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		}
 	}
 	close(s.supervisor.restored)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if s.restoreRegistry != nil {
+			s.restoreRegistry(s.supervisor.ctx)
+		}
+		if mirror := s.recorder.Mirror; mirror != nil {
+			mirror.Run(s.supervisor.ctx)
+		}
+	}()
 
 	observations, err := s.runtime.Observe(s.supervisor.ctx)
 	if err != nil {
@@ -409,6 +452,7 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
+	s.raisePluginFloors(s.claims, bootTimeoutOf(s.supervisor.ctx))
 	deaths := recordedDeaths(s.claims)
 	s.refreshStalePlugins(s.supervisor.ctx, slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
 	if len(deaths) > 0 {

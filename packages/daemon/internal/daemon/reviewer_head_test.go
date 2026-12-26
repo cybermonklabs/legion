@@ -102,7 +102,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
-		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
+		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
@@ -186,13 +186,14 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
+		RefreshGate:    supervise.NewRefreshGate(0),
 		ReviewHead:     w.reviewHead,
 	}
 	t.Cleanup(sup.stop)
 	live := liveClaim(1, token, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "CAPTURE-1", "CAPTURE-1", claim.RoleReviewer, supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = first, live.Generation
-	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("re-adopt the reviewer past its step: %v", err)
 	}
@@ -261,7 +262,7 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
 }
 
-func TestHeldLandedMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
+func TestHeldRoleMessagesWaitForPlanReviewRoleHeads(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
@@ -310,7 +311,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 	t.Run("the plan's testing role", func(t *testing.T) {
 		t.Parallel()
-		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeTesting))
+		h := newHeldReviewMessage(t, "critic", planCriticCommits(stepplan.TypeTesting))
 		if err := h.attempt(); err != nil {
 			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
 		}
@@ -323,7 +324,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 }
 
-type heldLanding struct {
+type heldReviewMessage struct {
 	sup       *supervisor
 	rt        *fake.Runtime
 	publisher *holderPublisher
@@ -346,7 +347,7 @@ func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role cla
 	}
 }
 
-func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldLanding {
+func newHeldReviewMessage(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldReviewMessage {
 	t.Helper()
 	at := phase.Reviewing
 	if role != claim.RoleReviewer {
@@ -383,20 +384,19 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 	if role != claim.RoleReviewer {
 		live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
 	}
-	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-		Base: "main", Phase: at, PullRequest: 86}
+	payload := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}
 	row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now()))
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
-	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
-		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
+	held := heldMessage{issue: issue, token: token, role: role, what: "the review message of LEGION-208",
+		message: payload.Body, attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
-	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
+	return heldReviewMessage{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
 		attempt: func() error {
 			t.Helper()
 			err := runner.deliverHeld(ctx, row, held)
@@ -407,7 +407,7 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 
 func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
 	t.Helper()
-	h := newHeldLanding(t, role, commits)
+	h := newHeldReviewMessage(t, role, commits)
 	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the first attempt = %v, want a wait for the reviewer at sha-2", err)
 	}

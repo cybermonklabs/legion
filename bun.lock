@@ -74,9 +74,9 @@
         "@legion/test-fixtures": "workspace:*",
         "@modelcontextprotocol/sdk": "^1.30.0",
         "bun-types": "latest",
-        "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
+        "compound-engineering": "https://codeload.github.com/EveryInc/compound-engineering-plugin/legacy.tar.gz/bea80fcea450cae35de947d0e35494c80a62d81d",
         "nats": "^2.29.2",
-        "superpowers": "github:obra/superpowers#v7.0.2",
+        "superpowers": "https://codeload.github.com/obra/superpowers/legacy.tar.gz/c62ffea8267a70de07583e153544d355b6748a56",
         "typescript": "^5.3.0",
         "zod": "4.3.6",
       },
@@ -210,6 +210,7 @@
         "@legion/cipher-client": "workspace:*",
         "@legion/contracts": "workspace:*",
         "@toon-format/toon": "^4.1.1",
+        "entities": "^8.1.0",
         "nats": "^2.29.2",
         "nats.ws": "1.30.3",
         "zod": "4.3.6",
@@ -257,8 +258,8 @@
       "name": "@sjawhar/pi-legion",
       "version": "18.14.1",
       "dependencies": {
-        "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
-        "superpowers": "github:obra/superpowers#v7.0.2",
+        "compound-engineering": "https://codeload.github.com/EveryInc/compound-engineering-plugin/legacy.tar.gz/bea80fcea450cae35de947d0e35494c80a62d81d",
+        "superpowers": "https://codeload.github.com/obra/superpowers/legacy.tar.gz/c62ffea8267a70de07583e153544d355b6748a56",
       },
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
@@ -1664,7 +1665,7 @@
 
     "common-ancestor-path": ["common-ancestor-path@2.0.0", "", {}, "sha512-dnN3ibLeoRf2HNC+OlCiNc5d2zxbLJXOtiZUudNFSXZrNSydxcCsSpRzXwfu7BBWCIfHPw+xTayeBvJCP/D8Ng=="],
 
-    "compound-engineering": ["compound-engineering@github:EveryInc/compound-engineering-plugin#bea80fc", { "dependencies": { "citty": "^0.1.6", "js-yaml": "^4.1.0" } }, "EveryInc-compound-engineering-plugin-bea80fc", "sha512-ZQzz+9uk1jnd0zzINfO+XecoA0HRARRdwP+9xPkldIyeDEs+M++AUZn+RYke5PimIVVixuLq99rFMQlW77Hidw=="],
+    "compound-engineering": ["compound-engineering@https://codeload.github.com/EveryInc/compound-engineering-plugin/legacy.tar.gz/bea80fcea450cae35de947d0e35494c80a62d81d", { "dependencies": { "citty": "^0.1.6", "js-yaml": "^4.1.0" } }, "sha512-ZQzz+9uk1jnd0zzINfO+XecoA0HRARRdwP+9xPkldIyeDEs+M++AUZn+RYke5PimIVVixuLq99rFMQlW77Hidw=="],
 
     "consola": ["consola@3.4.2", "", {}, "sha512-5IKcdX0nnYavi6G7TtOhwkYzyjfJlatbjMjuLSfE2kYT5pMDOilZ4OvMhi637CcDICTmz3wARPoyhqyX1Y+XvA=="],
 
@@ -1856,7 +1857,7 @@
 
     "enhanced-resolve": ["enhanced-resolve@5.27.0", "", { "dependencies": { "graceful-fs": "^4.2.4", "tapable": "^2.3.3" } }, "sha512-Do6BB2xzlcc/odFg+XEYyneAx4T/WfywO71yw9ePS2tVfRsf7JVR4mUeELadIeHzixkzbG5DpluiEFPi2WGfYQ=="],
 
-    "entities": ["entities@7.0.1", "", {}, "sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA=="],
+    "entities": ["entities@8.1.0", "", {}, "sha512-kxL7msIffSuh9aaFAMD7rxAIuTRMAHMeBtgHW2yUdWw732ZNh4MehkF2gdjvtdmikkaIP9bFDDJOPlsvm7avrA=="],
 
     "environment": ["environment@1.1.0", "", {}, "sha512-xUtoPkMggbz0MPyPiIWr1Kp4aeWJjDZ6SMvURhimjdZgsRuDplF5/s9hcgGhyXMhs+6vpnuoiZ2kFiu3FMnS8Q=="],
 
@@ -2480,7 +2481,7 @@
 
     "prompts": ["prompts@2.4.2", "", { "dependencies": { "kleur": "^3.0.3", "sisteransi": "^1.0.5" } }, "sha512-NxNv/kLguCA7p3jE8oL2aEBsrJWgAakBpgmgK6lpPWV+WuOmY6r2/zbAVnP+T8bQlA0nzHXSJSJW0Hq7ylaD2Q=="],
 
-    "proof-sdk-upstream": ["proof-sdk@./proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz", { "dependencies": { "@aws-sdk/client-s3": "^3.879.0", "@fontsource/ibm-plex-sans": "^5.2.8", "@handlewithcare/prosemirror-suggest-changes": "^0.1.8", "@hocuspocus/provider": "^2.15.2", "@hocuspocus/server": "^2.15.2", "@milkdown/core": "^7.5.0", "@milkdown/kit": "^7.5.0", "@milkdown/plugin-clipboard": "^7.5.0", "@milkdown/plugin-collab": "^7.18.0", "@milkdown/plugin-cursor": "^7.5.0", "@milkdown/plugin-history": "^7.5.0", "@milkdown/plugin-listener": "^7.5.0", "@milkdown/plugin-prism": "^7.18.0", "@milkdown/preset-commonmark": "^7.5.0", "@milkdown/preset-gfm": "^7.5.0", "@milkdown/theme-nord": "^7.5.0", "@resvg/resvg-js": "^2.6.2", "beautiful-mermaid": "^1.1.3", "better-sqlite3": "^12.6.2", "express": "^5.2.1", "prismjs": "^1.30.0", "remark-frontmatter": "^5.0.0", "remark-gfm": "^4.0.1", "satori": "^0.24.1", "web-haptics": "^0.0.6", "wink-eng-lite-web-model": "^1.2.1", "wink-nlp": "^2.1.0", "ws": "^8.19.0", "y-indexeddb": "^9.0.12", "y-prosemirror": "^1.2.19", "y-websocket": "^3.0.0", "yjs": "^13.6.20", "zod": "^3.22.0" } }, "sha512-BfpaNljlu34pFaiP1K4PYVSOCy35hml56uiszJs+HhoUi1N6FRULWMOt5lyrVpPTOdsjtDWt6xfpxOH2s6JjoQ=="],
+    "proof-sdk-upstream": ["proof-sdk@./proof-sdk-dc6a852b2ab45463dc9d3d17762235450c8ff0d6.tgz", { "dependencies": { "@aws-sdk/client-s3": "^3.879.0", "@fontsource/ibm-plex-sans": "^5.2.8", "@handlewithcare/prosemirror-suggest-changes": "^0.1.8", "@hocuspocus/provider": "^2.15.2", "@hocuspocus/server": "^2.15.2", "@milkdown/core": "^7.5.0", "@milkdown/kit": "^7.5.0", "@milkdown/plugin-clipboard": "^7.5.0", "@milkdown/plugin-collab": "^7.18.0", "@milkdown/plugin-cursor": "^7.5.0", "@milkdown/plugin-history": "^7.5.0", "@milkdown/plugin-listener": "^7.5.0", "@milkdown/plugin-prism": "^7.18.0", "@milkdown/preset-commonmark": "^7.5.0", "@milkdown/preset-gfm": "^7.5.0", "@milkdown/theme-nord": "^7.5.0", "@resvg/resvg-js": "^2.6.2", "beautiful-mermaid": "^1.1.3", "better-sqlite3": "^12.6.2", "express": "^5.2.1", "prismjs": "^1.30.0", "remark-frontmatter": "^5.0.0", "remark-gfm": "^4.0.1", "satori": "^0.24.1", "web-haptics": "^0.0.6", "wink-eng-lite-web-model": "^1.2.1", "wink-nlp": "^2.1.0", "ws": "^8.19.0", "y-indexeddb": "^9.0.12", "y-prosemirror": "^1.2.19", "y-websocket": "^3.0.0", "yjs": "^13.6.20", "zod": "^3.22.0" } }, "sha512-qeOmQc/BiJF73OkyH91jWqK1rBE3gv625eSlXRtsiRNRvC1wRct1nc/i2/ysgBZ+0lZOcRp7rkdUY7xDx8y0IQ=="],
 
     "property-information": ["property-information@7.2.0", "", {}, "sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg=="],
 
@@ -2734,7 +2735,7 @@
 
     "stylis": ["stylis@4.4.0", "", {}, "sha512-5Z9ZpRzfuH6l/UAvCPAPUo3665Nk2wLaZU3x+TLHKVzIz33+sbJqbtrYoC3KD4/uVOr2Zp+L0LySezP9OHV9yA=="],
 
-    "superpowers": ["superpowers@github:obra/superpowers#c62ffea", {}, "obra-superpowers-c62ffea", "sha512-AS0GOB1JDGWeMcsnTAhFEwwGVKT79KA0t1de14RYcP6zzP3kT2Hr0ZBvAQLYsRV3fjhLZWkp6pzNWBuR0Eo9ug=="],
+    "superpowers": ["superpowers@https://codeload.github.com/obra/superpowers/legacy.tar.gz/c62ffea8267a70de07583e153544d355b6748a56", {}, "sha512-AS0GOB1JDGWeMcsnTAhFEwwGVKT79KA0t1de14RYcP6zzP3kT2Hr0ZBvAQLYsRV3fjhLZWkp6pzNWBuR0Eo9ug=="],
 
     "supports-color": ["supports-color@10.2.2", "", {}, "sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g=="],
 
@@ -3012,6 +3013,8 @@
 
     "@vue/compiler-core/@babel/parser": ["@babel/parser@7.29.8", "", { "dependencies": { "@babel/types": "^7.29.8" }, "bin": "./bin/babel-parser.js" }, "sha512-E8lTAYNB1KW+FH+VGJuZM1ioAx2E6oVlvQFRrf5P8ZZmsiJXYAD9vTFV7yyEURNzgh1dFqMZuO6tUwcARbqFCA=="],
 
+    "@vue/compiler-core/entities": ["entities@7.0.1", "", {}, "sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA=="],
+
     "@vue/compiler-sfc/@babel/parser": ["@babel/parser@7.29.8", "", { "dependencies": { "@babel/types": "^7.29.8" }, "bin": "./bin/babel-parser.js" }, "sha512-E8lTAYNB1KW+FH+VGJuZM1ioAx2E6oVlvQFRrf5P8ZZmsiJXYAD9vTFV7yyEURNzgh1dFqMZuO6tUwcARbqFCA=="],
 
     "@vue/compiler-sfc/postcss": ["postcss@8.5.28", "", { "dependencies": { "nanoid": "^3.3.18", "picocolors": "^1.1.1", "source-map-js": "^1.2.1" } }, "sha512-RRuzqDtt5Y9h3quz5hWhK+TPnsmVs6WwSU6LkJMeY4HstUEDuYTG8UJSdawMRzmzAtV+KEoG8N3Qg2qLy5vM/A=="],
@@ -3035,6 +3038,8 @@
     "astro/yargs-parser": ["yargs-parser@22.0.0", "", {}, "sha512-rwu/ClNdSMpkSrUb+d6BRsSkLUq1fmfsY6TOpYzTwvwkg1/NRG85KBy3kq++A8LKQwX6lsu+aWad+2khvuXrqw=="],
 
     "astro/zod": ["zod@4.6.5", "", {}, "sha512-v5l/aFXZQeai4awLbOpSoHecE9UiMrnfx75tEXLjNonXVARxQ5mOeipTjROUchszUNCqnE+hqAMujRsRHsut2Q=="],
+
+    "beautiful-mermaid/entities": ["entities@7.0.1", "", {}, "sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA=="],
 
     "body-parser/content-type": ["content-type@2.1.0", "", {}, "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="],
 
@@ -3068,13 +3073,13 @@
 
     "get-intrinsic/hasown": ["hasown@2.0.3", "", { "dependencies": { "function-bind": "^1.1.2" } }, "sha512-ej4AhfhfL2Q2zpMmLo7U1Uv9+PyhIZpgQLGT1F9miIGmiCJIoCgSmczFdrc97mWT4kVY72KA+WnnhJ5pghSvSg=="],
 
+    "happy-dom/entities": ["entities@7.0.1", "", {}, "sha512-TWrgLOFUQTH994YUyl1yT4uyavY5nNB5muff+RtWaqNVCAK408b5ZnnbNAUEWLTCpum9w6arT70i1XdQ4UeOPA=="],
+
     "katex/commander": ["commander@8.3.0", "", {}, "sha512-OkTL9umf+He2DZkUq8f8J9of7yL6RJKI24dVITBmNfZBmri9zYZQrKkuXiKhyfPSu8tUhnVBB1iKXevvnlR4Ww=="],
 
     "magicast/@babel/parser": ["@babel/parser@7.29.8", "", { "dependencies": { "@babel/types": "^7.29.8" }, "bin": "./bin/babel-parser.js" }, "sha512-E8lTAYNB1KW+FH+VGJuZM1ioAx2E6oVlvQFRrf5P8ZZmsiJXYAD9vTFV7yyEURNzgh1dFqMZuO6tUwcARbqFCA=="],
 
     "magicast/@babel/types": ["@babel/types@7.29.8", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.7", "@babel/helper-validator-identifier": "^7.29.7" } }, "sha512-Vj1jF3cPfxg7OAfoI7QnVKLoILlm2JF9pnVHrX8qx7AHMiYWT+NDAA7jChlNgRS4WTLc/fD1lXLmPixluj+3Gg=="],
-
-    "markdown-it/entities": ["entities@8.1.0", "", {}, "sha512-kxL7msIffSuh9aaFAMD7rxAIuTRMAHMeBtgHW2yUdWw732ZNh4MehkF2gdjvtdmikkaIP9bFDDJOPlsvm7avrA=="],
 
     "markdownlint/micromark": ["micromark@4.0.3", "", { "dependencies": { "@types/debug": "^4.0.0", "debug": "^4.0.0", "decode-named-character-reference": "^1.0.0", "devlop": "^1.0.0", "micromark-core-commonmark": "^2.0.0", "micromark-factory-space": "^2.0.0", "micromark-util-character": "^2.0.0", "micromark-util-chunked": "^2.0.0", "micromark-util-combine-extensions": "^2.0.0", "micromark-util-decode-numeric-character-reference": "^2.0.0", "micromark-util-edit-map": "^1.0.0", "micromark-util-encode": "^2.0.0", "micromark-util-normalize-identifier": "^2.0.0", "micromark-util-resolve-all": "^2.0.0", "micromark-util-sanitize-uri": "^2.0.0", "micromark-util-subtokenize": "^2.0.0", "micromark-util-symbol": "^2.0.0", "micromark-util-types": "^2.0.0" } }, "sha512-oGYfQzHSG5dOMovQcJ3fyTmZlWAWpi0XA0sJwJs+i6OT88o1+Jtw/8z0CmdowSLxGhhFK89rQ/oXph/wN02PNw=="],
 

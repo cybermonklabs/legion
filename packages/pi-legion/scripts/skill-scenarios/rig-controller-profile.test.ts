@@ -15,7 +15,7 @@ rowWaits(fileLimit(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP)));
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
-const { workRoot, operatorHome, miseData, developerHome } = useRigChildren(import.meta.file);
+const { workRoot, operatorHome, mise } = useRigChildren(import.meta.file);
 
 describe("the store of a scored run", () => {
   const profileOmp = process.env.LEGION_TEST_OMP;
@@ -41,7 +41,7 @@ describe("the store of a scored run", () => {
       const env = {
         ...process.env,
         HOME: operatorHome,
-        MISE_DATA_DIR: miseData ?? path.join(developerHome, ".local/share/mise"),
+        ...mise,
         BASH_ENV: undefined,
         ENV: undefined,
         OMP_CONFIG_ROOT: undefined,

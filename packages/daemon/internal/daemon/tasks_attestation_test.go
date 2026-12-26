@@ -5,17 +5,26 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// post-fix passing evidence. The walk uses a stored plan and the live gate, handoff and review routes.
 func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T) {
 	t.Parallel()
 	control := os.Getenv("C1_ATTESTATION_CONTROL")
@@ -25,7 +34,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 		t.Fatalf("unknown C1_ATTESTATION_CONTROL %q", control)
 	}
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
+	r.seedLegacyTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
 		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}})
 	if control == "early-start" {
 		r.exec(`update plan_tasks set needs = array['a'] where issue = $1 and task = 'c'`, r.key)
@@ -75,6 +84,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 	r.afterStep(tester, tested)
 	r.startedAfter("c", "a", "b")
+	r.prepareLegacyTask(tester, tested, r.lasts["a"], r.lasts["b"])
 	oldHead := r.repo.Head(t, tested.branch)
 	for _, id := range []string{"a", "b"} {
 		if !r.ancestor(r.lasts[id], oldHead) {
@@ -131,6 +141,7 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	if r.took("c", phase.Reviewing) != 0 {
 		t.Fatal("C's reviewer started before the corrected tester passed")
 	}
+	r.prepareLegacyTask(rereader, reread, fixedHead, r.lasts["b"])
 	corrected := r.repo.Head(t, reread.branch)
 	if !r.ancestor(fixedHead, corrected) || !r.ancestor(r.lasts["b"], corrected) || !r.ancestor(oldHead, corrected) {
 		t.Fatalf("C's corrected join dropped prior work or lacks the fixed input: %s", corrected)
@@ -176,11 +187,125 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 }
 
+//nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
+func TestTheDaemonStopsItsTaskConfirmationBeforeClosingItsStore(t *testing.T) {
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}})
+	held := make(chan context.Context, 1)
+	cancelled := make(chan time.Time, 1)
+	release := make(chan struct{})
+	defer close(release)
+	restore := intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, _, _ string, fact intake.Fact) error {
+		confirmed, ok := fact.(intake.TaskConfirmed)
+		if ok && confirmed.Issue == r.key && confirmed.Role == claim.RoleImplementer {
+			held <- ctx
+			select {
+			case <-ctx.Done():
+				cancelled <- time.Now()
+			case <-release:
+			}
+		}
+		return nil
+	}})
+	defer restore()
+
+	r.openGate(phase.Implementing)
+	worker, prompt := r.nextPrompt("the implementation prompt")
+	if worker.role != claim.RoleImplementer || prompt.DeliveryID == "" {
+		t.Fatalf("the first prompt was %+v for %s, want an implementer delivery", prompt, worker.role)
+	}
+	ctx := testwait.Receive(t, "the implementer's confirmation before its first store read", held)
+	stopBegan := time.Now()
+	r.d.stop()
+	neededNoBudget(t, r.logs.String())
+	if err := ctx.Err(); err != context.Canceled {
+		t.Fatalf("the daemon stopped before cancelling its held task confirmation: %v", err)
+	}
+	cancelledAt := testwait.Receive(t, "the held confirmation to observe shutdown cancellation", cancelled)
+	if elapsed, drain := cancelledAt.Sub(stopBegan), drainOf(stopBudget); elapsed < drain {
+		t.Fatalf("the daemon cancelled its held confirmation after %s, before the %s drain deadline", elapsed, drain)
+	}
+	stoppedAt := lastBootStopped(t, r.cfg)
+	if stoppedAt == nil || cancelledAt.Truncate(time.Microsecond).After(*stoppedAt) {
+		t.Fatalf("the confirmation observed cancellation at %v, want it before the boot's store shutdown stamp %v", cancelledAt, stoppedAt)
+	}
+	if applied, err := r.confirmations.read(worker.token, prompt.DeliveryID); applied != 0 || err != nil {
+		t.Fatalf("the stopped daemon reported %d results (%v) for the cancelled confirmation", applied, err)
+	}
+}
+
+func (r *tasksRig) seedLegacyTasksPlan(p tasksPlan) {
+	r.t.Helper()
+	artifact := r.document("plan.md", r.planText(p))
+	roles := stepplan.BuiltinRoles()
+	var tasks []record.PlanTask
+	var steps []record.PlanStep
+	for _, id := range p.order {
+		tasks = append(tasks, record.PlanTask{Issue: r.key, Generation: 1, Task: id,
+			PlanVersion: 1, BlockID: r.key + "/plan-md#" + id + "@1", Needs: p.needs[id],
+			BlockText: "Write " + id + ".txt, the work of task " + id + ".", State: record.TaskWaiting})
+		named, err := stepplan.ParseSteps(p.steps[id])
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for i, step := range named {
+			role, ok := roles[step.Role]
+			if !ok {
+				r.t.Fatalf("legacy plan fixture names unknown role %q", step.Role)
+			}
+			steps = append(steps, record.PlanStep{Issue: r.key, Generation: 1, Task: id, Position: i + 1,
+				Role: step.Role, Type: role.Type, AgentKey: step.Key, Together: step.Together})
+		}
+	}
+	v := record.PlanVersion{Issue: r.key, Generation: 1, Version: 1, ArtifactID: strings.ToLower(artifact),
+		Source: record.PlanSourceOwner, GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.PutPlan(ctx, tx, v, tasks, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		return r.seedEarlierReaderRuns(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("store legacy plan of %s: %v", r.key, err)
+	}
+}
+
+func (r *tasksRig) seedEarlierReaderRuns(ctx context.Context, tx pgx.Tx) error {
+	stored, err := r.records.Plan(ctx, tx, r.key, 1)
+	if err != nil {
+		return err
+	}
+	at := time.Now().UTC().Add(-time.Hour)
+	for _, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		if len(steps) == 0 || slices.ContainsFunc(steps, func(s record.PlanStep) bool { return s.Role == string(claim.RoleImplementer) }) {
+			continue
+		}
+		token, err := claim.AgentToken(r.project, r.key, steps[0].AgentName())
+		if err != nil {
+			return err
+		}
+		id := task.Task
+		run, err := r.records.StartRun(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{Claim: token, StartedAt: at,
+			Entry: record.RunEntry{Entry: 1, Task: "An earlier run of task " + id + "."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()), Task: id, Kind: record.PlaceStep,
+					Step: 1, Role: steps[0].Role, Agent: string(token), Generation: 1, StartedAt: &at}
+			}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := r.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *tasksRig) requirePublishedFirstTesterPass(task, head string) {
 	r.t.Helper()
 	var originalStep string
 	if err := r.st.Pool().QueryRow(r.t.Context(), `select record->>'id' from step_starts
-		where issue = $1 and task = 'c' and kind = 'step' and place = 1 and starts = 1`, r.key).Scan(&originalStep); err != nil || originalStep == "" {
+		where issue = $1 and task = 'c' and kind = 'step' and place = 1 and starts = 2`, r.key).Scan(&originalStep); err != nil || originalStep == "" {
 		r.t.Fatalf("read C's original tester's step record: %q (%v)", originalStep, err)
 	}
 	type attestation struct {
@@ -259,7 +384,7 @@ func (r *tasksRig) countOldTesterPass(c *stepClaimant, req api.HandoffCompleteRe
 func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItChooses(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
-	r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c", "d", "e"},
+	r.seedLegacyTasksPlan(tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 		needs: map[string][]string{"c": {"a", "b"}, "d": {"a"}, "e": {"c", "d"}},
 		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester", "d": "implementer reviewer", "e": "tester"}})
 	r.openGate(phase.Implementing)
@@ -275,6 +400,7 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	unchanged := r.dependentStepSnapshot("d")
 	r.workStep(starts["b"].agent, b)
 	tester, test := r.nextStep("C's first test")
+	r.prepareLegacyTask(tester, test, r.lasts["a"], r.lasts["b"])
 	old := r.repo.Head(t, test.branch)
 	failed := api.HandoffCompleteRequest{Summary: "A failed. B passed.", Commit: old, Verdict: "fail", FailedTasks: []string{"a"}}
 	failed.Report = r.report(tester.session, "test")
@@ -300,6 +426,7 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	if reread.task != "c" || rereader.token != tester.token || rereader.session != tester.session {
 		t.Fatal("C's corrected test did not retain its tester session")
 	}
+	r.prepareLegacyTask(rereader, reread, r.lasts["a"], r.lasts["b"])
 	corrected := r.repo.Head(t, reread.branch)
 	r.workStep(rereader, reread)
 	r.awaitInputHead(dependent, "passed", corrected)
@@ -314,7 +441,13 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	if !r.ancestor(continued, r.lasts["d"]) || !r.ancestor(corrected, r.lasts["d"]) {
 		t.Fatal("D's voluntary merge discarded its own work or omitted the attested head")
 	}
-	r.walkOn(nil)
+	for !r.done {
+		c, step := r.nextStep("the early dependent's remaining steps")
+		if step.task == "e" && step.phase == string(phase.Testing) {
+			r.prepareLegacyTask(c, step, corrected, r.lasts["d"])
+		}
+		r.workStep(c, step)
+	}
 	if !r.done || r.took("d", phase.Implementing) != 1 {
 		t.Fatal("the fully attested early-dependent walk did not finish without an automatic restart")
 	}

@@ -14,8 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -771,7 +771,7 @@ func seedOtherIssue(t *testing.T, database *store.Store) {
 	textversionstest.Commit(t, database, func(tx pgx.Tx) { textversionstest.InsertIssue(t, tx, 2, "Audit the verifiers") })
 }
 
-func commitComment(t *testing.T, database *store.Store, broker *events.Broker, issue string) committedEvent {
+func commitComment(t testing.TB, database *store.Store, broker *events.Broker, issue string) committedEvent {
 	t.Helper()
 	var committed committedEvent
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
@@ -781,7 +781,7 @@ func commitComment(t *testing.T, database *store.Store, broker *events.Broker, i
 	return committed
 }
 
-func appendComment(t *testing.T, tx pgx.Tx, broker *events.Broker, issue string, startedAt time.Time) int64 {
+func appendComment(t testing.TB, tx pgx.Tx, broker *events.Broker, issue string, startedAt time.Time) int64 {
 	t.Helper()
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	appended, err := broker.Append(t.Context(), tx, model.Event{IssueKey: &issue, Type: "comment.created", Actor: actor,
@@ -837,10 +837,11 @@ func readCursorRow(t *testing.T, database *store.Store) cursorRow {
 }
 
 type logLine struct {
-	Msg    string
-	First  int64
-	Cursor int64
-	Events int
+	Msg     string
+	First   int64
+	Cursor  int64
+	Events  int
+	Entries int64
 }
 
 func logLines(t *testing.T, logs *logtest.Buffer) []logLine {
@@ -854,26 +855,32 @@ func logLines(t *testing.T, logs *logtest.Buffer) []logLine {
 
 func batchLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	t.Helper()
+	return messageLines(t, logs, batchMessage)
+}
+
+func messageLines(t *testing.T, logs *logtest.Buffer, message string, keys ...string) []logLine {
+	t.Helper()
 	written := logs.String()
-	var batches []logLine
+	required := append([]string{"events", "first_event", "cursor"}, keys...)
+	var lines []logLine
 	for i, record := range logtest.JSONLines(t, written) {
 		line := logLineOf(record)
-		if line.Msg != batchMessage {
+		if line.Msg != message {
 			continue
 		}
 		var missing []string
-		for _, key := range []string{"events", "first_event", "cursor"} {
+		for _, key := range required {
 			if _, ok := record[key].(float64); !ok {
 				missing = append(missing, key)
 			}
 		}
 		if len(missing) > 0 {
-			t.Fatalf("line %d of the log, a batch line, holds no number at %s:\n%s",
-				i+1, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
+			t.Fatalf("line %d of the log, whose message is %q, holds no number at %s:\n%s",
+				i+1, message, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
 		}
-		batches = append(batches, line)
+		lines = append(lines, line)
 	}
-	return batches
+	return lines
 }
 
 func logLineOf(record map[string]any) logLine {
@@ -881,5 +888,6 @@ func logLineOf(record map[string]any) logLine {
 	first, _ := record["first_event"].(float64)
 	cursor, _ := record["cursor"].(float64)
 	batched, _ := record["events"].(float64)
-	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched)}
+	entries, _ := record["entries"].(float64)
+	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched), Entries: int64(entries)}
 }

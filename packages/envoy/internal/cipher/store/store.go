@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -66,6 +66,7 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
 	for _, opt := range opts {
 		opt(config)
 	}
@@ -163,7 +164,16 @@ func MigrationsDigest() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("digest the embedded migrations: %w", err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	migrations, err := loadMigrationSet(migrationFiles, earlierTexts)
+	if err != nil {
+		return "", fmt.Errorf("load the embedded migrations: %w", err)
+	}
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%s\x00", hex.EncodeToString(h.Sum(nil)))
+	for _, migration := range migrations {
+		fmt.Fprintf(digest, "%d %s\n", migration.Version, migration.AppliedChecksum())
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 const versionTable = "broker_schema_migrations"
@@ -200,12 +210,20 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateWith(ctx, fsys, pgmigrate.EarlierTexts{})
 }
 
-func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts) (err error) {
+func loadMigrationSet(fsys fs.FS, texts pgmigrate.EarlierTexts) ([]pgmigrate.Migration, error) {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return nil, err
 	}
 	if err := pgmigrate.RecordEarlierTexts(migrations, texts); err != nil {
+		return nil, err
+	}
+	return migrations, nil
+}
+
+func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.EarlierTexts) (err error) {
+	migrations, err := loadMigrationSet(fsys, texts)
+	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
 	hasConcurrent := false
@@ -235,25 +253,18 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}
 	run := s.locking.ForRun()
 	if err := run.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
-		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if err := lockAndPin(ctx, run, tx); err != nil {
-				return err
-			}
+		return inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 			return pgmigrate.EnsureIdentityColumns(ctx, tx, versionTable, nil)
 		})
 	}); err != nil {
 		return err
 	}
-	checkedConcurrent := false
 	for pos := 0; ; {
 		if err := run.BeforeStep("the transaction that applies the migrations not recorded in", versionTable); err != nil {
 			return err
 		}
 		var fixes []pgmigrate.Fix
-		err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-			if err := lockAndPin(ctx, run, tx); err != nil {
-				return err
-			}
+		err = inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `create table if not exists broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), `+pgmigrate.IdentityColumns+`)`); err != nil {
 				return fmt.Errorf("create broker_schema_migrations: %w", err)
 			}
@@ -268,17 +279,6 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			applied := make(map[int]bool, len(recorded))
 			for _, row := range recorded {
 				applied[row.Version] = true
-			}
-			if hasConcurrent && !checkedConcurrent {
-				for _, migration := range migrations {
-					if migration.NonTransactional && !applied[migration.Version] {
-						if _, err := pgmigrate.Load(fsys, "migrations"); err != nil {
-							return fmt.Errorf("migrations refused, none applied: %w", err)
-						}
-						break
-					}
-				}
-				checkedConcurrent = true
 			}
 			for pos < len(migrations) {
 				migration := migrations[pos]
@@ -313,10 +313,7 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 				return err
 			}
 			var fixes []pgmigrate.Fix
-			err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-				if err := lockAndPin(ctx, run, tx); err != nil {
-					return err
-				}
+			err := inMigrationLockTx(ctx, conn, run, func(tx pgx.Tx) error {
 				applied, reconciled, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 				if err != nil {
 					return pgmigrate.Labelled(versionTable, err)
@@ -339,14 +336,16 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	return nil
 }
 
-func lockAndPin(ctx context.Context, locking pgmigrate.Locking, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
-		return fmt.Errorf("lock migrations: %w", err)
-	}
-	if err := locking.Pin(ctx, tx); err != nil {
-		return fmt.Errorf("pin the runner's settings: %w", err)
-	}
-	return nil
+func inMigrationLockTx(ctx context.Context, conn *pgxpool.Conn, locking pgmigrate.Locking, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, int64(8330001)); err != nil {
+			return fmt.Errorf("lock migrations: %w", err)
+		}
+		if err := locking.Pin(ctx, tx); err != nil {
+			return fmt.Errorf("pin the runner's settings: %w", err)
+		}
+		return fn(tx)
+	})
 }
 
 func (s *Store) CheckVersions(ctx context.Context) (*pgmigrate.VersionCheck, error) {

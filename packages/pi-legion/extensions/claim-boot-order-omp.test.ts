@@ -58,7 +58,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 interface Turn {
   readonly request: Request;
@@ -107,6 +107,7 @@ interface Worker {
 async function startWorker(options: {
   readonly boundMs: number;
   readonly retryFirstDelayMs?: number;
+  readonly registerRetryBudgetMs?: number;
   readonly resetFirst?: boolean;
   readonly takeover?: boolean;
   readonly predecessor?: string;
@@ -342,6 +343,9 @@ globalThis.fetch = async (input, init) => {
         ...(options.retryFirstDelayMs === undefined
           ? {}
           : { LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS: String(options.retryFirstDelayMs) }),
+        ...(options.registerRetryBudgetMs === undefined
+          ? {}
+          : { LEGION_REGISTER_RETRY_BUDGET_MS: String(options.registerRetryBudgetMs) }),
         LEGION_CLAIM_RECORD_FILE: claimRecord,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
@@ -496,8 +500,10 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const deregistered: string[] = [];
+    const registerRetryBudgetMs = 2_000;
     const worker = await startWorker({
       boundMs: 120_000,
+      registerRetryBudgetMs,
       daemonURL: refusingOrigin(),
       onDeregister: (session) => deregistered.push(session),
     });
@@ -505,7 +511,9 @@ test.skipIf(skip)(
     expect(await worker.exited).not.toBe(0);
     expect(deregistered).toHaveLength(1);
     expect(worker.turns).toEqual([]);
-    expect(await worker.stderrAtExit()).toContain("claims/register did not answer within");
+    expect(await worker.stderrAtExit()).toContain(
+      `claims/register did not answer within ${registerRetryBudgetMs} ms`
+    );
   },
   COLD_PANE_GUARD_MS
 );
@@ -563,7 +571,7 @@ test.skipIf(skip)(
     expect(worker.armedBeforeReady()).toBe(false);
     read.reply("Read the task and the message.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -571,7 +579,7 @@ test.skipIf(skip)(
   "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
-    const boundMs = 5_000;
+    const boundMs = 1_000;
     const worker = await startWorker({ boundMs });
 
     const woken = await worker.nextTurn("the turn the kept message started");
@@ -590,7 +598,7 @@ test.skipIf(skip)(
     expect(worker.turns).toHaveLength(1);
     woken.reply("Read the message.");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -611,7 +619,7 @@ test.skipIf(skip)(
     expect(contested.claimCount()).toBe(2);
     expect(contested.holder()).toBe("ses_other");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 test.skipIf(skip)(
@@ -624,7 +632,7 @@ test.skipIf(skip)(
     expect(worker.holder()).not.toBe("ses_predecessor");
     process.kill(worker.pid, 0);
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 // If this test fails because it is brittle, delete it.
@@ -655,7 +663,7 @@ test.skipIf(skip)(
     expect(contested.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
     expect(contested.holder()).toBe("ses_other");
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );
 
 const RETRY_FIRST_DELAY_MS = 50;
@@ -684,5 +692,5 @@ test.skipIf(skip)(
       `claim of Envoy role ${CLAIM_TOKEN} was answered 503 at attempt 1; claiming it again in ${RETRY_FIRST_DELAY_MS} ms`
     );
   },
-  COLD_PANE_GUARD_MS
+  300_000
 );

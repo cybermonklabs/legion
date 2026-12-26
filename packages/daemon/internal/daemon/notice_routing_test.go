@@ -158,7 +158,7 @@ func createArchitectClaim(t *testing.T, sup *supervisor, issue string, state sup
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue, Role: claim.RoleArchitect,
 		State: state, SuspendedBy: source,
-	}, ""); err != nil {
+	}); err != nil {
 		t.Fatalf("create the architect claim of %s in %s, suspended by %q: %v", issue, state, source, err)
 	}
 	return token
@@ -231,8 +231,8 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "a child whose parent is in another tree", issue: "LEGION-5", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is not recorded", issue: "LEGION-4", kind: "child-closed", owner: "LEGION-1"},
 		{name: "the close of a child whose parent is in another tree", issue: "LEGION-5", kind: "child-status", owner: "LEGION-1"},
-		{name: "an ancestor's resting-root notice under its running sub-architect", issue: "LEGION-2", kind: "resting-root", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
-		{name: "an ancestor's resting-root notice with no sub-architect", issue: "LEGION-2", kind: "resting-root", owner: "LEGION-1"},
+		{name: "a design-basis notice for a running sub-architect", issue: "LEGION-2", kind: "basis-ended", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
+		{name: "a design-basis notice with no sub-architect", issue: "LEGION-2", kind: "basis-ended", owner: "LEGION-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			states := map[claim.Token]supervise.ClaimState{
@@ -481,9 +481,8 @@ func TestNoNoticeWaitsOnASuspendedSubArchitect(t *testing.T) {
 func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 	t.Parallel()
 	childClosed := record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-2 is done"}
-	restingRoot := record.Notice{Kind: "resting-root", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-1/spec",
-		Reason: "An ancestor's approval opened the spec step of LEGION-208. A person approved version 3 of the primary document of LEGION-1. " +
-			"LEGION-208 rests on this approval. The checks of LEGION-208 serve these requirements of LEGION-1: dispatch://LEGION-1/spec#b-p2@v3."}
+	basisEnded := record.Notice{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Ref: "dispatch://LEGION-208/spec",
+		Reason: "The approval request of LEGION-208's spec ended. LEGION-1 no longer waits for it."}
 	for _, tc := range []struct {
 		name    string
 		state   supervise.ClaimState
@@ -494,9 +493,9 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 		{name: "the architect's claim retired", state: supervise.StateRetired, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
 		{name: "the tree lingers before its architect's suspend ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
-		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateRetired, issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
+		{name: "a basis notice with no architect claim", issue: "LEGION-1", notice: basisEnded},
+		{name: "a basis notice for a retired architect", state: supervise.StateRetired, issue: "LEGION-1", notice: basisEnded},
+		{name: "a basis notice for a failed architect", state: supervise.StateFailed, issue: "LEGION-1", notice: basisEnded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)

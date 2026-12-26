@@ -43,7 +43,6 @@ type FlowReading struct {
 	Reasons   []string `json:"reasons"`
 }
 
-// FlowReadingsTx uses one repository mapping for the run rows and the counts they explain.
 func (s *Postgres) FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) ([]FlowRun, []FlowReading, error) {
 	runs, err := s.FlowRunsTx(ctx, tx, project, at)
 	if err != nil {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -24,7 +24,7 @@ func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "key-a")
-	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

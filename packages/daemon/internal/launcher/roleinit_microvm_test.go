@@ -53,6 +53,7 @@ type microVMAgentPlan struct {
 	IgnoreTerm  bool
 	NotDumpable bool
 	Run         string
+	Files       []string
 	Deadline    time.Time
 }
 
@@ -374,9 +375,10 @@ func TestMicroVMRoleStageHelper(t *testing.T) {
 }
 
 type microVMStage struct {
-	t     *testing.T
-	plan  microVMPlan
-	cover RoleCover
+	t      *testing.T
+	plan   microVMPlan
+	cover  RoleCover
+	launch roleInitLauncher
 }
 
 func runMicroVMStage(t *testing.T, plan microVMPlan) error {
@@ -386,8 +388,7 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 	if err := mountTmpfs(plan.Mount, "size=32m"); err != nil {
 		return err
 	}
-	roleInitLaunch = roleInitHelperLaunch(t, stageSelf)
-	s := &microVMStage{t: t, plan: plan, cover: RoleCover{
+	s := &microVMStage{t: t, plan: plan, launch: roleInitHelperLaunch(t, stageSelf), cover: RoleCover{
 		RolesDir: filepath.Join(plan.Mount, "roles"), Home: filepath.Join(plan.Mount, "home"),
 		HomeMounts: filepath.Join(plan.Mount, "home-mounts"), FixedRoot: filepath.Join(plan.Mount, "fixed"),
 	}}
@@ -409,6 +410,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.dumpable()
 	case "admin":
 		return s.admin()
+	case "store-token":
+		return s.storeToken()
 	}
 	return fmt.Errorf("no stage case %q", plan.Case)
 }
@@ -729,6 +732,8 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = standAsAgentOfItsCommand(t, plan, say)
 	case "admin":
 		err = reachVWSSockets(plan, say)
+	case "store-token":
+		readStoreToken(plan, say)
 	default:
 		err = fmt.Errorf("no agent case %q", plan.Case)
 	}

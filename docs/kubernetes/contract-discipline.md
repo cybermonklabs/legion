@@ -24,8 +24,10 @@ So each `plugin-refresh` wake in the pacing holds a credit, and the lane never h
 A start that waits for the session store or for the pod's update round gives its credit back, because that wait can take hours.
 The retry of that start waits as a plain `launch` wake.
 The pass re-reads the machines' own waiting wakes at every orphan sweep and corrects the count, and the sweep posts the next credits' worth, so a fleet of N stale sessions drains in about N ÷ rate minutes.
-A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing. The refresh gate grants every request, and the pass admits every stale claim in one tick.
-Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work; `claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
+A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing.
+The refresh gate grants every request, and the pass admits every stale claim in one tick.
+Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work;
+`claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
 
 Two relaunches stand outside the gate.
 The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push, and its wake is exempt from the pacing altogether, so an operator reads a running wave through the one session that comes back ahead of it.
@@ -100,7 +102,7 @@ Such a pane is decided by the same lane as any other pane: a relaunch onto the c
 A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon is relaunching
 this process onto the current plugin` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
 Its other calls get the same sentence — a claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}` — logged `api: refused a call from a process on another plugin contract`;
-the operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
+the operator's own controller instead gets `…: run legion controller start with legion and legiond from this daemon's release`, since there is no pod for the daemon to relaunch it in.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod's idle release, or until the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
@@ -138,6 +140,8 @@ A pod recorded at the floor or above it gets no floor kind, and neither does a p
 A release raises the floor when a pod made by an older daemon can no longer run a role under it: for example a break in that pod's launcher, its shim, its `workspace-init`, its gh wrapper, the tokens it gets, or its Oh My Pi loading the daemon's plugin pair.
 A release that breaks a pod with no record raises the floor above the first floor.
 A release that raises no floor reaches each running issue pod at its idle release, when the issue's next pod is made on the configured image ([Idle release](idle-release.md#idle-release)).
+An Oh My Pi Resume into a kept issue pod whose template records a contract other than this daemon's, or one that does not read as a number, installs the pair above, so the relaunched process registers on this daemon's contract even where the claim's own record names it already, as after a prompt-failure retire.
+A pod that records this daemon's contract installs nothing, whatever image it runs, and a pod with no record is judged by its image.
 The controller's pod is outside the floor: no round covers it, and its next launch that installs no plugin replaces it on another image ([Pinning a release that drops what a running pod still uses](pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 
 The contract floor is the `one-call-completion` entry (id 20261218082828):
@@ -172,7 +176,7 @@ The optional `legion review-read file`, `legion review-read diff` and `legion re
 Their input bounds and verification checks apply only to the helper, not to other tools or directories.
 A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
 
-Before sending a task or merge-forward message after the recorded head moves, the daemon starts another generation of the review role in the same session (`supervise.ReviewHeadMoved`).
+Before sending a review task or a conflict notice to the reviewer after the recorded head moves, the daemon starts another generation of the review role in the same session (`supervise.ReviewHeadMoved`).
 The daemon also checks for a changed recorded head when the review role's own turn ends.
 The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
@@ -207,6 +211,10 @@ A task or message held for such a role whose process runs in the pod dates that 
 The daemon logs the wait once for the pod:
 `supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role`.
 This does not raise the project's general API floor, and it delays no reviewer, tester, implementer, architect or controller start.
+
+A review at a SHA-256 repository's 64-digit head needs a pod made at or above contract entry `20261224203006_sha256-review-heads`, whose role-init prepares such a head (`sandbox.Contracts.SHA256ReviewHeadsGap`); an older pod's role-init refuses any head but 40 digits, for every review role, the built-in reviewer included.
+The Sandbox runtime refuses a review launch at a 64-digit head into an older pod until the pod's update round replaces it (`reviewRoleAwaitsCommits`), and the daemon's pod-update sweep gives that missing capability as a reason for each claim whose launch waits on the pod at a 64-digit head (`sha256ReviewHeadsDrift`, `internal/daemon/podupdate.go`), so the normal update round opens over it and the launch starts in the replacement.
+A review at a 40-digit head still starts in an older pod.
 
 Pin the daemon and matching worker image together.
 A retained pod on another image whose maker is below the task-branch-adoption threshold resumes no Oh My Pi session (`resumeDirectoryUnknown`); the claim starts a fresh session instead ([Resume](session-store.md#resume)).

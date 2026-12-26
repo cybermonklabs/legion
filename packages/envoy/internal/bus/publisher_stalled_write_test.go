@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -258,7 +258,7 @@ func TestAStoredPublishKeepsItsBoundWhileAConnectionEventWaitsForAStalledWrite(t
 		_, err := client.PublishReportingDuplicateWithin(context.Background(), item)
 		published <- err
 	}()
-	end := start.Add(publishBound)
+	end := start.Add(PublishBound)
 	clock.AwaitArmedAt(t, "the stored publish's bound", end)
 	clock.Set(end.Add(-time.Nanosecond))
 	select {

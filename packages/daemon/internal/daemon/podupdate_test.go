@@ -190,9 +190,8 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
-		applySweepFacts: w.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	var pace supervise.WakePace
@@ -1088,7 +1087,7 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 				rig.awaitClaim(role, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
@@ -1446,7 +1445,7 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 				t.Fatalf("ReplacePod called %d times, want %d: this is not the end under test", len(calls), tc.replacements)
 			}
 			if sent := conn.Prompts()[before:]; len(sent) != 0 {
-				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody, and what prompts this worker is the silence sweep a bound later",
+				t.Fatalf("the worker was sent %+v as the round ended, want nothing: the end of a round prompts nobody",
 					sent)
 			}
 		})
@@ -1508,9 +1507,8 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(sup.stop)
 	s := &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
-		applySweepFacts: r.s.applySweepFacts,
-		refreshGate:     supervise.NewRefreshGate(0),
-		planRole:        planRoleOf(st),
+		refreshGate: supervise.NewRefreshGate(0),
+		planRole:    planRoleOf(st),
 	}
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	stored, err := sup.EveryClaimOfProject(r.ctx)

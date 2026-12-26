@@ -370,6 +370,18 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		return true, nil
 	}
 	queue := func(ctx context.Context, tx pgx.Tx) error {
+		if notice.GoalCheck != nil {
+			pending, err := r.records.GoalCheckNoticePending(ctx, tx, issue, notice.GoalCheck.Opening, reported.claims)
+			if err != nil || pending {
+				if pending {
+					pg.OnCommit(ctx, func() {
+						r.log.Info("outbox goal-check notice not re-held: another notice of its opening already waits",
+							"issue", issue, "key", key, "opening", notice.GoalCheck.Opening)
+					})
+				}
+				return err
+			}
+		}
 		if notice.CatchUp != nil && notice.CatchUp.Kept != nil && reported.claims != 0 {
 			id, err := r.records.EnqueueID(ctx, tx, row)
 			if err != nil {
@@ -467,14 +479,15 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false, nil
 	}
-	var notice record.Notice
-	decoder := json.NewDecoder(strings.NewReader(exception.Payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&notice); err != nil {
+	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
+	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
-	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
-	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
+		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
+	})
+	notice, isNotice := payload.(record.Notice)
+	if err != nil || !isNotice || kind != notice.Kind {
 		return reportedNotice{}, false, nil
 	}
 	if !createdAt.IsZero() {

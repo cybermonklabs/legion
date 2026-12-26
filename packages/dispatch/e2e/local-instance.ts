@@ -3,11 +3,11 @@ import { fileURLToPath } from "node:url";
 import { harnessVariables } from "./harness-ports";
 import { entryChunkOf, harnessProcessCount, webDistOf } from "./harness-processes";
 import { type Harness, startHarness } from "./harness-start";
+import { handOverMessage } from "./local-instance-hand-over";
 import {
   agentViewRefusal,
   awaitPostgres,
   databaseUrlRefusal,
-  handOverMessage,
   Interrupted,
   type PostgresProbe,
   Supervisor,
@@ -135,7 +135,8 @@ try {
   console.log("Stopping the Dispatch local instance.");
 } catch (error) {
   if (error instanceof Interrupted) {
-    console.error("dispatch:local interrupted before the instance was up");
+    const why = ["", "interrupted"].includes(error.message) ? "" : `: ${error.message}`;
+    console.error(`dispatch:local interrupted before the instance was up${why}`);
     exitCode = 130;
   } else {
     console.error(

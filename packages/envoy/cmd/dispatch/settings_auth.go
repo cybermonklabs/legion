@@ -46,9 +46,10 @@ var _ = declareSettingGroup(settingGroup{
 				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. " +
 				"When any service-account list has entries, a verified token is admitted only on the routes for a list " +
 				"that names its subject and issuer: repository reads here, membership and person reads for " +
-				"`DISPATCH_ACCESS_ACCOUNTS`, and consume and assign for `DISPATCH_SESSION_MOVE_CONSUMERS`. Other API routes " +
-				"and `GET /ws/live` return `401 UNAUTHORIZED`; paths that read no credentials are unchanged. With all " +
-				"lists empty, a token from one bare issuer URL is not restricted by these lists. With named issuers, " +
+				"`DISPATCH_ACCESS_ACCOUNTS`, consume and assign for `DISPATCH_SESSION_MOVE_CONSUMERS`, and privacy state and " +
+				"acknowledgements for `DISPATCH_PRIVACY_STORES`. Other API routes and `GET /ws/live` return `401 UNAUTHORIZED`. " +
+				"Paths that read no credentials are unchanged. With all lists empty, a token from one bare issuer URL is " +
+				"not restricted by these lists outside the privacy-store routes, which always require an entry. With named issuers, " +
 				"only listed tokens are admitted: an actor records its subject alone, and two clusters can run " +
 				"service accounts of the same name."},
 		{Name: "DISPATCH_SESSION_MOVE_CONSUMERS", Required: "no",
@@ -64,6 +65,8 @@ var _ = declareSettingGroup(settingGroup{
 				"unless another list also names it."},
 		{Name: "DISPATCH_EXCLUSION_ROSTER_READERS", Required: "no",
 			Description: "Whitespace-separated `PROJECT=service` entries authorizing only `GET /api/v2/projects/{key}/exclusion-roster` for their exact project. The broker must verify a read-only credential naming that service and a session of the same name, no person and no project scope. Wildcards, duplicate projects and malformed entries refuse startup. Unset, no caller may read a roster."},
+		{Name: "DISPATCH_DEPLOY_RECORDER_ROWS", Default: "no deploy recorder grants", Required: "no",
+			Description: "Whitespace-separated `SERVICE=SESSION=REPO=PROGRAM` entries naming the verified workflow service and session allowed to write each repository and program with a deploy-only token. A malformed entry or a repeated repository and program refuses startup. Unset, deploy-only tokens can read their own identity but cannot record a deploy."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

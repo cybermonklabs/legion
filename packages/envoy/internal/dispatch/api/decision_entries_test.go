@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -137,7 +138,7 @@ const (
 func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, block_refs, document_block_versions`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze artifacts, asks, graph_nodes, graph_tuples, document_blocks, block_refs, document_block_versions`); err != nil {
 		t.Fatalf("analyze the tables the plan reads: %v", err)
 	}
 	tx, err := database.Pool.Begin(ctx)
@@ -220,6 +221,18 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 
 	if copied := currentTies(t, database, notes.address("a1"), graphstore.TupleCopiedFrom); len(copied) != 1 || copied[0].ToKind != graphstore.KindAsk || copied[0].ToID != answered {
 		t.Fatalf("notes.md's a1 states the copied_from %s, want one, to the answered ask %s: the copy this case reads", tuplesText(copied), answered)
+	}
+
+	onlyNotes := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?document="+notes.id, nil, "alice")
+	if onlyNotes.Code != http.StatusOK {
+		t.Fatalf("read asks on the notes: %d %s", onlyNotes.Code, onlyNotes.Body)
+	}
+	var noteAsks []string
+	for _, row := range decodeBody[[]issueAskRow](t, onlyNotes) {
+		noteAsks = append(noteAsks, row.ID)
+	}
+	if !slices.Equal(noteAsks, []string{answered, openInNotes}) {
+		t.Errorf("notes asks %v, want the copied answered ask and the notes' own open ask", noteAsks)
 	}
 
 	entries := readEntries(t, handler, issue.Key)
@@ -844,6 +857,11 @@ func (r cliRun) String() string {
 
 func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	t.Helper()
+	return runDispatchCLIAs(t, url, decidingSession, args...)
+}
+
+func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
@@ -859,7 +877,7 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 		"HOME=" + home,
 		"DISPATCH_STATE_DIR=" + home,
 		"DISPATCH_HOST=omp",
-		"DISPATCH_SESSION_ID=" + decidingSession,
+		"DISPATCH_SESSION_ID=" + session,
 		"DISPATCH_URL=" + url,
 		"DISPATCH_TOKEN=agent-token",
 	}
@@ -1240,6 +1258,58 @@ func (f *staleFixture) requireStale(what string, want bool) {
 	entry := requireEntry(f.t, readEntries(f.t, f.handler, f.issue.Key), "the agent's decision", refs.BlockNodeKind+":"+f.node)
 	if link := shapedLink(f.t, entry, f.spec.address("r1")); link.Stale != want {
 		f.t.Errorf("%s: the link of %s to %s reads stale %t, want %t: %s", what, f.node, f.spec.address("r1"), link.Stale, want, asJSON(f.t, link))
+	}
+}
+
+func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
+	t.Parallel()
+	fixture := newStaleFixture(t, "Use REST.")
+	agentUploadAs(t, fixture.handler, fixture.issue.Key, "other.md",
+		":::decision{#other}\nAn unrelated decision.\n:::\n", nil)
+	fixture.reword("A changed requirement.")
+	fixture.say("Use gRPC.")
+	fixture.requireStale("control: the full read finds the stale mark", true)
+	path := "/api/v1/issues/" + fixture.issue.Key + "/decisions"
+	full := dispatchRequest(t, fixture.handler, http.MethodGet, path, nil, "alice")
+	if full.Code != http.StatusOK || len(decodeBody[issueDecisions](t, full).Entries) != 2 {
+		t.Fatalf("control: expected both decisions: %d %s", full.Code, full.Body)
+	}
+	narrow := dispatchRequest(t, fixture.handler, http.MethodGet, path+"?view=spec-marks", nil, "alice")
+	if narrow.Code != http.StatusOK {
+		t.Fatalf("read the Spec marks: %d %s", narrow.Code, narrow.Body)
+	}
+	view := decodeBody[issueDecisions](t, narrow)
+	if len(view.Entries) != 1 || len(view.Decisions) != 0 || len(view.OpenQuestions) != 0 ||
+		narrow.Body.Len() >= full.Body.Len() {
+		t.Fatalf("Spec needs only the decision that shaped it, not duplicate Decisions or questions; got %d entries, %d decisions, %d questions, %d bytes vs %d",
+			len(view.Entries), len(view.Decisions), len(view.OpenQuestions), narrow.Body.Len(), full.Body.Len())
+	}
+	if link := shapedLink(t, view.Entries[0], fixture.spec.address("r1")); !link.Stale {
+		t.Fatalf("Spec lost the stale indication: %+v", link)
+	}
+}
+
+func TestSpecMarksReadKeepsAllLinksOnASharedDecision(t *testing.T) {
+	t.Parallel()
+	fixture := newStaleFixture(t, "Use REST.")
+	key := fixture.issue.Key
+	agentUploadAs(t, fixture.handler, key, "notes.md",
+		":::requirement{#outside}\nAnother document's statement.\n:::\n", nil)
+	agentUploadAs(t, fixture.handler, key, "shared.md",
+		":::decision{#both shaped=\"dispatch://"+key+"/spec#b-r1 dispatch://"+key+"/artifact/notes-md#b-outside\"}\nA choice for both documents.\n:::\n", nil)
+	node := refs.BlockNodeKind + ":" + key + "/shared-md#both"
+	full := requireEntry(t, readEntries(t, fixture.handler, key), "the two-document decision", node)
+	want := []string{key + "/notes-md#outside", fixture.spec.address("r1")}
+	if !slices.Equal(shapedTargets(full), want) {
+		t.Fatalf("control: the full decision must have both links: got %v want %v", shapedTargets(full), want)
+	}
+	response := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues/"+key+"/decisions?view=spec-marks", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the Spec marks: %d %s", response.Code, response.Body)
+	}
+	scoped := requireEntry(t, decodeBody[issueDecisions](t, response).Entries, "the shared decision on Spec", node)
+	if !reflect.DeepEqual(scoped.Shaped, full.Shaped) {
+		t.Fatalf("the shared decision lost links in the Spec response: got %v want %v", shapedTargets(scoped), want)
 	}
 }
 

@@ -26,6 +26,7 @@ import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
+import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   textMutedOnCanvas,
@@ -84,7 +85,6 @@ import {
 import { DraftOffer } from "./KeptDraftOffers";
 import { GoneReply, KeptReply } from "./KeptReply";
 import { MentionComposer } from "./MentionComposer";
-import { useNearCards } from "./near-cards";
 import { TabAgents, TabValuesContext, useTabValuesStore } from "./tab-values";
 import { useFollowLatest } from "./use-follow-latest";
 import { threadRepliesSendKey, threadReplySendKey, usePhoneThread } from "./usePhoneThread";
@@ -127,8 +127,9 @@ export const ConversationTab = memo(function ConversationTab({
   const comments = useInfiniteQuery(conversationCommentsQuery(issueKey));
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = comments;
   useEffect(() => {
-    if (hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
-  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
+    if (hasNextPage && !isFetching && !isFetchNextPageError)
+      void fetchNextPage({ cancelRefetch: false });
+  });
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
   const messages = useQuery({
@@ -340,7 +341,7 @@ export const ConversationTab = memo(function ConversationTab({
     }),
     [turnList]
   );
-  const nearCards = useNearCards(turnList);
+  const nearCards = useNearCards(turnList, { attribute: "data-turn", root: null });
   const follow = useFollowLatest({
     enabled: visible,
     latestItemSeq,
@@ -422,8 +423,6 @@ export const ConversationTab = memo(function ConversationTab({
     resetKey: `${issueKey} ${newestId ?? ""} ${headSeq}`,
     shouldDwell: () => headSeq > Math.max(lastReadSeq, read?.seq ?? 0),
   });
-  // The mark's answer goes over any read of the state still out, which was asked before it and
-  // would put back the conversation's unread mark (`replaceQueryData`).
   useSendMarkOnce({
     mark: read === undefined ? undefined : { key: `${read.issueKey} ${read.seq}`, value: read },
     onSuccess: (next, mark) =>

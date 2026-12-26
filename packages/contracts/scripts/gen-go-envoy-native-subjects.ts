@@ -25,12 +25,18 @@ import {
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
+  ENVOY_INBOX_ROOT,
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_MARK_OWNER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_OWNER_WAKE_PREFIX,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
+  ENVOY_ROLE_CHAIN_CALLERS,
+  ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
+  ENVOY_ROLE_CHAIN_VERB,
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_ROLE_SERVICE_PREFIX,
@@ -44,7 +50,7 @@ import {
   KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
-import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
+import { goNamedValues, goRegexp, goWordList } from "./gen-go-words";
 
 export function renderEnvoyNativeSubjectsGo(): string {
   const replaced = SUBJECT_SEGMENT_REPLACED.map((character) => JSON.stringify(character)).join(
@@ -75,6 +81,8 @@ const (
 	ContextSyncSubject = ${JSON.stringify(ENVOY_CONTEXT_SYNC_SUBJECT)}
 	RetirePrefix = ${JSON.stringify(ENVOY_RETIRE_PREFIX)}
 	CopyFencePrefix = ${JSON.stringify(ENVOY_COPY_FENCE_PREFIX)}
+	MarkOwnerPrefix = ${JSON.stringify(ENVOY_MARK_OWNER_PREFIX)}
+	OwnerWakePrefix = ${JSON.stringify(ENVOY_OWNER_WAKE_PREFIX)}
 	DeadLetterPrefix = ${JSON.stringify(ENVOY_DEAD_LETTER_PREFIX)}
 	RoleDeadLetterPrefix = ${JSON.stringify(ENVOY_ROLE_DEAD_LETTER_PREFIX)}
 	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
@@ -131,6 +139,30 @@ const CatchupVerbMaxBytes = ${ENVOY_CATCHUP_VERB_MAX_BYTES}
 
 var catchupVerbPattern = ${goRegexp(ENVOY_CATCHUP_VERB_PATTERN)}
 
+// RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
+// envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
+const RoleChainVerb = ${JSON.stringify(ENVOY_ROLE_CHAIN_VERB)}
+
+// The callers of the chain endpoint, each a token of its request subject and reply prefix.
+// Generated from ENVOY_ROLE_CHAIN_CALLERS.
+${goWordList("RoleChainCaller", "roleChainCallers", "caller", "ENVOY_ROLE_CHAIN_CALLERS", ENVOY_ROLE_CHAIN_CALLERS)}
+
+// inboxRoot opens each reply prefix of a native client, and a chain caller's reply prefix is
+// <root><caller>.<identity>. It is unexported because natsgrant.ReplyRoot already names the
+// root. Generated from ENVOY_INBOX_ROOT.
+const inboxRoot = ${JSON.stringify(ENVOY_INBOX_ROOT)}
+
+// RoleChainIdentityMaxBytes is the most bytes a chain caller's identity holds: the largest
+// identity for which the reply subject of a chain request fits SubjectMaxBytes, and the PUB and
+// HPUB lines a caller sends with its request subject and that reply subject, measured whole (the
+// verb, spaces and closing CRLF), fit NatsMaxControlLineBytes. The HPUB line sets it:
+// HPUB <subject> <reply> <header size> <total size>\\r\\n with the request subject, 34 bytes besides
+// the identity (envoy.roles.v1.successors.catchup.), the reply subject, 87
+// besides it (_INBOX_envoy.catchup. and NativeReplySuffixMaxBytes), and both sizes at
+// NatsSizeFieldMaxDigits: 4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤
+// 4,096, so id ≤ 1,973. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
+const RoleChainIdentityMaxBytes = ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES}
+
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
 // AGENT_INPUT_VERSION.
@@ -140,12 +172,7 @@ const (
 )
 
 // The kinds of an agent input. Generated from AGENT_INPUT_KINDS.
-const (
-${goNamedValues("AgentInput", AGENT_INPUT_KINDS)}
-)
-
-// agentInputKinds is every kind, in AGENT_INPUT_KINDS's order.
-var agentInputKinds = []string{${AGENT_INPUT_KINDS.map((kind) => `AgentInput${goWord(kind)}`).join(", ")}}
+${goWordList("AgentInput", "agentInputKinds", "kind", "AGENT_INPUT_KINDS", AGENT_INPUT_KINDS)}
 
 // The three classes ParseAgentInputSubject tells a subject apart as. Generated from
 // AGENT_INPUT_IN_FAMILY, AGENT_INPUT_MALFORMED and AGENT_INPUT_OUTSIDE.
@@ -166,12 +193,7 @@ ${goNamedValues("AgentInputMalformed", AGENT_INPUT_MALFORMED_REASONS)}
 // AGENT_INPUT_REFUSAL_CASES.
 const AgentInputRefused = ${JSON.stringify(AGENT_INPUT_REFUSED)}
 
-const (
-${goNamedValues("AgentInputRefusal", AGENT_INPUT_REFUSAL_CASES)}
-)
-
-// agentInputRefusalCases is every case, in AGENT_INPUT_REFUSAL_CASES's order.
-var agentInputRefusalCases = []string{${AGENT_INPUT_REFUSAL_CASES.map((refusal) => `AgentInputRefusal${goWord(refusal)}`).join(", ")}}
+${goWordList("AgentInputRefusal", "agentInputRefusalCases", "case", "AGENT_INPUT_REFUSAL_CASES", AGENT_INPUT_REFUSAL_CASES)}
 
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.

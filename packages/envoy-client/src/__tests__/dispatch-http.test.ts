@@ -7,9 +7,12 @@ import {
   type ItemBlocks,
   type Sleep,
   sleep,
+  TRANSACTION_OUTCOME_UNKNOWN,
+  TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -495,6 +498,33 @@ describe("DispatchClient", () => {
       suggestion: { replace_with: "final" },
       actor,
     });
+  });
+
+  test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
+    const { fetchImpl, requests } = fakeFetch(
+      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+    );
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.getReferences({
+      from: "dispatch://ACME/component/web",
+      kind: ["depends_on"],
+      dependencyKind: "runtime",
+    });
+    await client.getReferences({ to: "dispatch://ACME/component/server", dependencyKind: "build" });
+    await client.getReferences({ from: "dispatch://ACME/component/web", kind: ["depends_on"] });
+
+    expect(
+      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
+    ).toEqual([
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
+      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+    ]);
   });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
@@ -2345,7 +2375,7 @@ describe("DispatchClient waits out Retry-After", () => {
         }
       );
       const call = client.getIssue("DSP-1").catch((caught: unknown) => caught);
-      await waiting.promise;
+      await settled("the dispatch retry pause to start", waiting.promise);
       controller.abort(reason);
       return { error: await call, requests, pauses };
     }
@@ -2564,6 +2594,87 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(keysOf(requests)).toEqual([undefined]);
     expect(state.waits).toEqual([]);
   });
+
+  test("a DELETE answered 503 TRANSACTION_TIMEOUT is not sent again and ends as Dispatch's refusal", async () => {
+    const { fetchImpl, requests } = fakeFetch([refusal(503, TRANSACTION_TIMEOUT)]);
+    const { state, writeRetry } = fakeClock();
+
+    const error = await retryClient(fetchImpl, writeRetry)
+      .deleteArtifact("doc-1", actor)
+      .then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+    expect(error).toBeInstanceOf(DispatchServiceError);
+    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+    expect(error).toMatchObject({ code: TRANSACTION_TIMEOUT, status: 503, fromDispatch: true });
+    expect(writeOutcomeUnknown(error)).toBe(false);
+    expect(requests).toHaveLength(1);
+    expect(state.waits).toEqual([]);
+  });
+
+  test.each([
+    {
+      code: TRANSACTION_TIMEOUT,
+      says: ["wrote nothing", "is safe"],
+      saysNot: ["may or may not have taken effect"],
+    },
+    {
+      code: TRANSACTION_OUTCOME_UNKNOWN,
+      says: ["outcome is unknown", "is safe"],
+      saysNot: ["may or may not have taken effect"],
+    },
+    { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
+  ])(
+    "a keyed POST whose every attempt Dispatch answered 503 $code",
+    async ({ code, says, saysNot }) => {
+      const keyed = keyedDispatch(
+        Array.from({ length: 5 }, () => (key: string) => refusal(503, code, undefined, key))
+      );
+      const { state, writeRetry } = fakeClock();
+
+      const error = await unsettled(
+        retryClient(keyed.fetchImpl, writeRetry).restoreArtifact("doc-1", actor)
+      );
+
+      const keys = keysOf(keyed.requests);
+      expect(keys).toEqual(Array.from({ length: 5 }, () => keys[0]));
+      expect(error.key).toBe(keys[0] ?? "");
+      expect(error.attempts).toBe(5);
+      expect(error.last).toMatchObject({ code, status: 503 });
+      expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+      for (const words of says) expect(error.message).toContain(words);
+      for (const words of saysNot) expect(error.message).not.toContain(words);
+      if (code !== "DATABASE_BUSY") expect(error.message).toContain(`Idempotency-Key ${error.key}`);
+    }
+  );
+
+  test.each([
+    {
+      code: TRANSACTION_OUTCOME_UNKNOWN,
+      says: ["outcome is unknown", "sending it again is safe"],
+      saysNot: ["may or may not have taken effect", "Idempotency-Key"],
+    },
+    { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
+  ])(
+    "a DELETE answered 503 $code is sent once and ends unsettled",
+    async ({ code, says, saysNot }) => {
+      const { fetchImpl, requests } = fakeFetch([refusal(503, code)]);
+      const { state, writeRetry } = fakeClock();
+
+      const error = await unsettled(
+        retryClient(fetchImpl, writeRetry).deleteArtifact("doc-1", actor)
+      );
+
+      expect(error.attempts).toBe(1);
+      expect(error.key).toBeUndefined();
+      expect(error.last).toMatchObject({ code, status: 503 });
+      expect(requests).toHaveLength(1);
+      expect(state.waits).toEqual([]);
+      for (const words of says) expect(error.message).toContain(words);
+      for (const words of saysNot) expect(error.message).not.toContain(words);
+    }
+  );
 
   test.each([
     ["a PUT", (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor)],

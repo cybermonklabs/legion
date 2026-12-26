@@ -204,7 +204,11 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				}
 				return fmt.Errorf("the role's %s directory: %w", filepath.Base(source), err)
 			}
-			if err := place(func() error { return bindMount(source, path) }); err != nil {
+			bind := bindMount
+			if replaced.readOnly {
+				bind = bindReadOnly
+			}
+			if err := place(func() error { return bind(source, path) }); err != nil {
 				return fmt.Errorf("bind %s at %s: %w", source, path, err)
 			}
 		case roleOverlaid:
@@ -214,7 +218,7 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 				return fmt.Errorf("give the role its own %s: %w", path, err)
 			}
 		case roleTerminals:
-			return privateTerminals(path)
+			return privateTerminals(path, cfg.systemPath("dev/ptmx"))
 		case roleQueues:
 			return privateQueues(path)
 		case roleHidden:
@@ -243,11 +247,10 @@ type homeLayer struct {
 
 const homeLayerOptions = "size=256m,mode=0755"
 
-func privateTerminals(pts string) error {
+func privateTerminals(pts, ptmx string) error {
 	if err := unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666"); err != nil {
 		return fmt.Errorf("give the role its own %s: %w", pts, err)
 	}
-	ptmx := systemPath("dev/ptmx")
 	info, err := os.Lstat(ptmx)
 	switch {
 	case errors.Is(err, fs.ErrNotExist), err == nil && info.Mode()&fs.ModeSymlink != 0:

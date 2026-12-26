@@ -18,7 +18,7 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	d.ready(architectClaim)
 	const workerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 	d.succeed(append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))...)
+		"--role", "implementer")...)
 	d.ready(workerClaim)
 
 	stopped := d.succeed(append(append([]string{"stop"}, d.reach()...), "--claim", string(workerClaim))...)
@@ -38,8 +38,8 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(workerClaim)+"/retry")
-	if want := `{"freshSession":true}`; string(seen.body) != want {
-		t.Fatalf("retry --fresh-session sent %q, want %q", seen.body, want)
+	if want := `{"freshSession":true}`; string(seen.Body) != want {
+		t.Fatalf("retry --fresh-session sent %q, want %q", seen.Body, want)
 	}
 	if !strings.Contains(out, " launching ") {
 		t.Fatalf("retry --fresh-session stdout = %q, want the claim launching again", out)
@@ -62,8 +62,8 @@ func TestARetryWhosePhaseRestartWasRefusedPrintsTheRefusalUnderTheClaim(t *testi
 	retried := api.OperatorClaim{Token: implementerClaim, Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: "implementer", Generation: 3, State: "launching", PluginContract: api.DaemonAPIVersion()}
 	line := string(implementerClaim) + " implementer LEGION-209 launching - 3 " + thisBinarysContract + " - - - -\n"
-	refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " +
-		string(implementerClaim) + ": its tree lingers, and a lingering tree's members stay where they stood"
+	refusal := "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of " +
+		"LEGION-209 changed nothing"
 	for _, tc := range []struct {
 		name  string
 		claim api.OperatorClaim

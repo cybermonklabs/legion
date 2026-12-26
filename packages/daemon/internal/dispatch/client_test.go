@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -356,6 +356,18 @@ type madeRead struct {
 	method, path, query string
 }
 
+func issueFallbackWarning(message string, from, to madeRead, status string) loggedLine {
+	request := func(read madeRead) string {
+		if read.query != "" {
+			return read.method + " " + read.path + "?" + read.query
+		}
+		return read.method + " " + read.path
+	}
+	return loggedLine{level: slog.LevelWarn, message: message, attrs: map[string]string{
+		"issue": "ACME-1", "refused": request(from) + ": HTTP " + status, "next_read": request(to),
+	}}
+}
+
 type issueRowAnswer struct {
 	status      int
 	contentType string
@@ -411,8 +423,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	row := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", ""}
 	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
-	warned := func(refused, read string) loggedLine {
-		return loggedLine{level: slog.LevelWarn, message: fallback, attrs: map[string]string{"issue": "ACME-1", "refused": refused, "read": read}}
+	warned := func(from, to madeRead, status string) loggedLine {
+		return issueFallbackWarning(fallback, from, to, status)
 	}
 	refused := func(status int, code string) func(error) bool {
 		return func(err error) bool {
@@ -450,27 +462,27 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	}{
 		{name: "a. a Dispatch with the row read", answers: []issueRowAnswer{rowBody}, requests: []madeRead{row}, want: acme1},
 		{name: "b. a Dispatch without it", answers: []issueRowAnswer{queryKeyUnknown, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1")}},
+			want: acme1, warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
 		{name: "c. an issue that does not exist", answers: []issueRowAnswer{issueNotFound}, requests: []madeRead{row},
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 		{name: "d. an issue that does not exist, on a Dispatch without the row read", answers: []issueRowAnswer{queryKeyUnknown, issueNotFound},
 			requests: []madeRead{row, detailV2}, fails: refused(http.StatusNotFound, IssueNotFound), missing: true,
-			warns: []loggedLine{warned("400 QUERY_KEY_UNKNOWN", "GET /api/v2/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "400 Bad Request")}},
 		{name: "e. a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, detailV1Body},
 			requests: []madeRead{row, detailV2, detailV1}, want: acme1,
-			warns: []loggedLine{warned("404 NOT_FOUND", "GET /api/v2/issues/ACME-1"), warned("404 NOT_FOUND", "GET /api/v1/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
 		{name: "f. an issue that does not exist, on a Dispatch with no /api/v2", answers: []issueRowAnswer{noRouteV1, noRouteV1, notFoundV1},
 			requests: []madeRead{row, detailV2, detailV1}, fails: refused(http.StatusNotFound, "NOT_FOUND"), missing: true,
-			warns: []loggedLine{warned("404 NOT_FOUND", "GET /api/v2/issues/ACME-1"), warned("404 NOT_FOUND", "GET /api/v1/issues/ACME-1")}},
+			warns: []loggedLine{warned(row, detailV2, "404 Not Found"), warned(detailV2, detailV1, "404 Not Found")}},
 		{name: "g. a /api/v2 router's 404", answers: []issueRowAnswer{noRouteV2, detailV2Body}, requests: []madeRead{row, detailV2},
-			want: acme1, warns: []loggedLine{warned("404 NO_ROUTE", "GET /api/v2/issues/ACME-1")}},
+			want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
 		{name: "h. a codeless 404 from a proxy",
 			answers:  []issueRowAnswer{{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned("404", "GET /api/v2/issues/ACME-1")}},
+			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "404 Not Found")}},
 		{name: "i. a credential the row read refuses",
 			answers: []issueRowAnswer{{status: http.StatusForbidden, contentType: "application/json",
 				body: `{"code":"OAUTH_SCOPE_REQUIRED","error":"this read needs a scope the credential does not hold"}`}, detailV2Body},
-			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned("403 OAUTH_SCOPE_REQUIRED", "GET /api/v2/issues/ACME-1")}},
+			requests: []madeRead{row, detailV2}, want: acme1, warns: []loggedLine{warned(row, detailV2, "403 Forbidden")}},
 		{name: "j. an outage", answers: []issueRowAnswer{{status: http.StatusServiceUnavailable, contentType: "application/json", body: `{"error":"maintenance"}`}},
 			requests: []madeRead{row}, fails: refused(http.StatusServiceUnavailable, "")},
 		{name: "k. a rate limit",
@@ -535,6 +547,26 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a wrapped client supplies its own issue row", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("the wrapped client sent an unexpected %s %s", r.Method, r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		defer server.Close()
+		httpClient := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+		client := issueRowOverride{HTTPClient: httpClient}
+
+		got, path, err := ReadIssueRowWithPath(t.Context(), client, "ACME-1")
+		if err != nil || got.Key != "ACME-1" || path != "" {
+			t.Errorf("issue row = %#v, path = %q, error = %v; want the wrapper's row without an HTTP path", got, path, err)
+		}
+	})
+}
+
+type issueRowOverride struct{ *HTTPClient }
+
+func (issueRowOverride) IssueRow(_ context.Context, key string) (Issue, error) {
+	return Issue{Key: key}, nil
 }
 
 func TestTheClientNamesItself(t *testing.T) {
@@ -564,10 +596,10 @@ func TestTheClientNamesItself(t *testing.T) {
 			if _, err := client.ListIssues(context.Background(), "LEGION", nil); err != nil {
 				t.Fatalf("list issues: %v", err)
 			}
-			if err := client.PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
-				t.Fatalf("post message: %v", err)
+			if err := client.PostComment(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
+				t.Fatalf("post comment: %v", err)
 			}
-			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/messages " + tc.want}
+			want := []string{"GET /api/v1/issues " + tc.want, "POST /api/v1/issues/LEGION-5/comments " + tc.want}
 			if !slices.Equal(sent, want) {
 				t.Fatalf("requests = %q, want %q", sent, want)
 			}
@@ -971,10 +1003,10 @@ func TestGatedStepsPublishSendsTheListUnderTheDaemonSession(t *testing.T) {
 	}
 }
 
-func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
+func TestPostCommentWithoutAKeySendsTheBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/messages" {
-			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/messages", r.Method, r.URL.Path)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues/LEGION-5/comments" {
+			t.Fatalf("request = %s %s, want POST /api/v1/issues/LEGION-5/comments", r.Method, r.URL.Path)
 		}
 		if got := r.Header.Get(IdempotencyKeyHeader); got != "" {
 			t.Fatalf("idempotency key = %q, want no header for an unkeyed post", got)
@@ -982,15 +1014,15 @@ func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 		assertBearer(t, r)
 		var body map[string]json.RawMessage
 		decodeJSON(t, r, &body)
-		var message string
-		if err := json.Unmarshal(body["body"], &message); err != nil {
-			t.Fatalf("decode message body: %v", err)
+		var comment string
+		if err := json.Unmarshal(body["body"], &comment); err != nil {
+			t.Fatalf("decode comment body: %v", err)
 		}
-		if message != "Pull request checks are blocked." {
-			t.Fatalf("message body = %q, want Dispatch notice", message)
+		if comment != "Pull request checks are blocked." {
+			t.Fatalf("comment body = %q, want Dispatch notice", comment)
 		}
 		if _, ok := body["idempotency_key"]; ok {
-			t.Fatalf("message request = %s, want no idempotency_key body field", mustJSON(t, body))
+			t.Fatalf("comment request = %s, want no idempotency_key body field", mustJSON(t, body))
 		}
 		var actor struct {
 			Kind string `json:"kind"`
@@ -1000,14 +1032,14 @@ func TestPostMessageWithoutAKeySendsTheBody(t *testing.T) {
 			t.Fatalf("decode actor: %v", err)
 		}
 		if actor.Kind != "session" || actor.ID != "legion-daemon:LEGION" {
-			t.Fatalf("message actor = %#v, want legion daemon session", actor)
+			t.Fatalf("comment actor = %#v, want legion daemon session", actor)
 		}
-		writeJSON(t, w, map[string]string{"id": "message-5"})
+		writeJSON(t, w, map[string]string{"id": "comment-5"})
 	}))
 	defer server.Close()
 
-	if err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).PostMessage(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
-		t.Fatalf("post message: %v", err)
+	if err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).PostComment(context.Background(), "LEGION-5", "Pull request checks are blocked.", ""); err != nil {
+		t.Fatalf("post comment: %v", err)
 	}
 }
 
@@ -1223,20 +1255,23 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 
 func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *testing.T) {
 	const standing = "sha256:b"
-	var preconditions []string
+	var preconditions, deleteCounts []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts/close-wait-md/text":
-			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
+			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4, "delete_count": 2})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-6/artifacts/close-wait-md/text":
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": ArtifactNotFound, "error": `document "close-wait-md" not found by slug`})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/LEGION-7/artifacts/close-wait-md/text":
+			writeJSONStatus(t, w, http.StatusOK, map[string]any{"markdown": "# Waits\n", "token": standing, "version": 4})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/issues/LEGION-5/artifacts":
 			var body struct {
 				Name         string `json:"name"`
 				Precondition *struct {
 					Document string `json:"document"`
 				} `json:"precondition"`
+				DeleteCount *int64 `json:"delete_count"`
 			}
 			decodeJSON(t, r, &body)
 			named := ""
@@ -1244,6 +1279,11 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 				named = body.Precondition.Document
 			}
 			preconditions = append(preconditions, named)
+			count := ""
+			if body.DeleteCount != nil {
+				count = strconv.FormatInt(*body.DeleteCount, 10)
+			}
+			deleteCounts = append(deleteCounts, count)
 			if named != "" && named != standing {
 				writeJSONStatus(t, w, http.StatusConflict, map[string]any{"code": "PRECONDITION_FAILED", "error": "document precondition failed",
 					"current": map[string]any{"document": standing, "blocks": []any{}, "version": 4}, "mismatches": []any{}})
@@ -1259,19 +1299,26 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	ctx := context.Background()
 
 	read, err := client.ArtifactToken(ctx, "LEGION-5", "close-wait-md")
-	if err != nil || read != (DocumentToken{Token: standing, Version: 4}) {
-		t.Fatalf("token read = %+v, %v; want the token and version Dispatch answered", read, err)
+	if err != nil || read.Token != standing || read.Version != 4 || read.DeleteCount == nil || *read.DeleteCount != 2 {
+		t.Fatalf("token read = %+v, %v; want the token, version and count of deletes Dispatch answered", read, err)
 	}
 	if read, err := client.ArtifactToken(ctx, "LEGION-6", "close-wait-md"); !errors.Is(err, ErrDocumentNotFound) || !Missing(err) {
 		t.Fatalf("token read of a document never written = %+v, %v; want ErrDocumentNotFound around Dispatch's 404", read, err)
 	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", ""); err != nil || slug != "close-wait-md" {
+	uncounted, err := client.ArtifactToken(ctx, "LEGION-7", "close-wait-md")
+	if err != nil || uncounted != (DocumentToken{Token: standing, Version: 4}) {
+		t.Fatalf("token read of a Dispatch that answers no count = %+v, %v; want the token and version, and no count", uncounted, err)
+	}
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{}); err != nil || slug != "close-wait-md" {
 		t.Fatalf("an upload naming no token = %q, %v; want the slug", slug, err)
 	}
-	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", standing); err != nil || slug != "close-wait-md" {
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", read); err != nil || slug != "close-wait-md" {
 		t.Fatalf("an upload over the standing token = %q, %v; want the slug", slug, err)
 	}
-	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", "sha256:a")
+	if slug, err := client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", uncounted); err != nil || slug != "close-wait-md" {
+		t.Fatalf("an upload over a read that named no count = %q, %v; want the slug", slug, err)
+	}
+	_, err = client.UploadArtifactOver(ctx, "LEGION-5", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:a", DeleteCount: read.DeleteCount})
 	var stale *StaleDocument
 	if !errors.As(err, &stale) || stale.Current != standing {
 		t.Fatalf("an upload over a token the document moved past = %v, want a StaleDocument naming %s", err, standing)
@@ -1279,8 +1326,11 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "PRECONDITION_FAILED" {
 		t.Fatalf("the stale upload's refusal = %v, want Dispatch's coded 409", err)
 	}
-	if want := []string{"", standing, "sha256:a"}; !slices.Equal(preconditions, want) {
+	if want := []string{"", standing, standing, "sha256:a"}; !slices.Equal(preconditions, want) {
 		t.Fatalf("the uploads named %q, want %q", preconditions, want)
+	}
+	if want := []string{"", "2", "", "2"}; !slices.Equal(deleteCounts, want) {
+		t.Fatalf("the uploads named the counts of deletes %q, want %q", deleteCounts, want)
 	}
 }
 
@@ -1778,7 +1828,7 @@ func mustJSON(t *testing.T, body any) string {
 	return string(encoded)
 }
 
-func TestMessageBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
+func TestNoticeBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1796,14 +1846,15 @@ func TestMessageBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 			for i := range events {
 				events[i] = map[string]any{"seq": 202 - i, "type": "issue.updated", "created_at": "2026-09-23T01:01:00Z", "payload": map[string]string{"status": "testing"}}
 			}
-			events[0] = map[string]any{"seq": 202, "type": "message.created", "created_at": "2026-09-23T01:02:00Z", "payload": map[string]string{"body": "Existing daemon notice."}}
+			events[0] = map[string]any{"seq": 202, "type": "comment.created", "created_at": "2026-09-23T01:02:00Z", "payload": map[string]string{"body": "A daemon notice posted as a comment."}}
+			events[1] = map[string]any{"seq": 201, "type": "message.created", "created_at": "2026-09-23T01:01:30Z", "payload": map[string]string{"body": "A daemon notice posted as a message before the upgrade."}}
 			writeJSON(t, w, events)
 		case 2:
 			if got := r.URL.Query(); got.Get("order") != "desc" || got.Get("limit") != "200" || got.Get("before") != "3" {
 				t.Fatalf("second query = %s, want next newest-first page", r.URL.RawQuery)
 			}
 			writeJSON(t, w, []map[string]any{
-				{"seq": 2, "type": "message.created", "created_at": "2026-09-23T00:59:59Z", "payload": map[string]string{"body": "Outside the outbox window."}},
+				{"seq": 2, "type": "comment.created", "created_at": "2026-09-23T00:59:59Z", "payload": map[string]string{"body": "Outside the outbox window."}},
 			})
 		default:
 			t.Fatalf("unexpected request %d", requests)
@@ -1811,88 +1862,110 @@ func TestMessageBodiesSincePagesNewestFirstUntilTheOutboxWindow(t *testing.T) {
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
-		t.Fatalf("list messages: %v", err)
+		t.Fatalf("list posts: %v", err)
 	}
-	if requests != 2 || len(bodies) != 1 || bodies[0] != "Existing daemon notice." {
-		t.Fatalf("requests=%d bodies=%#v, want one recent message", requests, bodies)
+	want := []NoticeBody{
+		{Event: "comment.created", Body: "A daemon notice posted as a comment."},
+		{Event: "message.created", Body: "A daemon notice posted as a message before the upgrade."},
+	}
+	if requests != 2 || !slices.Equal(bodies, want) {
+		t.Fatalf("requests=%d bodies=%#v, want the comment and the message inside the window, each with its event", requests, bodies)
 	}
 }
 
-func TestMessageBodiesSinceReadsACutBodyFromItsMessage(t *testing.T) {
+func TestNoticeBodiesSinceReadsACutBodyFromItsPost(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	whole := strings.Repeat("x", 40000) + "\n\n<!-- legion-outbox:7 -->"
-	reads := 0
+	comment := strings.Repeat("c", 40000) + "\n\n<!-- legion-outbox:8 -->"
+	message := strings.Repeat("m", 40000) + "\n\n<!-- legion-outbox:7 -->"
+	reads := map[string]int{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		switch r.URL.Path {
 		case "/api/v1/issues/LEGION-5/events":
 			writeJSON(t, w, []map[string]any{
+				{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:00Z",
+					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment[:32000], "body_truncated": true}},
 				{"seq": 9, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
-					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": whole[:32000], "body_truncated": true}},
-				{"seq": 8, "type": "message.created", "created_at": "2026-09-23T01:01:00Z",
-					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
+					"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message[:32000], "body_truncated": true}},
+				{"seq": 8, "type": "comment.created", "created_at": "2026-09-23T01:01:00Z",
+					"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
 			})
+		case "/api/v1/comments/c0ffee00-0000-4000-8000-000000000003":
+			reads[r.URL.Path]++
+			writeJSON(t, w, map[string]any{"comment": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "body": comment}, "replies": []any{}})
 		case "/api/v1/issues/LEGION-5/messages/f1c0ffee-0000-4000-8000-000000000001":
-			reads++
-			writeJSON(t, w, map[string]any{"message": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": whole}, "replies": []any{}})
+			reads[r.URL.Path]++
+			writeJSON(t, w, map[string]any{"message": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "body": message}, "replies": []any{}})
 		default:
-			t.Fatalf("request = %s %s, want the issue's events or its cut message", r.Method, r.URL.Path)
+			t.Fatalf("request = %s %s, want the issue's events or a cut post", r.Method, r.URL.Path)
 		}
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
-		t.Fatalf("list messages: %v", err)
+		t.Fatalf("list posts: %v", err)
 	}
-	if reads != 1 || len(bodies) != 2 || bodies[0] != whole || bodies[1] != "A short daemon notice." {
-		t.Fatalf("message reads=%d bodies=%d, want the cut body read whole from its message and the short one from its event alone", reads, len(bodies))
+	want := []NoticeBody{{"comment.created", comment}, {"message.created", message}, {"comment.created", "A short daemon notice."}}
+	if len(reads) != 2 || reads["/api/v1/comments/c0ffee00-0000-4000-8000-000000000003"] != 1 || !slices.Equal(bodies, want) {
+		t.Fatalf("post reads=%v bodies=%d, want each cut body read whole from its post once and the short one from its event alone", reads, len(bodies))
 	}
 }
 
-func TestMessageBodiesSincePassesOverADeletedMessage(t *testing.T) {
+func TestNoticeBodiesSincePassesOverADeletedPostAndASuggestion(t *testing.T) {
 	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+	deleted := map[string]any{"deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
 		if r.URL.Path != "/api/v1/issues/LEGION-5/events" {
 			t.Fatalf("request = %s %s, want the issue's events", r.Method, r.URL.Path)
 		}
 		writeJSON(t, w, []map[string]any{
+			{"seq": 12, "type": "comment.created", "created_at": "2026-09-23T01:05:00Z",
+				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000005", "body": "A notice quoted.\n\n<!-- legion-outbox:7 -->", "suggestion": map[string]string{"replace_with": "widgets"}}},
+			{"seq": 11, "type": "comment.created", "created_at": "2026-09-23T01:04:00Z",
+				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000004", "body": "", "suggestion": map[string]string{"replace_with": "widgets"}}},
+			{"seq": 10, "type": "comment.created", "created_at": "2026-09-23T01:03:30Z",
+				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000003", "deleted_at": deleted["deleted_at"], "deleted_by": deleted["deleted_by"]}},
 			{"seq": 9, "type": "message.deleted", "created_at": "2026-09-23T01:03:00Z",
-				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}},
+				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": deleted["deleted_at"], "deleted_by": deleted["deleted_by"]}},
 			{"seq": 8, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
-				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": "2026-09-23T01:03:00Z", "deleted_by": map[string]string{"kind": "user", "id": "alice"}}},
-			{"seq": 7, "type": "message.created", "created_at": "2026-09-23T01:01:00Z",
-				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
+				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001", "deleted_at": deleted["deleted_at"], "deleted_by": deleted["deleted_by"]}},
+			{"seq": 7, "type": "comment.created", "created_at": "2026-09-23T01:01:00Z",
+				"payload": map[string]any{"id": "c0ffee00-0000-4000-8000-000000000002", "body": "A short daemon notice."}},
 		})
 	}))
 	defer server.Close()
 
-	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
+	bodies, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
 	if err != nil {
-		t.Fatalf("list messages beside a deleted one: %v", err)
+		t.Fatalf("list posts beside a deleted one and a suggestion: %v", err)
 	}
-	if len(bodies) != 1 || bodies[0] != "A short daemon notice." {
-		t.Fatalf("bodies = %#v, want the one message that still stands", bodies)
+	if len(bodies) != 1 || bodies[0].Body != "A short daemon notice." {
+		t.Fatalf("bodies = %#v, want the one notice that still stands", bodies)
 	}
 }
 
-func TestMessageBodiesSinceStillRefusesAStandingMessageWithNoBody(t *testing.T) {
-	since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"seq": 8, "type": "message.created", "created_at": "2026-09-23T01:02:00Z",
-				"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001"}},
-		})
-	}))
-	defer server.Close()
+func TestNoticeBodiesSinceStillRefusesAStandingPostWithNoBody(t *testing.T) {
+	for _, kind := range []string{"comment.created", "message.created"} {
+		t.Run(kind, func(t *testing.T) {
+			since := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				writeJSON(t, w, []map[string]any{
+					{"seq": 8, "type": kind, "created_at": "2026-09-23T01:02:00Z",
+						"payload": map[string]any{"id": "f1c0ffee-0000-4000-8000-000000000001"}},
+				})
+			}))
+			defer server.Close()
 
-	_, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).MessageBodiesSince(context.Background(), "LEGION-5", since)
-	if err == nil || !strings.Contains(err.Error(), "payload body is required") {
-		t.Fatalf("err = %v, want the refusal of a message.created event with no body", err)
+			_, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).NoticeBodiesSince(context.Background(), "LEGION-5", since)
+			if err == nil || !strings.Contains(err.Error(), "payload body is required") {
+				t.Fatalf("err = %v, want the refusal of a %s event with no body", err, kind)
+			}
+		})
 	}
 }
 
@@ -2130,9 +2203,9 @@ func clientWrites() []clientWrite {
 			body: `{"status":"todo","labels_add":["legion"],"expected_sequence":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PostMessage", route: "POST /api/v1/issues/OTHER-7/messages",
+			method: "PostComment", route: "POST /api/v1/issues/OTHER-7/comments",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				return client.PostMessage(ctx, "OTHER-7", "Pull request checks are blocked.", "")
+				return client.PostComment(ctx, "OTHER-7", "Pull request checks are blocked.", "")
 			},
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
@@ -2148,7 +2221,7 @@ func clientWrites() []clientWrite {
 		{
 			method: "UploadArtifactOver", route: "POST /api/v1/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", "sha256:standing")
+				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "close-wait.md", "# Waits\n", DocumentToken{Token: "sha256:standing"})
 				return err
 			},
 			body:   `{"name":"close-wait.md","content":"# Waits\n","actor":{"kind":"session","id":"legion-daemon:OTHER"},"precondition":{"document":"sha256:standing"}}`,

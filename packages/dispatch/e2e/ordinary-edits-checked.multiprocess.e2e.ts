@@ -155,7 +155,10 @@ async function storedBlock(artifactId: string, blockId: string) {
 }
 
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  const issue = await kindIssue(kind, { project: "ORDINARY", title: `Ordinary edits of ${kind}` });
+  const issue = await kindIssue(browser, kind, {
+    project: "ORDINARY",
+    title: `Ordinary edits of ${kind}`,
+  });
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });
@@ -338,7 +341,7 @@ test.beforeEach(async () => {
   expect(reset.status, "POST /_proxy/reset").toBe(204);
 });
 
-// SLOW(>=2s): nine documents, each edited by two pages on two processes through up to eight
+// SLOW(>=2s): eleven documents, each edited by two pages on two processes through up to eight
 test("each kind the manifest reads takes typing, a paste, inserted and deleted blocks and undo from a page on each process: each edit is stored and reaches the other page, and no page closes", async ({
   browser,
 }, testInfo) => {
@@ -1051,74 +1054,104 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
   }
 });
 
-// SLOW(>=2s): an edit relayed and held unstored on A, A killed, and the receiving page's
-test("reconnect after an unstored relay: a page that holds a relayed edit A never stored, and its own dependent edit, reconnects to B when A dies, and both edits are stored", async ({
+const UNSTORED_WATCH_MS = 2_000;
+
+async function receivesNothingOf(page: OnePage, range: ClientClockRange, what: string) {
+  await page.page.waitForTimeout(UNSTORED_WATCH_MS);
+  expect(
+    page.transport.serverFrames().filter((frame) => carriesClocks(frame, range)).length,
+    what
+  ).toBe(0);
+}
+
+async function endHeldAppends(killed: boolean) {
+  if (!killed) {
+    await killProcess("a");
+    await deregisterKilledProcess("a");
+  }
+  await restoreProcesses();
+}
+
+// SLOW(>=2s): an edit held unstored on A, A killed, and the author's reconnect to B storing it.
+test("reconnect after an unstored edit: a second page on A receives nothing of an edit A never stored, gets it once the author's reconnect to B stores it, and its own edit made on it is stored after it", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(150_000);
+  const rowMs = 150_000;
+  test.setTimeout(rowMs);
+  await startProcess("a", { settleDelayMs: 2 * rowMs });
   const issue = await createIssue({
     project: "ORDINARY",
     spec: fixture("editor-frames-plain").markdown,
-    title: "Reconnect after an unstored relay",
+    title: "Reconnect after an unstored edit",
   });
   const id = issue.primary_artifact_id;
   const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
   const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  let killed = false;
   try {
     await holdPersistenceOn("a", id, 120);
     const p = await typeAfter(author, "Insertion slot.", " P-edit");
-    await expect(documentEditor(receiver.page)).toContainText("Insertion slot. P-edit");
-    expect(
-      receiver.transport.serverFrames().some((frame) => carriesClocks(frame, p)),
-      "A relayed P to the other page"
-    ).toBe(true);
+    await expect
+      .poll(() => textOn("a", id, "live"), { message: "A's room applied P" })
+      .toContain("P-edit");
+    await receivesNothingOf(receiver, p, "frames carrying P to the second page while A holds P");
+    await expect(documentEditor(receiver.page)).not.toContainText("P-edit");
     expect(await textOn("b", id, "stored"), "P is not stored").not.toContain("P-edit");
-    const u = await typeAfter(receiver, "P-edit", " U-edit");
-    await expect(documentEditor(author.page)).toContainText("P-edit U-edit");
-    expect(await textOn("b", id, "stored"), "U is not stored").not.toContain("U-edit");
 
     author.transport.hold();
     await pinContext(author.context, "b");
     await pinContext(receiver.context, "b");
-    const before = lastSocket(receiver.transport);
+    const authorBefore = lastSocket(author.transport);
+    const receiverBefore = lastSocket(receiver.transport);
     await killProcess("a");
+    killed = true;
     await deregisterKilledProcess("a");
-    const reconnected = await admittedSocket(receiver.transport, before);
+    await admittedSocket(receiver.transport, receiverBefore);
     expect(await lastSocketUpstream(id)).toBe("b");
+    expect(
+      receiver.transport.serverFrames().filter((frame) => carriesClocks(frame, p)).length,
+      "frames carrying P to the second page before the author reconnects"
+    ).toBe(0);
+
+    await author.transport.release();
+    const reconnected = await admittedSocket(author.transport, authorBefore);
     let step2: DocumentFrame | undefined;
     await expect
       .poll(
         () => {
-          step2 = receiver.transport
+          step2 = author.transport
             .clientFrames()
             .find((frame) => frame.socket === reconnected && frame.sync === "step2");
           return step2 !== undefined;
         },
-        { message: "the receiving page sent its reconnect's SyncStep2" }
+        { message: "the author sent its reconnect's SyncStep2" }
       )
       .toBe(true);
-    expect(
-      step2 !== undefined && carriesClocks(step2, p) && carriesClocks(step2, u),
-      "the receiving page's SyncStep2 carries P and U"
-    ).toBe(true);
+    expect(step2 !== undefined && carriesClocks(step2, p), "the author's SyncStep2 carries P").toBe(
+      true
+    );
     await expect
-      .poll(() => answerStatus(receiver.transport, reconnected, step2), {
-        message: "B applied the SyncStep2",
+      .poll(() => answerStatus(author.transport, reconnected, step2), {
+        message: "B applied the author's SyncStep2",
         timeout: 30_000,
       })
       .toBe(1);
     await expect
-      .poll(() => textOn("b", id, "stored"), { message: "both edits are stored", timeout: 30_000 })
-      .toContain("P-edit U-edit");
-    expect(await textOn("b", id, "live")).toContain("P-edit U-edit");
-
-    await author.transport.release();
+      .poll(() => textOn("b", id, "stored"), { message: "P is stored", timeout: 30_000 })
+      .toContain("P-edit");
+    await expect(documentEditor(receiver.page)).toContainText("Insertion slot. P-edit");
     await expect
       .poll(() => pendingRanges(author, id, [p]), {
         message: "the author's row retired",
         timeout: 30_000,
       })
       .toEqual([false]);
+
+    const u = await typeAfter(receiver, "P-edit", " U-edit");
+    await expect(documentEditor(author.page)).toContainText("P-edit U-edit");
+    await expect
+      .poll(() => textOn("b", id, "stored"), { message: "U is stored", timeout: 30_000 })
+      .toContain("P-edit U-edit");
     await expect
       .poll(() => pendingRanges(receiver, id, [u]), {
         message: "the receiver's row retired",
@@ -1140,11 +1173,11 @@ test("reconnect after an unstored relay: a page that holds a relayed edit A neve
     const markdown = await storedMarkdown(id);
     expect(markdown.match(/P-edit/gu)?.length, "P is stored once").toBe(1);
     expect(markdown.match(/U-edit/gu)?.length, "U is stored once").toBe(1);
-    await attachFrames(testInfo, "unstored-relay-receiver", receiver.transport);
+    await attachFrames(testInfo, "unstored-edit-receiver", receiver.transport);
   } finally {
     await author.context.close();
     await receiver.context.close();
-    await restoreProcesses();
+    await endHeldAppends(killed);
   }
 });
 
@@ -1225,20 +1258,8 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
   }
 });
 
-function carriesCollected(frame: DocumentFrame, range: ClientClockRange): boolean {
-  if (frame.update === undefined) return false;
-  return Y.decodeUpdate(frame.update).structs.some(
-    (struct) =>
-      struct instanceof Y.Item &&
-      struct.id.client === range.client &&
-      struct.id.clock >= range.from &&
-      struct.id.clock < range.to &&
-      struct.content instanceof Y.ContentDeleted
-  );
-}
-
 // SLOW(>=2s): A started again on a settle delay longer than the row, a paragraph the author adds
-test("reconnect after an unstored relay of a paragraph added and then deleted: B applies the receiving page's SyncStep2, which carries that paragraph as collected content, and its own edit", async ({
+test("reconnect after an unstored paragraph added and then deleted: a second page on A receives nothing of it, B applies the author's reconnect SyncStep2 that carries it and its removal, and the second page then holds both and has its own edit stored", async ({
   browser,
 }, testInfo) => {
   const rowMs = 150_000;
@@ -1247,11 +1268,12 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
   const issue = await createIssue({
     project: "ORDINARY",
     spec: fixture("editor-frames-plain").markdown,
-    title: "Reconnect after an unstored relay of a deleted paragraph",
+    title: "Reconnect after an unstored deleted paragraph",
   });
   const id = issue.primary_artifact_id;
   const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
   const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  let killed = false;
   try {
     await holdPersistenceOn("a", id, 120);
     const start = await editorMemory(author.page);
@@ -1273,54 +1295,85 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
       )
       .toBeGreaterThan(0);
     await expect
-      .poll(async () => (await editorMemory(receiver.page)).state.get(p.client) ?? 0, {
-        message: "the receiver holds the author's paragraph and its removal",
-      })
-      .toBe(p.to);
-    await expect(documentEditor(receiver.page)).not.toContainText("Q");
-    const u = await typeAfter(receiver, "Insertion slot.", " U-edit");
-    await expect(documentEditor(author.page)).toContainText("Insertion slot. U-edit");
+      .poll(
+        async () => {
+          const { live } = await yjsStateOn("a", id);
+          return live !== null && updateHolds(live, p);
+        },
+        { message: "A's room applied the author's paragraph and its removal" }
+      )
+      .toBe(true);
+    await receivesNothingOf(
+      receiver,
+      p,
+      "frames carrying the author's paragraph to the second page while A holds it"
+    );
+    expect(
+      (await editorMemory(receiver.page)).state.get(p.client) ?? 0,
+      "the second page holds nothing of the author's paragraph"
+    ).toBeLessThanOrEqual(from);
 
     author.transport.hold();
     await pinContext(author.context, "b");
     await pinContext(receiver.context, "b");
-    const before = lastSocket(receiver.transport);
+    const authorBefore = lastSocket(author.transport);
+    const receiverBefore = lastSocket(receiver.transport);
     const { stored } = await yjsStateOn("b", id);
-    expect(stored !== null && updateHolds(stored, u), "U is not stored").toBe(false);
     expect(
       stored !== null && updateHolds(stored, p),
       "a fresh load of the store lacks the author's paragraph before A is killed"
     ).toBe(false);
     await killProcess("a");
+    killed = true;
     await deregisterKilledProcess("a");
-    const reconnected = await admittedSocket(receiver.transport, before);
+    await admittedSocket(receiver.transport, receiverBefore);
     expect(await lastSocketUpstream(id)).toBe("b");
+
+    await author.transport.release();
+    const reconnected = await admittedSocket(author.transport, authorBefore);
     let step2: DocumentFrame | undefined;
     await expect
       .poll(
         () => {
-          step2 = receiver.transport
+          step2 = author.transport
             .clientFrames()
             .find((frame) => frame.socket === reconnected && frame.sync === "step2");
           return step2 !== undefined;
         },
-        { message: "the receiving page sent its reconnect's SyncStep2" }
+        { message: "the author sent its reconnect's SyncStep2" }
       )
       .toBe(true);
-    await testInfo.attach("collected-relay-ranges", {
-      body: JSON.stringify({ p, u }),
+    await testInfo.attach("unstored-paragraph-range", {
+      body: JSON.stringify({ p }),
       contentType: "application/json",
     });
     expect(
-      step2 !== undefined && carriesCollected(step2, p) && carriesClocks(step2, u),
-      "the receiving page's SyncStep2 carries the author's paragraph as collected content, and U"
+      step2 !== undefined && carriesClocks(step2, p),
+      "the author's SyncStep2 carries its paragraph and its removal"
     ).toBe(true);
     await expect
-      .poll(() => answerStatus(receiver.transport, reconnected, step2), {
-        message: "B applied the SyncStep2",
+      .poll(() => answerStatus(author.transport, reconnected, step2), {
+        message: "B applied the author's SyncStep2",
         timeout: 30_000,
       })
       .toBe(1);
+    await expect
+      .poll(
+        async () => {
+          const { stored: now } = await yjsStateOn("b", id);
+          return now !== null && updateHolds(now, p);
+        },
+        { message: "the store holds the author's paragraph and its removal", timeout: 30_000 }
+      )
+      .toBe(true);
+    await expect
+      .poll(async () => (await editorMemory(receiver.page)).state.get(p.client) ?? 0, {
+        message: "the second page holds the author's paragraph and its removal",
+        timeout: 30_000,
+      })
+      .toBe(p.to);
+    await expect(documentEditor(receiver.page)).not.toContainText("Q");
+    const u = await typeAfter(receiver, "Insertion slot.", " U-edit");
     await expect
       .poll(() => textOn("b", id, "stored"), { message: "U is stored", timeout: 30_000 })
       .toContain("U-edit");
@@ -1330,12 +1383,12 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
         timeout: 30_000,
       })
       .toEqual([false]);
-    await expectNothingRefused([receiver], "after the kill");
+    await expectNothingRefused([author, receiver], "after the kill");
   } finally {
-    await attachFrames(testInfo, "collected-relay-receiver", receiver.transport).catch(() => {});
+    await attachFrames(testInfo, "unstored-paragraph-author", author.transport).catch(() => {});
     await author.context.close();
     await receiver.context.close();
-    await restoreProcesses();
+    await endHeldAppends(killed);
   }
 });
 

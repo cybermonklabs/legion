@@ -185,6 +185,9 @@ const sharedReturnReportsFenceMigration = 20261222161205
 const workerEventsFenceMigration = 20261223023410
 
 const flowRunsMigration = 20261223063823
+
+const bootFixtureLastMigration = 20261223125516
+
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -193,18 +196,40 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 		t.Fatalf("open the store of %s: %v", database, err)
 	}
 	t.Cleanup(st.Close)
+	migrateBeforeDaemonTaskWritesRemoval(t, st, versions...)
+	return st, dsn
+}
+
+func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, versions ...int) {
+	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration,
-			workerEventsFenceMigration, flowRunsMigration)
+	cut := slices.IndexFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version == bootFixtureLastMigration
+	})
+	if cut < 0 {
+		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
-		return slices.Contains(versions, migration.Version)
-	}))
-	return st, dsn
+	applyMigrationsByHand(t, st, withPlanColumns(slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
+		switch migration.Version {
+		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
+			return true
+		default:
+			return slices.Contains(versions, migration.Version)
+		}
+	}), all))
+}
+
+func withPlanColumns(set, all []migrations.Migration) []migrations.Migration {
+	for _, migration := range all {
+		if planColumnMigrations[migration.Version] &&
+			!slices.ContainsFunc(set, func(applied migrations.Migration) bool { return applied.Version == migration.Version }) {
+			set = append(slices.Clip(set), migration)
+		}
+	}
+	return set
 }
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {

@@ -15,15 +15,17 @@ func TestAMergeOwedAfterAnotherCarriedEffectOfItsStepStartsItsMerger(t *testing.
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"test-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+	ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", "test-b")
 	mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 	pullA := f.pulls["a"]
 	mustTake(t, "a person's merge of A's pull request into main", applyFactsRaw(t, f.pool, f.engine)("merged-a", intake.PullRequestMerged{
 		Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
-	joinsEndAll(t, f.pool, f.engine)
 	deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleTester)
 	tested := completedBy(t, f.issue.Key, claim.RoleTester, "test-b", "b", "pass")
 	tested.Commit, tested.HandoffRecord = "head-b", "b-tested"
 	tested.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", claim.RoleTester).Entry.Entry
+	tested.AttestationRead = &intake.AttestationRead{Task: "b", Position: 1, Entry: tested.Entry,
+		Head: "head-b", Inputs: map[string]string{"a": "head-a"}}
 	mustTake(t, "B's tester passing A", applyFactsRaw(t, f.pool, f.engine)("b-tested", tested))
 	if _, queued := f.queuedRead("a"); !queued {
 		t.Fatal("A's ancestry read is not queued: the settle that moves B would not ask it again before B's merger")

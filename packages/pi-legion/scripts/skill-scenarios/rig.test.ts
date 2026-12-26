@@ -25,7 +25,12 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
-import { natsWithToken, SYSTEMCTL_USER_MANAGER, useRigShell } from "./rig-test-fixtures";
+import {
+  bunBinLine,
+  natsWithToken,
+  SYSTEMCTL_USER_MANAGER,
+  useRigShell,
+} from "./rig-test-fixtures";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
 import { RunRow } from "./scored-runs-contracts";
@@ -94,7 +99,7 @@ function route(dir: string, env: Record<string, string>, model = "") {
     [
       "bash",
       "-c",
-      `route_model_id=claude-opus-4-8\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
+      `route_model_id=claude-opus-4-8\n${bunBinLine()}\n${fn("install_model_route")}\n${fn("install_provider_route")}\n${fn("route_config")}\ninstall_model_route "$1" skills-test "$2" "$3"`,
       "-",
       root,
       dir,
@@ -941,6 +946,7 @@ describe("judge-omp without Docker", () => {
       "head",
       "jq",
       "mkdir",
+      "mktemp",
       "readlink",
       "realpath",
       "rm",
@@ -950,12 +956,14 @@ describe("judge-omp without Docker", () => {
       "sort",
       "timeout",
       "touch",
+      "tr",
       "xargs",
     ]) {
       const executable = Bun.which(tool, { PATH: "/usr/bin:/bin" }) ?? Bun.which(tool);
       if (executable === null) throw new Error(`judge fixture needs ${tool}`);
       symlinkSync(executable, path.join(bin, tool));
     }
+    symlinkSync(process.execPath, path.join(bin, "bun"));
     standInCgroupRmdir(bin, parent);
     writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
       mode: 0o755,
@@ -1196,16 +1204,22 @@ exec "\${argv[@]}"
     [false, "memory\n", "docker and bwrap are not on PATH"],
     [true, undefined, "systemd-run is not on PATH"],
     [true, "pids\n", "does not have memory enabled in cgroup.subtree_control"],
-  ] as const)("refuses before starting a judge (%s, %s)", (withBwrap, memory, refusal) => {
-    const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
-    expect(exitCode).toBe(1);
-    expect(stderr.toString()).toContain(refusal);
-    expect(stderr.toString()).toContain("A judge runs in Docker or under bwrap with a memory cap.");
-    expect(readdirSync(dir)).toEqual(["prompt.txt"]);
-    expect(existsSync(keys)).toBe(false);
-    expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
-    expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
-  });
+  ] as const)(
+    "refuses before starting a judge (%s, %s)",
+    (withBwrap, memory, refusal) => {
+      const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
+      expect(exitCode).toBe(1);
+      expect(stderr.toString()).toContain(refusal);
+      expect(stderr.toString()).toContain(
+        "A judge runs in Docker or under bwrap with a memory cap."
+      );
+      expect(readdirSync(dir)).toEqual(["prompt.txt"]);
+      expect(existsSync(keys)).toBe(false);
+      expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
+      expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
+    },
+    300_000
+  );
 });
 
 describe("launch", () => {
@@ -1287,7 +1301,6 @@ describe("launch", () => {
       { mode: 0o755 }
     );
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
-    writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
     writeFileSync(path.join(bin, "systemctl"), SYSTEMCTL_USER_MANAGER, { mode: 0o755 });
     writeFileSync(path.join(bin, "id"), "#!/bin/sh\necho 1000\n", { mode: 0o755 });
     writeFileSync(
@@ -1341,12 +1354,9 @@ sleep() { open_gate; command sleep 0.05; }`;
       "launch",
     ];
     const result = bash(
-      `${defs(...functions)}\n${standIns}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      `${defs(...functions)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, "omp@pin", "5".repeat(64)],
-      {
-        PATH: `${bin}:${callerPath}`,
-        ...env,
-      }
+      { PATH: `${bin}:${callerPath}`, ...env }
     );
     const read = (name: string) => readFileSync(path.join(run, name), "utf8");
     return { ...result, run, bin, read, work, profile, checkout, tools, data };
@@ -1409,7 +1419,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       expect(read("bwrap-env")).toBe("");
       expect(existsSync(path.join(run, "scope"))).toBe(false);
       expect(existsSync(path.join(parent, path.basename(run)))).toBe(false);
-    }
+    },
+    300_000
   );
 
   test("launch records a failed cgroup join without starting bubblewrap", () => {
@@ -1531,7 +1542,8 @@ sleep() { open_gate; command sleep 0.05; }`;
       );
       expect(code).toBe(0);
       expect(/^--unshare-user$/m.test(read("view"))).toBe(unshares);
-    }
+    },
+    300_000
   );
 
   test("bubblewrap starts with an empty environment", () => {
@@ -2064,6 +2076,7 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       'nats_ready() { echo "nats_ready $*" >>"$calls"; }',
       "listener_up() { envoy_port=1; }",
       'start_dispatch() { echo "start_dispatch $1 | $2" >>"$calls"; dispatch_port=1; }',
+      bunBinLine(path.join(bin, "bun")),
       "root=$3 here=$3/packages/pi-legion/scripts/skill-scenarios S=$4/services calls=$4/calls tag=t",
       'mkdir -p "$S"',
       "services_env=$S/env services_postgres=$S/postgres-url",
@@ -2165,7 +2178,9 @@ describe("a batch's own Postgres container", () => {
           mode: 0o755,
         }
       );
-      const result = bash(script, [root, dir], { PATH: `${bin}:${callerPath}` });
+      const result = bash(`${bunBinLine(path.join(bin, "bun"))}\n${script}`, [root, dir], {
+        PATH: `${bin}:${callerPath}`,
+      });
       const seen = existsSync(calls) ? readFileSync(calls, "utf8").trimEnd().split("\n") : [];
       return { result, seen };
     };
@@ -2699,7 +2714,7 @@ const [, , , runs, , name] = process.argv;
 writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scored", run: name }) + "\n");
 `
     );
-    for (const file of ["scored-scenarios.ts", "run-names.ts"])
+    for (const file of ["scored-scenarios.ts", "run-names"])
       symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }
@@ -3213,6 +3228,7 @@ scored_attempt forward-only head retro-defect 1`,
           "controller_plugin_inventory",
           "controller_session"
         ),
+        bunBinLine(),
         String.raw`
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps here=$SCENARIOS co=$SCENARIOS
 R=$(map_run "$2-$SKILL_SCENARIOS_FAMILY-$3-$4")

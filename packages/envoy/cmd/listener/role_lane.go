@@ -10,8 +10,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -60,7 +60,7 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 
 func (f roleForward) msgID(subject string) string {
 	if bus.KeyNamesTheMessage(f.item) {
-		return bus.ForwardMsgID(bus.MsgIDKey(f.forwarded()).String(), subject)
+		return bus.KeyedMsgID(f.forwarded(), subject)
 	}
 	return bus.ForwardMsgID(f.item.EventID, subject)
 }

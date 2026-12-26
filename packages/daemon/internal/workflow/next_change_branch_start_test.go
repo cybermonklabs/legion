@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testing.T) {
+func TestANextChangesWorkingCopyStartsFromTheOwnMergeBesideALinkedSnapshot(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	own42 := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", HeadSHA: "head", MergedAt: nine}
@@ -75,8 +74,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 				startsAtNoBranch(t, pool, engine, change)
 				return
 			}
-			if from := record.IssueBranchOf(change).From; from == nil || from.MergedHead != tc.head {
-				t.Fatalf("the branch row of %s's next change starts from %+v, want the own merge's head %s", root.Key, from, tc.head)
+			if got := change.NextChangeStart.Head; got != tc.head {
+				t.Fatalf("the recorded starting head of %s's next change = %q, want %q", root.Key, got, tc.head)
 			}
 			if at := nextChangeStartAt(change); at == nil || at.MergedHead != tc.head || at.Bookmark != claim.IssueBranch(root.Key) {
 				t.Fatalf("the start of %s's working copy = %+v, want %s at the own merge's head %s", root.Key, at, claim.IssueBranch(root.Key), tc.head)
@@ -141,9 +140,6 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		if second.NextChangeStart != (record.Merge{}) {
 			t.Fatalf("the second next change of %s starts from %+v, want no merge: its run merged nothing in its own repository", root.Key, second.NextChangeStart)
 		}
-		if from := record.IssueBranchOf(second).From; from != nil {
-			t.Fatalf("the branch row of %s's second next change starts from %+v, want no merge", root.Key, from)
-		}
 		if at := nextChangeStartAt(second); at != nil {
 			t.Fatalf("the start of %s's working copy on its second next change = %+v, want no start at the branch", root.Key, at)
 		}
@@ -167,27 +163,15 @@ func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, link
 
 func startsAtNoBranch(t *testing.T, pool *pgxpool.Pool, engine *Engine, change record.Issue) {
 	t.Helper()
-	if from := record.IssueBranchOf(change).From; from != nil {
-		t.Errorf("the branch row of %s's next change starts from %+v, want no merge: its run merged nothing in its own repository", change.Key, from)
+	if change.NextChangeStart != (record.Merge{}) {
+		t.Errorf("the recorded start of %s's next change = %+v, want no merge from its own repository", change.Key, change.NextChangeStart)
 	}
 	if at := nextChangeStartAt(change); at != nil {
 		t.Errorf("the start of %s's working copy = %+v, want no start at the branch: its run merged nothing in its own repository", change.Key, at)
 	}
 	seedGate(t, pool, record.DesignGate{Issue: change.Key, Step: record.DesignStepSpec, ArtifactID: "spec-" + change.Key, LatestVersion: 2, ApprovedVersion: new(2)})
 	firstStep(t, pool, engine, change.Key)
-	var branches []record.IssueBranch
-	for _, row := range issueOutboxOf(t, pool, change.Key, string(record.OutboxKindIssueBranch)) {
-		var branch record.IssueBranch
-		if err := json.Unmarshal(row.payload, &branch); err != nil {
-			t.Fatalf("decode the branch row %d of %s: %v", row.id, change.Key, err)
-		}
-		if branch.Generation == change.Generation {
-			branches = append(branches, branch)
-		}
-	}
-	if len(branches) != 1 || branches[0].From != nil {
-		t.Fatalf("the branch rows of %s's next change = %+v, want one that starts from no merge", change.Key, branches)
-	}
+	assertNoIssueBranchWrite(t, pool, change.Key)
 	var starts, others []record.SuperviseRequest
 	for _, row := range issueOutboxOf(t, pool, change.Key, "supervise") {
 		start := decodeSupervise(t, row)

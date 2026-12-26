@@ -332,6 +332,10 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
+	delivered, err := deliveredCheckFailures(ctx, tx, settled)
+	if err != nil {
+		return nil, err
+	}
 	var listed string
 	var woke, asked []claim.Token
 	for _, role := range roles {
@@ -344,7 +348,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 				if !ok {
 					return nil, fmt.Errorf("read the settlement worker of task %s of %s: the plan holds no such task", task, issue.Key)
 				}
-				worker, err = mergeForwardAskedWorker(s, role, runs)
+				worker, err = settlementWorker(s, role, runs)
 			}
 			if err != nil {
 				return nil, err
@@ -367,6 +371,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 			if role == claim.RoleArchitect {
 				detail = acceptanceSettled(fact, pr.Number, issue.Key) + listed
 			}
+			if remaining := withoutDeliveredCheckFailures(settled, delivered[string(worker)]); len(remaining.Failing) != len(settled.Failing) {
+				detail = "CI settled at " + fact.HeadSHA + "; failures already reported are omitted" + checksListed(remaining, fact.StatusesUnread)
+			}
 			woken, err := e.wakeReleased(ctx, tx, issue, released, pods.WakeChecks, detail, "")
 			if err != nil {
 				return nil, err
@@ -377,6 +384,40 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 		}
 	}
 	return woke, nil
+}
+
+func settlementWorker(s TaskScope, role claim.Role, runs []record.Run) (claim.Token, error) {
+	if !recordsSteps(s.issue) {
+		return "", nil
+	}
+	var last record.Run
+	found := false
+	for _, run := range runs {
+		if run.Ref.Task() != s.taskID || run.Role != role {
+			continue
+		}
+		if run.Mark == record.RunOpen {
+			last, found = run, true
+			break
+		}
+		if !found || run.StartedAt.After(last.StartedAt) {
+			last, found = run, true
+		}
+	}
+	if found {
+		project, err := claim.ProjectToken(s.issue.Project)
+		if err != nil {
+			return "", err
+		}
+		if worker, ours := last.ClaimOf(project); ours {
+			return worker, nil
+		}
+		return "", fmt.Errorf("read the %s worker for task %s of %s: its stored run names no claim of project %s", role, s.walk.Task, s.issue.Key, project)
+	}
+	if s.walk.Stored && !taskWorks(s.walk, role) {
+		return "", fmt.Errorf("read the %s worker for task %s of %s: the plan removed its step and no stored run names its worker", role, s.walk.Task, s.issue.Key)
+	}
+	return entryWorker(s, role, record.Run{})
 }
 
 func settlementWakeRoles(issue record.Issue, hold *record.Hold, steps []record.RunningStep) []claim.Role {

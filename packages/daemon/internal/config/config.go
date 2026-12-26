@@ -117,6 +117,7 @@ type Config struct {
 	ProductionCheckBound        time.Duration
 	PodUpdateGrace              time.Duration
 	StalledTreeNotice           time.Duration
+	GoalCheckInterval           time.Duration
 	WorkerSilence               time.Duration
 	WorkerBackground            time.Duration
 	PodUpdateMaxOpenRounds      *int
@@ -157,6 +158,8 @@ const (
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
+	DefaultGoalCheckInterval = time.Hour
+
 	defaultWorkerSilence = 30 * time.Minute
 	minWorkerSilence     = 6 * time.Minute
 
@@ -183,6 +186,7 @@ var warnedKeys = map[string]string{
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md. https://github.com/cybermonklabs/legion/blob/main/docs/deployment.md#roles-beyond-legions-own",
+	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
 }
 
 var migrationKeys = map[string]string{
@@ -192,7 +196,6 @@ var migrationKeys = map[string]string{
 	"repos":             "repos was replaced by projects",
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
-	"roles":             "roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml",
 }
 
 const gatesMergeMessage = "gates.merge is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes"
@@ -242,6 +245,7 @@ type fileConfig struct {
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	StalledTreeNotice           *time.Duration
+	GoalCheckInterval           *time.Duration
 	WorkerSilence               *time.Duration
 	WorkerBackground            *time.Duration
 	ControllerTurnBound         *time.Duration
@@ -939,6 +943,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		ProductionCheckBound:    336 * time.Hour,
 		PodUpdateGrace:          defaultPodUpdateGrace,
 		StalledTreeNotice:       6 * time.Hour,
+		GoalCheckInterval:       DefaultGoalCheckInterval,
 		WorkerSilence:           defaultWorkerSilence,
 		WorkerBackground:        defaultWorkerBackground,
 		ControllerTurnBound:     defaultControllerTurnBound,
@@ -1102,9 +1107,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkWorkerSilence(cfg); err != nil {
 		return Config{}, err
 	}
-	if err := checkWorkerBackground(cfg); err != nil {
-		return Config{}, err
-	}
 	if err := checkMemory(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1251,16 +1253,8 @@ func checkWorkerSilence(cfg Config) error {
 	if cfg.WorkerSilence >= minWorkerSilence {
 		return nil
 	}
-	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn",
+	return fmt.Errorf("%s is below the %s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn",
 		keyWithDuration("worker_silence_minutes", cfg.WorkerSilence), minWorkerSilence)
-}
-
-func checkWorkerBackground(cfg Config) error {
-	if cfg.WorkerBackground > cfg.WorkerSilence {
-		return nil
-	}
-	return fmt.Errorf("%s is at or below %s: the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again",
-		keyWithDuration("worker_background_hours", cfg.WorkerBackground), keyWithDuration("worker_silence_minutes", cfg.WorkerSilence))
 }
 
 func resolveStage2(file fileConfig, configDir string, cfg *Config) error {

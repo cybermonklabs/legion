@@ -76,6 +76,7 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 	return err
 }
 
+// row to noticelog.Queued, which logs a notice once tx's transaction commits.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
@@ -83,11 +84,6 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
-	}
-	if row.Kind == OutboxKindTaskBranch {
-		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
-			return 0, err
-		}
 	}
 	statement := enqueueOutboxSQL
 	if row.Kind == OutboxKindGatewayClass {
@@ -100,15 +96,6 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 	}
 	noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
 	return id, nil
-}
-
-func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	if _, err := tx.Exec(ctx, `update outbox set payload = payload - 'heads'
-		where kind = $1 and issue = $2 and payload->'task' = $3::jsonb->'task' and payload->'generation' = $3::jsonb->'generation'`,
-		string(OutboxKindTaskBranch), row.Issue, string(row.Payload)); err != nil {
-		return fmt.Errorf("enqueue %s for %s: take the kept heads off its task's older rows: %w", row.Kind, row.Issue, err)
-	}
-	return nil
 }
 
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow

@@ -113,6 +113,7 @@ type RoleClaim struct {
 	ServingRetroRun         supervise.RetroRun
 	ServingCheckLook        supervise.CheckLook
 	Pending                 *supervise.Delivery
+	PendingHasText          bool
 }
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
@@ -198,33 +199,30 @@ func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim
 }
 
 func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, standing pods.StepStanding, claims []pods.IdleClaim) error {
-	issue := IssueStanding(key, standing)
-	issue.Generation = generation
-	return FillIdleClaimsAt(ctx, store, tx, issue, standing.Phase, claims)
+	return FillIdleClaimsAt(ctx, store, tx, key, generation, standing.Phase, claims)
 }
 
-func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, at phase.Phase, claims []pods.IdleClaim) error {
-	rows, err := store.Phases(ctx, tx, issue.Key)
+func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, generation uint64, at phase.Phase, claims []pods.IdleClaim) error {
+	rows, err := store.Phases(ctx, tx, key)
 	if err != nil {
 		return err
 	}
-	entries, err := store.EntryRuns(ctx, tx, []string{issue.Key})
+	entries, err := store.EntryRuns(ctx, tx, []string{key})
 	if err != nil {
 		return err
 	}
-	open, err := store.OpenRuns(ctx, tx, []string{issue.Key})
+	open, err := store.OpenRuns(ctx, tx, []string{key})
 	if err != nil {
 		return err
 	}
-	prs, err := store.TaskPullRequestRows(ctx, tx, issue.Key)
-	if err != nil {
-		return err
+	var merged bool
+	if at == phase.Merging {
+		merge, err := store.MergeRunPullRequestRow(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		merged = MergedInMerging(merge, at)
 	}
-	merge, err := store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	merged := MergedInMerging(merge, at)
 	var waitIssue *Issue
 	waitIssueRead := false
 	for i := range claims {
@@ -233,7 +231,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 		claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = "", "", ""
 		claims[i].WaitStanding = false
 		for _, candidate := range open {
-			if candidate.Claim == claims[i].Token && candidate.Ref.Generation() == issue.Generation {
+			if candidate.Claim == claims[i].Token && candidate.Ref.Generation() == generation {
 				run, found = candidate, true
 				if current, ok := run.Phase(); ok {
 					claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = run.Ref.Task().String(), run.Role, current
@@ -251,7 +249,7 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 		}
 		if found && run.Wait != nil && run.Wait.EndedAt == nil {
 			if !waitIssueRead {
-				waitIssue, err = store.Issue(ctx, tx, issue.Key)
+				waitIssue, err = store.Issue(ctx, tx, key)
 				if err != nil {
 					return err
 				}
@@ -265,19 +263,13 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 				claims[i].WaitStanding = cause == ""
 			}
 		}
-		heldAt, pr := at, merge
 		if claims[i].Role == claim.RoleArchitect {
 			row := ArchitectRow(rows)
 			claims[i].RowEntry, claims[i].RowCompleted = row.Entry, row.Completed()
 		} else if found {
 			row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
 			claims[i].RowEntry, claims[i].RowCompleted = run.Entry.Entry, row.Completed()
-			if phaseAt, ok := run.Phase(); ok {
-				heldAt = phaseAt
-			}
-			pr = PullRequestOfRunIn(prs, run.PullRequest)
 		}
-		claims[i].MergeForwardHeld = MergeForwardHolds(pr, issue, entries, heldAt, claims[i].Role)
 		claims[i].MergedInMerging = merged
 	}
 	return nil

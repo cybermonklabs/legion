@@ -64,25 +64,16 @@ func TestAnIssuePodRunsEveryRoleInOneContainer(t *testing.T) {
 		byName[m.Name]++
 	}
 	for _, role := range claim.Roles {
-		dir := "/var/run/legion/roles/" + string(role)
-		for _, mount := range []struct {
-			path, volume string
-			readOnly     bool
-		}{
-			{dir + "/launcher", "launcher-" + string(role), true},
-			{dir + "/gh", "gh-" + string(role), true},
-			{dir + "/private", "private-" + string(role), false},
-			{dir + "/state", "state-" + string(role), false},
-			{dir + "/agent-secrets", "agent-secrets-key-" + string(role), false},
-		} {
-			if got, ok := byPath[mount.path]; !ok || got.Name != mount.volume || got.ReadOnly != mount.readOnly || got.SubPath != "" {
-				t.Errorf("the roles container mounts %+v at %s, want volume %s read-only %t", got, mount.path, mount.volume, mount.readOnly)
+		for path := range byPath {
+			if strings.HasPrefix(path, "/var/run/legion/roles/"+string(role)+"/") {
+				t.Errorf("the roles container has a Kubernetes mount under slot %s: %s", role, path)
 			}
 		}
 	}
 	for path, volume := range map[string]string{
 		"/var/run/legion/roles/.homes": "role-homes", TreeRoot: issueVolume,
 		"/var/run/legion/home/.config": configVolume, AgentSecretsTokenDir: agentSecretsTokenVolume,
+		"/var/run/legion/roles": roleRuntimeVolume, "/var/run/legion/roles/.credentials": roleSecretsVolume,
 	} {
 		if got, ok := byPath[path]; !ok || got.Name != volume {
 			t.Errorf("the roles container mounts %+v at %s, want volume %s", got, path, volume)
@@ -169,8 +160,11 @@ func TestAnIssuePodServesItsOwnTestPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	plain := off.podTemplate(launchOf(t, off, rootSpec(t))).Spec
-	if slices.Contains(plain.Containers[0].Command, "--test-postgres") || mountHolding(plain.Containers[0], TestPGDir) != nil {
-		t.Errorf("a deployment that serves no test database renders %q and the mount %+v", plain.Containers[0].Command, mountHolding(plain.Containers[0], TestPGDir))
+	unused := plain.Containers[0]
+	if slices.Contains(unused.Command, "--test-postgres") || slices.ContainsFunc(unused.VolumeMounts, func(m corev1.VolumeMount) bool {
+		return m.Name == testPGVolume || m.MountPath == TestPGDir
+	}) {
+		t.Errorf("a deployment that serves no test database renders %q and mounts %+v", unused.Command, unused.VolumeMounts)
 	}
 	if value := envValue(off.mainEnvironment(launchOf(t, off, rootSpec(t))), launcher.TestPGVariable); value != "" {
 		t.Errorf("a deployment that serves no test database tells its roles %s=%q", launcher.TestPGVariable, value)
@@ -280,6 +274,47 @@ func TestMicroVMLauncherReceivesOnlyOperatorMetadataInputs(t *testing.T) {
 	delete(opts.Pod.Env, "OPERATOR_SETTING")
 	if !maps.Equal(got, opts.Pod.Env) {
 		t.Errorf("launcher plain environment = %v, want only %v", got, opts.Pod.Env)
+	}
+}
+
+func TestMicroVMLauncherDoesNotGiveASeparateControllerTheWorkerGoogleAccount(t *testing.T) {
+	const account = "guest-worker@example-project.iam.gserviceaccount.com"
+	for _, separate := range []bool{true, false} {
+		opts := goldenOptions()
+		vm := testMicroVM()
+		vm.Metadata = &MetadataEndpoint{
+			WorkloadPool: "example-project.svc.id.goog", IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/region/clusters/example",
+			ServiceAccount: account,
+		}
+		opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+		if separate {
+			opts.Pod.ControllerServiceAccount = "separate-controller"
+		}
+		r, err := configure(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			spec      runtime.SpawnSpec
+			container string
+			mints     bool
+		}{
+			{rootSpec(t), runtime.IssuePodContainer, true},
+			{controllerSpec(t), string(claim.RoleController), !separate},
+		} {
+			c := containerNamed(t, r.podTemplate(launchOf(t, r, tc.spec)).Spec, tc.container)
+			command := slices.Concat(c.Command, c.Args)
+			if !slices.Contains(command, "--metadata-workload-pool") {
+				t.Errorf("%s: legacy metadata route is missing", tc.container)
+			}
+			at := slices.Index(command, "--metadata-service-account")
+			if tc.mints && (at < 0 || at == len(command)-1 || command[at+1] != account) {
+				t.Errorf("%s: no configured Google account in launcher arguments %v", tc.container, command)
+			}
+			if !tc.mints && at >= 0 {
+				t.Errorf("%s: separate controller can mint the worker's Google account", tc.container)
+			}
+		}
 	}
 }
 

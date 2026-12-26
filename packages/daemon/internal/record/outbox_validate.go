@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -45,34 +44,22 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
 			}
 		}
-	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case GateSeed, LingerClose, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:
 		return value.validate()
 	case CorePoint:
 		return value.validate()
-	case TaskBranch:
+	case TaskAttestationRead:
 		if value.Task == "" {
-			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
-		}
-		for branch, head := range value.Heads {
-			if branch == "" || !commitid.Valid(head) {
-				return fmt.Errorf("a task's branch row keeps each need's branch, and the join branch, with the full commit id it stood at, not %q at %q", branch, head)
-			}
+			return fmt.Errorf("a task attestation read names the task whose inputs it reads")
 		}
 	case WaitDue:
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
 		}
-	case TaskPullRequestsClose:
-		if len(value.Numbers) == 0 || value.Comment == "" {
-			return fmt.Errorf("a close of a task's pull requests requires each pull request it closes and the comment it writes on them")
-		}
-	case TaskCopyRemove:
-		if value.Task == "" {
-			return fmt.Errorf("a task copy's removal names the task the plan removed")
-		}
-		if of, part, ok := claim.BranchTask(value.Branch); !ok || of != issue || part == "" {
-			return fmt.Errorf("a task copy's removal names the branch of a task of its issue other than the issue's own; %q is not one of %s", value.Branch, issue)
+	case GoalCheckDue:
+		if value.Opening == "" || value.DueAt.IsZero() {
+			return fmt.Errorf("a goal check timer requires its opening and due time")
 		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
@@ -186,12 +173,21 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
+			return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
+		}
+		if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("a goal-check notice requires its opening and the architect role")
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
+		}
+		if value.GoalCheck != nil {
+			return fmt.Errorf("a controller notice does not carry a goal opening")
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -265,6 +261,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
+		}
+		if value.MinPluginContract < 0 || (value.MinPluginContract > 0 && (value.Op != "start" || value.Task == "")) {
+			return fmt.Errorf("a minimum plugin contract must be nonnegative and can be set only on a supervise start with a task")
+		}
+		if value.OwnerStep != nil && (value.Op != "start" || value.Task == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("an owner step can be named only on a supervise start of an architect with a task")
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
@@ -475,12 +477,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Reason == "" {
 			return fmt.Errorf("a phase-ended message carries the open children that hold the parent")
 		}
-		if dropped := value.MergeForward; dropped != nil && (dropped.Head == "" || dropped.Base == "") {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names its head and its base; it names head %q and base %q", dropped.Head, dropped.Base)
-		}
-		if dropped := value.MergeForward; dropped != nil && !MergeForwardReaches(MergeForwardAsk, dropped.Role) {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines; it names %q", dropped.Role)
-		}
 	case HookPrompt:
 		if value.Hook == "" {
 			return fmt.Errorf("a hook prompt carries the name of the hook that fired it")
@@ -542,41 +538,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
 				value.ID, value.Generation, value.Number, value.Head)
-		}
-	case MergeForwardMessage:
-		if _, known := mergeForwardRoles[value.Step]; !known {
-			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)
-		}
-		if !MergeForwardReaches(value.Step, value.Role) {
-			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the issue's plan defines; a %s to %q is none of these", value.Step, value.Role)
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
-		if value.Head == "" || value.Base == "" || value.Phase == "" || value.PullRequest < 1 {
-			return fmt.Errorf("a merge-forward message names the head, the base branch, the phase the issue stays in and the pull request; it names %q, %q, %q and #%d", value.Head, value.Base, value.Phase, value.PullRequest)
-		}
-		if value.Step == MergeForwardHold || value.Step == MergeForwardLanded {
-			if value.Phase == phase.Step {
-				if !claim.IsPlanRoleName(value.Role) {
-					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
-				}
-			} else if !roleRunsAs(value.Role, value.Phase) {
-				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to a role whose step runs as %s, and %q runs as another", value.Step, value.Phase, value.Phase, value.Role)
-			}
-		}
-		if value.Step == MergeForwardAsk && value.Role == claim.RoleMerger && value.Phase != phase.Merging {
-			return fmt.Errorf("a merge-forward ask goes to the merger only while the issue stands in merging; this one names %q", value.Phase)
-		}
-		landing := value.Step == MergeForwardLanded || value.Step == MergeForwardReview
-		if landing != (value.Landed != "") {
-			return fmt.Errorf("a merge-forward landed or review names the head that landed, and an ask or a hold names none; a %s names %q", value.Step, value.Landed)
-		}
-		if mergeForwardReason(value.Why, value.Base, nil) == "" && (value.Why != "" || !landing) {
-			return fmt.Errorf("a merge-forward ask or hold names why the daemon acted, as one of R0's reasons, and a landed or a review names one of them or none; a %s names %q", value.Step, value.Why)
-		}
-		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
-			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)
 		}
 	case AgentMessage:
 		if !claim.IsRole(value.Role) {

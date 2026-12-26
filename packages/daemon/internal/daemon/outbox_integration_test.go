@@ -265,8 +265,8 @@ func (d *blockingDispatch) HandOver(context.Context, dispatch.Issue, string) err
 func (d *blockingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("blockingDispatch releases no claim")
 }
-func (d *blockingDispatch) PostMessage(context.Context, string, string, string) error { return nil }
-func (d *blockingDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *blockingDispatch) PostComment(context.Context, string, string, string) error { return nil }
+func (d *blockingDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *blockingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -464,8 +464,8 @@ func (d *refusingDispatch) HandOver(context.Context, dispatch.Issue, string) err
 func (d *refusingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("refusingDispatch releases no claim")
 }
-func (d *refusingDispatch) PostMessage(context.Context, string, string, string) error { return nil }
-func (d *refusingDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *refusingDispatch) PostComment(context.Context, string, string, string) error { return nil }
+func (d *refusingDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *refusingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -551,11 +551,11 @@ func (d *boardDispatch) HandOver(context.Context, dispatch.Issue, string) error 
 func (d *boardDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("boardDispatch releases no claim")
 }
-func (d *boardDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
+func (d *boardDispatch) PostComment(_ context.Context, _ string, body, _ string) error {
 	d.posted = append(d.posted, body)
 	return nil
 }
-func (d *boardDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
+func (d *boardDispatch) NoticeBodiesSince(context.Context, string, time.Time) ([]dispatch.NoticeBody, error) {
 	return nil, nil
 }
 func (d *boardDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
@@ -1074,7 +1074,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create root claim: %v", err)
 	}
@@ -1107,7 +1107,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create root claim: %v", err)
 	}
@@ -1150,7 +1150,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
 	}
@@ -1228,7 +1228,7 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create implementer claim: %v", err)
 	}

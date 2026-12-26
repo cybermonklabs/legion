@@ -467,6 +467,7 @@ type Issue struct {
 	Assignments           []AssignmentView               `json:"assignments,omitempty"`
 	PodHold               *PodHoldView                   `json:"podHold,omitempty"`
 	CloseWait             *CloseWaitView                 `json:"closeWait,omitempty"`
+	Goal                  *GoalView                      `json:"goal,omitempty"`
 	BranchRefused         *BranchRefusedView             `json:"branchRefused,omitempty"`
 	ClaimLeft             *ClaimLeftView                 `json:"claimLeft,omitempty"`
 	CompletionPhase       phase.Phase                    `json:"completionPhase,omitempty"`
@@ -477,6 +478,8 @@ type Issue struct {
 	startWaitsHidden      bool
 	Tasks                 []TaskView             `json:"tasks,omitempty"`
 	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
+
+	branchRefusedForCaller bool
 }
 
 type TaskView struct {
@@ -525,11 +528,11 @@ func (c TaskCountsView) MarshalJSON() ([]byte, error) {
 }
 
 type BranchRefusedView struct {
-	Row    int64              `json:"row"`
-	Write  record.BranchWrite `json:"write"`
-	Kind   string             `json:"kind"`
-	Reason string             `json:"reason"`
-	At     time.Time          `json:"at"`
+	Row    int64     `json:"row"`
+	Write  string    `json:"write"`
+	Kind   string    `json:"kind"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 type PodHoldView struct {
@@ -551,6 +554,11 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 		chars++
 	}
 	return &PodHoldView{Reason: hold.Reason, FirstAt: hold.FirstAt, At: hold.At, Detail: detail}
+}
+
+type GoalView struct {
+	OpenedAt    time.Time `json:"openedAt"`
+	NextCheckAt time.Time `json:"nextCheckAt"`
 }
 
 type CloseWaitView struct {
@@ -673,6 +681,9 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	}
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
+	}
+	if !i.branchRefusedForCaller {
+		out.BranchRefused = nil
 	}
 	return json.Marshal(out)
 }

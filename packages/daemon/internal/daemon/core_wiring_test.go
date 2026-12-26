@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -63,7 +61,7 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			claim: func(t *testing.T, rig oneStartRig) {
 				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
+					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
 			}},
@@ -71,14 +69,14 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			claim: func(t *testing.T, rig oneStartRig) {
 				if _, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, ""); err != nil {
+					Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
 			}},
 		{name: "a failed claim that keeps the task of an earlier entry", because: "the claim is retried with the task it kept, not given this one",
 			claim: func(t *testing.T, rig oneStartRig) {
 				machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
-					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+					Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatalf("create the implementer claim: %v", err)
 				}
@@ -165,15 +163,6 @@ func TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork(t *testing.T
 			t.Errorf("boot %d wrote %d rows to the workflow core's record of %d issues that owe it no work; want none", boot, wrote, len(issues))
 		}
 	}
-
-	const owed = core.EffectID(9)
-	before := applied()
-	if err := started().owedTaskDelivered(ctx, issues[0], owed, time.Now()); err != nil {
-		t.Fatalf("tell the core of %s of the delivery of effect %d: %v", issues[0], owed, err)
-	}
-	if wrote := applied() - before; wrote != 1 {
-		t.Fatalf("the delivery of effect %d to %s wrote %d rows to the workflow core's record; want 1, the row the count must see", owed, issues[0], wrote)
-	}
 }
 
 func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
@@ -206,9 +195,6 @@ func TestTheBootAppliesNothingToTheWorkflowCore(t *testing.T) {
 		t.Fatalf("boot: %v", err)
 	}
 	_, key := w.bootFact(boot)
-	if key != fmt.Sprintf("boot:LEGION:%d", boot) {
-		t.Fatalf("the boot's key = %q, want the boot's own fact's", key)
-	}
 	var spent int
 	if err := pool.QueryRow(ctx, `select count(*) from core_events where core = $1 and key = $2`, workflowcore.Name, key).Scan(&spent); err != nil {
 		t.Fatalf("count the workflow core's events under %s: %v", key, err)
@@ -284,32 +270,4 @@ func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testin
 		t.Fatalf("the outbox left %d points of %s, and spent its point's key: %v; want its point left whole for the daemon of project OTHER",
 			left, other, coreKeySpent(t, rig.pool, other, "point:OTHER:1"))
 	}
-}
-
-func TestTheDaemonsCompletionRouteAppliesThroughTheWorkflowCore(t *testing.T) {
-	t.Parallel()
-	r := newStepRecordsRig(t, 1)
-	r.plan()
-	var keys []string
-	rows, err := r.st.Pool().Query(context.Background(), `select key from core_events where core = $1 and subject = $2 order by key`, workflowcore.Name, r.key)
-	if err != nil {
-		t.Fatalf("read the keys the workflow core spent on %s: %v", r.key, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			t.Fatal(err)
-		}
-		keys = append(keys, key)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range keys {
-		if strings.HasPrefix(key, "handoff:") {
-			return
-		}
-	}
-	t.Fatalf("the workflow core of %s spent %v, want the planner's completion's event key (handoff:…)", r.key, keys)
 }

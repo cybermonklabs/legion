@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -37,6 +39,15 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
+	view := r.URL.Query()["view"]
+	if len(view) > 1 || (len(view) == 1 && view[0] != "spec-marks") {
+		writeError(w, r, apicode.InvalidQuery, "view must be given once, as spec-marks")
+		return
+	}
+	if len(view) == 1 {
+		s.readSpecMarkDecisions(w, r, who, key)
+		return
+	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
 	var err error
@@ -61,6 +72,44 @@ func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
+	ctx := r.Context()
+	answer := issueDecisions{Entries: []decisionEntry{}, Decisions: []displaymodel.Decision{}, OpenQuestions: []issueAskRow{}}
+	var refKey string
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select a.ref_key from artifacts a
+		where a.issue_key = $1 and a.kind = 'doc' and a.is_primary
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+	`, key).Scan(&refKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		WriteJSON(w, http.StatusOK, answer)
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	entries, _, err := s.decisionEntriesForSpec(ctx, who, key, reader, refKey)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader.resolve()
+	prefix := refKey + "#"
+	for _, entry := range entries {
+		if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != "answered") {
+			continue
+		}
+		if slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
+			return strings.HasPrefix(link.To.ID, prefix)
+		}) {
+			answer.Entries = append(answer.Entries, entry)
+		}
+	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -110,23 +159,26 @@ func artifactMissing(err error) bool {
 	return apiErr.code == apicode.ArtifactNotFound || apiErr.code == apicode.ArtifactReferenceAmbiguous
 }
 
-func (s *server) specOpenQuestions(
-	ctx context.Context, who model.Actor, key, specID string, reader *displayTreeReader,
-) ([]issueAskRow, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+inboxsql.AskReadColumns+` `+inboxsql.AskReadFrom+`
+var specOpenQuestionsQuery = `
+		select ` + inboxsql.AskReadColumns + `, ` + askReaderScopeColumn(3) + ` ` + inboxsql.AskReadFrom + `
 		where a.issue_key = $1 and a.block_artifact_id = $2::uuid
 		  and exists (
 			select 1 from document_blocks d
-			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($3::text[]))
+			where d.artifact_id = a.block_artifact_id and d.block_id = a.block_id and d.type = any($4::text[]))
 		order by a.created_at, a.id
-	`, key, specID, pmdoc.WaitingTypes())
+	`
+
+func (s *server) specOpenQuestions(
+	ctx context.Context, who model.Actor, key, specID string, reader *displayTreeReader,
+) ([]issueAskRow, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, specOpenQuestionsQuery, key, specID, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, err
 	}
 	questions := []issueAskRow{}
+	var scope *string
 	for rows.Next() {
-		ask, reply, err := scanAskRead(rows)
+		ask, reply, err := scanAskRead(rows, &scope)
 		if undecodable, ok := errors.AsType[*docs.UndecodableAskError](err); ok {
 			s.log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
 				"ask", undecodable.AskID, "issue", key, "err", err)
@@ -139,6 +191,7 @@ func (s *server) specOpenQuestions(
 		if ask.State != "open" {
 			continue
 		}
+		ask.Scope = model.ScopeNamed(scope)
 		questions = append(questions, issueAskRow{Ask: ask, LastReply: reply})
 	}
 	rows.Close()

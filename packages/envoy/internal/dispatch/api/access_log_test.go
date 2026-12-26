@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -1230,7 +1230,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 			n := resolved.Load()
 			return n, n >= 10
 		})
-	}), nil, logger)
+	}), nil, logger, nil)
 	request := httptest.NewRequest(http.MethodGet, "/ws/live", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
 	socket.ServeHTTP(httptest.NewRecorder(), request)
@@ -1661,7 +1661,7 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 
 func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	t.Parallel()
-	const goingRoute = "/api/v1/going/requests"
+	const goingRoute = "/api/v2/going-requests"
 	logged, logger := serverLog()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{logger: logger})
 	issue := createInteractionIssue(t, handler, "GOING", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
@@ -1677,7 +1677,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 				found++
 			}
 		}
-	}, nil, logger).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
+	}, nil, logger, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, goingRoute, nil))
 	if found == 0 {
 		t.Fatalf("the answerer's search did not find %s, so no statement ran", issue.Key)
 	}

@@ -123,7 +123,7 @@ func (r *retroOutboxRig) claimOfSession(issue record.Issue, role claim.Role, sta
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
 	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: role,
-		Generation: 1, State: state, SuspendedBy: by, Session: session, SessionFile: sessionFileOf(session)}, "")
+		Generation: 1, State: state, SuspendedBy: by, Session: session, SessionFile: sessionFileOf(session)})
 	if err != nil {
 		r.t.Fatalf("record the %s %s of %s: %v", state, role, issue.Key, err)
 	}
@@ -430,6 +430,58 @@ func TestARetroStartCreatesTheImplementerThatNeverLaunched(t *testing.T) {
 		t.Fatalf("the start provisioned %d workspaces, want the one the spawn runs in", got)
 	}
 	heldRetroTask(t, machine, 73, closed, run)
+}
+
+func TestPromotionCannotDelayAnOwedRetro(t *testing.T) {
+	t.Parallel()
+	queued := retroRunningTree()
+	queued.Phase, queued.Status, queued.HandedOver = phase.Admitted, "todo", true
+	owedRetroLaunches(t, queued, false)
+}
+
+func TestAnOwedRetroLaunchesInARunningTree(t *testing.T) {
+	t.Parallel()
+	owedRetroLaunches(t, retroRunningTree(), true)
+}
+
+func owedRetroLaunches(t *testing.T, root record.Issue, running bool) {
+	t.Helper()
+	member := retroClosedChild()
+	member.Phase, member.Status = phase.Retro, "in_progress"
+	r := newRetroOutboxRig(t, []record.Issue{root, member})
+	r.runner.gatedSteps = config.DesignGateRootIssues.Steps()
+	r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
+	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := r.records.Issue(ctx, tx, root.Key)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read the root %s: %v", root.Key, err)
+		}
+		runs, err := record.TreeRunning(ctx, r.records, tx, *stored, r.runner.gatedSteps)
+		if err == nil && runs != running {
+			return fmt.Errorf("the tree of %s runs: %t; want %t", root.Key, runs, running)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("the fixture's tree: %v", err)
+	}
+	token := mustClaimToken(t, member.Key, claim.RoleImplementer)
+	row := mustOutboxRow(t, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: claim.RoleImplementer,
+		Generation: member.Generation, Phase: phase.Retro, Task: retroTaskLine(member)}, time.Now())
+	row.ID = 91
+
+	if err := r.runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("the owed retro start of %s = %v; want the implementer created and spawned", member.Key, err)
+	}
+	machine, found := r.sup.Machine(token)
+	if !found {
+		t.Fatalf("the owed retro start of %s created no claim of its implementer", member.Key)
+	}
+	if spawns := r.rt.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != token {
+		t.Fatalf("spawns = %+v; want the implementer of %s spawned once", spawns, member.Key)
+	}
+	if p := machine.Claim().Pending; p == nil || p.ID != "outbox:91" || p.Phase != phase.Retro || p.Generation != member.Generation {
+		t.Fatalf("the implementer holds %+v; want the retro phase's task of row 91 at generation %d", p, member.Generation)
+	}
 }
 
 func TestARetroStartFinishesWithoutActingWhenItsRetroIsNotOpen(t *testing.T) {
@@ -814,7 +866,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
 	sup.deps.Conns.(*fake.Conns).Register(implementer, fake.NewConn())
-	plannerMachine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued}, "")
+	plannerMachine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1046,7 +1098,7 @@ func TestARetroWakeLeavesAStepSuspendedArchitectSuspended(t *testing.T) {
 	token := mustClaimToken(t, root.Key, claim.RoleArchitect)
 	machine, _, err := createPinnedForTest(t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, TreeEpoch: 1, Issue: root.Key,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
-		StepSuspended: true, Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)}, "")
+		StepSuspended: true, Session: retroAgentSession, SessionFile: sessionFileOf(retroAgentSession)})
 	if err != nil {
 		t.Fatalf("record the step-suspended architect of %s: %v", root.Key, err)
 	}

@@ -240,9 +240,8 @@ var stepRolePhasesSQL = builtSQL(func() string {
 }())
 
 func standsAtStepSQL(issue string) string {
-	return (`coalesce((select (w.state = 'running' or not (w.state = 'held'
-		and w.hold_reason = '` + string(HoldForChildren) + `')) and w.at = '` + string(phase.Step) + `'
-		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state, coalesce(t.hold_reason, '') as hold_reason,
+	return (`coalesce((select w.at = '` + string(phase.Step) + `'
+		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state,
 			a.at, coalesce(`) +
 		(issue + `.children_wait_start = a.at and ` + issue + `.children_wait_owner = t.task and t.state = 'running', false) as owner
 			from plan_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'
@@ -533,15 +532,15 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 
 func (r Run) Phase() (phase.Phase, bool) { return pods.RunPhase(r.Ref.kind, r.Role) }
 
-func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	var stands bool
-	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at)).Scan(&stands); err != nil {
+	if err := tx.QueryRow(ctx, string(stepStandsSQL), issue, int64(generation), string(token), string(at), task).Scan(&stands); err != nil {
 		return false, fmt.Errorf("read whether %s runs a step of %s at %s at generation %d: %w", token, issue, at, generation, err)
 	}
 	return stands, nil
 }
 
-var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
+var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ` and ($5::text = '' or r.task = $5::text)`))
 
 func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var waits bool

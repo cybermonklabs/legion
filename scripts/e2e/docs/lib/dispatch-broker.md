@@ -5,7 +5,7 @@ A daemon that configures `dispatch_url` refuses to boot without `dispatch_token_
 The broker is this checkout's `packages/dispatch/e2e/fake-broker.ts`, which mints the daemon's token (the one project, scope `legion-status`) and answers Dispatch's introspection of it.
 It checks no subject token and no caller, so the identity file the daemon presents is a placeholder.
 
-`dispatch_broker_start` needs `bun` and this checkout's `node_modules`.
+`dispatch_broker_start` needs `$bun_bin`, the Bun that [`lib/rig.sh`](./rig.md)'s `pinned_bun` printed, and this checkout's `node_modules`.
 It starts the broker as the service `dispatch_broker` on a port the kernel chose and sets:
 
 - `dispatch_broker_url`: the broker's URL.
@@ -20,4 +20,4 @@ A command the daemon runs that calls the real broker runs it first ([`lib/github
 
 The daemon's `legion.yaml` sets `dispatch_token_broker: true`.
 Under tmux it keeps `dispatch_token_file`, which is then the bearer of each Claude Code pane; each Oh My Pi pane trades a session of its own.
-[`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) sources it.
+[`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh), [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) and [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) source it, and each sets `$bun_bin` with `pinned_bun` before it calls `dispatch_broker_start`.

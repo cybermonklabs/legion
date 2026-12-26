@@ -18,10 +18,23 @@ With neither setting, the server does not enable this credential.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
-While `DISPATCH_PROJECT_REPOSITORY_READERS` lists any entry, a verified token is admitted only as a listed entry, and only at `GET /api/v2/access/projects/{key}/repositories`: every other route of the table and `GET /ws/live` answer it `401 UNAUTHORIZED` before anything is read, as a bearer Dispatch does not know, and so does every route for a token no entry names (`servesServiceToken`, `errServiceTokenOffItsRoute`).
-While it lists none, a token of the one bare issuer URL is accepted on every route and a token of a named issuer on none, since two trusted clusters can each run a service account of one name and an actor a write records names its subject alone.
-Beside named issuers an entry is `<subject>=<issuer name>`, which matches that issuer's token alone.
-The access log names such a caller `<issuer name>/<subject>`.
+`DISPATCH_PROJECT_REPOSITORY_READERS` grants the repository read, `DISPATCH_ACCESS_ACCOUNTS` grants the project membership and person access reads, and `DISPATCH_PRIVACY_STORES` grants the privacy-state and acknowledgement routes.
+`DISPATCH_SESSION_MOVE_CONSUMERS` grants the session-move consume and assign routes.
+When any of those settings lists an entry, a verified service token can only call routes granted by its own entries.
+Dispatch refuses it on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
+When none lists an entry, a token from one unnamed issuer keeps its existing access to other routes, but no service token can call a privacy-store route.
+A named issuer's token requires an entry because two trusted clusters can each run a service account with the same subject.
+Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`.
+A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer.
+The access log names a caller from a named issuer as `<issuer name>/<subject>`.
+
+The privacy-state read, `GET /api/{v1,v2}/projects/{key}/privacy-state`, returns `{project, state, revision}` from PostgreSQL.
+The state is `public`, `preparing`, or `private`.
+A project with no preparation starts at revision zero.
+A store uses `PUT /api/{v1,v2}/projects/{key}/privacy-state/acks/{store}` to acknowledge an open revision.
+It sends `revision` and `held`, with `held` set to `held` if the store has closed reads or `none` if it holds no project data.
+A store can acknowledge only for itself, and an absent or stale revision returns `409 PRIVACY_REVISION_STALE`.
+Neither route starts a preparation or changes project visibility.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
 It is presented under RFC 9449's DPoP scheme
@@ -63,20 +76,34 @@ the upgrade's proof authenticated it and cannot be presented a second time.
 That check spends nothing of the source address's introspection bucket, so a stranger who empties the bucket of an address that every client behind one load balancer shares closes no socket opened from it.
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
-The document socket (`GET /ws/doc/{room}`) takes two credentials: a person's sign-in, and an access token the secrets broker issued, presented under DPoP as on the API (`internal/dispatch/api/document_socket.go`).
-A broker token is decided there as the API decides it, with the same refusals (above), and each limited broker token is answered as on `GET /ws/live`, each before the upgrade: `403 AS_OF_TOKEN_NOT_SERVED` for a read-only token that carries a cut, naming the socket, `403 READ_ONLY_TOKEN` for every other read-only token, `403 RESULTS_ONLY_TOKEN` for a results token and `403 APPROVE_ONLY_TOKEN` for an approve-only token (below).
-A cookie beside a broker token is not read.
-The socket reads no bearer: it looks up no personal token, verifies no Kubernetes service-account token and compares no shared token, with or without `X-Dispatch-Actor`.
-A request whose sign-in resolves is admitted as that person, whatever bearer it carries beside it.
-A request that presents no broker token and whose sign-in does not resolve is `401 DOC_SOCKET_CREDENTIAL_REFUSED` when it carries an `Authorization` header that is not blank.
-With no such header, it is answered as the API answers it: `401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` for a sign-in whose lapsed confirmation the issuer cannot renew.
+The document socket (`GET /ws/doc/{room}`) takes a person's sign-in, a personal token that holds `person`, or an access token the secrets broker issued under DPoP.
+A nonblank `Authorization` header decides.
+The socket does not read a cookie sent beside it.
+A personal token keeps its own scopes and read-only mark.
+A personal token without `person` or an unsupported authorization scheme gets `401 UNAUTHORIZED`.
+The shared bearer and Kubernetes service-account tokens get `401 DOC_SOCKET_CREDENTIAL_REFUSED`.
+A broker token gets the same credential refusals as the API.
+A limited broker token gets the same refusals as on `GET /ws/live`:
+`403 AS_OF_TOKEN_NOT_SERVED` for a read-only token with a cut, `403 READ_ONLY_TOKEN` for any other read-only token, `403 RESULTS_ONLY_TOKEN` for a results token, and `403 APPROVE_ONLY_TOKEN` for an approve-only token.
+With an absent or blank `Authorization` header, the socket checks the sign-in as the API does:
+`401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` if the issuer cannot renew a lapsed confirmation.
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` ([Which process served a socket](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)).
-A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
+A broker token's socket is read-only for its whole life, whatever the token may write:
+the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
 Its presence and cursors (awareness) still reach the document's other readers, as a writable socket's do, and theirs reach it.
 A read-only socket, a token's or a browser's, is never credited with an edit, since it sends none.
-A program writes a document through `POST /api/v1/artifacts/{id}/edits`, the one write path that holds every document rule.
-A sign-in's socket is writable where the document service's own conditions let it: an open issue and a fleet that admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+A broker token can write through `POST /api/v1/artifacts/{id}/edits`, not through its socket.
+A sign-in or eligible writable personal bearer can open a writable socket if the issue is open and the fleet admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+Dispatch rechecks the selected credential every second by default.
+For a personal token, the revoking process forgets its cached identity immediately; another process can keep it for five seconds from its read.
+Broker tokens use the `valid_for` rule above.
+Dispatch reads the selected credential's project visibility separately, once every 15 seconds.
+A credential check or project read that does not answer within three seconds closes the socket for a reopen.
+The append transaction also checks the selected credential's project access before it stores socket edits.
+If that access is gone, Dispatch stores none of the batch and closes the room with code 4412.
+Tabs that still have access reload the stored document and resend pending edits; the caller that lost access cannot reopen the socket.
+An HTTP edit or version capture that encounters such a refusal while flushing the room stores nothing and returns `503 DOC_SERVICE_UNAVAILABLE`; retry once the room has reloaded.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
 A Dispatch sign-in holds the scopes its person approved: `person`, `p0` and `issue-create`, each only if requested and approved, possibly none.
@@ -88,7 +115,7 @@ Without the grant the join answers `403 ISSUE_CREATE_SCOPE_REQUIRED` and release
 The grant allows no other create, and the daemon's create on either issue API is refused.
 The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
 With `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
-See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
+See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [deploy tokens](#deploy-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
 Only that caller decides whether to give a box sign-in `approve`.
@@ -181,8 +208,8 @@ for a broker token, its spent DPoP proof and, wherever the process holds no memo
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 In event serving, both read each check CI proves from Dispatch's [CI record](/legion/dispatch/server/ci-intake/), without listing check runs at GitHub or writing to that record.
 In [legacy serving](/legion/dispatch/server/ci-lane/), both list the head's check runs from GitHub.
-It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
-As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and `delivery.Branches.unseenHeld` deletes a lapsed unseen hold when read.
+It reads the writer's commit-pull claims and default-branch cache without changing them, then uses its own GitHub answers for the rest of the request.
+The GitHub client still caches installation tokens.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
@@ -193,7 +220,7 @@ It skips that read if an external link, an eligible GitHub issue citation, the h
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
-It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
+It compares each result commit against the default branch if a fresh stored branch answer does not place it.
 For a check CI proves it reads the newest pull request head in scope.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
 ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
@@ -246,15 +273,18 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 Dispatch stops serving a read-only broker token at most eight seconds after the broker ends it: Dispatch reuses a live answer for its `valid_for`, at most eight seconds, counted from its own send of the introspection that gave it, so an introspection in flight when the token ends spends its time from that validity.
 The code documents that bound at `ciphertoken.CacheCapacity` (`internal/ciphertoken/brokertoken.go`) and `ciphertoken.ValidFor` (`internal/ciphertoken/introspect.go`).
 
-The document socket answers a read-only broker token as `GET /ws/live` does: `403 READ_ONLY_TOKEN`, or `403 AS_OF_TOKEN_NOT_SERVED` naming the socket for one that carries a cut.
-It reads no personal token, so a read-only personal token with no sign-in beside it is `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token is there (above).
-The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token at all.
-`/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket's check, once a second, asks again only of the credential that opened it (`api.documentSocketStillResolves`).
-A socket that a broker token opened asks the broker, as the live socket does, within the same bound (`ciphertoken.ValidFor`), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it.
-So a bearer sent beside a cookie, a read-only personal token among them, cannot keep that socket open once the cookie ends.
-Every 15 seconds, beside those checks, the socket also reads whether that credential still sees the project of its room (`api.documentSocketStillReadsRoom`, `404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)): for a socket that a broker token opened, the token's caller as the upgrade decided it; for a socket that a sign-in opened, the person that sign-in names, as that person's browser.
-A check or a project read that has no answer within three seconds closes the socket with the code on which its client reopens it.
+The document socket answers a read-only broker token as `GET /ws/live` does: `403 READ_ONLY_TOKEN`, or `403 AS_OF_TOKEN_NOT_SERVED` when it carries a cut.
+An eligible broker token opens a read-only socket.
+An eligible personal token with `person` opens a socket with that token's authority, including its read-only flag.
+A nonblank `Authorization` header decides admission without falling back to sign-in.
+The shared bearer and Kubernetes service-account tokens get `401 DOC_SOCKET_CREDENTIAL_REFUSED`.
+The socket checks only the credential that opened it, once a second by default.
+For a broker token it checks the broker's answer under the same `valid_for` rule as the live socket, without replaying the proof.
+A separate project read every 15 seconds uses the same caller's current visibility.
+A credential check or project read that has no answer within three seconds closes the socket for a reopen.
+`/auth/whoami` names the person a token acts for and refuses a token that acts for none.
+The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token.
+The last three take no credential and make no write for it.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 ## Delegated tokens
@@ -269,7 +299,7 @@ That includes the computations that store nothing which a session's token calls:
 A dry run records no result and appends no event, and the delivery rank still answers only for the token's own project (`403 PROJECT_SCOPE` for another).
 The delivery rank across projects reads only the issues of the projects the subject may see, as it does for any caller.
 The write restriction does not narrow those reads to the delegated project.
-State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
+State-writing GETs remain closed, because each writes a row a read may not: `GET /api/v2/going-requests/{id}/stream` and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
 The live socket and document-editing sockets remain closed too.
 It may make only these text answer writes:
 
@@ -318,6 +348,17 @@ Every other route of the table, every other `/api/v2` route among them, `GET /ws
 The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and both sockets included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
+## Deploy tokens
+
+The broker issues a deploy token only to the reusable recorder named by a `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` entry.
+The signed repository name and ID, caller workflow, branch ref and recorder workflow at that ref must all match.
+The token names the caller workflow as its service and uses the entry's fixed session, with no person or project.
+Its OAuth scope and project scope are both `deploys`.
+Dispatch accepts the token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+The deploy record names the session and service from the token, and the identity reads return those same values.
+Other mounted routes and `GET /ws/live` answer `403 DEPLOYS_ONLY_TOKEN` before the handler runs.
+A verifier without `ServesDeploys`, including the Envoy listener, refuses the token.
+
 ## Approve-only tokens
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
@@ -353,13 +394,15 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 ## Caller introspection
 
-A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
-`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a delegated token, a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
+A caller-introspection route tells a caller what its own credential may do.
+Its row states `CallerIntrospection` (`routeRow.CallerIntrospection`).
+Delegated, results, approve-only and read-only tokens, including those with a cut, reach its handler.
+A deploy token does not: it has [its own route list](#deploy-tokens).
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
 The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
-The `/api/v2` document lists none of the limited-token codes on such a route's operation (`openAPIOperationCodes`).
+The `/api/v2` document lists `DEPLOYS_ONLY_TOKEN` for `GET /api/v2/openapi`, but none of the other limited-token codes (`openAPIOperationCodes`).
 
 ## Job tokens
 
@@ -432,7 +475,7 @@ a credential that names one project may not create another or change a setting t
 — before the ref is resolved to an issue already imported, and before anything is written.
 The checks before it read no project, so a credential that names one project gets one answer for a private project that it does not name and for a project that does not exist, whatever else the body holds: at that check, `404 NOT_FOUND`, and a create with no title gets it too.
 A project key that is empty or is not a project key keeps its `400`, and a credential that names no project is answered as before.
-`POST /api/v1/going/requests` takes its project from the body too, and its handler makes the same check before it records the question.
+`POST /api/v2/going-requests` takes its project from the body too, and its handler makes the same check before it records the question.
 A credential that names one project may ask of any project, and of every project at once.
 Such a credential gets `404 PROJECT_NOT_FOUND` for a private project that it does not name and for a project that does not exist, with one body for both.
 A credential that names no project is answered as before: its question of a project that does not exist is recorded.
@@ -495,11 +538,18 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
-  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;
+  what the route's own reads hold they still hold, such as the prefix layer's document clause.
   A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
   `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
-  After that, the live socket's heartbeat re-checks the credential; the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
-  An access-change notification expires the live socket's cached viewer. The event feed discards queued frames from the old read and catches up from the last event sent; a replay whose log was reset ends with `behind` rather than using the replacement log's rows. Scoped delivery reads and agent replay retries use the renewed viewer. Document admission also renews its viewer if access changes during the room check. These steps do not change which rows the queries can read.
+  After that, the live socket's heartbeat re-checks the credential;
+  the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
+  An access-change notification expires the live socket's cached viewer.
+  The event feed discards queued frames from the old read and catches up from the last event sent;
+  a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
+  Scoped delivery reads and agent replay retries use the renewed viewer.
+  Document admission also renews its viewer if access changes during the room check.
+  These steps do not change which rows the queries can read.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
@@ -507,12 +557,21 @@ A deployment that holds no private project and no restricted member answers ever
   Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
   The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
 
-- `sightProjectSettings`: a write of a project's settings. A full member is held as on a `sightPath` row. A restricted member gets `403 RESTRICTED_MEMBER` before any other check of the route, through a sign-in or a personal agent token, for any project that the path names or the token lists, and nothing is written.
+- `sightProjectSettings`: a write of a project's settings.
+  A full member is held as on a `sightPath` row.
+  A restricted member gets `403 RESTRICTED_MEMBER` before any other check of the route, through a sign-in or a personal agent token, for any project that the path names or the token lists, and nothing is written.
 
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.
 A kept comment list or event feed is keyed by the projects its caller sees.
+A limited member's event feed includes a person in `thread_logins` only if that person is visible on a readable item in the event's project now.
+This also applies to older pages: adding or removing the naming evidence can change the people listed on a stored event.
+Limited feeds are not cached.
+Mentions count only when the write recorded their source; a routing subscription alone does not count.
+
+Dispatch omits the routing list from agent-topic envelopes.
+It keeps the stored list for browser updates and authorized event-log reads.
 
 ## Session scope
 
@@ -524,8 +583,10 @@ a cookie, a personal token, a Kubernetes service-account token and the shared to
 
 ## Sign-in required
 
-The sign-in check refuses writes by broker tokens that name a service but no person, unless their project scope is `named` or `public`.
-This exception admits both kinds of [job token](#job-tokens), the `named` exchange account token that names no person, and a [delegated token](#delegated-tokens) whose subject names a service and no person, since Dispatch reads every broker project scope as its base (`oauthwire.BaseProjectScope`), `delegated` and `read-named` as `named`.
+The sign-in check admits service writes under `named` and `public`.
+It also admits `deploys` on routes that declare `DeploysScope`, which limits that token to the two deploy writes.
+The `named` and `public` exceptions admit both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
+A [delegated token](#delegated-tokens) whose subject names a service and no person can also write because Dispatch reads its base scope as `named` (`oauthwire.BaseProjectScope`).
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
 It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.

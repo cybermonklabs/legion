@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -96,17 +96,19 @@ func (o overrides) exit() func(code int, holder string) {
 
 func (h *projectHold) watch(ctx context.Context) {
 	defer close(h.done)
-	ticker := h.clock.NewTicker(h.every)
+	ticker := legionclock.NewTicker(h.clock, h.every, false)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C():
+			ticker.Took()
 		}
 		if !h.check(context.WithoutCancel(ctx)) {
 			return
 		}
+		ticker.Next()
 	}
 }
 

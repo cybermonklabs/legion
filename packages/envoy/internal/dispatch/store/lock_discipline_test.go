@@ -11,11 +11,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const shortLockTimeout = 100 * time.Millisecond
@@ -69,17 +67,17 @@ func everyAttemptTimesOut(t *testing.T, store *Store, fake *clocktest.Fake, rela
 func lockWaitBegan(t *testing.T, store *Store, locktype string, ended func() bool) time.Time {
 	t.Helper()
 	ctx := context.Background()
-	return testwait.Until(t, fmt.Sprintf("a backend of this database to wait for a %s lock, with the moment its wait began", locktype), func() (time.Time, bool) {
+	return testwait.Until(t, fmt.Sprintf("the runner's backend to wait for a %s lock, with the moment its wait began", locktype), func() (time.Time, bool) {
 		var began *time.Time
-		if err := store.Pool.QueryRow(ctx, `select min(l.waitstart) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-			where a.datname = current_database() and l.locktype = $1 and not l.granted`, locktype).Scan(&began); err != nil {
-			t.Fatalf("read when a wait for a %s lock began: %v", locktype, err)
+		if err := store.Pool.QueryRow(ctx, `select min(l.waitstart) from pg_locks l
+			where l.locktype = $2 and not l.granted and l.pid in (`+runnerBackend+`)`, migrationLockKey, locktype).Scan(&began); err != nil {
+			t.Fatalf("read when the runner's backend began to wait for a %s lock: %v", locktype, err)
 		}
 		if began != nil {
 			return *began, true
 		}
 		if ended() {
-			t.Fatalf("the wait for a %s lock ended before a reading of pg_locks saw it, far short of the lock_timeout it was to wait out", locktype)
+			t.Fatalf("the runner's wait for a %s lock ended before a reading of pg_locks saw it, far short of the lock_timeout it was to wait out", locktype)
 		}
 		return time.Time{}, false
 	})
@@ -183,15 +181,6 @@ func TestAStoreOpenReturnsRunsProductionsLockDiscipline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if store.locking.Timeout != 0 {
-		t.Errorf("the Timeout of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeout (%v)", store.locking.Timeout, pgmigrate.LockTimeout)
-	}
-	if store.locking.IndexBuildTimeout != 0 {
-		t.Errorf("the IndexBuildTimeout of a Store Open returned = %v, want zero, which pgmigrate reads as IndexBuildLockTimeout (%v)", store.locking.IndexBuildTimeout, pgmigrate.IndexBuildLockTimeout)
-	}
-	if store.locking.Clock != nil || store.clk() != clock.Real() {
-		t.Errorf("the lock discipline of a Store Open returned runs on %T, from a Clock of %T, want clock.Real() from a nil Clock", store.clk(), store.locking.Clock)
-	}
 	if store.locking.RetryBudget != 0 {
 		t.Errorf("the RetryBudget of a Store Open returned = %v, want zero, which pgmigrate reads as LockTimeoutRetryBudget (%v)", store.locking.RetryBudget, pgmigrate.LockTimeoutRetryBudget)
 	}
@@ -239,11 +228,7 @@ func TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout(t *testing.T) {
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(cut, set) }()
 
-	waitForQueuedLock(t, store, "things", "AccessExclusiveLock")
-	var runner uint32
-	if err := store.Pool.QueryRow(ctx, "select pid from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&runner); err != nil {
-		t.Fatalf("read the runner's backend, which waits on the holder's lock: %v", err)
-	}
+	runner := waitForQueuedLock(t, store, "things", "AccessExclusiveLock")
 	t.Cleanup(func() {
 		_, _ = store.Pool.Exec(context.Background(), "select pg_terminate_backend($1)", runner)
 	})

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
@@ -91,6 +91,7 @@ type Runtime struct {
 	stopGrace               time.Duration
 	probeInterval           time.Duration
 	commandTimeout          time.Duration
+	pipeDrainDelay          time.Duration
 	conns                   runtime.Conns
 	paneEnv                 map[string]string
 	environ                 []string
@@ -324,6 +325,9 @@ func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
 	cmd := exec.CommandContext(bounded, r.tmuxPath, argv[1:]...)
 	cmd.Env = r.environ
 	cmd.WaitDelay = pipeDrainDelay
+	if r.pipeDrainDelay > 0 {
+		cmd.WaitDelay = r.pipeDrainDelay
+	}
 	killed := procgroup.KilledByContext(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

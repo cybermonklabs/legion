@@ -19,6 +19,8 @@ type SuperviseRequest struct {
 	Role                 claim.Role     `json:"role"`
 	Claim                claim.Token    `json:"claim,omitempty"`
 	Task                 string         `json:"task,omitempty"`
+	MinPluginContract    int            `json:"minPluginContract,omitempty"`
+	OwnerStep            *NoticeStep    `json:"ownerStep,omitempty"`
 	WaitID               string         `json:"waitId,omitempty"`
 	PlanTask             string         `json:"planTask,omitempty"`
 	Branch               string         `json:"branch,omitempty"`
@@ -95,9 +97,10 @@ func signOffStart(value SuperviseRequest) bool {
 }
 
 type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead,omitempty"`
+	Bookmark           string `json:"bookmark"`
+	Base               string `json:"base"`
+	MergedHead         string `json:"mergedHead,omitempty"`
+	ImplementationRole bool   `json:"implementationRole,omitempty"`
 }
 
 func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }

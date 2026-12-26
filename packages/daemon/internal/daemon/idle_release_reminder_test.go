@@ -137,41 +137,27 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 				pauseIssue, got, served.ServingGeneration, served.ServingEntry, workflow.IdleHoldReminder)
 		}
 	})
-	for _, c := range []struct {
-		name string
-		ask  *record.MergeForward
-		held bool
-	}{
-		{name: "the seventh control: the merger the daemon asked to merge forward in merging owes its phase",
-			ask: mergeForwardAskOf(claim.RoleMerger, phase.Merging)},
-		{name: "a merger held in merging by the implementer's ask made in reviewing, which has not landed, owes nothing",
-			ask: mergeForwardAskOf(claim.RoleImplementer, phase.Reviewing), held: true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newPauseRig(t)
-			r.standAt(phase.Merging)
-			merger := r.claim(claim.RoleMerger, supervise.StateIdle)
-			merger.ServedEntry, merger.GivenEntry = 1, 1
-			r.putClaim(merger)
-			r.putPhaseRow(claim.RoleMerger, 1, false)
-			r.putPullRequest(record.PullRequestOpen, c.ask)
-			got, read := r.idleDecisionWithPastDueReminder(merger)
-			if read.MergeForwardHeld != c.held {
-				t.Errorf("the idle view read the merger held by the merge forward = %t, want %t", read.MergeForwardHeld, c.held)
-			}
-			if c.held {
-				if !got.Release || got.Hold != workflow.IdleHoldNone {
-					t.Errorf("the pod of %s decided %+v, want it released: the ask holds the merger, so it owes nothing and its past-due reminder holds no pod",
-						pauseIssue, got)
-				}
-				return
-			}
-			if got.Hold != workflow.IdleHoldReminder {
-				t.Errorf("the pod of %s decided %+v, want held %s: the merger owes the merge it was asked to make",
-					pauseIssue, got, workflow.IdleHoldReminder)
-			}
-		})
-	}
+	t.Run("a legacy base merge request does not suppress the merger's reminder", func(t *testing.T) {
+		r := newPauseRig(t)
+		r.standAt(phase.Merging)
+		merger := r.claim(claim.RoleMerger, supervise.StateIdle)
+		merger.ServedEntry, merger.GivenEntry = 1, 1
+		r.putClaim(merger)
+		r.putPhaseRow(claim.RoleMerger, 1, false)
+		r.putPullRequest(record.PullRequestOpen)
+		seeded, err := r.pool.Exec(r.ctx, `update pull_requests set merge_forward =
+			jsonb_build_object('head', head_sha, 'base', 'main', 'role', 'implementer',
+				'phase', 'reviewing', 'why', 'base-rules-unread', 'askedAt', now())
+			where repo = 'acme/widgets' and number = 42 and issue = $1 and head_sha = 'c0de'`, pauseIssue)
+		if err != nil || seeded.RowsAffected() != 1 {
+			t.Fatalf("seed the legacy base merge request for %s: %s (%v)", pauseIssue, seeded, err)
+		}
+		got, _ := r.idleDecisionWithPastDueReminder(merger)
+		if got.Hold != workflow.IdleHoldReminder {
+			t.Errorf("the pod of %s decided %+v, want held %s: the merger still owes the merge",
+				pauseIssue, got, workflow.IdleHoldReminder)
+		}
+	})
 }
 
 func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.IdleDecision, pods.IdleClaim) {
@@ -203,7 +189,7 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRigWith(t, idleRigOptions{entrySweep: 2 * time.Second}, nil, idleRigOwesNothing)
+	rig := newIdlePassRig(t, idleRigTick, idleRigOptions{entrySweep: 2 * time.Second}, nil, idleRigOwesNothing)
 	issue := rig.issue(idleRigOwesNothing)
 	token := rig.token(issue)
 	rig.awaitStartTask(issue)
@@ -218,20 +204,22 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	const idlePasses = 40
+	const idlePasses = 41
 	passes := func() int {
 		return rig.logged("unowned release: decided every pod of the project no claim owns", map[string]string{
 			"decided": "1", "released": "0", "held": workflow.IdleHoldUnownedSandboxGone.String() + "=1",
 		})
 	}
 	before := passes()
+	beforeIdle, beforeWake := rig.passes.idle.Load(), rig.passes.wake.Load()
 	observeUntil := time.Now().Add(idlePasses * idleRigTick)
-	idleRigEventually(t, "the claim to stay released through forty complete idle ticks", func() bool {
+	idleRigEventually(t, "the claim to stay released through forty-one complete idle and wake ticks", func() bool {
 		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) ||
 			state.SuspendedBy != string(supervise.SuspendedByReleased) {
 			t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
 		}
-		return !time.Now().Before(observeUntil) && passes()-before >= idlePasses+2
+		return !time.Now().Before(observeUntil) && passes()-before >= idlePasses+2 &&
+			rig.passes.idle.Load() > beforeIdle+idlePasses && rig.passes.wake.Load() > beforeWake+idlePasses
 	})
 	if prompts := rig.newPrompts(issue); len(prompts) != 0 {
 		t.Fatalf("%s's released %s was given %d tasks while it owed nothing: %v", issue.key, issue.role, len(prompts), idleRigTexts(prompts))

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -109,17 +107,17 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
-func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
-	m, release, _, created, err := s.acquire(ctx, c.Token, &c, rolePrompt)
+func (s *supervisor) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error) {
+	m, release, _, created, err := s.acquire(ctx, c.Token, &c)
 	return m, release, created, err
 }
 
 func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
-	m, release, found, _, err := s.acquire(ctx, token, nil, "")
+	m, release, found, _, err := s.acquire(ctx, token, nil)
 	return m, release, found, err
 }
 
-func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, bool, error) {
+func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim) (*supervise.Machine, func(), bool, bool, error) {
 	for {
 		s.mu.Lock()
 		held, ok := s.supervisedMember(token)
@@ -155,19 +153,8 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			c, found, err = s.store.ClaimOfProject(ctx, s.project, token)
 		}
 		if err == nil && !found && create != nil {
-			if rolePrompt != "" {
-				path := rolePromptPath(s.stateDir, token)
-				if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-					err = os.WriteFile(path, []byte(rolePrompt), 0o600)
-				}
-				if err != nil {
-					err = fmt.Errorf("keep the role prompt of %s: %w", token, err)
-				}
-			}
-			if err == nil {
-				c, err = s.deps.Store.AdmitClaim(ctx, *create)
-				found, created = err == nil, err == nil
-			}
+			c, err = s.deps.Store.AdmitClaim(ctx, *create)
+			found, created = err == nil, err == nil
 		}
 		var machine *supervise.Machine
 		if err == nil && found {
@@ -508,6 +495,13 @@ func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	}
 }
 
+func (p *pendingFinals) started(key record.LaunchKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	write := p.writes[key]
+	return write != nil && write.begun
+}
+
 func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -576,6 +570,12 @@ func (s *supervisor) supervised() []*supervise.Machine {
 		return slices.Clip(*held)
 	}
 	return nil
+}
+
+func (s *supervisor) writeOwedWorkerEvents(ctx context.Context) {
+	for _, m := range s.supervised() {
+		m.WriteOwedWorkerEvents(ctx)
+	}
 }
 
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {

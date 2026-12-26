@@ -31,6 +31,9 @@ func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		planTask{id: "c", steps: []string{"reviewer:c"}, agents: []claim.Agent{"reviewer"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"implementer"}, needs: []string{"d"}, state: record.TaskWaiting})
+	for task, agent := range map[string]claim.Agent{"b": "tester", "c": "reviewer", "d": "tester"} {
+		ranBefore(t, pool, root.Key, root.Generation, task, agent)
+	}
 }
 
 func stoppedC(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
@@ -123,31 +126,59 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	}
 }
 
+// When c is stopped at its review and a finishes, the issue is held from reviewing. A version
+// changing c's text clears the hold and starts only c, at its implementer's step. The
+// implementer's pass starts c's reviewer; d still waits for c.
+// The fault it catches is a held issue that a change of its stopped task leaves held (its
+// control: afterVersion ending no stop of a held issue, so c stays stopped and the issue held).
 func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	stoppedC(t, pool, engine, root)
+	root := stepRoot(t, pool, phase.Implementing)
+	cSteps := []string{"implementer:c", "reviewer:cr"}
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:a", "tester:at"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, state: record.TaskDone, place: stepPlace(2)},
+		keyedTask{id: "c", steps: cSteps, needs: []string{"b"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "d", steps: []string{"implementer:d", "tester:dt"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
+		keyedTask{id: "e", steps: []string{"implementer:e", "tester:et"}, needs: []string{"d"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "a", "c")
+	mustTake(t, "the owner's stop of c", applyFacts(t, pool, engine)("stop-c", ownersStop(t, root, "c")))
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
-		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil ||
+		issue.Hold.From != phase.Reviewing || issue.Hold.Reason != record.HoldTaskStopped {
+		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held from reviewing for the stopped c", root.Key, issue.Phase, issue.Hold)
 	}
 	mark := lastOutboxID(t, pool)
 
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", "", []string{"tester:b"}),
-		keyed(t, "c", " Again.", []string{"reviewer:c"}, "b"), keyed(t, "d", "", []string{"tester:d"}, "a", "c"),
-		keyed(t, "e", "", []string{"implementer:e"}, "d"))))
+		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), keyed(t, "b", "", []string{"implementer:b", "tester:bt"}),
+		keyed(t, "c", " Again.", cSteps, "b"), keyed(t, "d", "", []string{"implementer:d", "tester:dt"}, "a", "c"),
+		keyed(t, "e", "", []string{"implementer:e", "tester:et"}, "d"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s after version 2 changed the stopped c stands in %s (hold %+v), want implementing with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != "c" {
+		t.Fatalf("version 2 queued the starts %+v on %s, want only c's implementer", starts, root.Key)
+	}
+
+	mark = lastOutboxID(t, pool)
+	taskMoves(t, pool, engine, root.Key, "c", TriggerImplementationReady, "")
+
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(2))
+	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
-		t.Fatalf("%s after version 2 changed the stopped c stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
+		t.Fatalf("%s after c's implementer passes stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
 	}
 	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].PlanTask != "c" {
-		t.Fatalf("version 2 queued the starts %+v on %s, want the one of c's reviewer", starts, root.Key)
+		t.Fatalf("c's implementation pass queued the starts %+v on %s, want only c's reviewer", starts, root.Key)
 	}
 }
 
@@ -211,20 +242,30 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	}
 }
 
+// A later version restarts a stopped task only when its needs are done. Task a runs, b and d
+// are stopped at their test and review respectively, and d needs a. The new texts of b and d
+// restart b's implementer; that implementer's pass starts b's tester. Task d waits at no act
+// with its pass raised and its stop's reason gone. Neither step of d starts, and c, which
+// needs a, b and d, waits to merge. The issue stands in implementing while a runs.
+// The fault it catches is a task that starts again before its needs are done (its control:
+// needsDone answering true for every task, which would also start d).
 func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"reviewer:d"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "a", steps: []string{"implementer:a", "tester:at"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "c", steps: []string{"implementer:c", "tester:ct"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
+		keyedTask{id: "d", steps: []string{"implementer:d", "reviewer:dr"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+	seedTaskPRs(t, pool, root.Key, "b", "d")
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
-	given := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", " Again.", []string{"tester:b"}),
-		keyed(t, "c", "", []string{"implementer:c"}, "a", "b", "d"), keyed(t, "d", " Again.", []string{"reviewer:d"}, "a"))
+	mark := lastOutboxID(t, pool)
+	given := laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), keyed(t, "b", " Again.", []string{"implementer:b", "tester:bt"}),
+		keyed(t, "c", "", []string{"implementer:c", "tester:ct"}, "a", "b", "d"), keyed(t, "d", " Again.", []string{"implementer:d", "reviewer:dr"}, "a"))
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -235,11 +276,24 @@ func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing
 	if b, d := tasks["b"], tasks["d"]; b.Counts.Pass != 1 || d.Counts.Pass != 1 || d.StoppedReason != "" {
 		t.Fatalf("task b's pass is %d and task d's %d with d stopped for %q, want each pass raised to 1 and d's stop's reason gone", b.Counts.Pass, d.Counts.Pass, d.StoppedReason)
 	}
-	if b, d := startsOfTask(t, pool, root.Key, claim.RoleTester, "b"), startsOfTask(t, pool, root.Key, claim.RoleReviewer, "d"); len(b) == 0 || len(d) != 0 {
-		t.Fatalf("the starts of %s after version 2 are b's tester's %+v and d's reviewer's %+v, want b's and none of d's", root.Key, b, d)
+	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].PlanTask != "b" {
+		t.Fatalf("version 2 queued the starts %+v on %s, want only b's implementer", starts, root.Key)
 	}
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after version 2 stands in %s (hold %+v), want implementing", root.Key, issue.Phase, issue.Hold)
+	}
+
+	mark = lastOutboxID(t, pool)
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
+	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
+	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].PlanTask != "b" {
+		t.Fatalf("b's implementation pass queued the starts %+v on %s, want b's tester and nothing for d", starts, root.Key)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("%s after b's tester starts stands in %s (hold %+v), want implementing while a runs", root.Key, issue.Phase, issue.Hold)
 	}
 }
 
@@ -253,6 +307,15 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
+// (`implementer:gi tester:g`, needing a), k (`implementer:ki tester:k`, needing a) and z
+// (`implementer:z tester:zt`, needing g and k, the task that merges), version 2 adds f
+// (`implementer:f tester:f`, needing g, which z now needs in place of g and k), adds a reviewer
+// to g and removes k. Task z's own tester attests it, so changing z's needs is not a change of
+// a task no step attests (plan.UnattestedSince). Legion takes the version: f and g wait, g
+// with its three steps, and k is gone, never started.
+// Version 3 changes the steps of the running a and is refused with the one reason that names a.
+// At step 2, a's reviewer passes, leaving a done. Task g starts, completes implementation and
+// passes its test, starting its new reviewer. Task k's tester never starts.
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -260,13 +323,13 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
-		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "g", steps: []string{"implementer:gi", "tester:g"}, agents: []claim.Agent{"gi", "tester"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "k", steps: []string{"implementer:ki", "tester:k"}, agents: []claim.Agent{"ki", "tester"}, needs: []string{"a"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"implementer:z", "tester:zt"}, agents: []claim.Agent{"implementer", "test-z"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
 	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"}, "g")
-	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
+	gChanged := keyed(t, "g", "", []string{"implementer:gi", "tester:g", "reviewer:gr"}, "a")
 	zBlock := keyed(t, "z", "", []string{"implementer:z", "tester:zt"}, "f")
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
@@ -279,8 +342,8 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	if _, ok := tasks["k"]; ok {
 		t.Fatalf("the plan of %s holds k after version 2 removed it", root.Key)
 	}
-	if got := stepWords(t, pool, engine, root.Key, "g"); !slices.Equal(got, []string{"tester:g", "reviewer:gr"}) {
-		t.Fatalf("task g's steps after version 2 = %v, want tester:g reviewer:gr", got)
+	if got, want := stepWords(t, pool, engine, root.Key, "g"), []string{"implementer:gi", "tester:g", "reviewer:gr"}; !slices.Equal(got, want) {
+		t.Fatalf("task g's steps after version 2 = %v, want %v", got, want)
 	}
 
 	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
@@ -293,32 +356,37 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
 	}
 
+	seedTaskPRs(t, pool, root.Key, "a", "g")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
+	taskMoves(t, pool, engine, root.Key, "g", TriggerImplementationReady, "")
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "g", record.TaskRunning, stepPlace(2))
 	taskMoves(t, pool, engine, root.Key, "g", TriggerTesterPassed, "")
 
 	tasks = tasksOf(t, pool, engine, root.Key)
-	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(2))
+	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(3))
 	if a, g := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "a"), startsOfTask(t, pool, root.Key, claim.RoleReviewer, "g"); len(a) != 1 || len(g) != 1 {
 		t.Fatalf("the reviewer's starts of %s are a's %+v and g's %+v, want a's review, then g's on its changed steps", root.Key, a, g)
 	}
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "k"); len(starts) != 0 {
 		t.Fatalf("the tester's starts of k = %+v, want none: k never started", starts)
 	}
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "k"); len(starts) != 0 {
+		t.Fatalf("the implementer's starts of k = %+v, want none: k never started", starts)
+	}
 }
 
-func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
+func TestAFailedClaimsHoldOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
-	apply := applyFacts(t, pool, engine)
 
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer)
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
@@ -327,52 +395,12 @@ func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *t
 		t.Fatalf("%s with a held stands in %s (hold %+v), want planning with no hold: b runs on", root.Key, issue.Phase, issue.Hold)
 	}
 
-	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
-	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.HoldEscalated)
-	held := noticesOfKind(t, pool, root.Key, "held")
-	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" || last.Summary != "task a, step 1" {
-		t.Fatalf("the newest held notice of %s = %+v, want the escalation of task a, step 1, for %q", root.Key, last, "a keeps failing")
-	}
-	mustTake(t, "the retry of the one held task", apply("retry-the-held", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(1))
-	assertRuns(t, tasks, "b", stepPlace(1))
-
-	heldByFailure(t, pool, engine, root.Key, claim.RolePlanner, "")
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+	heldByFailure(t, pool, engine, root.Key, claim.RolePlanner)
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "a", stepPlace(1), "")
 	assertHeld(t, tasks, "b", stepPlace(1), "")
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held: no task runs", root.Key, issue.Phase, issue.Hold)
-	}
-
-	const lastRetry = "try both again"
-	mustRefuse(t, "a retry that names no task", apply("retry-none", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}),
-		"TASK_REQUIRED", "tasks a, b of LEGION-208 each stand at held: name the task with task.")
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(1), "")
-	assertHeld(t, tasks, "b", stepPlace(1), "")
-
-	mustTake(t, "the retry of a", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "a"}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(1))
-	assertHeld(t, tasks, "b", stepPlace(1), "")
-	mustTake(t, "the retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry, Task: "b"}))
-	tasks = tasksOf(t, pool, engine, root.Key)
-	assertRuns(t, tasks, "a", stepPlace(1))
-	assertRuns(t, tasks, "b", stepPlace(1))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Planning || issue.Hold != nil {
-		t.Fatalf("%s after the retry of each held task stands in %s (hold %+v), want planning with no hold", root.Key, issue.Phase, issue.Hold)
-	}
-	told := func(role claim.Role, task string) bool {
-		return slices.ContainsFunc(startsOfTask(t, pool, root.Key, role, task), func(start record.SuperviseRequest) bool {
-			return strings.Contains(start.Task, lastRetry)
-		})
-	}
-	if !told(claim.RoleImplementer, "a") || !told(claim.RolePlanner, "b") {
-		t.Fatalf("the starts of %s after the last retry tell a's implementer %t and b's planner %t of it, want both",
-			root.Key, told(claim.RoleImplementer, "a"), told(claim.RolePlanner, "b"))
 	}
 }
 
@@ -513,29 +541,4 @@ func TestAHookOnATaskOfSeveralPromptsThePlanRoleOfItsStep(t *testing.T) {
 		t.Fatalf("the hook prompted %v at the fail of a's checker, want %v: a's implementer and a's checker, in the hook's order, and no tester",
 			promptRoles(prompts), want)
 	}
-}
-
-func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesHold(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	twoRunning(t, pool, engine, root)
-	retextA(t, pool, engine, root, 2)
-	apply := applyFacts(t, pool, engine)
-	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "a", stepPlace(1), "")
-	assertRuns(t, tasks, "b", stepPlace(1))
-
-	mustTake(t, "the operator's retry of a's implementer", apply("retry-implementer",
-		intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try a again"}))
-
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1))
-	starts := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Implementing)
-	at := slices.IndexFunc(starts, func(start record.SuperviseRequest) bool { return start.ResendEntry })
-	if at < 0 {
-		t.Fatalf("the implementer's starts of %s in implementing = %+v, want the retry's", root.Key, starts)
-	}
-	holdsText(t, "retried implementer of a", starts[at].Task, aNow, aWas)
 }

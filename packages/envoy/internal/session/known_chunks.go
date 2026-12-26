@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
-	"strings"
+	"strconv"
 	"sync"
 	"unique"
 	"weak"
@@ -85,12 +85,21 @@ func (r knownRow) stored() kvchunk.Layout {
 
 type knownScopeKey struct {
 	principal, projects string
+	listed              bool
+}
+
+func scopeKey(scope *KnownScope) knownScopeKey {
+	var projects []byte
+	for _, project := range scope.projects {
+		projects = strconv.AppendQuote(projects, project)
+	}
+	return knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
 }
 
 var sharedExtras sync.Map
 
 func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
-	key := knownScopeKey{principal: scope.principal, projects: strings.Join(scope.projects, "\x00")}
+	key := scopeKey(scope)
 	if held, ok := sharedExtras.Load(key); ok {
 		if extra := held.(weak.Pointer[knownRowExtra]).Value(); extra != nil {
 			return extra

@@ -17,8 +17,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -71,6 +71,11 @@ func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayed
 	t.Helper()
 	window := newNoticeAckWindow(t)
 	rig, fake := newRelayRigOnFakeClock(t, window.configure)
+	return tooLargeRigOver(t, rig, window, sessionID, afterBefore), fake
+}
+
+func tooLargeRigOver(t *testing.T, rig *relayRig, window noticeAckWindow, sessionID string, afterBefore func(relayedFrame) []string) tooLargeRig {
+	t.Helper()
 	agent := contracts.LegacyAgentSubject(sessionID)
 	var switched atomic.Bool
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
@@ -87,7 +92,7 @@ func newTooLargeRigWith(t *testing.T, sessionID string, afterBefore func(relayed
 	switched.Store(true)
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
 	banded, bandSeq := storeSized(t, rig, agent, maxPayload)
-	return tooLargeRig{relayRig: rig, sessionID: sessionID, agent: agent, standIn: standIn, maxPayload: maxPayload, banded: banded, bandSeq: bandSeq}, fake
+	return tooLargeRig{relayRig: rig, sessionID: sessionID, agent: agent, standIn: standIn, maxPayload: maxPayload, banded: banded, bandSeq: bandSeq}
 }
 
 func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
@@ -96,7 +101,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 	holdDone.Store(true)
 	rig, fake := newTooLargeRigWith(t, "ses_too_large_notice", func(frame relayedFrame) []string {
 		if holdDone.Load() {
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})
@@ -169,7 +174,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		"event_id":   rig.banded.EventID,
 		"topic":      rig.agent,
 	})
-	rig.standIn.reply(notice, relayReplyDone)
+	rig.standIn.reply(notice, bus.RelayReplyDone)
 	fence, fenceSeq := rig.storeEvent(t, rig.agent)
 	requireFrames(t, rig.standIn.receive(t, 1), fence)
 	requireSettledBefore(t, rig.consumers, rig.sessionID, rig.bandSeq, fenceSeq)
@@ -233,9 +238,9 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		fence, fenceSeq := rig.storeEvent(t, agent)
 		fenceFrame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{fenceFrame}, fence)
-		standIn.reply(first, relayReplyReceived)
-		standIn.reply(fenceFrame, relayReplyReceived)
-		standIn.reply(fenceFrame, relayReplyDone)
+		standIn.reply(first, bus.RelayReplyReceived)
+		standIn.reply(fenceFrame, bus.RelayReplyReceived)
+		standIn.reply(fenceFrame, bus.RelayReplyDone)
 		requireUnsettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 		again := standIn.receive(t, 1)[0]
@@ -251,12 +256,12 @@ func TestAFrameTooLargeToPublishIsNoticedOnceAcrossARelayRestart(t *testing.T) {
 		if floor := ackFloorOf(t, rig.consumers, sessionID); floor >= bandSeq {
 			t.Errorf("before the session answered either notice the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
 		}
-		standIn.reply(again, relayReplyReceived)
-		standIn.reply(again, relayReplyDone)
+		standIn.reply(again, bus.RelayReplyReceived)
+		standIn.reply(again, bus.RelayReplyDone)
 		fenceAgain := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{fenceAgain}, fence)
-		standIn.reply(fenceAgain, relayReplyReceived)
-		standIn.reply(fenceAgain, relayReplyDone)
+		standIn.reply(fenceAgain, bus.RelayReplyReceived)
+		standIn.reply(fenceAgain, bus.RelayReplyDone)
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, fenceSeq)
 		rig.noneThroughMarker(t, standIn, sessionID)
 		requireTooLargeLines(t, rig, sessionID, banded, bandSeq, 2)
@@ -269,8 +274,8 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 		name, sessionID, answer string
 		sends                   int
 	}{
-		{"nak then done", "ses_too_large_nak", relayReplyNak, 2},
-		{"progress then done", "ses_too_large_progress", relayReplyProgress, 1},
+		{"nak then done", "ses_too_large_nak", bus.RelayReplyNak, 2},
+		{"progress then done", "ses_too_large_progress", bus.RelayReplyProgress, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -288,9 +293,9 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 			fence, fenceSeq := rig.storeEvent(t, agent)
 			fenceFrame := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{fenceFrame}, fence)
-			standIn.reply(sent, relayReplyReceived)
-			standIn.reply(fenceFrame, relayReplyReceived)
-			standIn.reply(fenceFrame, relayReplyDone)
+			standIn.reply(sent, bus.RelayReplyReceived)
+			standIn.reply(fenceFrame, bus.RelayReplyReceived)
+			standIn.reply(fenceFrame, bus.RelayReplyDone)
 			requireUnsettledBefore(t, rig.consumers, row.sessionID, bandSeq, fenceSeq)
 			standIn.reply(sent, row.answer)
 			for send := 2; send <= row.sends; send++ {
@@ -301,13 +306,13 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 					t.Errorf("the notice sent again after the session's %s carries stream sequence %d and %s %q, want the message's own %d and delivery %d",
 						row.answer, again.seq, bus.RelayHeaderDelivered, delivered, bandSeq, send)
 				}
-				standIn.reply(again, relayReplyReceived)
+				standIn.reply(again, bus.RelayReplyReceived)
 				sent = again
 			}
 			if floor := ackFloorOf(t, rig.consumers, row.sessionID); floor >= bandSeq {
 				t.Errorf("before the session's done the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, bandSeq)
 			}
-			standIn.reply(sent, relayReplyDone)
+			standIn.reply(sent, bus.RelayReplyDone)
 			rig.requireSettledBeforeFence(t, standIn, row.sessionID, bandSeq)
 			rig.noneThroughMarker(t, standIn, row.sessionID)
 			requireTooLargeLines(t, rig, row.sessionID, banded, bandSeq, row.sends)
@@ -412,24 +417,7 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		const sessionID = "ses_too_large_gap"
 		agent := contracts.LegacyAgentSubject(sessionID)
 		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
-		start := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-		if start.Delivery == nil || start.Delivery.ConsumerStart == 0 {
-			t.Fatalf("UNKNOWN: the registration answered %s, with no consumer start", start.raw)
-		}
-		consumerStart := start.Delivery.ConsumerStart
-		_, goneSeq := rig.storeEvent(t, "notifications.team.too-large-gone")
-		if consumerStart > goneSeq {
-			t.Fatalf("UNKNOWN: the consumer starts at %d, past the discarded sequence %d, so its start is no gap", consumerStart, goneSeq)
-		}
-		js := rig.harness.client.JS()
-		if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: consumerStart}); err != nil {
-			t.Fatalf("purge the stream below the consumer's start %d: %v", consumerStart, err)
-		}
-		for seq := consumerStart; seq <= goneSeq; seq++ {
-			if err := js.DeleteMsg(bus.Stream, seq); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
-				t.Fatalf("delete the stored message at %d: %v", seq, err)
-			}
-		}
+		registerPastItsStart(t, rig, sessionID)
 		maxPayload := int(rig.harness.client.Conn.MaxPayload())
 		banded, bandSeq := storeSized(t, rig, agent, maxPayload)
 		rig.relays.setOwned(true)
@@ -451,6 +439,28 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 		}
 		requireSettledBefore(t, rig.consumers, sessionID, bandSeq, lastSeq)
 	})
+}
+
+func registerPastItsStart(t *testing.T, rig *relayRig, sessionID string) {
+	t.Helper()
+	start := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if start.Delivery == nil || start.Delivery.ConsumerStart == 0 {
+		t.Fatalf("UNKNOWN: the registration answered %s, with no consumer start", start.raw)
+	}
+	consumerStart := start.Delivery.ConsumerStart
+	_, goneSeq := rig.storeEvent(t, "notifications.team.too-large-gone")
+	if consumerStart > goneSeq {
+		t.Fatalf("UNKNOWN: the consumer starts at %d, past the discarded sequence %d, so its start is no gap", consumerStart, goneSeq)
+	}
+	js := rig.harness.client.JS()
+	if err := js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: consumerStart}); err != nil {
+		t.Fatalf("purge the stream below the consumer's start %d: %v", consumerStart, err)
+	}
+	for seq := consumerStart; seq <= goneSeq; seq++ {
+		if err := js.DeleteMsg(bus.Stream, seq); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("delete the stored message at %d: %v", seq, err)
+		}
+	}
 }
 
 func ackFloorOf(t *testing.T, consumers *bus.SessionConsumers, sessionID string) uint64 {

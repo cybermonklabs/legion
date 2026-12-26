@@ -38,6 +38,8 @@ type keyData struct {
 
 const NamespaceLeader int32 = 1208002
 
+const engineNamespace = "1208006"
+
 var keyTable = []Key{
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
 	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle}},
@@ -51,7 +53,9 @@ var keyTable = []Key{
 	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
 	{&keyData{id: 12, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
 	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
+	{&keyData{id: 15, name: "engine", label: "engine", form: twoKey, namespace: engineNamespace, scope: transaction, mode: exclusive, sql: takeEngine}},
 	{&keyData{id: 14, name: "session_evidence_table", label: "session_evidence_table", form: oneFixed, namespace: `hashtext('public.legion_session_evidence')`, scope: transaction, mode: exclusive, sql: takeEvidenceTable}},
+	{&keyData{id: 16, name: "agentsession.workspace", label: "agentsession_workspace", form: twoKey, namespace: `hashtext('legion.agentsession.workspace')`, scope: transaction, mode: exclusive, sql: takeAgentSessionWorkspace}},
 }
 
 var (
@@ -67,8 +71,11 @@ var (
 	KeyClaimIndexBuild    = keyTable[9]
 	KeyTree               = keyTable[10]
 	KeyBarrier            = keyTable[11]
-	KeyEvidenceTable      = keyTable[12]
+	KeyEngine             = keyTable[12]
+	KeyEvidenceTable      = keyTable[13]
 )
+
+var KeyAgentSessionWorkspace = keyTable[14]
 
 func Keys() []Key { return slices.Clone(keyTable) }
 

@@ -12,8 +12,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -166,7 +166,7 @@ func (rig *noticeIsolationRig) requireMarkerNext(t *testing.T, client *relaySock
 	if frame.Op != "msg" || json.Unmarshal(frame.data(t), &item) != nil || item.EventID != marker.EventID {
 		t.Fatalf("the socket sent %.300s before the marker %s, want nothing before it", frame.raw, marker.EventID)
 	}
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 	return seq
 }
 
@@ -253,7 +253,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("watch the relay subject of %s: %v", session, err)
 		}
-		if err := watch.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the watch of %s: %v", session, err)
 		}
 		return watch, relayed
@@ -322,8 +322,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if floor := ackFloorOf(t, rig.owner.consumers, session); floor >= seq {
 						t.Errorf("before the client answered the notice the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, seq)
 					}
-					client.pub(frame.Reply, relayReplyReceived)
-					client.pub(frame.Reply, relayReplyDone)
+					client.pub(frame.Reply, bus.RelayReplyReceived)
+					client.pub(frame.Reply, bus.RelayReplyDone)
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})
@@ -376,7 +376,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if err := watch.PublishMsg(&natsgo.Msg{Subject: honest.Subject, Reply: honest.Reply, Header: honest.Header, Data: altered}); err != nil {
 						t.Fatalf("publish the altered replacement: %v", err)
 					}
-					if err := watch.FlushWithContext(testwait.Context(t)); err != nil {
+					if err := watch.FlushWithContext(testnats.Context(t)); err != nil {
 						t.Fatalf("flush the altered replacement: %v", err)
 					}
 					frame := client.next(listenerWaitBound(t))
@@ -393,8 +393,8 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					if after := withheld(); after != before {
 						t.Errorf("the socket counted the held replacement withheld (%d to %d): a hold is answered nak and counted nowhere", before, after)
 					}
-					client.pub(frame.Reply, relayReplyReceived)
-					client.pub(frame.Reply, relayReplyDone)
+					client.pub(frame.Reply, bus.RelayReplyReceived)
+					client.pub(frame.Reply, bus.RelayReplyDone)
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 				})

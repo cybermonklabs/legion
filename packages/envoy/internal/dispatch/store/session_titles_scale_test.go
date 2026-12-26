@@ -71,10 +71,11 @@ func BenchmarkSessionTitlesBootScale(b *testing.B) {
 
 func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load int64, sessions int) {
 	ctx := context.Background()
-	database, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_titles_scale"))
+	opened, err := Open(ctx, testdb.DatabaseOn(t, admin.String(), "", "dispatch_titles_scale"))
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
 	}
+	database := withTestDeadline(t, opened)
 	name := database.Pool.Config().ConnConfig.Database
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of "+name+"'s pool to come back, so the pool closes", database.Pool.Close)
@@ -87,10 +88,13 @@ func runSessionTitlesBootScale(t testing.TB, admin url.URL, newest, floor, load 
 	t.Logf("wrote %d issues and %d events over %d sessions in %s", sessionTitlesScaleIssues, load, sessions, time.Since(started).Round(time.Millisecond))
 
 	started = time.Now()
-	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`, `checkpoint`} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+	for _, statement := range []string{`vacuum (analyze) events`, `vacuum (analyze) issues`} {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if _, err := database.Pool.Exec(ctx, `checkpoint`); err != nil {
+		t.Fatalf("checkpoint: %v", err)
 	}
 	t.Logf("vacuumed, analyzed and checkpointed in %s", time.Since(started).Round(time.Millisecond))
 

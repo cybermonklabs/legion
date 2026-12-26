@@ -1,7 +1,4 @@
-/** These rows read real code colours, the caret, keyboard focus and clipboard text, document-room
- * updates, indexed search hits and streamed agent turns. A stub cannot prove these
- * browser/process effects.
- * @stack real the document room's updates, the search index's hits and the agent stream's
+/** @stack real the document room's updates, the search index's hits and the agent stream's
  * turns, each drawn with its code coloured */
 import { setLiveSessions } from "./agents";
 import {
@@ -579,6 +576,51 @@ test("every known block is coloured when the highlighter's first load is slow", 
   } finally {
     releaseChunk();
   }
+});
+
+test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", async ({
+  page,
+  context,
+}) => {
+  const wasm = /\/assets\/wasm-[A-Za-z0-9_-]{8}\.js$/;
+  const engineRequests: URL[] = [];
+  context.on("request", (request) => {
+    const url = new URL(request.url());
+    if (wasm.test(url.pathname)) engineRequests.push(url);
+  });
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Lazy highlighting engines" });
+  const javascript = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```javascript\nconst row = { name: 'Table' };\nconsole.log(row.name);\n```"
+  );
+  await expect
+    .poll(() => tokenColourCount(javascript.locator('pre[data-language="javascript"] > code')))
+    .toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(0);
+
+  const sql = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```sql\nselect title, count(*) from issues group by title;\n```"
+  );
+  await expect
+    .poll(() => tokenColourCount(sql.locator('pre[data-language="sql"] > code')))
+    .toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(0);
+
+  const go = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```go\npackage demo\nfunc f() { F[A[A[A[A[A[int]]]]]](0) }\n```"
+  );
+  const nested = go.locator('pre[data-language="go"] > code');
+  await expect.poll(() => tokenColourCount(nested)).toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(1);
 });
 
 const wideCode = `widths = [${Array.from({ length: 120 }, (_, index) => index).join(", ")}]`;

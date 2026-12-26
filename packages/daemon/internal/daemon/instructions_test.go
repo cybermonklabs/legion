@@ -121,7 +121,7 @@ func (r *composingRuntime) prompt(token claim.Token) string {
 }
 
 func worker(issue string, role claim.Role) api.SpawnRequest {
-	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role, Prompt: "Reply ready and wait."}
+	return api.SpawnRequest{Tree: "LEGION-1", Issue: issue, Role: role, OldPrompt: "Reply ready and wait."}
 }
 
 func recordTree(t *testing.T, cfg config.Config, key string) {
@@ -132,9 +132,7 @@ func recordTree(t *testing.T, cfg config.Config, key string) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	putOutboxIssue(t, st.Pool(), record.NewStore(), record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "A"})

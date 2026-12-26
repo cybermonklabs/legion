@@ -1,25 +1,4 @@
-/** Every box that scrolls, and so can take the focus, has a fitting role
- *  and an accessible name, or is kept from taking the focus where its content is reachable
- *  without it: through the controls it holds, or through the keys of the row it is in.
- *
- *  Firefox makes a box that scrolls a Tab stop of its own, whether or not it holds controls
- *  (`e2e/README.md`, "The Playwright configuration", the paragraph of `firefox`), so a reader on the
- *  keyboard lands on it, and a box with no role and no name is a stop nothing names. The first
- *  row finds every such box on each page of the review corpus by its computed style, at a desktop
- *  and a phone width, rather than by a list of sites, and on three pages of an issue it seeds
- *  itself, which draw a wide code block in a node's words that is a Tab stop (the corpus draws
- *  none): a comment in the Conversation, a note of the spec in the outline and the same note in
- *  the Spec view, each with the focus on its row. The second walks it over the wide
- *  blocks `styles.css` and the editor let scroll - a table holding a link, a code block and a
- *  Mermaid preview - in a document and in a node's words on the new issue page's outline, and over
- *  a code block in an ask block's footer. The third walks it over a handoff's data in the issue's
- *  history, whose boxes hold words alone and scroll once the data runs past their 16 rem. Each
- *  carries `@firefox`, and runs in `chromium` too, which makes a stop only of a box that holds no
- *  focusable control and whose content runs past it: the sweep reads styles, which no engine
- *  changes, and a walk there meets a subset of the stops Firefox makes. `e2e/scroll-box-stops.ts`
- *  holds the readers.
- *
- *  @stack real the rows seed an issue's comment, spec note, ask and handoff through the server and
+/** @stack real the rows seed an issue's comment, spec note, ask and handoff through the server and
  *  read the pages it serves, the review corpus among them. */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -62,16 +41,15 @@ const SWEEP_SIZES = [
   { height: 844, width: 390 },
 ] as const;
 
-// SLOW(>=2s): the review corpus seeded once, then every scanned page loaded, drawn and swept at
-test("on each page, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
-  browser,
-}) => {
-  test.setTimeout(600_000);
-  const seed = await seedReviewRoutes({ boundMs: expectTimeout });
-  await withAlice(browser, async (page) => {
-    const refusals: string[] = [];
-    const unread: number[] = [];
-    for (const size of SWEEP_SIZES) {
+for (const size of SWEEP_SIZES) {
+  // SLOW(>=2s): the review corpus seeded once, then every scanned page loaded, drawn and swept at
+  test(`on each page at ${size.width} px wide, every box that scrolls, found by computed style, has a name or no Tab stop @firefox`, async ({
+    browser,
+  }) => {
+    test.setTimeout(600_000);
+    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    await withAlice(browser, async (page) => {
+      const refusals: string[] = [];
       await page.setViewportSize(size);
       let holdingControl = 0;
       for (const route of scannedRoutes) {
@@ -83,8 +61,25 @@ test("on each page, every box that scrolls, found by computed style, has a name 
         holdingControl += sweep.holdingControl;
         refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
       }
-      if (holdingControl === 0) unread.push(size.width);
-    }
+      expect(
+        holdingControl,
+        `boxes that scroll and hold a control the sweep found at ${size.width} px`
+      ).toBeGreaterThan(0);
+      expect(
+        refusals,
+        `${refusals.length} box(es) that scroll and can take the focus with no fitting role or no name, or are kept out of the tab order with no way to reach their content`
+      ).toEqual([]);
+    });
+  });
+}
+
+// SLOW(>=2s): an issue seeded with a comment, a spec note, an ask and a handoff, each page at two widths
+test("on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox", async ({
+  browser,
+}) => {
+  test.setTimeout(600_000);
+  await withAlice(browser, async (page) => {
+    const refusals: string[] = [];
     const own = await seedOwnIssue();
     const unreadWords: string[] = [];
     for (const size of SWEEP_SIZES) {
@@ -97,10 +92,6 @@ test("on each page, every box that scrolls, found by computed style, has a name 
         refusals.push(...sweep.refused.map((refusal) => `${where}: ${refusal}`));
       }
     }
-    expect(
-      unread,
-      "widths at which the sweep found no box that scrolls and holds a control"
-    ).toEqual([]);
     expect(
       unreadWords,
       "pages at which the sweep found no box that scrolls, holds no control, runs past its box and is a Tab stop in a node's words"

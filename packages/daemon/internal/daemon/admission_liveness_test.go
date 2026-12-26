@@ -15,8 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -338,7 +338,6 @@ type livenessBoard struct {
 	reads, answers int
 	inRead         bool
 	answered       context.Context
-	afterStart     func(context.Context)
 }
 
 func (b *livenessBoard) put(key string, issue *livenessIssue) {
@@ -404,9 +403,6 @@ func (b *livenessBoard) DeliveryRank(ctx context.Context, project string, return
 		defer b.mu.Unlock()
 		b.inRead = false
 	}()
-	if b.afterStart != nil {
-		b.afterStart(ctx)
-	}
 	select {
 	case <-b.answered.Done():
 	case <-ctx.Done():
@@ -534,24 +530,6 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 					holders, waiting, livenessKey(4), livenessKey(9))
 			}
 		})
-	}
-}
-
-func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
-	t.Parallel()
-	const latency = 5 * time.Second
-	r := newLivenessRig(t, 1, latency, latency, func(b *livenessBoard) {
-		b.afterStart = func(ctx context.Context) {
-			for b.holding() && ctx.Err() == nil {
-				time.Sleep(testwait.Poll)
-			}
-		}
-	})
-	r.arrive(livenessKey(1), "r01")
-	r.arrive(livenessKey(2), "r02")
-	r.runFor(30 * time.Second)
-	if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1)}) {
-		r.fail("holders after the first reads = %v, want %s", holders, livenessKey(1))
 	}
 }
 

@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -73,6 +72,57 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
 }
 
+func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
+	t.Parallel()
+	const settle = time.Hour
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
+	`); err != nil {
+		t.Fatalf("create the test project: %v", err)
+	}
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Clock = settle, fake
+	service := newSeamService(t, deps)
+	project := "DOC"
+	var created model.Artifact
+	var written WrittenText
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		var err error
+		created, written, err = CreateDocument(ctx, service, NewArtifact{
+			Project: &project, RefPrefix: project, Slug: "asking-md", Name: "asking-md.md",
+			CreatedBy: model.Actor{Kind: "user", ID: "alice"},
+		}, "# Asks\n\n:::ask{#ship urgency=\"med\"}\nShip it?\n:::\n")
+		return err
+	}); err != nil {
+		t.Fatalf("create the document: %v", err)
+	}
+	if !written.OwesSettlement {
+		t.Fatal("CreateDocument answered that the document holding an ask block owes no settlement: this test is for one that owes one")
+	}
+	started := make(chan struct{}, 1)
+	service.beforeSettleStart = func(room string) {
+		if room != created.ID {
+			return
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+
+	service.ScheduleSettlement(created.ID)
+	requireDueAt(t, fake, "the created document's settlement", fake.Now().Add(settle))
+	select {
+	case <-started:
+		t.Fatal("the created document's settlement started before the fake reached its timer")
+	default:
+	}
+	fake.Advance(time.Nanosecond)
+	testwait.Receive(t, "the created document's settlement to start once the fake reached its timer", started)
+}
+
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -91,26 +141,6 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	fake.Advance(time.Nanosecond)
 	if room := testwait.Receive(t, "the queue to check the noted room once the fake reached its time", stepped); room != "room" {
 		t.Fatalf("the queue checked %q, want the noted room", room)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
-	t.Parallel()
-	queries := &roomQueries{}
-	if got := queries.answerWait(); got != roomQueryWait {
-		t.Fatalf("a query with no wait set waits %v, want roomQueryWait, %v", got, roomQueryWait)
-	}
-	queries.wait = 3 * time.Second
-	if got := queries.answerWait(); got != 3*time.Second {
-		t.Fatalf("a query with its wait set to 3s waits %v", got)
-	}
-	var asked atomic.Int32
-	queries.waitEach = func() time.Duration {
-		return time.Duration(asked.Add(1)) * time.Minute
-	}
-	if first, second := queries.answerWait(), queries.answerWait(); first != time.Minute || second != 2*time.Minute {
-		t.Fatalf("a query asking its wait at each ask waited %v then %v, want 1m then 2m: waitEach asked each time, ahead of wait", first, second)
 	}
 }
 

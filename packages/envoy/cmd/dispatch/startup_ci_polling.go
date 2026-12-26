@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -57,7 +57,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		case stop == nil:
 			watch := newCIVerifyWatch()
 			r, err := ciReconciler(s.natsClient, s.database, s.appCfg, s.boot.GitHubAPIBase, s.boot.VerdictAppID,
-				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, watch)
+				s.ciReconcileInterval, s.ciInstance, s.gitHubCalls, watch, s.ciRecordClock)
 			if err != nil {
 				retry = true
 				slog.Error("dispatch: open legacy CI polling", "error", err)

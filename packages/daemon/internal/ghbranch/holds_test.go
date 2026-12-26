@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"os/exec"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestHoldsAgreesWithGitsAncestryOverRandomHistories(t *testing.T) {
 		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
 			t.Parallel()
 			g := githubtest.GitRepository(t, "acme", "widgets", "main")
-			api, _ := serveRepo(t, g)
+			api := serveRepo(t, g)
 			client, repo, ctx := widgets(api), ghrepo.MustParse("acme/widgets"), context.Background()
 			r := rand.New(rand.NewPCG(seed, 3570))
 			branches := []string{"main", "b1", "b2", "b3"}
@@ -30,8 +31,11 @@ func TestHoldsAgreesWithGitsAncestryOverRandomHistories(t *testing.T) {
 					if base == head || g.Head(t, base) == "" || g.Head(t, head) == "" {
 						continue
 					}
-					if _, err := Merge(ctx, client, repo, base, head, fmt.Sprintf("join %s into %s", head, base), nil); err != nil {
-						t.Fatalf("merge %s into %s: %v", head, base, err)
+					status, err := client.PostStatus(ctx, "/merges", map[string]string{
+						"base": base, "head": head, "commit_message": fmt.Sprintf("join %s into %s", head, base),
+					}, nil)
+					if err != nil || status != http.StatusCreated && status != http.StatusNoContent {
+						t.Fatalf("seed a merge of %s into %s: HTTP %d, %v", head, base, status, err)
 					}
 					commits = append(commits, g.Head(t, base))
 					continue

@@ -38,7 +38,7 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
 	}
@@ -124,9 +124,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	}
 }
 
-// The supervisor reads a claim's issue's wait on its open children from the record
-// (supervise.Deps.WaitsOnChildren, workflowRuntime.waitsOnChildren). A wait one task holds stops
-// only that task: the worker of another task's running step, of the same role, is not stopped.
 func TestWaitsOnChildrenReadsTheIssuesWaitFromTheRecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -214,14 +211,6 @@ func waitOnAnOpenChild(t *testing.T, pool *store.Pool, parent record.Issue, chil
 	}
 }
 
-// The daemon booted through run retires a waiting parent's implementer whose process ends, and
-// relaunches the same implementer of a parent that does not wait: run wires the workflow's reading
-// of the wait into every machine it builds (plan.waitsOnChildren, supervise.Deps.WaitsOnChildren),
-// and only a daemon run with the workflow open reads both wiring lines. The implementer is idle on
-// the process it records when the daemon boots, holding no task, and the fake runtime's sweep then
-// reports that process gone. Once Dispatch shows the child closed, the daemon's own controller tick
-// takes the parent back (workflow.Engine.ReturnFromChildren, from the admission pass), and the
-// outbox's start of the retired claim resumes the same implementer in the session it kept.
 func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

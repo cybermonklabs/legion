@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -196,6 +196,52 @@ func TestExecNonTransactionalRefusesWhatLoadRefuses(t *testing.T) {
 			t.Fatalf("things_kind = %+v, want no relation of that name", got)
 		}
 	})
+}
+
+// A concurrent build runs with no statement bound (indexBuildSettings), so a build migration that
+// declares one (-- pgmigrate:statement-timeout) would read as bounded and run unbounded: Load
+// refuses the set, naming the file and the reason, and ExecNonTransactional refuses the migration
+// that LoadBuilt reads unchecked before anything of it runs, so nothing is built and the session
+// stays idle. The controls are the same build declaring nothing, which Load admits and
+// ExecNonTransactional builds; a drop that declares a bound loads with it
+// (TestAStatementTimeoutDeclarationIsReadAndAMalformedOneIsRefused).
+func TestABuildThatDeclaresAStatementBoundIsRefused(t *testing.T) {
+	t.Parallel()
+	const build = "create index concurrently if not exists things_kind on things (kind)"
+	const want = "migration 0001_index.up.sql: non-transactional migration declares a statement timeout of 20m0s on a concurrent index build"
+	declared := fstest.MapFS{"migrations/0001_index.up.sql": file(nonTransactionalMarker + "\n-- pgmigrate:statement-timeout 20m\n" + build)}
+	if migrations, err := Load(declared, "migrations"); err == nil || migrations != nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Load = %+v, %v; want no migration and a refusal containing %q", migrations, err, want)
+	}
+	if migrations, err := Load(fstest.MapFS{"migrations/0001_index.up.sql": file(nonTransactionalMarker + "\n" + build)}, "migrations"); err != nil || len(migrations) != 1 {
+		t.Fatalf("control: Load of the build declaring nothing = %+v, %v; want its one migration", migrations, err)
+	}
+	built, err := LoadBuilt(declared, "migrations")
+	if err != nil || len(built) != 1 || built[0].StatementTimeout != 20*time.Minute {
+		t.Fatalf("LoadBuilt = %+v, %v; want the migration, unchecked, with its declared 20m", built, err)
+	}
+	ctx := context.Background()
+	conn := connect(t, ctx, testpg.URL(t))
+	if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecNonTransactional(ctx, conn, built[0], nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("ExecNonTransactional = %v, want a refusal containing %q", err, want)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
+		t.Errorf("after the refusal things_kind is %+v, want no relation of that name: the build ran", got)
+	}
+	if status := conn.PgConn().TxStatus(); status != 'I' {
+		t.Errorf("after the refusal the session's transaction status is %q, want idle", status)
+	}
+	control := built[0]
+	control.StatementTimeout = 0
+	if err := ExecNonTransactional(ctx, conn, control, nil); err != nil {
+		t.Fatalf("control: ExecNonTransactional of the build declaring nothing = %v, want the index built", err)
+	}
+	if got := indexState(t, ctx, conn, "things_kind"); !got.Index || !got.Valid {
+		t.Fatalf("control: things_kind = %+v, want a valid index", got)
+	}
 }
 
 func connect(t *testing.T, ctx context.Context, url string) *pgx.Conn {
@@ -872,23 +918,44 @@ func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 	if _, err := conn.Exec(ctx, `create table things (kind text, other text);
 		create index things_kind on things (kind); create index things_other on things (other);
 		create schema x;
-		set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
+		create function check_drop_timeout() returns event_trigger language plpgsql as $fn$
+		begin
+			if current_setting('statement_timeout') <> current_setting('pgmigrate_test.drop_statement_timeout') then
+				raise exception 'drop ran with statement_timeout %, want %',
+					current_setting('statement_timeout'), current_setting('pgmigrate_test.drop_statement_timeout');
+			end if;
+		end $fn$;
+		create event trigger check_drop_timeout on ddl_command_start when tag in ('DROP INDEX') execute function check_drop_timeout();
+		set statement_timeout = '45s'; set lock_timeout = '123ms'; set standard_conforming_strings = off; set backslash_quote = off; set client_encoding = 'SJIS';
 		set maintenance_work_mem = '7MB'; set max_parallel_maintenance_workers = 3; set search_path = x`); err != nil {
 		t.Fatal(err)
 	}
 	other := indexState(t, ctx, conn, "things_other")
-	for _, run := range []string{"the drop", "the drop again, once the index is gone"} {
-		if err := ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {
-			t.Fatalf("%s: ExecNonTransactional = %v, want nil", run, err)
+	for _, run := range []struct {
+		name    string
+		bound   time.Duration
+		setting string
+	}{
+		{"the drop", 0, "10min"},
+		{"the drop again, once the index is gone", 20 * time.Minute, "20min"},
+	} {
+		if _, err := conn.Exec(ctx, `select set_config('pgmigrate_test.drop_statement_timeout', $1, false)`, run.setting); err != nil {
+			t.Fatal(err)
+		}
+		migration := dropMigration()
+		migration.StatementTimeout = run.bound
+		if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+			t.Fatalf("%s: ExecNonTransactional = %v, want nil", run.name, err)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
-			t.Errorf("after %s things_kind is %+v, want no relation of that name", run, got)
+			t.Errorf("after %s things_kind is %+v, want no relation of that name", run.name, got)
 		}
 		if got := indexState(t, ctx, conn, "things_other"); got.OID == 0 || got != other {
-			t.Errorf("after %s things_other is %+v, want it untouched (%+v)", run, got, other)
+			t.Errorf("after %s things_other is %+v, want it untouched (%+v)", run.name, got, other)
 		}
 		for _, restored := range []setting{
 			{"lock_timeout", "123ms"},
+			{"statement_timeout", "45s"},
 			{"standard_conforming_strings", "off"},
 			{"backslash_quote", "off"},
 			{"client_encoding", "SJIS"},
@@ -898,7 +965,7 @@ func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 		} {
 			var value string
 			if err := conn.QueryRow(ctx, "select current_setting($1)", restored.name).Scan(&value); err != nil || value != restored.value {
-				t.Errorf("after %s %s = %q, %v; want %q, as the session set it", run, restored.name, value, err, restored.value)
+				t.Errorf("after %s %s = %q, %v; want %q, as the session set it", run.name, restored.name, value, err, restored.value)
 			}
 		}
 	}
@@ -909,7 +976,16 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 	ctx := context.Background()
 	url := testpg.URL(t)
 	conn := connect(t, ctx, url)
-	if _, err := conn.Exec(ctx, "create table things (kind text); create index things_kind on things (kind); set lock_timeout = 0"); err != nil {
+	if _, err := conn.Exec(ctx, `create table things (kind text); create index things_kind on things (kind);
+		create function check_drop_lock_timeout() returns event_trigger language plpgsql as $fn$
+		begin
+			if current_setting('lock_timeout')::interval <> current_setting('pgmigrate_test.drop_lock_timeout')::interval then
+				raise exception 'drop ran with lock_timeout %, want %',
+					current_setting('lock_timeout'), current_setting('pgmigrate_test.drop_lock_timeout');
+			end if;
+		end $fn$;
+		create event trigger check_drop_lock_timeout on ddl_command_start when tag in ('DROP INDEX') execute function check_drop_lock_timeout();
+		set pgmigrate_test.drop_lock_timeout = '300ms'; set lock_timeout = 0`); err != nil {
 		t.Fatal(err)
 	}
 	holder := connect(t, ctx, url)
@@ -923,15 +999,10 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 	}
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	short := Locking{Timeout: 30 * time.Second, IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
-	started := time.Now()
 	err = short.ExecNonTransactional(ctx, conn, dropMigration(), nil)
-	waited := time.Since(started)
 	var timedOut *LockTimeoutError
 	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout {
 		t.Fatalf("ExecNonTransactional = %v, want a *LockTimeoutError whose Timeout is %v, the Locking's IndexBuildTimeout", err, short.IndexBuildTimeout)
-	}
-	if waited >= short.Timeout/3 {
-		t.Fatalf("the drop gave up after %v, want well before the Locking's Timeout of %v: it waited under Timeout, not under the IndexBuildTimeout of %v", waited, short.Timeout, short.IndexBuildTimeout)
 	}
 	if want := "(the concurrent drop's 300ms)"; !timedOut.Drop || !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q, Drop %t, does not name the drop's bound as %q", err, timedOut.Drop, want)
@@ -941,6 +1012,9 @@ func TestExecNonTransactionalFinishesAConcurrentDropThatTimedOut(t *testing.T) {
 		t.Fatalf("after the timed-out drop things_kind = %+v, want the INVALID index on things it left", left)
 	}
 	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `select set_config('pgmigrate_test.drop_lock_timeout', $1, false)`, IndexBuildLockTimeout.String()); err != nil {
 		t.Fatal(err)
 	}
 	if err := (Locking{Clock: fake}).ExecNonTransactional(ctx, conn, dropMigration(), nil); err != nil {

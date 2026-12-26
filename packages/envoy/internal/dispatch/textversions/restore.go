@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -214,7 +214,7 @@ func (f *filler) restoreTx(ctx context.Context, write func(pgx.Tx) error) error 
 
 func lockCursorRow(ctx context.Context, tx pgx.Tx) error {
 	for attempt := 0; ; attempt++ {
-		tag, err := tx.Exec(ctx, lockCursorQuery)
+		tag, err := store.ExecLockWaitTag(ctx, tx, lockCursorQuery)
 		switch {
 		case err != nil:
 			return fmt.Errorf("keyword spec vector restore: lock the keyword fill's cursor: %w", err)

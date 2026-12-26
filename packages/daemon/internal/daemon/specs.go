@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -55,7 +54,7 @@ type specs struct {
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	log                     *slog.Logger
 	repository              func(ctx context.Context, issue string) (launchRepository, error)
-	appOwners               func(app appauth.AppRole, role claim.Role) []string
+	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
@@ -71,15 +70,11 @@ type specs struct {
 	mergedHeads             func(ctx context.Context, issue string) ([]string, error)
 }
 
-func rolePromptPath(stateDir string, token claim.Token) string {
-	return filepath.Join(stateDir, "prompts", string(token)+".md")
-}
-
-func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
+func (s specs) ownersOf(app appauth.AppRole) []string {
 	if s.appOwners == nil {
 		return nil
 	}
-	return s.appOwners(app, role)
+	return s.appOwners(app)
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
@@ -209,7 +204,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, s.ownersOf(resolved.app, c.Role), corrected)
+	reach := ""
+	if s.runtimeName != "kubernetes" {
+		reach = RepositoriesClause(s.ownersOf(resolved.app))
+	}
+	addressing := addressingFragment(s.project, c, architect, spec.Repository, spec.DefaultBranch, reach, corrected)
 	if OwnsPlan(c) {
 		addressing += " " + DeploymentRolesFragment(s.ownersRepositoryRoles(ctx, c, spec.Repository, spec.DefaultBranch))
 		addressing += " " + ModelsFragment(s.models)
@@ -551,7 +550,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app, c.Role))
+	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
 	if len(s.slackChannels) > 0 {
 		addressing += " " + SlackChannelsFragment(s.slackChannels)
 	}
@@ -576,39 +575,25 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 }
 
 func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
-	switch resolved.source {
-	case stepplan.SourceLegion:
-		return s.overridden(c, func() ([]string, error) {
-			compose := s.prompts.Compose
-			if mode == prompts.Replace {
-				compose = s.prompts.WorkingWithLegion
-			}
-			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
-			return parts.RolePromptPaths, err
-		})
-	case stepplan.SourcePlan:
-		return s.overridden(c, func() ([]string, error) {
-			file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
-			if err != nil {
-				return nil, err
-			}
-			return s.prompts.ComposeStep(file).RolePromptPaths, nil
-		})
-	}
-	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
-}
-
-func (s specs) overridden(c supervise.Claim, compose func() ([]string, error)) ([]string, error) {
-	override := rolePromptPath(s.stateDir, c.Token)
-	if _, err := os.Stat(override); err == nil {
-		return []string{override}, nil
-	} else if !os.IsNotExist(err) {
-		return nil, fmt.Errorf("the role prompt of %s: %w", c.Token, err)
-	}
 	if s.prompts == nil {
 		return nil, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	return compose()
+	switch resolved.source {
+	case stepplan.SourceLegion:
+		compose := s.prompts.Compose
+		if mode == prompts.Replace {
+			compose = s.prompts.WorkingWithLegion
+		}
+		parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+		return parts.RolePromptPaths, err
+	case stepplan.SourcePlan:
+		file, err := writePlanRolePrompt(s.stateDir, c.Token, resolved.prompt, s.paneModes)
+		if err != nil {
+			return nil, err
+		}
+		return s.prompts.ComposeStep(file).RolePromptPaths, nil
+	}
+	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
 }
 
 func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repository, defaultBranch string, owners []string) (string, error) {
@@ -616,10 +601,10 @@ func AddressingFragment(project string, c supervise.Claim, repo ghrepo.Repositor
 	if err != nil {
 		return "", fmt.Errorf("the addressing of %s: %w", c.Token, err)
 	}
-	return addressingFragment(project, c, architect, repo, defaultBranch, owners, nil), nil
+	return addressingFragment(project, c, architect, repo, defaultBranch, RepositoriesClause(owners), nil), nil
 }
 
-func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, owners []string,
+func addressingFragment(project string, c supervise.Claim, architect claim.Token, repo ghrepo.Repository, defaultBranch string, reach string,
 	corrected *RepositoryCorrection) string {
 	owner := "the architect that owns your issue is"
 	if c.Role == claim.RoleArchitect && !claim.IsTreeRoot(c.Issue, c.Tree) {
@@ -667,8 +652,12 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	if repo.IsZero() {
 		return fragment
 	}
-	fragment += " " + fmt.Sprintf("Your issue's repository is %s (default branch %s); %s",
-		repo.String(), defaultBranch, RepositoriesClause(owners))
+	fragment += " " + fmt.Sprintf("Your issue's repository is %s (default branch %s)", repo.String(), defaultBranch)
+	if reach == "" {
+		fragment += "."
+	} else {
+		fragment += "; " + reach
+	}
 	if corrected == nil {
 		return fragment
 	}

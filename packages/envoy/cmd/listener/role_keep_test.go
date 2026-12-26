@@ -16,8 +16,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -382,8 +382,8 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	}
 	answer := func(standIn *sessionStandIn, frame relayedFrame, holder string) {
 		t.Helper()
-		standIn.reply(frame, relayReplyReceived)
-		standIn.reply(frame, relayReplyDone)
+		standIn.reply(frame, bus.RelayReplyReceived)
+		standIn.reply(frame, bus.RelayReplyDone)
 		awaitAcked(t, rig.consumers, holder, frame.seq)
 	}
 
@@ -434,8 +434,8 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	if floor := ackFloorOf(t, rig.consumers, bandHolder); floor >= notice.seq {
 		t.Errorf("before the holder answered the notice its consumer has everything through %d acknowledged, want the forward at %d unacknowledged", floor, notice.seq)
 	}
-	band.reply(notice, relayReplyReceived)
-	band.reply(notice, relayReplyDone)
+	band.reply(notice, bus.RelayReplyReceived)
+	band.reply(notice, bus.RelayReplyDone)
 	rig.requireSettledBeforeFence(t, band, bandHolder, notice.seq)
 	rig.noneThroughMarker(t, band, bandHolder)
 }
@@ -491,7 +491,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a keep whose first two publishes were refused as in process: %v; want it kept by the third", err)
 		}
-		msgID := bus.KeptMsgID(item.DedupeKey, role)
+		msgID := bus.KeptMsgID(bus.MsgIDKey(item).String(), role)
 		if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 			t.Fatalf("the keep published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
 		}
@@ -824,7 +824,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 					delivered <- item
 				}
 				_ = message.Ack()
-			})
+			}, nil)
 			if err != nil {
 				t.Fatalf("start the durable subscription: %v", err)
 			}

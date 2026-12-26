@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// QuestionMapETagKeyInfo is the HKDF info string used to derive the AES-256-GCM keys that seal
-// GET /api/v1/references/questions validators from DISPATCH_SIGNING_KEY.
 const QuestionMapETagKeyInfo = "dispatch question-map etag v1"
 
 const (

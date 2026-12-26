@@ -43,7 +43,7 @@ func TestRestartReportTimesEverySessionsBacklogFromTheRestartExec(t *testing.T) 
 	if got.SessionsWithBacklog != 2 || got.BacklogFrames != 3 {
 		t.Errorf("sessions with a backlog %d, backlog frames %d; want 2 and 3 (the frame received before the kill is no backlog)", got.SessionsWithBacklog, got.BacklogFrames)
 	}
-	if want := (stat{N: 2, P50: 4000, P90: 4000, P99: 4000, Max: 5500}); got.BacklogMsAfterRestart != want {
+	if want := (stat{N: 2, P50: 4000, P90: 4000, P95: 4000, P99: 4000, Max: 5500}); got.BacklogMsAfterRestart != want {
 		t.Errorf("backlog ms after the restart %+v, want %+v", got.BacklogMsAfterRestart, want)
 	}
 	if got.BacklogMsAfterFirstAnswerMax != 3500 {

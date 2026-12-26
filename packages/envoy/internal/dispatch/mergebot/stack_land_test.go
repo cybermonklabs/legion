@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -31,8 +32,8 @@ func (w stackWrites) PostCheck(ctx context.Context, repo string, post githubapp.
 	return w.g.PostCheck(ctx, repo, post)
 }
 
-func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
-	return w.g.SquashMerge(ctx, repo, number, head, workflows)
+func (w stackWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	return w.g.SquashMerge(ctx, repo, number, head, message, workflows)
 }
 
 type stackGrants struct{}
@@ -174,7 +175,7 @@ func newStackLandRig(t *testing.T) (*stagingRig, *landingGitHub, *stackGitHub) {
 	h := &stackGitHub{t: t, g: g}
 	base := githubtest.Server(t, githubtest.Spec{Handle: h.serve})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", ID: mergebot.MergeBotApp, PEM: pem}, base)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.stack", ID: mergewindow.MergeBotApp, PEM: pem}, base)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}

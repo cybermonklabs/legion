@@ -11,10 +11,11 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -128,7 +129,7 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		return nil, fmt.Errorf("encode legion hand-off: %w", err)
 	}
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
-	msgID := "legion.handoff." + handoff.Envelope.DedupeKey + ":" + subject
+	msgID := "legion.handoff." + bus.MsgIDKey(handoff.Envelope).String() + ":" + subject
 	ack, err := publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 		return h.client.PublishRetained(ctx, subject, data, msgID)
 	})
@@ -144,7 +145,15 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
-		(target.roleToken == "" || legionagents.ValidateRoleToken(target.roleToken) == nil)
+		(target.roleToken == "" || workflowRoleToken(target.roleToken))
+}
+
+func workflowRoleToken(token string) bool {
+	if legionagents.ValidateRoleToken(token) != nil {
+		return false
+	}
+	_, _, _, ok := legionclaim.CutClaimToken(token)
+	return ok
 }
 
 func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHandoffTarget, record *requestRecord, sender requestSender, item *contracts.Envelope) (handed *legionHandedOff, duplicate bool, err error) {
@@ -271,7 +280,7 @@ func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, s
 }
 
 func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {
-	if h == nil || legionagents.ValidateRoleToken(role) != nil {
+	if h == nil || !workflowRoleToken(role) {
 		return false
 	}
 	agents := h.agents.store()

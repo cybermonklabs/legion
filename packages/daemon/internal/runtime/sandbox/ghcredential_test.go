@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -19,10 +20,12 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -248,6 +251,61 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	}
 	if strings.Contains(logged, "holds no directory for the Secret's default owner") {
 		t.Errorf("the runtime logged %q, want the controller's default owner refreshed", logged)
+	}
+}
+
+func TestARefreshPassDeliversTheChangedSecretToItsRunningSlot(t *testing.T) {
+	t.Parallel()
+	var lease atomic.Pointer[string]
+	lease.Store(new("first"))
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			return namedAppBundle(*lease.Load())(ctx, issue, role, repo)
+		})
+	}))
+	loc := g.spawn(rootSpec(t))
+	before := len(g.sent(rootToken))
+	if state, connected := g.r.launchers.state(rootToken, loc.Sandbox.PodUID); !connected || state.Child == nil {
+		t.Fatal("the role is not running before credential refresh")
+	}
+	lease.Store(new("second"))
+	clock := clocktest.New(rigNow)
+	tick := clock.NewTimer(gitHubRefreshInterval)
+	ctx, cancel := context.WithCancel(g.ctx)
+	defer cancel()
+	go g.r.refreshGitHubCredentialsEvery(ctx, tick, gitHubRefreshInterval)
+	clock.Advance(gitHubRefreshInterval)
+	clock.AwaitArmedAt(t, "the next credential refresh", rigNow.Add(2*gitHubRefreshInterval))
+
+	secret := g.secret(roleSecretName(loc.Sandbox.Name, claim.RoleArchitect))
+	owner := string(secret.Data[GitHubDefaultKey])
+	const want = "ghs_review_second"
+	if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != want {
+		t.Fatalf("the API Secret did not hold the new credential: %v", err)
+	}
+	sent := g.sent(rootToken)[before:]
+	if len(sent) != 1 {
+		t.Fatalf("one refresh pass sent %d frames to the running slot, want one credential update", len(sent))
+	}
+	wire, err := json.Marshal(sent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"role", "roles", "slot", "launcherToken"} {
+		if _, exists := fields[field]; exists {
+			t.Errorf("a running slot's GitHub refresh carries %q; the receiving connection already names the destination", field)
+		}
+	}
+	frame, ok := sent[0].(shimwire.LauncherRefreshGitHub)
+	if !ok {
+		t.Fatalf("the frame is %T, want the running slot's GitHub refresh", sent[0])
+	}
+	if token, err := ghconfig.TokenFromHosts([]byte(frame.GH[owner+"/"+ghconfig.HostsFile])); err != nil || token != want {
+		t.Fatalf("the running slot was not sent its refreshed file: %v", err)
 	}
 }
 
@@ -1728,8 +1786,8 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 					return appauth.GitHubDirs(served, renames, installed, left, roles, repo)
 				}
 			}))
-			g.spawn(rootSpec(t))
-			pod := SandboxName(rootToken)
+			loc := g.spawn(rootSpec(t))
+			pod := loc.Sandbox.Name
 			roles := podKindFor(claim.RoleArchitect).roles(g.r.issueRoles)
 			recorded := tc.launched.routed
 			pairs := tc.launched.pairs
@@ -1775,9 +1833,8 @@ func TestACredentialRefreshGoesOnAfterTheServedNamesMovedTheRoutedDefault(t *tes
 				if failed := linesHolding(logs.String(), "github credential refresh failed"); len(failed) > 0 {
 					t.Errorf("%s: the runtime logged %q, want no refresh refused", when, failed)
 				}
-				if moved, drifted := g.r.movedGhDirs(g.pod(pod), claim.RoleArchitect); drifted {
-					t.Errorf("%s: the pod's gh directories read as moved (%s), want no drift: the pod holds every directory the daemon serves and projects the pairs file, so the refresh is all that keeps its tokens alive",
-						when, moved.String())
+				if drift := ghVolumeReasons(driftReasonsOf(t, g, g.r, loc), claim.RoleArchitect); len(drift) != 0 {
+					t.Errorf("%s: the pod has GitHub owner drift %v, want none after refreshing its credentials", when, drift)
 				}
 				pairs = next.pairs
 			}

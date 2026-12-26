@@ -62,10 +62,14 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
-	return p.plannedAttestedInputs(task, position)
+	return p.stepAttestationInputs(task, position, true)
 }
 
 func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
+	return p.stepAttestationInputs(task, position, false)
+}
+
+func (p *StoredPlan) stepAttestationInputs(task string, position int, skipEndedUnmerged bool) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -76,7 +80,18 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	inputs := p.ImplementationInputs(task)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && input.EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
+	}
+	return inputs
 }
 
 func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
@@ -111,6 +126,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
+		if ok && need.CarriedUnmerged() {
+			continue
+		}
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
 			return nil, false
 		}
@@ -120,6 +138,10 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 		}
 	}
 	return inputs, true
+}
+
+func (t PlanTask) CarriedUnmerged() bool {
+	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
@@ -246,7 +268,7 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
+		if !ok || input.CarriedUnmerged() || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead
@@ -484,10 +506,10 @@ func (a *Attestation) appendScanFields(fields []any) []any {
 		&a.TaskBlockID, &a.AttesterBlockID, &a.Step)
 }
 
-func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error) {
+func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskAttestationRead) (bool, error) {
 	var queued bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
-		and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_attestation_read'
+		and (payload->>'generation')::bigint = $2
 		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
 		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6)`,
 		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)

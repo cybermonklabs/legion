@@ -234,7 +234,7 @@ export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 export const CheckResultEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
-    issue: z.string(),
+    issue: z.string().optional(),
     check_issue: z.string(),
     check_artifact_id: z.string(),
     check_block_id: z.string(),
@@ -251,7 +251,7 @@ export type CheckResultEventPayload = z.output<typeof CheckResultEventPayloadSch
 export const CheckResultRetractedEventPayloadSchema = z
   .strictObject({
     result_id: z.string(),
-    issue: z.string(),
+    issue: z.string().optional(),
     check_issue: z.string(),
     check_block_id: z.string(),
     commit_sha: z.string(),
@@ -301,6 +301,7 @@ export const CheckStateChangedEventPayloadSchema = z
     roles: z.array(z.string()),
     results: z.array(z.string()),
     ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
+    failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
     serial: z.number().int(),
     quiet: z.literal(true).optional(),
   })

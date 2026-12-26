@@ -19,7 +19,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -977,7 +978,7 @@ func adviceOnALongIssueHistory(t *testing.T, tracer pgx.QueryTracer) (http.Handl
 	seedAdviceHistory(t, database, other.Key, "session-unrelated", 2*adviceHistoryEvents)
 	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
 	seedAdviceHistory(t, database, issue.Key, adviceHistoryWriter, adviceHistoryEvents)
-	if _, err := database.Pool.Exec(testwait.Context(t), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(testwait.Context(t), database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	return handler, database, served, issue.Key

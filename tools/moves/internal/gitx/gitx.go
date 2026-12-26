@@ -90,12 +90,10 @@ var keptGit = []string{"GIT_SSH", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_TRA
 
 type commandEnvKey struct{}
 
-// WithCommandEnv adds per-invocation environment settings for checkout commands.
 func WithCommandEnv(ctx context.Context, settings ...string) context.Context {
 	return context.WithValue(ctx, commandEnvKey{}, slices.Concat(CommandEnv(ctx), settings))
 }
 
-// CommandEnv returns the per-invocation environment additions, if any.
 func CommandEnv(ctx context.Context) []string {
 	settings, _ := ctx.Value(commandEnvKey{}).([]string)
 	return settings

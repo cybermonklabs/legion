@@ -34,7 +34,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	}
 	attempt := row.Attempts + 1
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
-	github, pull, failed := r.readPullRequest(bounded, *pr)
+	_, pull, failed := r.readPullRequest(bounded, *pr)
 	cancel()
 	readAt := r.now().UTC()
 	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "attempt", attempt}
@@ -48,7 +48,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 		}
 		return nil
 	case failed == nil:
-		applied, err := r.applyMergeability(ctx, github, *pr, pull, readAt, fmt.Sprintf("merge-queue-mergeability:%s:%d:%d", row.Issue, row.ID, attempt))
+		applied, err := r.applyMergeability(ctx, *pr, pull, readAt, fmt.Sprintf("merge-queue-mergeability:%s:%d:%d", row.Issue, row.ID, attempt))
 		if err != nil {
 			return fmt.Errorf("apply the mergeability of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}
@@ -98,20 +98,17 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 }
 
 type heldMessage struct {
-	issue               record.Issue
-	phase               phase.Phase
-	token               claim.Token
-	role                claim.Role
-	what                string
-	message             string
-	attributes          []any
-	claimEnded          string
-	delivered           string
-	end                 func(ctx context.Context, delivered bool, told uint64) error
-	creditUnnamedHolder bool
-	sentLaunch          uint64
-	toldAlready         string
-	reviews             bool
+	issue      record.Issue
+	phase      phase.Phase
+	token      claim.Token
+	role       claim.Role
+	what       string
+	message    string
+	attributes []any
+	claimEnded string
+	delivered  string
+	end        func(ctx context.Context, delivered bool, told uint64) error
+	reviews    bool
 }
 
 func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMessage) error {
@@ -120,8 +117,10 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return err
 	}
 	if supervise.FailedOrRetired(held.State) {
-		if err := r.endUndelivered(ctx, row, m.end); err != nil {
-			return err
+		if m.end != nil {
+			if err := m.end(ctx, false, 0); err != nil {
+				return err
+			}
 		}
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		r.releaseReviewHold(row.Issue, m.token, row.ID)
@@ -166,13 +165,6 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, launch.Generation, launch.State)
 	}
-	if launch.Generation < m.sentLaunch {
-		if err := r.endUndelivered(ctx, row, m.end); err != nil {
-			return err
-		}
-		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
-		return nil
-	}
 	if m.reviews {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
@@ -187,7 +179,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
 			var told uint64
-			if (holder == "" && m.creditUnnamedHolder) || (holder != "" && launch.HoldsSession(holder)) {
+			if holder != "" && launch.HoldsSession(holder) {
 				told = launch.Generation
 			}
 			return m.end(ctx, true, told)
@@ -219,16 +211,6 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 		return wait.Errorf("%s waits for its %s to be started again at the head its record holds, the one head that process can read", m.what, m.role)
 	}
 	return nil
-}
-
-func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end func(context.Context, bool, uint64) error) error {
-	if r.beforeUndeliveredEnd != nil {
-		r.beforeUndeliveredEnd(row)
-	}
-	if end == nil {
-		return nil
-	}
-	return end(ctx, false, 0)
 }
 
 func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {

@@ -122,7 +122,6 @@ function recordingDaemon(options: {
     "gateRegister",
     "waveRelease",
     "phaseBackward",
-    "phaseRetry",
     "signOff",
     "reportDefect",
     "withdrawDefect",
@@ -503,13 +502,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     run(architect, { op: "release_children", issues: ["LEGION-209"] })
   ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual(["waveRelease", { grantId: "grant-208", issues: ["LEGION-209"] }]);
-  await expect(
-    run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-  ]);
   await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
     details: {},
   });
@@ -541,12 +533,30 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "reviewAssign",
     { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
   ]);
+  const sha256Head = `51de${"0".repeat(58)}46`;
+  await expect(run(architect, { ...assignment, head: sha256Head })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual([
+    "reviewAssign",
+    {
+      grantId: "grant-208",
+      issue: "LEGION-209",
+      repo: "acme/widgets",
+      pullRequest: 42,
+      head: sha256Head,
+    },
+  ]);
   const beforeRefusedAssignments = calls.length;
   for (const [refused, words] of [
     [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
     [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
-    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full 40-character"],
-    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full 40-character"],
+    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's whole head commit"],
+    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's whole head commit"],
+    [
+      { head: sha256Head.slice(0, 63) },
+      "assign_review's head is the pull request's whole head commit",
+    ],
     [{ repo: " " }, "assign_review requires repo"],
   ] as const) {
     await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({
@@ -591,58 +601,54 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-test("retry_or_escalate takes a reason", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const architect = claimSession("architect");
-  const run = async (parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => architect,
-    }).execute("", parameters, undefined, undefined, context());
-
-  await expect(
-    run({
-      op: "retry_or_escalate",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    {
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    },
-  ]);
-
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate" },
-  ]);
-
-  const before = calls.length;
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", reason: "" })
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "retry_or_escalate requires reason" }],
+test("architect legion refuses retry_or_escalate without contacting the daemon", async () => {
+  const accepted = { status: 200, body: {} };
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/escalations": accepted,
+    "/legion/v1/phase/retry": accepted,
   });
-  expect(calls).toHaveLength(before);
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const ctx = context();
+
+  const reason = "The worker reached its restart limit.";
+  await expect(
+    tool.execute("", { op: "escalate", reason }, undefined, undefined, ctx)
+  ).resolves.toMatchObject({ details: {} });
+  expect(posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "/legion/v1/escalations",
+      { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
+    ],
+  ]);
+
+  const before = posted.length;
+  const retired = await tool.execute(
+    "",
+    { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" },
+    undefined,
+    undefined,
+    ctx
+  );
+  expect(posted.slice(before).map(([route]) => route)).toEqual([]);
+  expect(retired.isError).toBe(true);
 });
+
 // If this test fails because it is brittle, delete it.
-test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+test("sign_off and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = async (parameters: Record<string, unknown>) =>
     createLegionTool({
@@ -662,13 +668,6 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual([
     "signOff",
     { grantId: "grant-208", issue: "LEGION-208", task: "a" },
-  ]);
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
   ]);
   await expect(
     run({
@@ -695,18 +694,10 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
 
   const before = calls.length;
-  for (const [parameters, text] of [
-    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
-    [
-      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
-      "retry_or_escalate requires task",
-    ],
-  ] as const) {
-    await expect(run(parameters)).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text }],
-    });
-  }
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: " " })).resolves.toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "sign_off requires task" }],
+  });
   expect(calls).toHaveLength(before);
 });
 
@@ -2290,7 +2281,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       undefined,
-      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give",
+      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the commit the work it reports was done against, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, and the fields your role's instructions give",
     ],
     [
       paneJj(STANDING, false),
@@ -2305,7 +2296,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       reportNaming(),
-      'your implement report names no head: complete again with the report\'s `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
+      'your implement report names no head: complete again with the report\'s `head` set to the commit you pushed as `@-`, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
     ],
   ] as const;
   for (const [jj, report, message] of reportRefusals) {
@@ -3116,7 +3107,7 @@ test("the controller reads the state without a grant and sets an issue's status 
   const notRestarted = {
     phaseNotRestarted:
       "legion-omp-legion-209-implementer is back in a new session owing no task, and nothing restarted its phase: " +
-      "LEGION-209 is still held after the retry of its phase implementing",
+      "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of LEGION-209 changed nothing",
   };
   const { calls, daemon } = recordingDaemon({ state, answers: { freshSession: notRestarted } });
   const tool = controllerTool(daemon, minted);
@@ -3694,7 +3685,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "stop_task",
       "release_children",
       "request_backward_move",
-      "retry_or_escalate",
       "escalate",
       "sign_off",
       "report_defect",

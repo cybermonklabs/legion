@@ -21,19 +21,18 @@ func TestWorkerSilenceDefaultsToHalfAnHour(t *testing.T) {
 
 func TestWorkerSilenceTakesEveryValueFromTheFloorUp(t *testing.T) {
 	for _, tc := range []struct {
-		value  string
-		beside string
-		want   time.Duration
+		value string
+		want  time.Duration
 	}{
 		{value: "6", want: 6 * time.Minute},
 		{value: "10", want: 10 * time.Minute},
 		{value: "20", want: 20 * time.Minute},
 		{value: "90", want: 90 * time.Minute},
 		{value: "20.5", want: 20*time.Minute + 30*time.Second},
-		{value: "35759", beside: "worker_background_hours: 596\n", want: 35759 * time.Minute},
+		{value: "35791", want: 35791 * time.Minute},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
-			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: "+tc.value+"\n"+tc.beside), noEnv)
+			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: "+tc.value+"\n"), noEnv)
 			if err != nil {
 				t.Fatalf("LoadForValidation: %v", err)
 			}
@@ -47,7 +46,7 @@ func TestWorkerSilenceTakesEveryValueFromTheFloorUp(t *testing.T) {
 func TestWorkerSilenceRefusesAValueUnderTheFloor(t *testing.T) {
 	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: 5\n"), noEnv)
 
-	want := "worker_silence_minutes (5m0s) is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn"
+	want := "worker_silence_minutes (5m0s) is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn"
 	if err == nil || err.Error() != want {
 		t.Errorf("LoadForValidation error = %v, want %q", err, want)
 	}
@@ -56,7 +55,7 @@ func TestWorkerSilenceRefusesAValueUnderTheFloor(t *testing.T) {
 func TestWorkerSilenceUnderTheFloorNamesAValueOfATokensRunByItsKey(t *testing.T) {
 	_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_silence_minutes: 5.123456789\n"), noEnv)
 
-	want := "worker_silence_minutes is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn"
+	want := "worker_silence_minutes is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would list as silent a worker whose own reminder is about to start a turn"
 	if err == nil || err.Error() != want {
 		t.Errorf("LoadForValidation error = %v, want %q", err, want)
 	}
@@ -89,5 +88,66 @@ func TestWorkerSilenceReadsAnEmptyKeyAsTheDefault(t *testing.T) {
 	}
 	if cfg.WorkerSilence != 30*time.Minute {
 		t.Errorf("WorkerSilence = %s, want the half-hour default", cfg.WorkerSilence)
+	}
+}
+
+func TestWorkerBackgroundDefaultsToFourHours(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if cfg.WorkerBackground != 4*time.Hour {
+		t.Errorf("WorkerBackground = %s, want the four-hour default", cfg.WorkerBackground)
+	}
+}
+
+func TestWorkerBackgroundRefusesAValueThatIsNoPositiveBoundedNumber(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"soon", "worker_background_hours must be a number"},
+		{"\"4\"", "worker_background_hours must be a number"},
+		{"{}", "worker_background_hours must be a number"},
+		{"0", "worker_background_hours must be a positive number"},
+		{"-4", "worker_background_hours must be a positive number"},
+		{"0.0000000000001", "worker_background_hours must be a positive number"},
+		{"596.5", "worker_background_hours must be at most 596"},
+		{"1000000", "worker_background_hours must be at most 596"},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_background_hours: "+tc.value+"\n"), noEnv)
+			if err == nil || err.Error() != tc.want {
+				t.Errorf("LoadForValidation error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkerBackgroundReadsAnEmptyKeyAsTheDefault(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_background_hours:\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if cfg.WorkerBackground != 4*time.Hour {
+		t.Errorf("WorkerBackground = %s, want the four-hour default", cfg.WorkerBackground)
+	}
+}
+
+func TestWorkerBackgroundAndSilenceBoundsAreIndependent(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"0.25", 15 * time.Minute},
+		{"0.5", 30 * time.Minute},
+		{"1", time.Hour},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"worker_background_hours: "+tc.value+"\n"), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v", err)
+			}
+			if cfg.WorkerBackground != tc.want || cfg.WorkerSilence != 30*time.Minute {
+				t.Fatalf("background = %s, silence = %s; want %s, 30m", cfg.WorkerBackground, cfg.WorkerSilence, tc.want)
+			}
+		})
 	}
 }

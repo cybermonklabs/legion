@@ -1,0 +1,4 @@
+["TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID"]	300
+["TestGithubUseViewsCountACopiedMessageOnce"]	300
+["TestGithubUseViewsTimeoutBoundary"]	300
+["TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic"]	300

@@ -1,6 +1,6 @@
 import type { IssuePriority } from "../../api/types";
+import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { outsideAskCard } from "../inbox/ask-card";
-import { PRIORITY_TRIGGER_SELECTOR } from "../issue/PriorityControl";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
@@ -83,7 +83,6 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       when: () => headerControl(PRIORITY_TRIGGER_SELECTOR) !== null,
     },
     {
-      // The digits write the issue's priority and move nobody's focus or place.
       effect: "moves nothing",
       id: "set-priority",
       keys: ["0", "1", "2", "3"],
@@ -124,14 +123,6 @@ export function useHeaderKeys(priorityWrite: IssuePriorityWrite): void {
       when: () => focusedApprovalAction("request-changes") !== null,
     },
     {
-      // `s` puts the focus in a native select and `p` on the priority list's trigger. There every
-      // single-key binding is suspended, and the next keystroke is the control's own: the
-      // select's type-ahead, or the list's search, which a character typed on its closed trigger
-      // opens. So `t` picks Todo or Testing, or opens the priority list, rather than start a
-      // view's chord. Escape is the way back out, as it is on the Inbox rows, the board's cards
-      // and the architecture rows. The priority's trigger keeps the focus while it is held
-      // (`aria-disabled`), so Escape leaves it then too.
-      // Leaving the control blurs it, which takes the focus back to the page.
       effect: "moves the reader",
       id: "back",
       inEditable: true,
