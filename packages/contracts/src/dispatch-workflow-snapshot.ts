@@ -81,6 +81,7 @@ const taskBrief = z.looseObject({
 const openingPullRequest = z.object({
   repository: key,
   number: z.number().int().positive(),
+  merge_commit: z.string().optional(),
 } satisfies Record<keyof ResultPullRequest, z.ZodType>);
 
 // Dispatch answers these facts in the same issue snapshot as the generated plan and attempt records.

@@ -391,6 +391,13 @@ func threeBadRequests(t *testing.T) {
 		outsideTaskGrantsReadRow: {"/api/v2/projects/" + legionProjectOf(grant.TeamIssue) + "/outside-task-grants", executor},
 	}
 
+	reportIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "TEST", "title": "A report for the traversal probe", "force": true}, "alice"))
+	const reportBodyText = "A worker's report for the traversal probe"
+	reportRead := seedStepReportRead(t, broker, reportIssue.Key, "alice", `{"summary":"`+reportBodyText+`"}`)
+	reportPaths := reportRead.paths()
+	otherWorker := newReportReadWorker(t, broker, "TEST", "alice")
+
 	if _, err := served.horizon().Await(t.Context()); err != nil {
 		t.Fatalf("await an event horizon above the seeded events: %v", err)
 	}
@@ -402,6 +409,22 @@ func threeBadRequests(t *testing.T) {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
+		if reportTarget, found := reportPaths[name]; found {
+			delete(reportPaths, name)
+			sendReport := func(caller tourCaller, path string) *httptest.ResponseRecorder {
+				return broker.serve(caller.Broker.presenting(t, route.Method, path, caller.Token, nil))
+			}
+			reportRead.requireReceipt(t, reportTarget, sendReport(reportRead.worker, reportTarget))
+			refused := sendReport(otherWorker, reportTarget)
+			requireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
+			if body := refused.Body.String(); strings.Contains(body, reportRead.ID) || strings.Contains(body, reportBodyText) {
+				t.Errorf("%s discloses the receipt to another worker in its project: %s", name, body)
+			}
+			otherIssue := strings.Replace(reportTarget, reportRead.Issue, owned.issue, 1)
+			requireRefused(t, sendReport(reportRead.worker, otherIssue), http.StatusNotFound, apicode.RunReportMissing.Name())
+			requireRefused(t, sendReport(reportRead.worker, reportTarget+"?"+undeclaredTraversal(route)),
+				http.StatusBadRequest, apicode.QueryKeyUnknown.Name())
+		}
 		probe, signed := signedReads[name]
 		target := probe.target
 		if signed {
@@ -475,6 +498,9 @@ func threeBadRequests(t *testing.T) {
 	}
 	if len(signedReads) != 0 {
 		t.Errorf("the route table did not send the seeded traversal probes for %v", slices.Sorted(maps.Keys(signedReads)))
+	}
+	if len(reportPaths) != 0 {
+		t.Errorf("the traversal walk missed step report routes %v", slices.Sorted(maps.Keys(reportPaths)))
 	}
 	if answered < 60 {
 		t.Fatalf("only %d read answered a row for the traversal probe, which is too few to prove anything", answered)
