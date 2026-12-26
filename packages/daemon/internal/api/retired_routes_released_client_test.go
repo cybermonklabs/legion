@@ -2,8 +2,9 @@
 
 // The retirement of the three status-write routes is a promise about binaries nobody can
 // upgrade: a plugin released before the retirement keeps running in pods until its session ends.
-// The serving-floor tests and TestTheIssuesStatusRouteIsGone read this checkout's own sources and
-// this checkout's own route table, so neither can say what an already-released binary does. This
+// The serving-floor tests and TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead read this
+// checkout's own sources and its own route table, so neither can say what an already-released
+// binary does. This
 // test answers that with the released client itself: it extracts the source of the published
 // legion-v35.2.2 release, serves the candidate daemon on a real port, and runs that client's own
 // calls against it, the two retired ones and one it can still make, in one run against one
