@@ -594,6 +594,17 @@ class HarnessTargetTests(unittest.TestCase):
         self.assertEqual(target["tests"],
                          [{"name": "//p:shell_test", "kind": "target", "evidence": ["run"]}])
 
+    def test_a_harness_target_whose_report_cannot_be_read_expects_nothing(self):
+        """The report is the only evidence the target ran, so one that cannot be read leaves no
+        expected test: a target row written anyway would be an expectation with nothing behind it."""
+        with TemporaryDirectory() as temp:
+            scene = Scene(temp)
+            scene.report("//p:shell_test", "<?xml version=\"1.0\"?><notatestsuites/>")
+            document = scene.build(self.plan_doc(), census=[], cases=[])
+        target = targets_by_label(document)["//p:shell_test"]
+        self.assertEqual(target["tests"], [])
+        self.assertEqual(target["status"], "unknown")
+
     def test_a_harness_target_with_no_report_is_unknown(self):
         with TemporaryDirectory() as temp:
             scene = Scene(temp)
