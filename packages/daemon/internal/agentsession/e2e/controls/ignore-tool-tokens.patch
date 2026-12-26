@@ -1,0 +1,7 @@
+--- a/packages/daemon/internal/agentsession/modelcall/size.go
++++ b/packages/daemon/internal/agentsession/modelcall/size.go
+@@ -24,3 +24,3 @@
+ func ToolTokens(name, description string, schema json.RawMessage) int {
+-	return TextTokens(name) + TextTokens(description) + (utf8.RuneCount(schema)+3)/4
++	return 0
+ }

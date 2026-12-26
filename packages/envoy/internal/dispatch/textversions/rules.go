@@ -54,78 +54,6 @@ var versionRules = map[string]rule{
 	"ask.answered":     askVersion,
 }
 
-var unchangingTypes = map[string]string{
-	"issue.claimed":                             "an issue's claim is its state, not its text",
-	"issue.released":                            "an issue's claim is its state, not its text",
-	"issue.deployed":                            "an issue's deploy is its state, not its text",
-	"issue.pull_request_attribution_changed":    "an issue's pull request is its state, not its text",
-	"issue.pull_request_closed":                 "an issue's pull request is its state, not its text",
-	"issue.role_holders_changed":                "an issue's role holders are its state, not its text",
-	"child.added":                               "a child issue is its parent's state, not its text",
-	"child.removed":                             "a child issue is its parent's state, not its text",
-	"child.status":                              "a child's status is its parent's state, not its text",
-	"artifact.created":                          "no primary document is created by it: an issue's spec rides issue.created",
-	"artifact.renamed":                          "an issue's primary document is refused a rename (ARTIFACT_PRIMARY), and a name is no text the search reads",
-	"artifact.removed":                          "it changes no issue's title or primary document version",
-	"artifact.restored":                         "it changes no issue's title or primary document version: a primary document is never deleted, so never restored",
-	"artifact.human_edited":                     "it changes no issue's title or primary document version",
-	"artifact.approved":                         "it changes no issue's title or primary document version",
-	"artifact.changes_requested":                "it changes no issue's title or primary document version",
-	"document.retired":                          "a retirement writes no version of the document, so it changes no issue's title or primary document version",
-	"references.published":                      "a late index publishes mentions without changing searchable text",
-	"ask.resolved":                              "it leaves the ask's question, options and answer alone",
-	"ask.handed_back":                           "it leaves the ask's question, options and answer alone: a reword before a hand-back is its own ask.edited",
-	"ask.asked_of":                              "it leaves the ask's question, options and answer alone",
-	"ask.anchor_refreshed":                      "it leaves the ask's question, options and answer alone",
-	"ask.follower_added":                        "it leaves the ask's question, options and answer alone",
-	"ask.follower_removed":                      "it leaves the ask's question, options and answer alone",
-	"ask.rewriting":                             "it leaves the ask's question, options and answer alone: an applied rewrite is its own ask.edited",
-	"ask.rewrite_failed":                        "it leaves the ask's question, options and answer alone",
-	"thread.follower_added":                     "it leaves the thread's comments alone",
-	"thread.follower_removed":                   "it leaves the thread's comments alone",
-	"comment.resolved":                          "the comment's body does not change",
-	"comment.reopened":                          "the comment's body does not change",
-	"comment.anchor_refreshed":                  "the comment's body does not change",
-	"comment.delivery":                          "the comment's body does not change",
-	"suggestion.accepted":                       "the comment's body does not change: the suggestion changes the document through its own artifact.version",
-	"suggestion.rejected":                       "the comment's body does not change",
-	"message.delivery":                          "a message's delivery carries no text",
-	"message.accepted":                          "a message's acceptance carries no text",
-	"message.withdrawn":                         "a message's withdrawal carries no text",
-	"role.undelivered":                          "a role's delivery carries no text",
-	"block.repaired":                            "the document's own version carries the change",
-	"block.invalid":                             "the document's own version carries the change",
-	"result.recorded":                           "a result is not an issue, comment, message or ask",
-	"result.retracted":                          "a result is not an issue, comment, message or ask",
-	"check.state_changed":                       "a check's state is not an issue, comment, message or ask",
-	"deploy.recorded":                           "a deploy is not an issue, comment, message or ask",
-	"deploy.written":                            "a deploy is not an issue, comment, message or ask",
-	"merge_bot.group_recorded":                  "a merge bot group is not an issue, comment, message or ask",
-	"merge_window.stack_lending_changed":        "the merge window's stack lending is not an issue, comment, message or ask",
-	"plan.recorded":                             "a plan record is not an issue, comment, message or ask",
-	"step.recorded":                             "a step record is not an issue, comment, message or ask",
-	"project.created":                           "a project is not an issue, comment, message or ask",
-	"project.updated":                           "a project is not an issue, comment, message or ask",
-	"project.access_changed":                    "a project's access is not an issue, comment, message or ask",
-	"access_group.changed":                      "an access group is not an issue, comment, message or ask",
-	"project.controller_changed":                "a project's controller binding changes no searchable text",
-	"settings.architecture_source.updated":      "a setting is not an issue, comment, message or ask",
-	"settings.project_default_assignee.updated": "a setting is not an issue, comment, message or ask",
-	"settings.repo_project.updated":             "a setting is not an issue, comment, message or ask",
-	"settings.spec_source.updated":              "a setting is not an issue, comment, message or ask",
-	"architecture.synced":                       "an architecture sync is not an issue, comment, message or ask",
-	"architecture.sync_failed":                  "an architecture sync is not an issue, comment, message or ask",
-	"user_state.updated":                        "a person's state is not an issue, comment, message or ask",
-	"user_agent_state.updated":                  "a person's state is not an issue, comment, message or ask",
-	"user_thread_state.updated":                 "a person's state is not an issue, comment, message or ask",
-	"subscription.remove_requested":             "a subscription is not an issue, comment, message or ask",
-	"subscription.removed":                      "a subscription is not an issue, comment, message or ask",
-	"handoff.recorded":                          "a handoff is not an issue, comment, message or ask",
-	"decision.kept":                             "a kept decision is not an issue, comment, message or ask",
-	"priority.updated":                          "a priority is not an issue, comment, message or ask",
-	"github_repository.invalidated":             "repository authority changes no searchable text",
-}
-
 var errUnreadablePayload = errors.New("the keyword rules cannot read this event's payload")
 
 type issuePayload struct {
@@ -396,9 +324,23 @@ type decided struct {
 	Versions []version
 	Cut      int
 	Bytes    int64
+	Entries  int64
 }
 
-func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, maxBytes int64) (decided, int, error) {
+type batchBound struct {
+	bytes, entries int64
+}
+
+func (d *decided) admit(bound batchBound, index int, bytes, entries int64) bool {
+	if index > 0 && (d.Bytes+bytes > bound.bytes || d.Entries+entries > bound.entries) {
+		return false
+	}
+	d.Bytes += bytes
+	d.Entries += entries
+	return true
+}
+
+func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *ruleSet, reads *versionReads, events []event, bound batchBound) (decided, int, error) {
 	var items []item
 	named := map[item]bool{}
 	var specs []specVersion
@@ -448,7 +390,9 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	if err != nil {
 		return decided{}, 0, err
 	}
-	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, stored: stored, batch: map[item]*version{}, specs: texts}
+	d := &decider{tx: tx, logger: logger, rules: rules, reads: reads, stored: stored, batch: map[item]*version{}, specs: texts,
+		tokens: map[uint64]struct{}{}}
+	n := len(events)
 	for index, e := range events {
 		v, starts, err := d.start(ctx, e)
 		if err != nil {
@@ -458,16 +402,33 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 		if err != nil {
 			return decided{}, 0, eventError(e, err)
 		}
-		if index > 0 && d.out.Bytes+size > maxBytes {
-			return d.out, index, nil
+		entries := d.entries(v, starts)
+		if !d.out.admit(bound, index, size, entries) {
+			n, unreadable = index, nil
+			break
 		}
-		d.out.Bytes += size
-		d.flush()
+		d.held = append(d.held, d.warnings...)
+		d.warnings = d.warnings[:0]
 		if starts {
 			d.keep(v)
 		}
+		counted := countedEvent{bytes: size, entries: entries, versions: len(d.out.Versions), cut: d.out.Cut, warnings: len(d.held)}
+		if key, ok := v.spec(); starts && ok {
+			counted.spec, counted.hasSpec = key, true
+		}
+		d.counted = append(d.counted, counted)
 	}
-	return d.out, read, unreadable
+	kept, err := d.exactSpecs(ctx, bound)
+	if err != nil {
+		return decided{}, 0, err
+	}
+	if kept < n {
+		n, unreadable = kept, nil
+	}
+	for _, w := range d.held {
+		d.logger.Warn(w.message, w.args...)
+	}
+	return d.out, n, unreadable
 }
 
 func eventError(e event, err error) error {
@@ -487,6 +448,9 @@ type decider struct {
 	specs    map[specVersion]specText
 	out      decided
 	warnings []warning
+	held     []warning
+	counted  []countedEvent
+	tokens   map[uint64]struct{}
 }
 
 type warning struct {
@@ -642,7 +606,7 @@ func (d *decider) seedIssue(ctx context.Context, e event, v *version) (bool, err
 			v.SpecVersion = rows.specVersion
 			if key, ok := v.spec(); ok {
 				if _, measured := d.specs[key]; !measured {
-					d.specs[key] = specText{bytes: rows.specBytes}
+					d.specs[key] = specText{bytes: rows.specBytes, entries: rows.specEntries}
 				}
 			}
 		}
@@ -657,24 +621,26 @@ type issueRows struct {
 	primary     *string
 	specVersion *int32
 	specBytes   int64
+	specEntries int64
 }
 
 func issueRowsQuery(form versions.Form) string {
 	return `
-	select i.title, a.id::text, s.number, coalesce(s.bytes, 0)
+	select i.title, a.id::text, s.number, coalesce(s.bytes, 0), coalesce(s.entries, 0)
 	  from public.issues i
 	  left join public.artifacts a on a.issue_key = i.key and a.is_primary
 	  left join lateral (
-	        select av.number, ` + form.DocumentSizeOf("av") + ` as bytes from public.artifact_versions av
-	         where av.artifact_id = a.id and av.created_at <= $2
-	         order by av.number desc
+	        select v.number, ` + form.DocumentSizeOf("v") + ` as bytes, ` + specStoredEntriesOf(form) + ` as entries
+	          from public.artifact_versions v
+	         where v.artifact_id = a.id and v.created_at <= $2
+	         order by v.number desc
 	         limit 1) s on true
 	 where i.key = $1`
 }
 
 func readIssueRows(ctx context.Context, tx pgx.Tx, reads *versionReads, key string, at time.Time) (issueRows, bool, error) {
 	var rows issueRows
-	err := tx.QueryRow(ctx, reads.issueRows, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes)
+	err := tx.QueryRow(ctx, reads.issueRows, key, at).Scan(&rows.title, &rows.primary, &rows.specVersion, &rows.specBytes, &rows.specEntries)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return issueRows{}, false, nil
@@ -694,51 +660,6 @@ func (v *version) spec() (specVersion, bool) {
 		return specVersion{}, false
 	}
 	return specVersion{artifact: *v.SpecArtifactID, number: *v.SpecVersion}, true
-}
-
-type specText struct {
-	bytes int64
-	made  *time.Time
-}
-
-func specVersionsQuery(form versions.Form) string {
-	return `
-	select s.artifact_id, s.number, ` + form.DocumentSizeOf("v") + `, v.created_at
-	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
-	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
-}
-
-func readSpecVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, specs []specVersion) (map[specVersion]specText, error) {
-	texts := make(map[specVersion]specText, len(specs))
-	if len(specs) == 0 {
-		return texts, nil
-	}
-	artifacts := make([]string, len(specs))
-	numbers := make([]int32, len(specs))
-	for index, key := range specs {
-		artifacts[index], numbers[index] = key.artifact, key.number
-	}
-	rows, err := tx.Query(ctx, reads.specVersions, artifacts, numbers)
-	if err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key specVersion
-		var bytes *int64
-		var text specText
-		if err := rows.Scan(&key.artifact, &key.number, &bytes, &text.made); err != nil {
-			return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-		}
-		if bytes != nil {
-			text.bytes = *bytes
-		}
-		texts[key] = text
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	return texts, nil
 }
 
 const latestVersionsQuery = `
