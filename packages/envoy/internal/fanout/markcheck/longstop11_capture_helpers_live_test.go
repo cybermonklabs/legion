@@ -4,6 +4,11 @@ package markcheck
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -185,5 +190,94 @@ func TestLongStop11CaptureAllowsOnlyRecordedNonceExpiry(t *testing.T) {
 	after.Messages = nil
 	if err := ls11OnlyNonceExpiry(before, after, expiries); err == nil {
 		t.Fatal("accepted disappearance of a nonexpiring owner")
+	}
+}
+
+func TestLongStop11CaptureManifestFixtures(t *testing.T) {
+	dir, export := os.LookupEnv("LONGSTOP11_MANIFEST_FIXTURE_DIR")
+	if export && (dir == "" || !filepath.IsAbs(dir)) {
+		t.Fatal("LONGSTOP11_MANIFEST_FIXTURE_DIR must name an absolute directory")
+	}
+	var fixtures []struct {
+		Name      string
+		Manifest  json.RawMessage
+		LiveState json.RawMessage
+	}
+	at := time.Date(2026, 12, 26, 7, 0, 0, 123456789, time.UTC)
+	for _, deleted := range []struct {
+		name, field string
+		want        []uint64
+	}{
+		{"absent", "", nil},
+		{"null", `,"deleted":null`, nil},
+		{"empty", `,"deleted":[]`, []uint64{}},
+		{"populated", `,"deleted":[1,2]`, []uint64{1, 2}},
+	} {
+		for _, lost := range []struct{ name, field string }{
+			{"absent", ""},
+			{"null", `,"lost":null`},
+			{"empty", `,"lost":{}`},
+			{"populated", `,"lost":{ "msgs" : [1,2], "bytes":9007199254740993, "future":{"label":"<loss> & retained", "items":[true,null,3]} }`},
+		} {
+			name := deleted.name + "-" + lost.name
+			t.Run(name, func(t *testing.T) {
+				rawState := json.RawMessage(`{"messages":1,"bytes":40,"first_seq":3,"last_seq":3,"first_ts":"2026-12-26T07:00:00.123456789Z","last_ts":"2026-12-26T07:00:00.123456789Z","num_deleted":2,"num_subjects":1` + deleted.field + lost.field + `}`)
+				live := ls11Baseline{
+					At: at, ServerTime: at, Leader: "server-0", Created: at,
+					Config:   []byte(`{"name":"KV_envoy_fanout","max_bytes":1024}`),
+					RawInfo:  []byte(`{"state":` + string(rawState) + `}`),
+					Subjects: map[string]uint64{ls11Prefix + "owner.0": 1},
+					Messages: []ls11Stored{{Subject: ls11Prefix + "owner.0", Sequence: 3, Header: []byte("NATS/1.0\r\nFuture: retained\r\n\r\n"), Data: []byte{0, 1, 255}, Time: at}},
+				}
+				if err := json.Unmarshal(rawState, &live.State); err != nil {
+					t.Fatal(err)
+				}
+				var wantLost json.RawMessage
+				switch lost.name {
+				case "empty":
+					wantLost = json.RawMessage(`{}`)
+				case "populated":
+					wantLost = json.RawMessage(`{"msgs":[1,2],"bytes":9007199254740993,"future":{"label":"\u003closs\u003e \u0026 retained","items":[true,null,3]}}`)
+				}
+				wantState := ls11State{Messages: 1, Bytes: 40, First: 3, Last: 3, FirstTime: at, LastTime: at, Deleted: deleted.want, NumDeleted: 2, NumSubjects: 1, Lost: wantLost}
+				if !reflect.DeepEqual(live.State, wantState) {
+					t.Fatalf("live-state decode = %+v; want %+v", live.State, wantState)
+				}
+				raw, err := json.MarshalIndent(ls11Manifest{Version: 1, Source: "deterministic-manifest-fixture", Room: 99, Before: live, After: live, SnapshotFile: "fanout.snapshot.json", Resolved: true}, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var decoded ls11Manifest
+				if err := json.Unmarshal(raw, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				if !ls11SameBaseline(decoded.Before, live) || !ls11SameBaseline(decoded.After, live) {
+					t.Fatalf("indented capture manifest changed live state: decoded=%+v live=%+v", decoded.Before.State, live.State)
+				}
+				fixtures = append(fixtures, struct {
+					Name      string
+					Manifest  json.RawMessage
+					LiveState json.RawMessage
+				}{name, raw, rawState})
+			})
+		}
+	}
+	if t.Failed() || !export {
+		return
+	}
+	if len(fixtures) != 16 {
+		t.Fatal("fixture export requires all 16 deleted/lost cases; run the complete TestLongStop11CaptureManifestFixtures selector")
+	}
+	raw, err := json.MarshalIndent(fixtures, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(filepath.Join(dir, "capture-manifests.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.Write(raw)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatal(err)
 	}
 }

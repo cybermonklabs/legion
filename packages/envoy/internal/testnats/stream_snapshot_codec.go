@@ -19,6 +19,9 @@ func WriteStreamSnapshot(dst io.Writer, snap StreamSnapshot) error {
 	if chunks == nil {
 		chunks = [][]byte{}
 	}
+	if err := checkStreamSnapshotChunks(chunks); err != nil {
+		return err
+	}
 	if err := json.NewEncoder(dst).Encode(streamSnapshotEnvelope{Version: 1, Config: snap.config, State: snap.state, Chunks: chunks}); err != nil {
 		return fmt.Errorf("encode stream snapshot: %w", err)
 	}
@@ -39,9 +42,21 @@ func ReadStreamSnapshot(src io.Reader) (StreamSnapshot, error) {
 	if envelope.Config == nil || envelope.State == nil || envelope.Chunks == nil {
 		return StreamSnapshot{}, fmt.Errorf("stream snapshot is missing configuration, state or chunks")
 	}
+	if err := checkStreamSnapshotChunks(envelope.Chunks); err != nil {
+		return StreamSnapshot{}, err
+	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return StreamSnapshot{}, fmt.Errorf("stream snapshot has trailing input: %v", err)
 	}
 	return StreamSnapshot{config: envelope.Config, state: envelope.State, chunks: envelope.Chunks}, nil
+}
+
+func checkStreamSnapshotChunks(chunks [][]byte) error {
+	for i, chunk := range chunks {
+		if len(chunk) == 0 {
+			return fmt.Errorf("stream snapshot chunk %d is empty", i)
+		}
+	}
+	return nil
 }

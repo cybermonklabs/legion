@@ -46,7 +46,28 @@ type ls11ReplayState struct {
 	Deleted     []uint64        `json:"deleted"`
 	NumDeleted  uint64          `json:"num_deleted"`
 	NumSubjects uint64          `json:"num_subjects"`
-	Lost        json.RawMessage `json:"lost"`
+	Lost        json.RawMessage `json:"lost,omitempty"`
+}
+
+func (s *ls11ReplayState) UnmarshalJSON(data []byte) error {
+	type state ls11ReplayState
+	var decoded state
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if len(decoded.Lost) != 0 {
+		lost, err := json.Marshal(decoded.Lost)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(lost, []byte("null")) {
+			decoded.Lost = nil
+		} else {
+			decoded.Lost = lost
+		}
+	}
+	*s = ls11ReplayState(decoded)
+	return nil
 }
 
 type ls11ReplayBaseline struct {
@@ -102,6 +123,7 @@ type ls11ReplayManifest struct {
 	ServerVersions  []string
 	ServerCommits   []string
 	Candidate       ls11ReplayBatch
+	Room            int64
 	Before          ls11ReplayBaseline
 	After           ls11ReplayBaseline
 	OwnerSubject    string
@@ -130,7 +152,9 @@ type ls11ReplayHeader struct {
 
 type ls11ReplayTrial struct {
 	Variant        string
+	Purpose        string
 	Room           int64
+	MaxBytes       int64
 	Started        time.Time
 	Ended          time.Time
 	Classification string
@@ -158,17 +182,21 @@ type ls11ReplayBoundary struct {
 }
 
 type ls11ReplayReport struct {
-	Version        int
-	Source         string
-	Build          string
-	ServerVersions []string
-	ServerCommits  []string
-	CapturedAt     time.Time
-	Trials         []ls11ReplayTrial
-	Boundaries     []ls11ReplayBoundary
-	Resolved       bool
-	Unresolved     string
-	Acquisition    string
+	Version          int
+	Source           string
+	Build            string
+	ServerVersions   []string
+	ServerCommits    []string
+	CapturedAt       time.Time
+	CapturedMaxBytes int64
+	CapturedBytes    uint64
+	CapturedFreeRoom int64
+	SetupRoom        int64
+	Trials           []ls11ReplayTrial
+	Boundaries       []ls11ReplayBoundary
+	Resolved         bool
+	Unresolved       string
+	Acquisition      string
 }
 
 func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
@@ -234,8 +262,8 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		unresolved(err)
 	}
 	defer func() { _ = adminJS.DeleteStream(testnats.Context(t), stateStream) }()
-	trial := func(variant string, room int64, entries []batchEntry) string {
-		result := ls11ReplayTrial{Variant: variant, Room: room, Started: time.Now(), CaptureAge: time.Since(manifest.After.At), SnapshotAge: time.Since(manifest.SnapshotEnded)}
+	trial := func(variant, purpose string, room int64, entries []batchEntry) string {
+		result := ls11ReplayTrial{Variant: variant, Purpose: purpose, Room: room, Started: time.Now(), CaptureAge: time.Since(manifest.After.At), SnapshotAge: time.Since(manifest.SnapshotEnded)}
 		defer func() { result.Ended = time.Now(); report.Trials = append(report.Trials, result) }()
 		fail := func(err error) string {
 			if result.Classification == "" {
@@ -271,6 +299,10 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		if limit <= 0 {
 			return fail(errors.New("trial has no positive byte limit"))
 		}
+		result.MaxBytes = limit
+		if purpose == "captured-free-room" && limit != report.CapturedMaxBytes {
+			return fail(errors.New("captured-free-room trial changed the captured max_bytes limit"))
+		}
 		config, err := ls11ReplayReplaceTopLevel(reset.Config, "max_bytes", []byte(strconv.FormatInt(limit, 10)))
 		if err != nil {
 			return fail(err)
@@ -284,6 +316,9 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		}
 		if !ls11ReplaySameStored(reset, result.Before) || !ls11ReplayConfigOnlyRoom(reset.Config, result.Before.Config, limit) {
 			return fail(errors.New("room update changed something other than max_bytes"))
+		}
+		if purpose == "captured-free-room" && !ls11ReplaySameBaseline(manifest.Before, result.Before, false) {
+			return fail(errors.New("captured-free-room trial differs from the exact captured baseline or configuration"))
 		}
 		result.FreshUntil, err = ls11ReplayFreshUntil(result.Before, entries)
 		if err != nil {
@@ -354,12 +389,16 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		}
 		return result.Outcome
 	}
+	if err := ls11ReplayAtCapturedRoom(manifest, &report, original, alternate, trial); err != nil {
+		unresolved(err)
+	}
+	t.Logf("captured max_bytes=%d stored bytes=%d actual free room=%d setup Room=%d", report.CapturedMaxBytes, report.CapturedBytes, report.CapturedFreeRoom, report.SetupRoom)
 	for _, variant := range []struct {
 		name    string
 		entries []batchEntry
 	}{{"captured", original}, {"without-only-ends-frontier", alternate}} {
 		boundary := ls11ReplayBoundary{Variant: variant.name}
-		outcome := trial(variant.name, 0, variant.entries)
+		outcome := trial(variant.name, "adjacent-boundary-search", 0, variant.entries)
 		if outcome == "unresolved" {
 			unresolved(errors.New("zero-room trial is unresolved; see admission.json"))
 		}
@@ -371,7 +410,7 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		boundary.HasRefused = true
 		room := int64(1)
 		for {
-			outcome = trial(variant.name, room, variant.entries)
+			outcome = trial(variant.name, "adjacent-boundary-search", room, variant.entries)
 			if outcome == "unresolved" {
 				unresolved(errors.New("expanding-room trial is unresolved; see admission.json"))
 			}
@@ -387,7 +426,7 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 		}
 		for boundary.AdmittedRoom-boundary.RefusedRoom > 1 {
 			room = boundary.RefusedRoom + (boundary.AdmittedRoom-boundary.RefusedRoom)/2
-			outcome = trial(variant.name, room, variant.entries)
+			outcome = trial(variant.name, "adjacent-boundary-search", room, variant.entries)
 			if outcome == "unresolved" {
 				unresolved(errors.New("boundary trial is unresolved; see admission.json"))
 			}
@@ -401,6 +440,28 @@ func TestLongStop11CapturedAdmissionReplay(t *testing.T) {
 	}
 	report.Resolved = true
 	t.Logf("actual independently reset admission boundaries: %+v; acquisition remains separate", report.Boundaries)
+}
+
+func ls11ReplayAtCapturedRoom(manifest ls11ReplayManifest, report *ls11ReplayReport, original, alternate []batchEntry, trial func(string, string, int64, []batchEntry) string) error {
+	var capturedCfg struct {
+		MaxBytes int64 `json:"max_bytes"`
+	}
+	if err := json.Unmarshal(manifest.Before.Config, &capturedCfg); err != nil || capturedCfg.MaxBytes <= 0 || uint64(capturedCfg.MaxBytes) < manifest.Before.State.Bytes {
+		return errors.New("captured baseline configuration has no positive max_bytes covering its stored bytes")
+	}
+	report.CapturedMaxBytes = capturedCfg.MaxBytes
+	report.CapturedBytes = manifest.Before.State.Bytes
+	report.CapturedFreeRoom = capturedCfg.MaxBytes - int64(manifest.Before.State.Bytes)
+	report.SetupRoom = manifest.Room
+	fullOutcome := trial("captured", "captured-free-room", report.CapturedFreeRoom, original)
+	alternateOutcome := trial("without-only-ends-frontier", "captured-free-room", report.CapturedFreeRoom, alternate)
+	if fullOutcome != "maximum-bytes refusal" {
+		return fmt.Errorf("full candidate at captured free room %d returned %s, want maximum-bytes refusal", report.CapturedFreeRoom, fullOutcome)
+	}
+	if alternateOutcome != "admitted" && alternateOutcome != "maximum-bytes refusal" {
+		return fmt.Errorf("frontier-free candidate at captured free room %d returned non-capacity outcome %s", report.CapturedFreeRoom, alternateOutcome)
+	}
+	return nil
 }
 
 func ls11ReplayEntries(m ls11ReplayManifest) ([]batchEntry, []batchEntry, error) {

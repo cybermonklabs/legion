@@ -52,7 +52,28 @@ type ls11State struct {
 	Deleted     []uint64        `json:"deleted"`
 	NumDeleted  uint64          `json:"num_deleted"`
 	NumSubjects uint64          `json:"num_subjects"`
-	Lost        json.RawMessage `json:"lost"`
+	Lost        json.RawMessage `json:"lost,omitempty"`
+}
+
+func (s *ls11State) UnmarshalJSON(data []byte) error {
+	type state ls11State
+	var decoded state
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if len(decoded.Lost) != 0 {
+		lost, err := json.Marshal(decoded.Lost)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(lost, []byte("null")) {
+			decoded.Lost = nil
+		} else {
+			decoded.Lost = lost
+		}
+	}
+	*s = ls11State(decoded)
+	return nil
 }
 
 type ls11Baseline struct {
