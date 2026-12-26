@@ -290,10 +290,12 @@ var bearerOwnCookieRefusals = map[string]apicode.Code{
 	"/access/person":                                         apicode.AccessAccountRequired,
 	"/projects/{key}/membership":                             apicode.AccessAccountRequired,
 	"/issues/{key}/runs/{run}/launches/{number}":             apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/launches/{number}/execution":   apicode.RunReportForbidden,
 	"/issues/{key}/runs/{run}/report":                        apicode.RunReportForbidden,
+	"/issues/{key}/runs/{run}/reports/{receipt}":             apicode.RunReportForbidden,
 	"/issues/{key}/runs/{run}/report-applications/{receipt}": apicode.RunReportForbidden,
 	"/issues/{key}/runs/{run}/report-returns/{receipt}":      apicode.RunReportForbidden,
-	"/issues/{key}/runs/{run}/reports/{receipt}":             apicode.RunReportForbidden,
+	"/issues/{key}/tasks/{task}/take":                        apicode.RunReportForbidden,
 }
 
 func ownCookieRefusalCode(route apiRoute) (string, bool) {
@@ -377,6 +379,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		response := probe(t, route, credential)
 		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
+		}
+		if want, own := ownCookieRefusalCode(route); credential == "cookie" && own &&
+			response.Code == http.StatusForbidden && refusalCode(response.Body.Bytes()) == want {
+			t.Fatalf("%s %s is %q but refuses a cookie caller: %d %s", route.Method, route.Pattern, route.Auth, response.Code, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, credential string) {

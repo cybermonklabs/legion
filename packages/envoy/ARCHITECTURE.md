@@ -50,10 +50,23 @@ The three share one module, which pins their dependency versions, and one image;
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 
-- A Legion launch has one initial report receipt. A correction names its returned predecessor and has its own receipt. Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.
-  An issue's transaction orders launch retirement and report acceptance; cancellation after acceptance keeps the receipt without allowing it to advance work.
+- Dispatch's task workflow uses one issue owner lock for plan selection, custody, confirmation, release, report acceptance and failure-round membership.
+  A plan edit that changes the wait graph acquires the existing dependency lock before taking the issue lock.
+  A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
+  The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
+
+- The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
+  When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
+  The snapshot, take and confirmation read only the stored issue facts.
+
+- A Legion launch has one initial report receipt.
+  A correction names its returned predecessor and has its own receipt.
+  An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.
   A proven worker session may submit its bound report while its daemon is unavailable.
-  Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
+  A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
+  Accepting a report does not certify its work.
+  Older daemons and plugins keep using the legacy handoff and step records.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 

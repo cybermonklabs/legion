@@ -10,6 +10,12 @@
         }
       ]
     },
+    "archives": {
+      "items": {
+        "$ref": "#/components/schemas/TaskArchive"
+      },
+      "type": "array"
+    },
     "artifact_id": {
       "type": [
         "null",
@@ -21,6 +27,14 @@
         "null",
         "integer"
       ]
+    },
+    "plan_group": {
+      "enum": [
+        "owner",
+        "default",
+        "owner-alone"
+      ],
+      "type": "string"
     },
     "source": {
       "enum": [
