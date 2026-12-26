@@ -1,0 +1,341 @@
+package main
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// configured names a target in the configuration Bazel builds it in. A graph holds a rule once for
+// each, and its selects can choose otherwise in each. A file of the source tree has none, so its
+// Config is 0; a file that a rule makes has that rule's.
+type configured struct {
+	Label  string `json:"label"`
+	Config int    `json:"configurationId"`
+}
+
+type configuredRule struct {
+	queryRule
+	Inputs   []configured `json:"configuredRuleInput"`
+	config   int
+	checksum string
+}
+
+// graph is what cquery says of a target and all that it depends on. options holds the build options
+// of each configuration by name, without those that Bazel drops below a test.
+type graph struct {
+	file    string
+	rules   map[configured]*configuredRule
+	options map[int]map[string]string
+}
+
+// follow gives the rule that a label of r's attributes names, in the configuration r takes it in, and
+// nil for a file of the source tree. Where the graph leaves that open it picks nothing and why says so.
+func (g *graph) follow(r *configuredRule, label string) (rule *configuredRule, why string) {
+	taken := map[configured]bool{}
+	for _, in := range r.Inputs {
+		if in.Label == label {
+			taken[in] = true
+		}
+	}
+	if len(taken) != 1 {
+		return nil, fmt.Sprintf("cquery shows %s take %s in %d configurations, so nothing says which one is built", r.label(), label, len(taken))
+	}
+	for in := range taken {
+		if rule = g.rules[in]; rule == nil && in.Config != 0 {
+			why = fmt.Sprintf("%s takes %s, which is no file of the source tree and no rule that cquery shows", r.label(), label)
+		}
+	}
+	return rule, why
+}
+
+// files are the files of the source tree that an attribute of r names, through the filegroups and
+// aliases between them. why names the first label that leads to anything else.
+func (g *graph) files(r *configuredRule, attr string) (files []string, why string) {
+	for _, label := range r.attr(attr).labels() {
+		in, open := g.follow(r, label)
+		var held []string
+		switch {
+		case open != "":
+		case in == nil:
+			held = []string{label}
+		case in.RuleClass == "alias":
+			held, open = g.files(in, "actual")
+		case in.RuleClass == "filegroup" && in.attr("output_group").StringValue == "":
+			if held, open = g.files(in, "srcs"); len(held) == 0 {
+				open = cmp.Or(open, fmt.Sprintf("%s takes the files of %s, which holds none", r.label(), label))
+			}
+		default:
+			open = fmt.Sprintf("%s takes the files of %s, a %s, and cquery does not show which it makes", r.label(), label, in.RuleClass)
+		}
+		files, why = append(files, held...), cmp.Or(why, open)
+	}
+	return files, why
+}
+
+// library is the go_library that a label of r's attributes names, through the aliases between them.
+func (g *graph) library(r *configuredRule, label string) (*configuredRule, string) {
+	in, why := g.follow(r, label)
+	for in != nil && in.RuleClass == "alias" {
+		in, why = g.follow(in, in.attr("actual").StringValue)
+	}
+	if why == "" && (in == nil || in.RuleClass != "go_library") {
+		why = fmt.Sprintf("%s links %s, which is no go_library, and testkeys does not read what it brings", r.label(), label)
+	}
+	return in, why
+}
+
+// closure is every library that the attributes named attrs lead to from the test, once each.
+func (g *graph) closure(test *configuredRule, attrs ...string) []*configuredRule {
+	var out []*configuredRule
+	seen := map[*configuredRule]bool{}
+	for queue := []*configuredRule{test}; len(queue) > 0; queue = queue[1:] {
+		for _, attr := range attrs {
+			for _, label := range queue[0].attr(attr).labels() {
+				if lib, why := g.library(queue[0], label); why == "" && !seen[lib] {
+					seen[lib] = true
+					out, queue = append(out, lib), append(queue, lib)
+				}
+			}
+		}
+	}
+	return out
+}
+
+const goConfig = "@@rules_go+//go/config:"
+
+// The options that change below a test and not what Bazel compiles: rules_go keeps in these the value
+// that a setting had before the test's rule changed it, and Bazel cuts the program that runs a test.
+var bookkeeping = regexp.MustCompile(`^(@@rules_go\+//go/private/rules:original_\w+|run_under)$`)
+
+// unexplained names an option of a configuration that the test's rule is built in, or a library of it,
+// where neither the public test's configuration nor the race and gotags attributes of the rule explain
+// it, or where it is a Starlark flag that testkeys does not know. A transition of another rule can set
+// either, and no event of the command shows it.
+func (g *graph) unexplained(root, test *configuredRule, config int) string {
+	want, have := maps.Clone(g.options[root.config]), g.options[config]
+	if len(want) == 0 || len(have) == 0 {
+		return "options that cquery does not show"
+	}
+	set := map[string]string{}
+	if test.attr("race").StringValue == "on" {
+		set[goConfig+"race"] = "true"
+	}
+	if tags := test.attr("gotags").StringListValue; len(tags) > 0 {
+		set[goConfig+"tags"] = `["` + strings.Join(slices.Compact(slices.Sorted(slices.Values(tags))), `", "`) + `"]`
+	}
+	maps.Copy(want, set)
+	all := maps.Clone(want)
+	maps.Copy(all, have)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		flag := "--" + name + "=" + have[name]
+		_, modelled := set[name]
+		switch {
+		case bookkeeping.MatchString(name):
+		case want[name] != have[name]:
+			return fmt.Sprintf("%s = %q, and the command and the test's rule give %q", name, have[name], want[name])
+		case strings.Contains(name, "//") && !modelled && !harmlessFlags.MatchString(flag) && !linkFlags.MatchString(flag):
+			return fmt.Sprintf("%s = %q, and testkeys does not know what it makes Bazel compile", name, have[name])
+		}
+	}
+	return ""
+}
+
+// launch is how a public test runs its Go test binary: the binary's rule, the arguments it gets, those
+// before it that the programs around it get, each rule whose env the binary may run with, the rules
+// of the public test itself, and how many public tests share the binary's tests out.
+type launch struct {
+	test   *configuredRule
+	args   []string
+	runner []string
+	envs   []*queryRule
+	public []*queryRule
+	shards int
+}
+
+var namedInArgs = regexp.MustCompile(`^\$\((?:rootpath|rlocationpath|location|execpath) ([^@ )][^ )]*)\)$`)
+
+func absolute(pkg, label string) string {
+	switch {
+	case !strings.HasPrefix(label, "//"):
+		return pkg + ":" + strings.TrimPrefix(label, ":")
+	case !strings.Contains(label, ":"):
+		return label + ":" + path.Base(label)
+	}
+	return label
+}
+
+// launched reads how the target root runs its binary. The macros of this repository wrap a Go test
+// rule in a public test that names it in its arguments, and what follows the name is the binary's
+// (bazel/go/wrapper.sh). A part of another test shares that test's rule, so only the public test
+// says what the part passes.
+func (g *graph) launched(root *configuredRule) (*launch, error) {
+	args := root.attr("args").StringListValue
+	if root.isTest() {
+		return &launch{test: root, args: args, envs: []*queryRule{&root.queryRule}, shards: 1}, nil
+	}
+	pkg, _, _ := strings.Cut(root.Name, ":")
+	out := &launch{envs: []*queryRule{&root.queryRule}, public: []*queryRule{&root.queryRule}, shards: 1}
+	for i, arg := range args {
+		if arg == "--shard" && out.test == nil && i+2 < len(args) {
+			n, err := strconv.Atoi(args[i+2])
+			if err != nil {
+				return nil, fmt.Errorf("the arguments of %s name %s shards", root.label(), args[i+2])
+			}
+			out.shards = n
+		}
+		m := namedInArgs.FindStringSubmatch(arg)
+		if m == nil {
+			continue
+		}
+		rule, why := g.follow(root, absolute(pkg, m[1]))
+		switch {
+		case why != "":
+			return nil, errors.New(why)
+		case rule == nil:
+			continue
+		case rule.isTest() && out.test != nil:
+			return nil, fmt.Errorf("the arguments of %s name more than one Go test binary, %s and %s", root.label(), out.test.label(), rule.label())
+		case rule.isTest():
+			out.test, out.args, out.runner = rule, args[i+1:], args[:i]
+		case strings.HasPrefix(rule.Name, pkg+":"):
+			out.public = append(out.public, &rule.queryRule)
+		}
+		out.envs = append(out.envs, &rule.queryRule)
+	}
+	if out.test == nil {
+		return nil, fmt.Errorf("the arguments of %s name no Go test binary", root.label())
+	}
+	return out, nil
+}
+
+// readBazelCquery reads the output of
+//
+//	bazel cquery <the options of the bazel test command> --transitions=lite --output=jsonproto <expression>
+//
+// over the dependencies of the targets it is asked of. It is cquery and not query because query gives
+// every branch of a select together, and every Go library of this repository chooses its sources by
+// one. Only with --transitions does Bazel write the configuration in which a rule takes each of its
+// dependencies.
+func readBazelCquery(file string) (*graph, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var out struct {
+		Results []struct {
+			Target struct {
+				Rule *configuredRule `json:"rule"`
+			} `json:"target"`
+			Config        int `json:"configurationId"`
+			Configuration struct {
+				Checksum string `json:"checksum"`
+			} `json:"configuration"`
+		} `json:"results"`
+		Configurations []struct {
+			ID        int `json:"id"`
+			Fragments []struct {
+				Name    string `json:"name"`
+				Options []struct {
+					Name  string `json:"name"`
+					Value string `json:"value"`
+				} `json:"options"`
+			} `json:"fragmentOptions"`
+		} `json:"configurations"`
+	}
+	if err := json.NewDecoder(f).Decode(&out); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	g := &graph{file: file, rules: map[configured]*configuredRule{}, options: map[int]map[string]string{}}
+	for _, c := range out.Configurations {
+		g.options[c.ID] = map[string]string{}
+		for _, fragment := range c.Fragments {
+			if strings.HasSuffix(fragment.Name, ".TestConfiguration$TestOptions") {
+				continue
+			}
+			for _, o := range fragment.Options {
+				g.options[c.ID][o.Name] = o.Value
+			}
+		}
+	}
+	for _, result := range out.Results {
+		if r := result.Target.Rule; r != nil {
+			r.config, r.checksum = result.Config, result.Configuration.Checksum
+			g.rules[configured{r.Name, r.config}] = r
+		}
+	}
+	return g, nil
+}
+
+// viewOf reads how Bazel builds and runs the test binary of a target. ran is the checksum of the
+// configuration that the target's test ran in, and empty where it did not run.
+func (g *graph) viewOf(target, ran string) (*bazelView, error) {
+	var roots []*configuredRule
+	var held []string
+	for _, r := range g.rules {
+		if r.label() == target {
+			held = append(held, r.checksum)
+			if ran == "" || ran == r.checksum {
+				roots = append(roots, r)
+			}
+		}
+	}
+	switch {
+	case len(held) == 0:
+		return nil, fmt.Errorf("%s does not hold %s", g.file, target)
+	case len(roots) != 1:
+		return nil, fmt.Errorf("%s holds %s in configuration %s, and the test ran in %s: run cquery with the options of the bazel test command",
+			g.file, target, strings.Join(slices.Sorted(slices.Values(held)), " and "), cmp.Or(ran, "none"))
+	case len(roots[0].Inputs) == 0:
+		return nil, fmt.Errorf("%s does not say in which configuration %s takes its dependencies: run cquery with --transitions=lite", g.file, target)
+	}
+	run, err := g.launched(roots[0])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", g.file, err)
+	}
+	return g.view(roots[0], run), nil
+}
+
+// view reads each rule that the binary is built from into the files its groups hold and, in unread,
+// why testkeys cannot tell what Bazel makes of it.
+func (g *graph) view(root *configuredRule, run *launch) *bazelView {
+	unexplained := map[int]string{}
+	read := func(r *configuredRule) *queryRule {
+		if _, known := unexplained[r.config]; !known {
+			unexplained[r.config] = g.unexplained(root, run.test, r.config)
+		}
+		out := r.queryRule
+		out.Attribute = slices.Clone(r.Attribute)
+		if option := unexplained[r.config]; option != "" {
+			out.unread = "Bazel builds " + r.label() + " with " + option
+		}
+		for _, name := range []string{"embed", "deps"} {
+			for _, label := range r.attr(name).labels() {
+				_, why := g.library(r, label)
+				out.unread = cmp.Or(out.unread, why)
+			}
+		}
+		for _, name := range []string{"srcs", "embedsrcs"} {
+			files, why := g.files(r, name)
+			out.attr(name).StringListValue, out.unread = files, cmp.Or(out.unread, why)
+		}
+		return &out
+	}
+	var embedded, libraries []*queryRule
+	for _, r := range g.closure(run.test, "embed") {
+		embedded = append(embedded, read(r))
+	}
+	for _, r := range g.closure(run.test, "embed", "deps") {
+		libraries = append(libraries, read(r))
+	}
+	return viewOf(read(run.test), embedded, libraries, run)
+}

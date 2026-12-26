@@ -4,23 +4,24 @@
 //	testkeys keys [flags] <package>
 //	testkeys explain [flags] -against <commit> [-at <commit>] <package> [test]
 //	testkeys check [flags] <package>
-//	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -bazel-query <file> -commit <sha>
+//	testkeys ci [flags] -target <label> -bep <file> -reports <dir> -bazel-cquery <file> -commit <sha>
 //
 // keys prints each test's key, or why it has none. explain compares each test's key at -against
 // with its key in the current tree, or at -at, and names what changed. check computes the keys
 // from the store and again from nothing and fails when they differ. ci writes the shadow report of
 // one Bazel Go test target to a CI job's summary and stores a candidate pass for each test function
 // that ran and passed; a test function whose result Bazel copied from its cache did not run. ci
-// also compares the Go files of each package with those Bazel compiles, from the query output
-// -bazel-query names, and takes a package that differs as one no test that links it can be keyed
-// by, since the analysis would not see what the binary runs. A <package> is a directory from the
+// also compares the Go files of each package with those Bazel compiles, from the cquery output
+// -bazel-cquery names, and takes a package that differs as one no test that links it can be keyed
+// by, since the analysis would not see what the binary runs. Where no test of the target has a key,
+// the report starts by saying so and why. A <package> is a directory from the
 // repository's root, such as ./packages/envoy/internal/cistore. Summaries and keys are kept in the
 // store -store names: a directory, or the HTTP address of a bazel-remote cache.
 //
 // Every key also covers the files of the checkout that decide how Bazel builds and runs every Go
 // test binary and that no package's files show: the module file and the files it includes, its
 // lock, the Bazel configuration and version, every patch, the files of the Go rules and of the test
-// wrappers, and each other .bzl file below bazel that the Go test macro loads. A macro elsewhere
+// wrappers, the checker of each test's cases, and each other .bzl file below bazel that the Go test macro loads. A macro elsewhere
 // can only set attributes of the test's rule, which ci reads. Every key covers the platform too:
 // CI's LEGION_PLATFORM digest of the system programs and libraries a test can read outside its
 // declared inputs, libc and the dynamic loader among them. Without that digest the keys are local,
@@ -29,17 +30,29 @@
 // ci lists the packages with cgo, as rules_go builds them unless a rule says pure, which testkeys
 // does not model. It takes two more things from Bazel, each by a list of what it knows, so that something new
 // leaves tests with no key until someone lists it. A rule of the repository that sets an attribute
-// testkeys neither reads nor lists leaves its package's tests with no key, also when the query
-// does not show the value, as for one a select chooses; the rules of a module dependency need no
-// check, since its version and MODULE.bazel, whose directives and patches shape them, are in every
-// key. And of the options of the bazel test command, those that only select, schedule, cache or
-// report are ignored, those that can change how a test runs join every key, and after any other,
-// a Starlark flag included, no test has a key: Bazel may compile what the analysis does not read.
+// testkeys neither reads nor lists leaves its package's tests with no key; the rules of a module
+// dependency need no check, since its version and MODULE.bazel, whose directives and patches shape
+// them, are in every key. And of the options of the bazel test command, those that only select,
+// schedule, cache or report are ignored, those that can change how a test runs and the linker's
+// options join every key, and after any other, a Starlark flag included, no test has a key: Bazel
+// may compile what the analysis does not read.
 // --config is ignored because Bazel lists what it expands to, and --repo_env because it varies
 // with each run: what it makes a repository rule write shows in the files Bazel compiles, which ci
 // compares. Bazel leaves a Starlark flag that a --config or a flag sets out of the parsed options,
 // so ci reads those from the canonical command line. A rule's build tags reach the go command only
 // from the test rule, whose transition applies them to the whole binary.
+//
+// ci reads cquery and not query, because query gives every branch of a select together and every Go
+// library of this repository chooses its sources by one. Bazel builds a library once for each
+// configuration that takes it, so ci starts at the target in the configuration that the events say
+// its test ran in, and follows the edges that --transitions=lite makes Bazel write, each with the
+// configuration its rule takes the other in. It takes a group of sources for the files the group
+// holds. It picks nothing where the output leaves a choice: a label that leads to no file of the
+// source tree, a linked rule that is no go_library, an edge into two configurations, and a build
+// option that neither the command nor the race and gotags attributes of the test's rule explain each
+// leave no key and are named. Every key holds what the public test's rule says of the run, since the
+// rule of a binary that several public tests run does not: the arguments for the binary and for the
+// programs around it, the environment, and the attributes, such as the size, the tags and the services.
 package main
 
 import (
