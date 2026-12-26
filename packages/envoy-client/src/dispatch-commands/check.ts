@@ -14,7 +14,12 @@ import { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
-import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
+import {
+  canonicalConversationNodeRef,
+  isConversationNodeRef,
+  type ParsedDispatchRef,
+  parseDispatchRef,
+} from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
@@ -30,6 +35,7 @@ import {
   type ToolArguments,
   type WhoamiOriginsFn,
 } from "./context";
+import { conversationOperations } from "./conversation-nodes";
 import { dispatchRefFromUrl } from "./links";
 import {
   answerAskIdProblem,
@@ -281,6 +287,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
 function readWithoutEvents(args: ToolArguments): string | undefined {
   if (optionalString(args, "message") !== undefined) return "a message's conversation";
   const ref = optionalString(args, "ref");
+  if (ref !== undefined && isConversationNodeRef(ref)) return "a requirement or check";
   switch (ref === undefined ? undefined : parseDispatchRef(ref)?.kind) {
     case "ask":
       return "an ask";
@@ -472,6 +479,14 @@ export async function resolveOwnerArguments(
   if (typeof refArgument === "string") {
     const refText = await resolveDashboardRef(refArgument, context.serverUrls, context.whoami);
     if (refText !== refArgument) args = { ...input, ref: refText };
+    const native = tool === "dispatch_read" ? canonicalConversationNodeRef(refText) : undefined;
+    if (native !== undefined) {
+      args = { ...args, ref: native };
+      if (args.issue !== undefined || args.project !== undefined || args.artifact !== undefined) {
+        problems.push("a conversation node reference names its own issue and artifact");
+      }
+      return { args, ref: null, owner: null };
+    }
     const agentArtifact = parseAgentArtifactRef(refText);
     if (agentArtifact !== null) {
       if (tool !== "dispatch_doc_read") {
@@ -666,6 +681,18 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
     problems.push(...formatZodIssues(issues, schema, tool));
   }
   problems.push(...argumentProblems(tool, owner.args));
+  let conversation: CheckedCall["conversation"];
+  if (parsed.success && (tool === "dispatch_requirement" || tool === "dispatch_check")) {
+    try {
+      conversation = conversationOperations(
+        parsed.data as ToolArguments,
+        tool === "dispatch_requirement" ? "requirement" : "check"
+      );
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      problems.push(error.message);
+    }
+  }
   const pictures =
     pictureSendingTools[tool] === true ? await localPictures(owner.args.images, cwd, problems) : [];
   return {
@@ -673,5 +700,6 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
     owner,
     args: parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args,
     pictures,
+    conversation,
   };
 }

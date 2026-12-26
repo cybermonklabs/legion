@@ -53,13 +53,13 @@ function versionOf(route: string): Version {
   return v2;
 }
 
-function resolved(schema: Schema): Schema {
+function resolved(schema: Schema, held = document): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
   const name = ref.replace("#/components/schemas/", "");
-  const target = document.components.schemas[name];
+  const target = held.components.schemas[name];
   if (target === undefined) throw new Error(`the document holds no schema ${ref}`);
-  return resolved(target);
+  return resolved(target, held);
 }
 
 export type Extent = "least" | "most";
@@ -82,26 +82,26 @@ function stringOf(schema: Schema): string {
   }
 }
 
-export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
-  const schema = resolved(raw);
+export function instance(raw: Schema, extent: Extent, depth = 0, held = document): unknown {
+  const schema = resolved(raw, held);
   if ("const" in schema) return schema.const;
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
   if (branches !== undefined) {
-    if (extent === "least" && branches.some((branch) => resolved(branch).type === "null")) {
+    if (extent === "least" && branches.some((branch) => resolved(branch, held).type === "null")) {
       return null;
     }
-    const values = branchesOf(schema);
+    const values = branchesOf(schema, held);
     if (values.length > 1) {
       throw new Error(
         `a union of ${values.length} branches below an answer's top: an instance writes one of them, and answersOf splits only the top`
       );
     }
-    return values[0] === undefined ? null : instance(values[0], extent, depth);
+    return values[0] === undefined ? null : instance(values[0], extent, depth, held);
   }
   if (Array.isArray(schema.allOf)) {
     return Object.assign(
       {},
-      ...(schema.allOf as Schema[]).map((part) => instance(part, extent, depth) as object)
+      ...(schema.allOf as Schema[]).map((part) => instance(part, extent, depth, held) as object)
     );
   }
   const types = Array.isArray(schema.type) ? (schema.type as string[]) : [schema.type];
@@ -114,17 +114,18 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
       const out: Record<string, unknown> = {};
       for (const [name, member] of Object.entries(properties)) {
         const wanted = required.has(name) || (extent === "most" && depth < MOST_DEPTH);
-        if (wanted) out[name] = instance(member, required.has(name) ? extent : "most", depth + 1);
+        if (wanted)
+          out[name] = instance(member, required.has(name) ? extent : "most", depth + 1, held);
       }
       if (extent === "most" && typeof schema.additionalProperties === "object") {
-        out.k = instance(schema.additionalProperties as Schema, extent, depth + 1);
+        out.k = instance(schema.additionalProperties as Schema, extent, depth + 1, held);
       }
       return out;
     }
     case "array":
       return extent === "least" || depth >= MOST_DEPTH
         ? []
-        : [instance((schema.items ?? {}) as Schema, extent, depth + 1)];
+        : [instance((schema.items ?? {}) as Schema, extent, depth + 1, held)];
     case "string":
       return stringOf(schema);
     case "integer":
@@ -155,14 +156,17 @@ function answerSchema(route: string, status: number, version = V1): Schema {
   return schema;
 }
 
-export function answersOf(route: string): { status: number; branch: number; schema: Schema }[] {
+export function answersOf(
+  route: string,
+  version = V1
+): { status: number; branch: number; schema: Schema }[] {
   const out: { status: number; branch: number; schema: Schema }[] = [];
-  const declared = Object.keys(operationOf(route).operation.responses).filter((status) =>
+  const declared = Object.keys(operationOf(route, version).operation.responses).filter((status) =>
     status.startsWith("2")
   );
   for (const status of declared.map(Number)) {
-    const schema = answerSchema(route, status);
-    const top = resolved(schema);
+    const schema = answerSchema(route, status, version);
+    const top = resolved(schema, version.document);
     const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
     for (const [branch, part] of (branches ?? [schema]).entries()) {
       out.push({ status, branch, schema: part });
@@ -183,7 +187,7 @@ export function onRoute(template: string, path: string): boolean {
 export function routeOf(method: string, path: string): string | undefined {
   const literal = (template: string) =>
     template.split("/").filter((segment) => !segment.startsWith("{")).length;
-  const templates = Object.entries(document.paths)
+  const templates = Object.entries(versionOf(`${method} ${path}`).document.paths)
     .filter(
       ([template, operations]) => onRoute(template, path) && method.toLowerCase() in operations
     )
@@ -198,9 +202,10 @@ export function leastAnswerFor(
 ): { readonly status: number; readonly body: unknown } | undefined {
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
-  const first = answersOf(route)[0];
+  const version = versionOf(route);
+  const first = answersOf(route, version)[0];
   if (first === undefined) return undefined;
-  return { status: first.status, body: instance(first.schema, "least") };
+  return { status: first.status, body: instance(first.schema, "least", 0, version.document) };
 }
 
 export function answerErrors(route: string, status: number, body: unknown): string[] {
@@ -216,11 +221,13 @@ export function answerErrors(route: string, status: number, body: unknown): stri
   return (validate.errors ?? []).map((error) => `${error.instancePath || "/"} ${error.message}`);
 }
 
-function branchesOf(raw: Schema): Schema[] {
-  const schema = resolved(raw);
+function branchesOf(raw: Schema, held = document): Schema[] {
+  const schema = resolved(raw, held);
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
   if (branches === undefined) return [schema];
-  return branches.filter((branch) => resolved(branch).type !== "null").flatMap(branchesOf);
+  return branches
+    .filter((branch) => resolved(branch, held).type !== "null")
+    .flatMap((branch) => branchesOf(branch, held));
 }
 
 function objectParts(branch: Schema | undefined): Schema[] {
