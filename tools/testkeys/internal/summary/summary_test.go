@@ -63,6 +63,7 @@ func TestADeclarationsHashChangesWithItsMeaningAlone(t *testing.T) {
 		{"a literal on one line", "{\n\t1,\n\t2,\n}", "{1, 2}", nil},
 		{"a directive before a declaration", "func F(n int)", "//go:noinline\n\nfunc F(n int)", []string{"p.F"}},
 		{"a directive inside a body", "return n", "\n//line other.go:1\nreturn n", []string{"p.F"}},
+		{"a line directive in an earlier declaration", "\t1,\n\t2,", "\t1,\n//line other.go:1\n\t2,", []string{"p.F", "p.xs"}},
 		{"a directive after the last declaration", "{ return n }\n", "{ return n }\n\n//go:generate x\n", []string{"p.C", "p.F", "p.xs"}},
 		{"a build constraint of the file", "package p", "//go:build go1.21\n\npackage p", []string{"p.C", "p.F", "p.xs"}},
 		{"a renamed local", "F(n int) int { return n }", "F(m int) int { return m }", []string{"p.F"}},

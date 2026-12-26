@@ -146,13 +146,20 @@ func (a *analysis) start(fs *fileScan, kind string, from token.Pos, node ast.Nod
 	store.WriteParts(h, kind, a.p.Name, a.p.Language, strconv.Itoa(len(fs.outside)))
 	store.WriteParts(h, fs.outside...)
 	for _, c := range fs.comment {
-		if from > c.Pos() || c.Pos() >= node.Pos() {
-			continue
-		}
-		store.WriteParts(h, "directive", c.Text)
-		if strings.HasPrefix(c.Text, "//go:embed") {
-			for _, file := range slices.Sorted(maps.Keys(a.p.Embeds)) {
-				store.WriteParts(h, "embeds", file, a.p.Embeds[file])
+		switch {
+		case c.Pos() < from:
+			// A //line or /*line*/ directive earlier in the file shifts the source positions
+			// this declaration reports at run time, through runtime.Caller and the like, so its
+			// text joins the hash even though it is attached to an earlier declaration.
+			if isLineDirective(c.Text) {
+				store.WriteParts(h, "line", c.Text)
+			}
+		case c.Pos() < node.Pos():
+			store.WriteParts(h, "directive", c.Text)
+			if strings.HasPrefix(c.Text, "//go:embed") {
+				for _, file := range slices.Sorted(maps.Keys(a.p.Embeds)) {
+					store.WriteParts(h, "embeds", file, a.p.Embeds[file])
+				}
 			}
 		}
 	}

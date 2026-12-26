@@ -19,8 +19,12 @@ type File struct {
 	AST  *ast.File
 }
 
+func isLineDirective(text string) bool {
+	return strings.HasPrefix(text, "//line ") || strings.HasPrefix(text, "/*line ")
+}
+
 func isDirective(text string) bool {
-	return strings.HasPrefix(text, "//go:") || strings.HasPrefix(text, "//line ") || strings.HasPrefix(text, "/*line ") ||
+	return strings.HasPrefix(text, "//go:") || isLineDirective(text) ||
 		strings.HasPrefix(text, "//export ") || strings.HasPrefix(text, "// +build")
 }
 
