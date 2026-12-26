@@ -21,6 +21,13 @@ const (
 	publicationTopic publicationPath = iota
 	publicationDirect
 	publicationRole
+	publicationObserved
+	publicationState
+	publicationRate
+	publicationDispatch
+	publicationRefused
+	publicationKeep
+	publicationWebhook
 )
 
 type resolvedPublication struct {
@@ -28,6 +35,9 @@ type resolvedPublication struct {
 	subject string
 	sender  string
 	target  string
+	identity string
+	payload string
+	sequence int64
 }
 
 type resolvedSchedule struct {
@@ -36,6 +46,7 @@ type resolvedSchedule struct {
 	registrationTopics [][]string
 	serviceFilters     map[int][]string
 	roleSends          []resolvedPublication
+	profile *peakConstruction
 }
 
 func physicalFamilySubject(family, identity string) string {
@@ -184,6 +195,18 @@ func physicalTopics(required []string, count int) []string {
 	return topics
 }
 
+func physicalSubjectFamily(subject string) string { return eventline.SubjectFamily(subject) }
+
+func (s Schedule) physicalRoles() []ProfileRole {
+	roles := s.Roles
+	if s.resolved != nil && s.resolved.profile != nil {
+		roles = slices.Clone(roles)
+		for _, keep := range s.resolved.profile.keeps {
+			roles = append(roles, ProfileRole{ID:keep.role,Session:keep.holder})
+		}
+	}
+	return roles
+}
 func (s Schedule) validatePhysical() error {
 	r := s.resolved
 	if r == nil {
@@ -198,7 +221,7 @@ func (s Schedule) validatePhysical() error {
 	sessions := map[string]bool{}
 	rolesBySession := map[string][]string{}
 	roles := map[string]string{}
-	for _, role := range s.Roles {
+	for _, role := range s.physicalRoles() {
 		holder, name := scheduleSessionID(role.Session), scheduleRoleID(role.ID)
 		if _, duplicate := roles[name]; duplicate {
 			return fmt.Errorf("physical schedule: duplicate role %s", name)
@@ -288,6 +311,10 @@ func (s Schedule) validatePhysical() error {
 			holder := roles[publication.target]
 			if holder == "" || publication.subject != contracts.LegacyAgentSubject(holder) || publication.sender == holder {
 				return errors.New("physical schedule: a role store needs its holder's agent subject and a sender other than its holder")
+			}
+		case publicationObserved, publicationState, publicationRate, publicationDispatch, publicationRefused, publicationKeep, publicationWebhook:
+			if r.profile == nil {
+				return errors.New("physical schedule: causal publication has no executable source")
 			}
 		default:
 			return errors.New("physical schedule: unknown publication path")
@@ -381,7 +408,7 @@ func (s Schedule) walkPhysical(visit func(message, roleSend int, at time.Duratio
 	for _, session := range s.Sessions {
 		ledger.PutSession(SessionRecord{SessionID: scheduleSessionID(session.ID), Topics: s.resolved.sessionTopics[session.ID], State: SessionLive, ValidRow: true})
 	}
-	for _, role := range s.Roles {
+	for _, role := range s.physicalRoles() {
 		ledger.PutRole(RoleRecord{Role: scheduleRoleID(role.ID), HolderSessionID: scheduleSessionID(role.Session)})
 	}
 	exactServices, wildcardServices := map[string][]int{}, map[string][]int{}

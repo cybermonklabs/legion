@@ -54,6 +54,7 @@ type ProfileVersion struct {
 	Provisional bool        `yaml:"provisional" json:"provisional"`
 	BuiltFrom   string      `yaml:"built_from" json:"built_from"`
 	Axes        ProfileAxes `yaml:"axes" json:"axes"`
+	Construction string     `yaml:"construction,omitempty" json:"construction,omitempty"`
 }
 
 type ProfileAxes struct {
@@ -74,6 +75,7 @@ type ScalarAxis struct {
 	Value   float64 `yaml:"value" json:"value"`
 	Source  string  `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string  `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	TwoMinutePerS float64 `yaml:"two_minute_per_s,omitempty" json:"two_minute_per_s,omitempty"`
 }
 
 type MapAxis struct {
@@ -86,6 +88,7 @@ type RecipientsAxis struct {
 	Value   map[string][]RecipientBucket `yaml:"value" json:"value"`
 	Source  string                       `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string                       `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	ServiceMean ScalarAxis `yaml:"service_mean" json:"service_mean"`
 }
 
 type TopicsAxis struct {
@@ -98,6 +101,7 @@ type WebhooksAxis struct {
 	Value   map[string]map[string]float64 `yaml:"value" json:"value"`
 	Source  string                        `yaml:"source,omitempty" json:"source,omitempty"`
 	Assumed string                        `yaml:"assumed,omitempty" json:"assumed,omitempty"`
+	GitHubBusiestMinute ScalarAxis `yaml:"github_busiest_minute" json:"github_busiest_minute"`
 }
 
 type RecipientBucket struct {
@@ -237,6 +241,14 @@ func (a *ProfileAxes) validate() error {
 			problems = append(problems, fmt.Errorf("%s: %w", field.name, err))
 		}
 	}
+	for name, scalar := range map[string]ScalarAxis{
+		"webhook_deliveries_per_s.github_busiest_minute": a.WebhookDeliveriesPerS.GitHubBusiestMinute,
+		"recipients_per_message_by_kind.service_mean": a.RecipientsPerMessageByKind.ServiceMean,
+	} {
+		if !positiveProfileNumber(scalar.Value) || (strings.TrimSpace(scalar.Source) == "") == (strings.TrimSpace(scalar.Assumed) == "") {
+			problems = append(problems, fmt.Errorf("%s: requires a positive value and exactly one source or assumed basis", name))
+		}
+	}
 	return errors.Join(problems...)
 }
 
@@ -264,6 +276,17 @@ func (a *ProfileAxes) UnmarshalYAML(node *yaml.Node) error {
 				assumed = field
 			case "value":
 				value = field
+			case "github_busiest_minute", "service_mean":
+				if name != "webhook_deliveries_per_s" && name != "recipients_per_message_by_kind" {
+					return fmt.Errorf("%s: unknown field %q", name, key)
+				}
+				if err := checkProfileScalarYAML(name+"."+key, field); err != nil {
+					return err
+				}
+			case "two_minute_per_s":
+				if name != "burst" {
+					return fmt.Errorf("%s: unknown field %q", name, key)
+				}
 			default:
 				return fmt.Errorf("%s: unknown field %q", name, key)
 			}
@@ -289,6 +312,24 @@ func (a *ProfileAxes) UnmarshalYAML(node *yaml.Node) error {
 	}
 	type plainAxes ProfileAxes
 	return node.Decode((*plainAxes)(a))
+}
+
+func checkProfileScalarYAML(name string, node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("%s: requires value and source or assumed", name)
+	}
+	fields := map[string]bool{}
+	for i := 0; i < len(node.Content); i += 2 {
+		key := node.Content[i].Value
+		if key != "value" && key != "source" && key != "assumed" {
+			return fmt.Errorf("%s: unknown field %q", name, key)
+		}
+		fields[key] = true
+	}
+	if !fields["value"] || fields["source"] == fields["assumed"] {
+		return fmt.Errorf("%s: requires value and exactly one source or assumed basis", name)
+	}
+	return nil
 }
 
 func checkProfileBucketYAML(axis string, distribution *yaml.Node, countKey string) error {
@@ -380,6 +421,8 @@ type ResolvedProfile struct {
 	Provisional bool        `json:"provisional"`
 	BuiltFrom   string      `json:"built_from"`
 	Axes        ProfileAxes `json:"axes"`
+	construction string
+	constructionAxes map[string]float64
 }
 
 // ResolveProfile copies every map and distribution before applying any multipliers.
@@ -414,7 +457,8 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 			return ResolvedProfile{}, fmt.Errorf("profiles: %s multiplier must be finite and positive", axis)
 		}
 	}
-	resolved := ResolvedProfile{version.Name, scale, version.Provisional, version.BuiltFrom, version.Axes}
+	resolved := ResolvedProfile{Version: version.Name, Scale: scale, Provisional: version.Provisional, BuiltFrom: version.BuiltFrom, Axes: version.Axes, construction: version.Construction}
+	resolved.constructionAxes = maps.Clone(axisMultipliers)
 	a := &resolved.Axes
 	a.StoredPerSByFamily.Value = maps.Clone(a.StoredPerSByFamily.Value)
 	a.RecipientsPerMessageByKind.Value = make(map[string][]RecipientBucket, len(version.Axes.RecipientsPerMessageByKind.Value))
@@ -437,6 +481,15 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 		if extra, ok := axisMultipliers[field.name]; ok {
 			factor *= extra
 		}
+		if field.name == "webhook_deliveries_per_s" {
+			a.WebhookDeliveriesPerS.GitHubBusiestMinute.Value *= factor
+		}
+		if field.name == "recipients_per_message_by_kind" {
+			a.RecipientsPerMessageByKind.ServiceMean.Value *= factor
+		}
+		if field.name == "burst" {
+			a.Burst.TwoMinutePerS *= factor
+		}
 		switch value := field.value.(type) {
 		case *float64:
 			*value *= factor
@@ -451,7 +504,18 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 					kindFactor /= stress.Multiplier
 				}
 				for i := range buckets {
-					buckets[i].Recipients *= kindFactor
+					if kind == "role" && buckets[i].Recipients == 1 && kindFactor != 1 {
+						buckets[i].Share *= kindFactor
+					} else if kind == "role" && buckets[i].Recipients == 0 && kindFactor != 1 {
+						continue
+					} else {
+						buckets[i].Recipients *= kindFactor
+					}
+				}
+				if kind == "role" && kindFactor != 1 {
+					var nonzero float64
+					for _, bucket := range buckets { if bucket.Recipients != 0 { nonzero += bucket.Share } }
+					for i := range buckets { if buckets[i].Recipients == 0 { buckets[i].Share = 1-nonzero } }
 				}
 			}
 		case []TopicBucket:
@@ -523,6 +587,7 @@ type ProfileRoleSend struct {
 type ProfileWebhook struct {
 	At           time.Duration
 	Route, Event string
+	recipe *peakWebhook
 }
 
 func registrationInterval(liveSessions, registrationsPerSec float64) time.Duration {
@@ -571,6 +636,9 @@ func BuildSchedule(resolved ResolvedProfile, seed int64, duration time.Duration)
 }
 
 func buildRampedSchedule(resolved ResolvedProfile, seed int64, ramp, steady time.Duration) (Schedule, error) {
+	if resolved.construction == "peak-v5" {
+		return buildPeakPhysicalSchedule(resolved, seed, ramp, steady)
+	}
 	schedule, err := planRampedSchedule(resolved, seed, ramp, steady)
 	if err != nil {
 		return Schedule{}, err
@@ -756,7 +824,7 @@ func (s *Schedule) appendProfileWindow(a *ProfileAxes, values, shares []float64,
 		for _, event := range slices.Sorted(maps.Keys(a.WebhookDeliveriesPerS.Value[route])) {
 			rng := rngFor("webhooks/" + route + "/" + event)
 			for _, at := range profileTimes(int(math.Round(a.WebhookDeliveriesPerS.Value[route][event]*duration.Seconds())), duration, rng) {
-				s.Webhooks = append(s.Webhooks, ProfileWebhook{windowTime(at), route, event})
+				s.Webhooks = append(s.Webhooks, ProfileWebhook{At: windowTime(at), Route: route, Event: event})
 			}
 		}
 	}
@@ -790,6 +858,7 @@ type OfferedMeasures struct {
 	RolesHeld                  float64                       `json:"roles_held"`
 	RoleSendsPerS              float64                       `json:"role_sends_per_s"`
 	WebhookDeliveriesPerS      map[string]map[string]float64 `json:"webhook_deliveries_per_s"`
+	GitHubBusiestMinute float64 `json:"github_busiest_minute"`
 	Burst                      float64                       `json:"burst"`
 	QuestionMapPerS            float64                       `json:"question_map_per_s"`
 	KeepAlivesPerS             float64                       `json:"keep_alives_per_s"`
@@ -861,12 +930,18 @@ func (s Schedule) measurePlanned() OfferedMeasures {
 		}
 	}
 	m.RoleSendsPerS /= seconds
+	githubMinutes := map[time.Duration]int{}
 	for _, webhook := range s.Webhooks {
 		if webhook.At >= 0 && webhook.At < s.Duration {
 			if m.WebhookDeliveriesPerS[webhook.Route] == nil {
 				m.WebhookDeliveriesPerS[webhook.Route] = make(map[string]float64)
 			}
 			m.WebhookDeliveriesPerS[webhook.Route][webhook.Event]++
+			if webhook.Route == "github" {
+				minute := webhook.At/time.Minute
+				githubMinutes[minute]++
+				m.GitHubBusiestMinute = max(m.GitHubBusiestMinute, float64(githubMinutes[minute]))
+			}
 		}
 	}
 	for _, events := range m.WebhookDeliveriesPerS {
@@ -963,6 +1038,12 @@ func profileStatistics(a *ProfileAxes) map[string]map[string]float64 {
 			}
 		}
 		stats[field.name] = values
+		if field.name == "webhook_deliveries_per_s" {
+			values["github/busiest_minute"] = a.WebhookDeliveriesPerS.GitHubBusiestMinute.Value
+		}
+		if field.name == "recipients_per_message_by_kind" {
+			values[RecipientServiceDurable+"/mean"] = a.RecipientsPerMessageByKind.ServiceMean.Value
+		}
 	}
 	return stats
 }
@@ -1035,7 +1116,9 @@ func CompareProfileWithTraffic(pf *ProfilesFile, versionName string, traffic Tra
 		axis, key := "", "value"
 		window, statistic := trafficToken(q.Window), trafficToken(q.Statistic)
 		busiest := window == "busiest_minute"
-		if busiest && (q.ID == "T1" || q.ID == "T14") {
+		if busiest && q.ID == "T14" && trafficToken(q.Unit) != "stored_messages" {
+			axis, key = "webhook_deliveries_per_s", "github/busiest_minute"
+		} else if busiest && (q.ID == "T1" || q.ID == "T14") {
 			axis = "burst"
 		} else {
 			if window != "peak_hour" && window != "distribution" {

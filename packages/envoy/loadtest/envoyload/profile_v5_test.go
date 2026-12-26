@@ -1,0 +1,105 @@
+package envoyload
+
+import (
+	"encoding/json"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPeakProfileKeepsSourcedMeansApartFromPhysicalHistograms(t *testing.T) {
+	t.Parallel()
+	profile := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
+	components := profileComponents(profile.Axes)
+	requireProfileRatio(t, "independent service mean", components["recipients_per_message_by_kind"][RecipientServiceDurable], 1525.0/338, 1e-12)
+	requireProfileRatio(t, "all-store session aggregate", components["recipients_per_message_by_kind"][RecipientSession]+components["recipients_per_message_by_kind"][RecipientRole], 0.18, 1e-12)
+	var stores float64
+	for _, rate := range profile.Axes.StoredPerSByFamily.Value { stores += rate }
+	requireProfileRatio(t, "all families", stores, 14.31, 1e-12)
+	requireProfileRatio(t, "transported role input", profile.Axes.RoleSendsPerS.Value, 1.06*14.31/9.59, 1e-12)
+	requireProfileRatio(t, "peak registrations", profile.Axes.RegistrationsPerS.Value, 21.25, 1e-12)
+	for _, bucket := range profile.Axes.RecipientsPerMessageByKind.Value[RecipientRole] {
+		if bucket.Recipients != 0 && bucket.Recipients != 1 { t.Fatalf("one role copy has %g holders", bucket.Recipients) }
+	}
+	var physical float64
+	for _, bucket := range profile.Axes.RecipientsPerMessageByKind.Value[RecipientServiceDurable] { physical += bucket.Share*bucket.Recipients }
+	if math.Abs(physical-1525.0/338) < 0.1 { t.Fatal("physical histogram replaced the independent service comparison target") }
+}
+
+func TestGitHubArrivalMinuteScalesAndIsObservedIndependently(t *testing.T) {
+	t.Parallel()
+	profiles := committedTestProfiles(t)
+	for _, scale := range []string{"1", "10", "fanout", "topics"} {
+		profile := resolveTestProfile(t, profiles, scale, nil)
+		want := 3461.0
+		if scale != "1" { want = 34610 }
+		requireProfileRatio(t, scale, profile.Axes.WebhookDeliveriesPerS.GitHubBusiestMinute.Value, want, 0)
+	}
+	for _, axis := range profileAxisNames {
+		profile := resolveTestProfile(t, profiles, "1", map[string]float64{axis:2})
+		want := 3461.0
+		if axis == "webhook_deliveries_per_s" { want = 6922 }
+		requireProfileRatio(t, axis, profile.Axes.WebhookDeliveriesPerS.GitHubBusiestMinute.Value, want, 0)
+	}
+	start := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	tracker := NewOfferedTracker()
+	for i := range 3461 { tracker.RecordWebhookDelivery(start.Add(time.Duration(i)*time.Millisecond), "github", "check_run") }
+	tracker.RecordWebhookDelivery(start.Add(time.Minute), "slack", "event_callback")
+	tracker.RecordStored(StoredMessage{StreamSeq:1,Subject:"notifications.load.other.zero",StoredAt:start})
+	got := tracker.MeasureSteadyWindow(start, start.Add(20*time.Minute))
+	if got.GitHubBusiestMinute != 3461 || got.Burst != 1 { t.Fatalf("observed independent peaks = %+v",got) }
+	tracker.RecordWebhookDelivery(start.Add(4*time.Second), "github", "push")
+	if got := tracker.MeasureSteadyWindow(start,start.Add(20*time.Minute)).GitHubBusiestMinute; got != 3462 { t.Fatalf("extra actual arrival was hidden: %g",got) }
+}
+
+func TestPeakConstructionExecutesCausesInsteadOfPublishingTheirEffectsTwice(t *testing.T) {
+	t.Parallel()
+	schedule,err := BuildSchedule(resolveTestProfile(t,committedTestProfiles(t),"1",nil),731,20*time.Minute)
+	if err != nil { t.Fatal(err) }
+	families := map[string]int{}
+	if err := schedule.walkPhysical(func(_, _ int,_ time.Duration,p resolvedPublication,_ EligibleResult) error { families[physicalSubjectFamily(p.subject)]++; return nil }); err != nil { t.Fatal(err) }
+	for family,want := range map[string]int{"github":3885,"legion":3832,"dispatch":1764,"agent":2125,"envoy_kept":264,"envoy_resume":597,"envoy_github_rate":30,"slack":7,"other":4668} {
+		if got:=families[family];got !=want { t.Errorf("%s physical stores=%d,want %d",family,got,want) }
+	}
+	if schedule.resolved.profile == nil { t.Fatal("accepted construction has no causal execution contract") }
+	if got:=schedule.resolved.profile.projects;got !=4 { t.Fatalf("modeled project count=%d,want four",got) }
+	if len(schedule.resolved.profile.keeps)!=88 { t.Fatalf("kept role lifecycles=%d,want88",len(schedule.resolved.profile.keeps)) }
+	for _,keep:=range schedule.resolved.profile.keeps {
+		if keep.claimAt<=keep.at || keep.completedBy<=keep.claimAt || keep.completedBy>=schedule.Duration { t.Fatalf("incomplete in-window keep=%+v",keep) }
+	}
+	changed:=false
+	for id,topics:=range schedule.resolved.sessionTopics {
+		if slices.ContainsFunc(topics,func(topic string)bool{return strings.HasPrefix(topic,"notifications.github.")}) {
+			schedule.resolved.sessionTopics[id]=physicalTopics([]string{"notifications.agent."+scheduleSessionID(id)},len(topics))
+			changed=true
+			break
+		}
+	}
+	if !changed { t.Fatal("no actual GitHub follower was reserved") }
+	if err:=schedule.validatePhysical();err==nil { t.Fatal("altered follower identities still satisfy planned recipients") }
+}
+
+func TestProfileStateAndQuietRateUseAdmissibleProductionRepresentations(t *testing.T) {
+	t.Parallel()
+	at:=time.Date(2030,1,1,0,0,1,0,time.UTC)
+	body:=profileStateBody("state-id","run-id",2,at)
+	raw,err:=json.Marshal(body)
+	if err!=nil {t.Fatal(err)}
+	var decoded map[string]any
+	if err:=json.Unmarshal(raw,&decoded);err!=nil {t.Fatal(err)}
+	if _,present:=decoded["more"];present {t.Fatalf("complete state carries more: %s",raw)}
+	if decoded["project"]!="PROFILE1" || decoded["firstSeq"]!=float64(2) || decoded["seq"]!=float64(2) {t.Fatalf("state identity/sequences=%s",raw)}
+	decoded["more"]=false
+	if err:=validateProfileState(decoded);err==nil {t.Fatal("more:false accepted")}
+	delete(decoded,"more")
+	decoded["project"]="PROFILE"
+	if err:=validateProfileState(decoded);err==nil {t.Fatal("foreign project accepted")}
+	envelope,header,err:=profileQuietRateEnvelope("phase",at.Add(-time.Hour),at,1,nil)
+	if err!=nil {t.Fatal(err)}
+	if envelope.Topic!="notifications.envoy.github_rate._none.dispatch" || envelope.Source!="dispatch" || header.Get("Nats-Msg-Id")!=envelope.SourceEventID || envelope.DedupeKey!=envelope.SourceEventID {t.Fatalf("rate identity/header mismatch: %+v %v",envelope,header)}
+	if err:=validateProfileQuietRate(envelope,header);err!=nil {t.Fatal(err)}
+	header.Set("Nats-Msg-Id","wrong")
+	if err:=validateProfileQuietRate(envelope,header);err==nil {t.Fatal("rate identity mutation accepted")}
+}

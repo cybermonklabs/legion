@@ -14,42 +14,50 @@ versions:
   - name: provisional-measure-2026-12-01
     provisional: true
     built_from: "2026-12-01 production measurement (measure-md)"
+    construction: peak-v5
     axes:
       live_sessions:
         value: 2169
-        source: "measure-md 3.1 (now)"
+        source: "measure-md 3.1; session census 2026-12-01 about 03:59Z"
       session_starts_and_ends_per_min:
-        value: 12
-        assumed: "steady turnover from 0.20/s session relay stops in measure-md 9.2 (no direct start/end counter)"
+        value: 17.906152241918665
+        assumed: "measure-md 9.2 W24 0.20/s transported by peak14.31/W24 9.59; no direct start/end counter"
       stored_per_s_by_family:
-        value: {github: 3.24, legion: 2.81, dispatch: 2.08, envoy_kept: 1.58, agent: 0.48, other: 4.12}
-        source: "measure-md 1.4, 1.9 (peak hour)"
+        value: {github: 3.238029197080292, legion: 3.1932638164754956, dispatch: 1.47, agent: 1.7705603336809175, envoy_kept: 0.21970848800834206, envoy_resume: 0.49739311783107404, envoy_github_rate: 0.0248696558915537, slack: 0.006267153284671533, other: 3.8899082377476537}
+        assumed: "measure-md1.4 peak2026-11-30T14:00Z/15:00Z14.31/s;1.9 W24 classes transported14.31/9.59 except sourced peak Dispatch1.47/s; agent includes role outcomes and direct0.32/s; kept3 stores/completed keep; resume5/3 stops; residual conserves14.31/s"
       recipients_per_message_by_kind:
         value:
-          session: [{recipients: 0, share: 0.85}, {recipients: 1, share: 0.12}, {recipients: 2, share: 0.03}]
-          role: [{recipients: 1, share: 1.0}]
-          service_durable: [{recipients: 4, share: 0.5}, {recipients: 5, share: 0.5}]
-        source: "measure-md 2.2, 2.3, 2.5"
+          session: [{recipients: 0, share: 0.9253006604101495}, {recipients: 1, share: 0.05975947167188043}, {recipients: 2, share: 0.014939867917970107}]
+          role: [{recipients: 0, share: 0.9096392075078207}, {recipients: 1, share: 0.09036079249217935}]
+          service_durable: [{recipients: 0, share: 0.32372466806429073}, {recipients: 3, share: 0.12415560214302353}, {recipients: 4, share: 0.19741439552760306}, {recipients: 7, share: 0.12846494293035174}, {recipients: 8, share: 0.16288143489401352}, {recipients: 9, share: 0.06335895644071744}]
+        service_mean:
+          value: 4.511834319526627
+          source: "measure-md2.3 non-session30.5/s divided by6.76 stores/s;2026-11-28T12:00Z/2026-11-29T12:00Z; exact1525/338, independent of constructed histogram"
+        assumed: "measure-md2.3 all-store session-consumer aggregate0.18; role10832/119875 from6.6 W24 delivered+kept over9.59; disjoint ordinary-session21491/239750; zero-or-one role holder; service histogram from complete subject filters with four modeled projects, unread and retention readers excluded"
       registrations_per_s:
-        value: 21.9
-        source: "measure-md 6.4 (W24)"
+        value: 21.25
+        source: "measure-md6.4 peak hour2026-11-30T14:00Z/15:00Z18.95+2.30 registrations/s"
       topics_per_session:
-        value: [{topics: 1, share: 0.20}, {topics: 2, share: 0.55}, {topics: 3, share: 0.20}, {topics: 21, share: 0.045}, {topics: 141, share: 0.005}]
-        source: "measure-md 3.6 (now)"
+        value: [{topics: 1, share: 0.07422775472568004}, {topics: 2, share: 0.7459658828953435}, {topics: 3, share: 0.13324112494236975}, {topics: 21, share: 0.046104195481788846}, {topics: 141, share: 0.0004610419548178884}]
+        source: "measure-md3.6 session census2026-12-01 about03:59Z; exact counts1:161,2:1618,3:289,21:100,141:1;2169 sessions6505 topics"
       roles_held:
         value: 2008
-        source: "measure-md 3.5 (now)"
+        source: "measure-md3.5 session census2026-12-01 about03:59Z"
       role_sends_per_s:
-        value: 1.06
-        source: "measure-md 6.6 (W24)"
+        value: 1.5817101147028154
+        assumed: "measure-md6.6 W24-only1.06/s transported by peak14.31/W24 9.59; source outcome fractions retained in baseline construction"
       webhook_deliveries_per_s:
         value:
-          github: {workflow_run: 9.19, check_run: 8.57, pull_request: 3.98, push: 3.06, pull_request_review_comment: 2.45, pull_request_review: 1.84, issue_comment: 1.53}
-          slack: {event_callback: 0.0042}
-        source: "measure-md 7.1, 7.2, 7.5 (peak hour)"
+          github: {check_run: 25.899868001390338, check_suite: 2.3887509767118527, issue_comment: 0.1295211678832117, issues: 0.003736187535092645, merge_group: 0.028644104435710277, pull_request: 0.42094379562043793, pull_request_review: 0.19428175182481752, pull_request_review_comment: 0.2590423357664234, push: 0.3238029197080292, workflow_run: 0.9714087591240875}
+          slack: {event_callback: 0.006267153284671533}
+        github_busiest_minute:
+          value: 3461
+          source: "measure-md7.1 exact3461 arrivals2026-11-30T17:55:00Z/17:56:00Z; not rounded57.7/s times60"
+        assumed: "measure-md7.1 peak hour2026-11-30T14:00Z/15:00Z30.62 GitHub arrivals/s;7.5 W24 notifying shares30/28/13/10/8/6/4 percent with residual corpus partitions; non-notifying check_run/check_suite corpus ratio8386/8386/1553/50; Slack W24 transported14.31/9.59"
       burst:
         value: 1798
-        source: "measure-md 1.5 (busiest minute)"
+        two_minute_per_s: 29.96
+        source: "measure-md1.5 stored two-minute rate29.96/s to2026-11-30T14:53Z; provisional minute1798, separate from GitHub arrival minute"
       question_map_per_s:
         value: 85
-        source: "register-md F-envoy-132 (cross-check loadtest/routes-polls.txt 64.2/s)"
+        source: "register-md F-envoy-132 (cross-check loadtest/routes-polls.txt64.2/s)"

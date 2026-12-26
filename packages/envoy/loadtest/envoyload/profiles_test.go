@@ -852,9 +852,40 @@ func main() {
 
 func TestBuildScheduleResolvesFeasibleProfilesAndRefusesInfeasibleOnes(t *testing.T) {
 	t.Parallel()
-	provisional := resolveTestProfile(t, committedTestProfiles(t), "1", nil)
-	if _, err := BuildSchedule(provisional, 731, 5*time.Minute); err == nil || !strings.Contains(err.Error(), "agent-family stores") {
-		t.Fatalf("frozen provisional profile error = %v, want explicit physical refusal naming agent-family stores", err)
+	profiles := committedTestProfiles(t)
+	provisional := resolveTestProfile(t, profiles, "1", nil)
+	for _, scale := range []string{"1", "10", "fanout", "topics"} {
+		t.Run(scale, func(t *testing.T) {
+			profile := resolveTestProfile(t, profiles, scale, nil)
+			schedule, err := BuildSchedule(profile, 731, 20*time.Minute)
+			if err != nil {
+				t.Fatalf("accepted profile cannot execute: %v", err)
+			}
+			if err := schedule.validatePhysical(); err != nil {
+				t.Fatal(err)
+			}
+			want, got := profileComponents(profile.Axes), offeredComponents(schedule.MeasureOffered())
+			for _, axis := range profileAxisNames {
+				if differences := axisDiffers(got, want, axis, 1, 0.2); len(differences) > 0 {
+					t.Errorf("%s", differences)
+				}
+			}
+		})
+	}
+	for _, axis := range profileAxisNames {
+		t.Run(axis, func(t *testing.T) {
+			profile := resolveTestProfile(t, profiles, "1", map[string]float64{axis: 2})
+			schedule, err := BuildSchedule(profile, 731, 20*time.Minute)
+			if err != nil {
+				t.Fatalf("accepted independently doubled profile cannot execute: %v", err)
+			}
+			want, got := profileComponents(profile.Axes), offeredComponents(schedule.MeasureOffered())
+			for _, component := range profileAxisNames {
+				if differences := axisDiffers(got, want, component, 1, 0.2); len(differences) > 0 {
+					t.Errorf("%s", differences)
+				}
+			}
+		})
 	}
 	planned, err := planRampedSchedule(provisional, 731, 0, 5*time.Minute)
 	if err != nil {
