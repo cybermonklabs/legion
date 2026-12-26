@@ -1,11 +1,11 @@
 name: E2E proofs
-run-name: Issue-create first contrast · ${{ inputs.request_id }}
+run-name: Issue-create refusal cases 2, 3 and 5 · ${{ inputs.request_id }}
 
 on:
   workflow_dispatch:
     inputs:
       request_id:
-        description: Request identifier for the first issue-create scope contrast
+        description: Request identifier for issue-create refusal cases 2, 3 and 5
         required: true
         type: string
 
@@ -18,13 +18,14 @@ jobs:
     timeout-minutes: 60
     env:
       BASE: a057097bed66438325c4e9991dcf11f8adb06c8d
+      PREVIOUS_CONTRAST: 03f53d468befdb3096c37c6665b8de7c48712e7a
       LEGION_E2E_IMAGE: ghcr.io/cybermonklabs/legion-worker@sha256:b9c7d421ce12f4a023538c289c8f27a6e364f6a996c9cb2c4c260bb1c69ef3a8
       GOPROXY: https://proxy.golang.org|direct
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
 
       - name: Verify source and prepare scratch
@@ -33,7 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          test "$(git show -s --format=%P HEAD)" = "$PREVIOUS_CONTRAST"
+          test "$(git show -s --format=%P "$PREVIOUS_CONTRAST")" = "$BASE"
           diff -u <(printf '%s\n' .github/workflows/e2e.yaml packages/daemon/internal/daemon/issue_create_scope_live_test.go scripts/e2e/issue-create-production-kind.sh) <(git diff --name-only "$BASE" HEAD)
           test -z "$(git status --porcelain)"
           printf 'source=%s\ntree=%s\nbase=%s\nworker=%s\n' "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')" "$BASE" "$LEGION_E2E_IMAGE"
@@ -68,21 +70,56 @@ jobs:
             echo 'NO RESULT: the two-project credential setup did not report ready' >&2
             exit 1
           fi
-          for version in v1 v2; do
-            for case in 1 4; do
-              if [[ $(grep -c "^SCOPE scope-create-$case-$version counts: ICPROBE [0-9]* -> [0-9]*, ICOTHER [0-9]* -> [0-9]*$" "$proof" || true) != 1 ]]; then
-                echo "NO RESULT: expected one list-count receipt for case $case on $version" >&2
+          declare -A sessions
+          for role in a-architect a-implementer a-controller b-controller; do
+            identity=$(grep "^SCOPE credential $role:" "$proof" || true)
+            session=${identity#*session=}
+            session=${session%% *}
+            project=ICPROBE
+            scopes='[]'
+            if [[ $role == b-controller ]]; then project=ICOTHER; fi
+            if [[ $role == *-controller ]]; then scopes='["issue-create"]'; fi
+            if [[ ! $session =~ ^[0-9a-f-]{36}$ ]] ||
+               [[ $identity != "SCOPE credential $role: session=$session project=$project scopes=$scopes, ICPROBE 1 -> 1, ICOTHER 0 -> 0" ]]; then
+              echo "NO RESULT: missing or incorrect credential and list counts for $role" >&2
+              exit 1
+            fi
+            for known in "${sessions[@]}"; do
+              if [[ $known == "$session" ]]; then
+                echo "NO RESULT: $role resolved as another launched session" >&2
                 exit 1
               fi
             done
-            if ! grep -q "^SCOPE scope-create-1-$version: .* HTTP 403 ISSUE_CREATE_SCOPE_REQUIRED," "$proof" ||
-               ! jq -es --arg path "/api/$version/issues" 'any(.[]; .method == "POST" and .path == $path and .status == 403 and .code == "ISSUE_CREATE_SCOPE_REQUIRED" and ((.challenge // "") + (.body // "") | contains("issue-create")))' "$trace"; then
-              echo "The refusal on $version did not name issue-create" >&2
-              exit 1
-            fi
-            if ! grep -q "^SCOPE scope-create-4-$version: .* HTTP 201 " "$proof" ||
-               ! grep -q "^SCOPE scope-create-4-$version: issue.created actor .* (proven)$" "$proof"; then
-              echo "The allowed request on $version did not return 201 with a proven Dispatch actor receipt" >&2
+            sessions[$role]=$session
+          done
+          for version in v1 v2; do
+            for number in 2 3 5; do
+              id=scope-create-$number-$version
+              project=ICPROBE
+              parent=
+              counts='ICPROBE 1 -> 1, ICOTHER 0 -> 0'
+              case $number in
+                2) role=a-architect; parent=ICPROBE-1 ;;
+                3) role=a-implementer ;;
+                5) role=a-controller; project=ICOTHER; counts='ICOTHER 0 -> 0, ICPROBE 1 -> 1' ;;
+              esac
+              if [[ $(grep -c "^SCOPE $id counts:" "$proof" || true) != 1 ]] ||
+                 ! grep -Fqx "SCOPE $id counts: $counts" "$proof"; then
+                echo "NO RESULT: expected one unchanged list-count receipt for case $number on $version" >&2
+                exit 1
+              fi
+              if ! grep -Fqx "SCOPE $id request: project=$project parent=\"$parent\"" "$proof" ||
+                 ! grep -Fq "SCOPE $id: ${sessions[$role]} HTTP 403 ISSUE_CREATE_SCOPE_REQUIRED," "$proof" ||
+                 ! grep -Fqx "SCOPE $id refusal: ISSUE_CREATE_SCOPE_REQUIRED names issue-create" "$proof"; then
+                echo "Case $number on $version did not show the expected caller, target and issue-create refusal" >&2
+                exit 1
+              fi
+            done
+            if ! jq -es --arg path "/api/$version/issues" '
+              [.[] | select(.method == "POST" and .path == $path)] |
+              length == 3 and all(.[]; .status == 403 and .code == "ISSUE_CREATE_SCOPE_REQUIRED" and ((.challenge // "") + (.body // "") | contains("issue-create")))
+            ' "$trace" >/dev/null; then
+              echo "Expected three raw issue-create refusals on $version" >&2
               exit 1
             fi
           done

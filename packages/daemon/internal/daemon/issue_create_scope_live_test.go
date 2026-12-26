@@ -121,12 +121,18 @@ func TestIssueCreateScopeFirstContrast(t *testing.T) {
 	runIssueCreate(t, in, issueCreateArm{name: "scope-a", setting: "on", dispatch: in.candidateDispatch, namespace: "legion", modelFiles: modelFiles}, func(a *issueCreateLive) {
 		dispatchCall(t, a.r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": scopeOtherProject, "name": "Second scope proof project"}, nil)
 		a.scopeProjects(t, in.project, scopeOtherProject)
-		a.scopeCredential(t, a.architect, in.project, "")
-		a.scopeCredential(t, a.implementer, in.project, "")
-		a.scopeCredential(t, a.controller, in.project, "issue-create")
+		projects := [2]string{in.project, scopeOtherProject}
+		a.scopeFollowOnCredential(t, a.architect, "a-architect", "", projects)
+		a.scopeFollowOnCredential(t, a.implementer, "a-implementer", "", projects)
+		a.scopeFollowOnCredential(t, a.controller, "a-controller", "issue-create", projects)
 		issueCreatePods(t, a.r, a.client, "legion", in.controllerPod, firstMessagePodClaim(t, a.r, a.architect), firstMessagePodClaim(t, a.r, a.controller))
 		if t.Failed() {
 			t.Fatal("project A's caller pods did not match their launch records")
+		}
+		architect, implementer := firstMessagePodClaim(t, a.r, a.architect), firstMessagePodClaim(t, a.r, a.implementer)
+		if architect.Session == implementer.Session || implementer.Locator == nil || implementer.Locator.Sandbox == nil ||
+			architect.Locator.Sandbox.PodUID != implementer.Locator.Sandbox.PodUID {
+			t.Fatal("the architect and implementer did not launch as distinct sessions in the same issue pod")
 		}
 		other := in
 		other.project = scopeOtherProject
@@ -137,10 +143,11 @@ func TestIssueCreateScopeFirstContrast(t *testing.T) {
 		}
 		t.Run("first-contrast", func(t *testing.T) {
 			runIssueCreate(t, other, issueCreateArm{name: "scope-b", namespace: "legion-other", modelFiles: modelFiles, board: a.r.scratch, front: a.front, controllerOnly: true}, func(b *issueCreateLive) {
-				b.scopeCredential(t, b.controller, scopeOtherProject, "issue-create")
+				b.scopeFollowOnCredential(t, b.controller, "b-controller", "issue-create", projects)
 				fmt.Println("SCOPE ready: both projects public and all launched caller credentials match their sessions and scopes")
-				a.scopeCreates(t, "1", a.architect, in.project, scopeOtherProject, "", http.StatusForbidden)
-				a.scopeCreates(t, "4", a.controller, in.project, scopeOtherProject, "", http.StatusCreated)
+				a.scopeCreates(t, "2", a.architect, in.project, scopeOtherProject, a.issue, http.StatusForbidden)
+				a.scopeCreates(t, "3", a.implementer, in.project, scopeOtherProject, "", http.StatusForbidden)
+				a.scopeCreates(t, "5", a.controller, scopeOtherProject, in.project, "", http.StatusForbidden)
 			})
 		})
 	})
@@ -184,13 +191,27 @@ func (f *issueCreateLive) scopeTurn(t *testing.T, token claim.Token, step issueC
 	return before, result
 }
 
-func (f *issueCreateLive) scopeCredential(t *testing.T, token claim.Token, project, scope string) {
+func (f *issueCreateLive) scopeCredential(t *testing.T, token claim.Token, project, scope string) supervise.Claim {
 	t.Helper()
 	launch, result := f.scopeTurn(t, token, issueCreateStep{id: "scope-whoami", command: "dispatch api --path /api/v1/whoami"})
 	caller, err := issueCreateWhoami(result.Output, launch.Session)
 	if err != nil || exitOf(result) != 0 || caller.Project != project || !slices.Equal(caller.Scopes, strings.Fields(scope)) {
 		t.Fatalf("%s credential: session %q, project %q, scopes %v (%v); want session %q, project %q and scopes %q",
 			token, caller.Session, caller.Project, caller.Scopes, err, launch.Session, project, scope)
+	}
+	return launch
+}
+
+func (f *issueCreateLive) scopeFollowOnCredential(t *testing.T, token claim.Token, role, scope string, projects [2]string) {
+	t.Helper()
+	beforeA, beforeB := f.scopeList(t, projects[0]), f.scopeList(t, projects[1])
+	launch := f.scopeCredential(t, token, f.r.cfg.Project, scope)
+	afterA, afterB := f.scopeList(t, projects[0]), f.scopeList(t, projects[1])
+	fmt.Printf("SCOPE credential %s: session=%s project=%s scopes=%q, %s %d -> %d, %s %d -> %d\n",
+		role, launch.Session, f.r.cfg.Project, strings.Fields(scope),
+		projects[0], len(beforeA), len(afterA), projects[1], len(beforeB), len(afterB))
+	if !slices.Equal(beforeA, afterA) || !slices.Equal(beforeB, afterB) {
+		t.Fatalf("%s: an issue list changed during the credential read", role)
 	}
 }
 
@@ -246,7 +267,7 @@ func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.
 				calls = append(calls, call)
 			}
 		}
-		if exitOf(result) != 0 || len(calls) != 1 || !slices.Equal(otherBefore, otherAfter) {
+		if exitOf(result) != 0 || len(calls) != 1 {
 			t.Fatalf("%s: call=%+v output=%q other project %s: %v -> %v", id, calls, result.Output, other, otherBefore, otherAfter)
 		}
 		wire := calls[0]
@@ -260,6 +281,12 @@ func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.
 		}
 		fmt.Printf("SCOPE %s: %s HTTP %d %s, %s %v -> %v, %s %v -> %v\n", id, claim.Session, wire.Status, wire.Code, project, before, after, other, otherBefore, otherAfter)
 		fmt.Printf("SCOPE %s counts: %s %d -> %d, %s %d -> %d\n", id, project, len(before), len(after), other, len(otherBefore), len(otherAfter))
+		fmt.Printf("SCOPE %s request: project=%s parent=%q\n", id, project, parent)
+		f.scopeCreatedActors(t, id, claim.Session, before, after)
+		f.scopeCreatedActors(t, id, claim.Session, otherBefore, otherAfter)
+		if !slices.Equal(otherBefore, otherAfter) {
+			t.Errorf("%s: other project %s changed: %v -> %v", id, other, otherBefore, otherAfter)
+		}
 		if wire.Status != want {
 			t.Errorf("%s: HTTP %d %s, want %d", id, wire.Status, wire.Code, want)
 			continue
@@ -267,15 +294,25 @@ func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.
 		if want == http.StatusForbidden {
 			if wire.Code != "ISSUE_CREATE_SCOPE_REQUIRED" || !namesIssueCreateScope(wire.Challenge+wire.Body) || !slices.Equal(before, after) {
 				t.Errorf("%s: scope refusal did not name the scope or left a write: %+v", id, wire)
+			} else {
+				fmt.Printf("SCOPE %s refusal: %s names issue-create\n", id, wire.Code)
 			}
 			continue
 		}
 		created := slices.IndexFunc(after, func(row scopeIssue) bool { return row.Title == title && row.Parent == parent })
 		if created < 0 || len(after) != len(before)+1 || !slices.Equal(before, append(slices.Clone(after[:created]), after[created+1:]...)) {
 			t.Errorf("%s: want exactly one issue titled %q in %s", id, title, project)
+		}
+	}
+}
+
+func (f *issueCreateLive) scopeCreatedActors(t *testing.T, id, session string, before, after []scopeIssue) {
+	t.Helper()
+	for _, issue := range after {
+		key := issue.Key
+		if slices.ContainsFunc(before, func(row scopeIssue) bool { return row.Key == key }) {
 			continue
 		}
-		key := after[created].Key
 		type issueEvent struct {
 			Type  string
 			Actor struct {
@@ -286,10 +323,10 @@ func (f *issueCreateLive) scopeCreates(t *testing.T, number string, token claim.
 		var events []issueEvent
 		dispatchCall(t, f.r.scratch.base, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=50", nil, &events)
 		at := slices.IndexFunc(events, func(row issueEvent) bool { return row.Type == "issue.created" })
-		if at < 0 || events[at].Actor.Kind != "session" || events[at].Actor.ID != claim.Session || !events[at].Actor.Proven {
-			t.Errorf("%s: %s's create event does not prove session %s: %+v", id, key, claim.Session, events)
+		if at < 0 || events[at].Actor.Kind != "session" || events[at].Actor.ID != session || !events[at].Actor.Proven {
+			t.Errorf("%s: %s's create event does not prove session %s: %+v", id, key, session, events)
 		} else {
-			fmt.Printf("SCOPE %s: issue.created actor %s (proven)\n", id, events[at].Actor.ID)
+			fmt.Printf("SCOPE %s: %s issue.created actor %s (proven)\n", id, key, events[at].Actor.ID)
 		}
 	}
 }
