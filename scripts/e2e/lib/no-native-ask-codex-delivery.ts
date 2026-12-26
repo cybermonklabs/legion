@@ -1070,7 +1070,7 @@ export function deliveryCases(rig: Rig): Case[] {
                       row.packet.method === "item/completed" &&
                       params.threadId === thread &&
                       item.type === "userMessage" &&
-                      item.id === queueId
+                      item.clientId === queueId
                     );
                   }),
                 35_000
