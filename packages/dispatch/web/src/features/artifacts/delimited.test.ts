@@ -13,7 +13,7 @@ for (const row of rows) {
     expect(parseDelimited(row.input, ",")).toEqual({
       ok: true,
       header: ["head", "note"],
-      rows: [row.row],
+      rows: [[...row.row]],
     });
   });
 }
