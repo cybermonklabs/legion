@@ -66,7 +66,7 @@ type AttemptLaunch struct {
 	Retired           bool              `json:"retired"`
 	Agent             string            `json:"agent_key,omitempty"`
 	Placement         *report.Placement `json:"placement,omitempty"`
-	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch"`
+	EndResult         string            `json:"result,omitempty" enum:"checkout_mismatch,workspace_unopenable"`
 	ReadinessRevision int64             `json:"readiness_revision,omitempty"`
 	ExecutionModel    *string           `json:"execution_model" required:"true"`
 	EndedAt           *time.Time        `json:"ended_at" required:"true"`

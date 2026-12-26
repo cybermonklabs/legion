@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -3661,9 +3662,19 @@ func (r *outbox) provisionTask(ctx context.Context, issueDir string, place runti
 		return lease.Token, nil
 	}
 	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
-	defer releaseStore()
-	return r.acts.ProvisionTask(ctx, r.stateDir, located, place, store, mint,
+	dir, err := r.acts.ProvisionTask(ctx, r.stateDir, located, place, r.gitOrigin, store, mint,
 		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "task provisioning: ", Attrs: []any{"workspace", issueDir}})
+	releaseStore()
+	if err != nil {
+		return "", err
+	}
+	checkout := runtime.TaskCheckoutFrom(ctx)
+	if checkout.ReviewGit != "" && checkout.ReviewHead != "" {
+		if err := r.ensureReviewObjects(ctx, strings.ToUpper(filepath.Base(located.Dir)), located.Repo, checkout.ReviewGit, checkout.Base, checkout.ReviewHead); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {

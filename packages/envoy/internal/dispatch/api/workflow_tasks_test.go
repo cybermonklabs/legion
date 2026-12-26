@@ -1166,6 +1166,121 @@ func TestTaskLaunchRetirementRecordsCheckoutMismatch(t *testing.T) {
 	}
 }
 
+func TestTaskLaunchRetirementRecordsWorkspaceUnopenable(t *testing.T) {
+	const unopenable = "workspace_unopenable"
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "unopenable", "role": "implementer", "workspace": "worktree"})
+	team := uuid.NewString()
+	attempt := rig.take(t, "unopenable", team)
+	path := "/runs/" + attempt + "/launches/1"
+	binding := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Repository: "acme/widgets",
+		Revision: taskWorkflowHead, ReadinessRevision: rig.launchRevision(t, attempt)}
+	wantStatus(t, "confirm launch", rig.call(t, http.MethodPut, path, rig.daemon, binding), http.StatusOK)
+	releaseID := uuid.NewString()
+	closed := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "close before retiring the failed checkout",
+		rig.call(t, http.MethodPost, "/tasks/unopenable/release/close", rig.daemon,
+			map[string]string{"team_run": team, "attempt": attempt, "release_id": releaseID}), http.StatusOK))
+	if closed.ClosedAt == nil || len(closed.Launches) != 1 || closed.Launches[0].Number != 1 {
+		t.Fatalf("close receipt = %+v, want the one still-active launch", closed)
+	}
+
+	retire := func(result, bindingID string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.requestFor(t, http.MethodDelete, path+"?result="+result, rig.daemon, nil)
+		request.Header.Set("X-Dispatch-Task-Binding", bindingID)
+		return rig.serve(request)
+	}
+	got := decodeBody[report.Retirement](t, wantStatus(t, "record workspace unopenable",
+		retire(unopenable, binding.BindingID), http.StatusOK))
+	if got.Result != unopenable || got.Receipt != nil {
+		t.Errorf("retirement returned %+v, want result %q and no report receipt", got, unopenable)
+	}
+	launch, err := workflowstore.ReadRunLaunch(t.Context(), rig.database.Pool, rig.issue.Key, attempt, 1)
+	if err != nil {
+		t.Fatalf("read retired launch: %v", err)
+	}
+	if !launch.Retired || launch.EndResult != unopenable {
+		t.Errorf("stored launch has retired=%t and result=%q, want retired=true and result=%q", launch.Retired, launch.EndResult, unopenable)
+	}
+
+	wantStatus(t, "another binding cannot claim this retirement", retire(unopenable, uuid.NewString()), http.StatusConflict)
+	wantStatus(t, "checkout mismatch cannot replace this retirement", retire("checkout_mismatch", binding.BindingID), http.StatusConflict)
+	replayed := decodeBody[report.Retirement](t, wantStatus(t, "replay workspace unopenable",
+		retire(unopenable, binding.BindingID), http.StatusOK))
+	if replayed.Result != unopenable || replayed.Receipt != nil {
+		t.Errorf("retirement replay returned %+v, want result %q and no report receipt", replayed, unopenable)
+	}
+	opened := decodeBody[workflowstore.TaskRelease](t, wantStatus(t, "open after the bound workspace result",
+		rig.call(t, http.MethodPost, "/tasks/unopenable/release/open", rig.daemon, map[string]any{
+			"team_run": team, "release_id": releaseID, "ended": []workflowstore.LaunchEnd{},
+		}), http.StatusOK))
+	if opened.ClosedAt != nil || len(opened.Launches) != 1 || opened.Launches[0].Result != unopenable {
+		t.Fatalf("open receipt = %+v, want the typed retirement already recorded for the launch", opened)
+	}
+}
+
+func TestTaskWorkspaceOpenRetryKeepsTheImportedCopy(t *testing.T) {
+	const later = "89abcdef0123456789abcdef0123456789abcdef"
+	const branch = "legion/LEGION-209.imported"
+	workflow := &workflowstore.TaskWorkflow{Issue: "LEGION-209"}
+	attempt := &workflowstore.TaskAttempt{
+		Task: "work", TaskKey: "default/work",
+		Definition: workflowstore.PlanTask{ID: "work", Role: "implementer"},
+		Launches: []workflowstore.AttemptLaunch{{
+			Number: 2, Retired: true, EndResult: report.WorkspaceUnopenable,
+			Placement: &report.Placement{Workspace: "worktree", PlaceKey: branch, Repository: "acme/widgets", Revision: taskWorkflowHead},
+		}},
+	}
+	placement, err := taskLaunchPlacement(workflow, attempt, report.Binding{Repository: "acme/widgets", Revision: later}, 3, nil, taskLaunchHead{})
+	if err != nil || placement == nil || placement.Workspace != "worktree" ||
+		placement.PlaceKey != branch || placement.Repository != "acme/widgets" || placement.Revision != later {
+		t.Fatalf("retry placement = %+v, %v; want the imported copy %s in acme/widgets at %s", placement, err, branch, later)
+	}
+	t.Run("inherited pull request head advances", func(t *testing.T) {
+		const pull = 7
+		attempt.Launches[0].Placement.PullRequest = pull
+		workflow.PullRequests = []workflowstore.TaskPull{
+			{Repository: "acme/widgets", Number: pull, Head: later},
+		}
+		placement, err := taskLaunchPlacement(workflow, attempt, report.Binding{}, 3, nil, taskLaunchHead{})
+		if err != nil || placement == nil || placement.Workspace != "worktree" ||
+			placement.PlaceKey != branch || placement.PullRequest != pull || placement.Revision != later {
+			t.Fatalf("retry after the inherited pull request moved = %+v, %v; want %s at %s", placement, err, branch, later)
+		}
+		if _, err := taskLaunchPlacement(workflow, attempt, report.Binding{Revision: taskWorkflowHead}, 3, nil, taskLaunchHead{}); err == nil {
+			t.Fatal("retry accepted an explicitly requested stale pull request revision")
+		}
+	})
+}
+
+func TestTaskLaunchRetirementRecordsWorkspaceUnopenableWithoutRevision(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	rig.setPlan(t, map[string]any{"id": "unopenable", "role": "implementer", "workspace": "issue"})
+	team := uuid.NewString()
+	attempt := rig.take(t, "unopenable", team)
+	path := "/runs/" + attempt + "/launches/1"
+	binding := report.Binding{BindingID: uuid.NewString(), TeamRun: team, Repository: "acme/widgets",
+		ReadinessRevision: rig.launchRevision(t, attempt)}
+	confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the issue workspace without a revision",
+		rig.call(t, http.MethodPut, path, rig.daemon, binding), http.StatusOK))
+	if confirmed.Placement == nil || confirmed.Placement.Workspace != "issue" || confirmed.Placement.Revision != "" {
+		t.Fatalf("confirmed placement = %+v, want the issue workspace without a revision", confirmed.Placement)
+	}
+	retire := func(result, bindingID string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.requestFor(t, http.MethodDelete, path+"?result="+result, rig.daemon, nil)
+		request.Header.Set("X-Dispatch-Task-Binding", bindingID)
+		return rig.serve(request)
+	}
+	wantStatus(t, "refuse checkout mismatch without a revision", retire("checkout_mismatch", binding.BindingID), http.StatusConflict)
+	wantStatus(t, "refuse the wrong workspace binding", retire("workspace_unopenable", uuid.NewString()), http.StatusConflict)
+	got := decodeBody[report.Retirement](t, wantStatus(t, "record the workspace open failure",
+		retire("workspace_unopenable", binding.BindingID), http.StatusOK))
+	if got.Result != "workspace_unopenable" || got.Receipt != nil {
+		t.Fatalf("retirement = %+v, want the workspace open failure without a report", got)
+	}
+}
+
 func TestBuiltInJoinerAcceptsItsBoundImplementationReport(t *testing.T) {
 	const resultHead = "abcdef0123456789abcdef0123456789abcdef01"
 	rig := newTaskWorkflowRig(t)

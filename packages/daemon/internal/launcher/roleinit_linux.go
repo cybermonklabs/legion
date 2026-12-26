@@ -83,84 +83,125 @@ func roleInit(stop context.Context, cfg RoleInitConfig) error {
 }
 
 func roleWorkspace(ctx context.Context) error {
+	return roleWorkspaceWithReviewCover(ctx, coverReviews)
+}
+
+func roleWorkspaceWithReviewCover(ctx context.Context, cover func(string) error) error {
 	dir := os.Getenv("LEGION_WORKSPACE")
 	if dir == "" {
 		return nil
 	}
+	target := workspace.Checkout{
+		TaskBranch: os.Getenv(workspace.TaskCopyBranchEnv),
+		Commit:     os.Getenv(workspace.TaskCopyRevisionEnv),
+		RequestID:  os.Getenv(workspace.TaskCheckoutRequestEnv),
+		Base:       os.Getenv(workspace.TaskCheckoutBaseEnv),
+	}
+	var attached string
 	if repo := os.Getenv(workspace.TaskRepositoryVariable); repo != "" {
-		if err := provisionOutsideRepository(ctx, dir, repo); err != nil {
+		outside, err := provisionOutsideRepository(ctx, dir, repo, target)
+		if err != nil {
 			return fmt.Errorf("prepare the task's original repository: %w", err)
+		}
+		if target.RequestID != "" {
+			attached, dir = outside, outside
 		}
 	}
 	if root, err := workspace.ReviewRootOf(dir); err == nil {
-		if err := coverReviews(root); err != nil {
+		if err := cover(root); err != nil {
 			return err
 		}
 	}
-	if err := prepareReviewObjects(ctx, dir); err != nil {
-		return err
+	if attached != "" {
+		if err := os.Chdir(attached); err != nil {
+			return fmt.Errorf("start the role in %s: %w: %w", attached, workspace.ErrWorkspaceUnopenable, err)
+		}
+		return prepareReviewObjects(ctx, attached)
 	}
-	branch := os.Getenv(workspace.TaskCopyBranchEnv)
 	var run workspace.Runner
-	if branch != "" {
+	if target.TaskBranch != "" || target.RequestID != "" {
 		git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
 		if git == "" || jj == "" {
 			return errors.New("a task's working copy requires compiled git and jj executables")
 		}
 		run = workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
 	}
-	return startInRoleWorkspace(ctx, run, dir, branch, os.Getenv(workspace.TaskCopyRevisionEnv))
+	gitBase := os.Getenv(workspace.GitBaseURLVariable)
+	if target.RequestID != "" {
+		if err := startInRoleWorkspace(ctx, run, dir, gitBase, target); err != nil {
+			return err
+		}
+		return prepareReviewObjects(ctx, dir)
+	}
+	if err := prepareReviewObjects(ctx, dir); err != nil {
+		return err
+	}
+	return startInRoleWorkspace(ctx, run, dir, gitBase, target)
 }
 
-func startInRoleWorkspace(ctx context.Context, run workspace.Runner, dir, branch, at string) error {
-	if branch != "" {
-		task, err := workspace.ProvisionTaskAt(ctx, ctx, run, dir, branch, at, func(line string) {
-			fmt.Fprintln(os.Stderr, "role-init: "+line)
-		})
+func startInRoleWorkspace(ctx context.Context, run workspace.Runner, dir, gitBase string, target workspace.Checkout) error {
+	confirmed := target.RequestID != ""
+	if confirmed || target.TaskBranch != "" {
+		log := func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }
+		var task workspace.Workspace
+		var err error
+		if confirmed {
+			if target.TaskBranch == "" {
+				target = workspace.Checkout{}
+			}
+			var copy workspace.Copy
+			copy, err = workspace.PreparePodCheckout(ctx, run, dir, gitBase, target, log)
+			task = copy.Workspace
+		} else {
+			task, err = workspace.ProvisionTaskAt(ctx, ctx, run, dir, target.TaskBranch, target.Commit, log)
+		}
 		if err != nil {
-			return fmt.Errorf("prepare the task's working copy: %w", err)
+			return fmt.Errorf("prepare the role's working copy: %w", err)
 		}
 		dir = task.Dir
 	}
 	if err := os.Chdir(dir); err != nil {
+		if confirmed {
+			return fmt.Errorf("start the role in %s: %w: %w", dir, workspace.ErrWorkspaceUnopenable, err)
+		}
 		return fmt.Errorf("start the role in %s: %w", dir, err)
 	}
 	return nil
 }
 
-func provisionOutsideRepository(ctx context.Context, dir, name string) error {
+func provisionOutsideRepository(ctx context.Context, dir, name string, target workspace.Checkout) (string, error) {
 	repo, err := ghrepo.Parse("the outside task repository", name)
 	if err != nil {
-		return err
+		return "", err
 	}
 	const root = workspace.VirtualStateDir
 	issue := os.Getenv("LEGION_ISSUE")
 	where, err := workspace.Location(root, repo, issue)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if where.Dir != dir {
-		return fmt.Errorf("the task names workspace %s and repository %s, whose workspace is %s", dir, repo, where.Dir)
+		return "", fmt.Errorf("the task names workspace %s and repository %s, whose workspace is %s", dir, repo, where.Dir)
 	}
 	git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
 	if git == "" || jj == "" {
-		return errors.New("the task's repository needs the pod's Git and Jujutsu executables")
+		return "", errors.New("the task's repository needs the pod's Git and Jujutsu executables")
 	}
 	origin, err := workspace.GitOriginFrom(os.LookupEnv)
 	if err != nil {
-		return err
+		return "", err
 	}
 	log := func(line string) { fmt.Fprintln(os.Stderr, "role-init: "+line) }
 	token := func() (string, error) { return ghconfig.DirToken(os.Getenv("GH_CONFIG_DIR")) }
 	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
 		map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
-	_, err = workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
+	copy, err := workspace.ProvisionOutsideRepository(ctx, run, workspace.Request{
 		StateDir: root, Repo: repo, Issue: issue, DefaultBranch: os.Getenv(workspace.TaskDefaultBranchVariable),
 		CredentialHelper: workspace.GitHubCredentialHelper,
-		Source: workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
-		Log: log, Origin: origin,
-	})
-	return err
+		Source:           workspace.ForIssuePod(token, os.TempDir(), "", "", clock.Real(), 0, procgroup.NoReaper, log),
+		Log:              log, Origin: origin,
+	}, target)
+	return copy.Dir, err
 }
 
 func prepareReviewObjects(ctx context.Context, dir string) error {

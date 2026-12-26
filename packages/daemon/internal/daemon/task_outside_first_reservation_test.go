@@ -371,6 +371,177 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 	check("", 2)
 }
 
+func TestObservedOutsideWorkspaceFailureEndsWithItsResult(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"first_end", "concurrent_release", "executing_team_releases_first", "launcher_exit_before_claim_record"} {
+		t.Run(stage, func(t *testing.T) {
+			checkObservedOutsideWorkspaceFailure(t, stage)
+		})
+	}
+}
+
+func checkObservedOutsideWorkspaceFailure(t *testing.T, stage string) {
+	t.Helper()
+	ctx := t.Context()
+	launcherOnly := stage == "launcher_exit_before_claim_record"
+	releaseFirst := stage == "executing_team_releases_first" || launcherOnly
+	st, take := newOutsideBeforeReservation(t)
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store = st, st
+	worker, err := claim.NewToken(rig.project, custodyTestIssue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerClaim := supervise.Claim{Token: worker, Issue: custodyTestIssue, Project: rig.project,
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1}
+	if err := st.AdmitTaskClaim(ctx, workerClaim); err != nil {
+		t.Fatal(err)
+	}
+	identity := claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt, Launch: 1}
+	launch, err := st.ReserveTaskLaunch(ctx, identity, take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: worker, Incarnation: runtime.SandboxIncarnation("team-pod", 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "team", PodUID: "team-pod",
+			Container: runtime.IssuePodContainer, Generation: 1, TaskRepository: "example/project"}}
+	if err := st.BindTaskProcessAt(ctx, launch, loc); err != nil {
+		t.Fatal(err)
+	}
+	ended := time.Now()
+	if !launcherOnly {
+		workerClaim.State, workerClaim.Locator, workerClaim.EndKeptTask = supervise.StateQueued, &loc, true
+		workerClaim.ProcessEnded = supervise.EndedProcess{At: ended, Generation: 1, Incarnation: loc.Incarnation}
+		workerClaim.EndedWork = supervise.EndedWork{At: ended, Generation: 1, Cause: "its workspace could not be opened",
+			Death: runtime.DeathWorkspaceUnopenable, Died: true}
+		if over, err := st.PutClaim(ctx, workerClaim); err != nil || over {
+			t.Fatalf("persist the observed end: over=%t, error=%v", over, err)
+		}
+	}
+	kept, present, err := st.ReadClaim(ctx, worker)
+	if err != nil || !present || kept.State != workerClaim.State ||
+		kept.ProcessEndedAt().IsZero() != launcherOnly || kept.EndedWork.Death != workerClaim.EndedWork.Death {
+		t.Fatalf("persisted claim state=%s, ended=%+v, work=%+v, present=%t, error=%v",
+			kept.State, kept.ProcessEnded, kept.EndedWork, present, err)
+	}
+	saved, err := st.ReadTaskLaunch(ctx, identity, take.TeamRun)
+	if err != nil || saved.ProcessLocator == nil || saved.ProcessLocator.Incarnation != loc.Incarnation ||
+		saved.EndedAt != nil || saved.ProcessGeneration != 1 || saved.Session != "" {
+		t.Fatalf("before reconciliation got launch %+v, %v; want an active exact launch without a session", saved, err)
+	}
+	if stage == "first_end" {
+		if _, err := st.Pool().Exec(ctx, `create function check_outside_workspace_end() returns trigger language plpgsql as $$
+		begin
+			if not exists (select 1 from task_agent_launches where binding_id = new.binding_id
+				and end_result = 'workspace_unopenable' and process_generation = 0) then
+				raise exception 'the first durable outside end lost its workspace setup result';
+			end if;
+			return new;
+		end $$;
+		create constraint trigger check_outside_workspace_end after update on task_agent_launches
+			deferrable initially deferred for each row
+			when (old.issue = 'SOURCE-7' and old.ended_at is null and new.ended_at is not null)
+			execute function check_outside_workspace_end()`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stopped atomic.Int32
+	fixture := &outsideScopeFixture{Runtime: rig.rt, prove: func(ctx context.Context, target runtime.Locator, generation uint64) error {
+		if target.Claim != worker || target.Incarnation != loc.Incarnation || generation != 1 {
+			return fmt.Errorf("stopped scope %s/%s/%d, want the saved process", target.Claim, target.Incarnation, generation)
+		}
+		stopped.Add(1)
+		if stage == "concurrent_release" {
+			if err := st.RecordObservedTaskExit(ctx, saved, runtime.Observation{Locator: loc, Kind: runtime.Gone, At: ended}); err != nil {
+				return fmt.Errorf("record concurrent release: %w", err)
+			}
+			return errors.New("the concurrent release already stopped the scope")
+		}
+		return nil
+	}}
+	rig.sup.deps.Runtime = fixture
+	if launcherOnly {
+		rig.sup.deps.Runtime = outsideWorkspaceExitFixture{outsideScopeFixture: fixture, observe: func(located runtime.Locator) (runtime.Observation, error) {
+			if stopped.Load() != 1 || located.Claim != worker || located.Incarnation != loc.Incarnation {
+				return runtime.Observation{}, fmt.Errorf("probe before exact scope stop or for the wrong process: %+v", located)
+			}
+			return runtime.Observation{Locator: loc, Kind: runtime.Gone, At: ended,
+				Cause: runtime.DeathCause{Kind: runtime.DeathWorkspaceUnopenable}}, nil
+		}}
+	}
+	var ends, opens atomic.Int32
+	path := "/api/v2/issues/" + take.Issue + "/runs/" + identity.Attempt + "/launches/1"
+	const releaseID = "fixture-team-release"
+	openPath := "/api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/open"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if releaseFirst && r.Method == http.MethodPost && r.URL.Path == openPath {
+			var proof dispatch.TaskReleaseOpen
+			decodeErr := json.NewDecoder(r.Body).Decode(&proof)
+			if decodeErr != nil || proof.TeamRun != take.TeamRun || proof.ReleaseID != releaseID ||
+				proof.Ended == nil || len(proof.Ended) != 0 || ends.Load() != 1 {
+				t.Errorf("Open proof = %+v, %v, after %d typed retirements; want one typed retirement before Open", proof, decodeErr, ends.Load())
+			}
+			opens.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(dispatch.TaskRelease{Task: take.Task, ReleaseID: releaseID})
+			return
+		}
+		if r.Method != http.MethodDelete || r.URL.Path != path || r.URL.Query().Get("result") != report.WorkspaceUnopenable ||
+			r.Header.Get("X-Dispatch-Task-Binding") != launch.BindingID {
+			t.Errorf("unexpected retirement %s %s", r.Method, r.URL)
+			http.Error(w, "expected the exact workspace-open retirement", http.StatusBadRequest)
+			return
+		}
+		durable, err := st.ReadTaskLaunch(r.Context(), identity, take.TeamRun)
+		if err != nil || durable.EndedAt == nil || durable.EndResult != report.WorkspaceUnopenable || durable.ProcessGeneration != 0 {
+			t.Errorf("typed retirement preceded the durable workspace-open result: launch=%+v, error=%v", durable, err)
+		}
+		ends.Add(1)
+		if releaseFirst {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(report.Retirement{Result: report.WorkspaceUnopenable})
+			return
+		}
+		// Keep this attempt ended so this test exercises no replacement launch.
+		http.Error(w, "retirement acknowledgement withheld", http.StatusConflict)
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{supervisor: rig.sup},
+		dispatch: client, dispatchProject: "LEGION", projectID: rig.project}
+	if releaseFirst {
+		err = w.openTaskGrant(ctx, client, take.Issue, take.TeamRun, dispatch.TaskRelease{
+			Task: take.Task, ReleaseID: releaseID,
+			Launches: []dispatch.TaskLaunchEnd{{Attempt: identity.Attempt, Number: identity.Launch, BindingID: launch.BindingID}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opens.Load() != 1 {
+			t.Fatalf("sent %d Open requests, want one", opens.Load())
+		}
+	} else {
+		snapshot := outsideBeforeReservationSnapshot(take, true)
+		err = w.runSelectedTask(ctx, client, snapshot, snapshot.Tasks[0], snapshot.Attempts[0])
+	}
+	if ends.Load() != 1 || stopped.Load() != 1 {
+		t.Fatalf("observed stops=%d and exact retirements=%d, error=%v; want one of each", stopped.Load(), ends.Load(), err)
+	}
+	saved, err = st.ReadTaskLaunch(ctx, identity, take.TeamRun)
+	if err != nil || saved.EndedAt == nil || saved.ProcessGeneration != 0 || saved.EndResult != report.WorkspaceUnopenable {
+		t.Fatalf("first durable outside end = %+v, %v; want the workspace-open result", saved, err)
+	}
+}
+
+type outsideWorkspaceExitFixture struct {
+	*outsideScopeFixture
+	observe func(runtime.Locator) (runtime.Observation, error)
+}
+
+func (r outsideWorkspaceExitFixture) Probe(_ context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	return r.observe(loc)
+}
+
 func TestOutsideTaskResumeAfterConfirmedOpenWithPrivateSource(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

@@ -318,6 +318,7 @@ const (
 
 const RoleInitSetupFailedExit = 71
 const RoleInitMissingCheckoutExit = 72
+const RoleInitWorkspaceUnopenableExit = 73
 
 func (c RoleInitConfig) validate() error {
 	if err := c.RoleCover.validate("role-init"); err != nil {

@@ -261,7 +261,7 @@ func TestARelaunchOfAPlacedTaskStartsInItsBindingsPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &placedRelaunchClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}}
-	w := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	amended := "issue"
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
@@ -674,6 +674,7 @@ func (*architectPlacedClient) RetireReportLaunch(context.Context, string, string
 // names no working copy of the task's own, and the daemon's record names the copy it ran in.
 func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 	t.Parallel()
+	const repository = "acme/widgets"
 	for _, tc := range []struct {
 		name    string
 		agent   string
@@ -694,7 +695,10 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim = st.HasTaskClaim
-			r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners}
+			r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
+				repository: func(context.Context, string) (launchRepository, error) {
+					return launchRepository{Repo: ghrepo.MustParse(repository), DefaultBranch: "main"}, nil
+				}}
 			owner, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleArchitect)
 			if err != nil {
 				t.Fatal(err)
@@ -730,7 +734,7 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 			}
 			worktree := "worktree"
 			attempts := []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
-				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: tc.agent, Workspace: &worktree}}}
+				Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: tc.agent, Repository: repository, Workspace: &worktree}}}
 			if tc.earlier {
 				earlier, err := st.ReserveTaskTake(ctx, custodyTestIssue, "plan", 4)
 				if err != nil {
@@ -753,13 +757,13 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 				attempts = append(attempts, dispatch.WorkflowAttempt{ID: earlierArchitectAttempt, TaskKey: "plan", TeamRun: earlier.TeamRun, Current: true,
 					Definition: dispatch.WorkflowTask{ID: "plan", Role: "architect"},
 					Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: live.Session,
-						Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue}}},
+						Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repository}}},
 					Report: &report.Receipt{ID: "plan-report", Issue: custodyTestIssue, Run: earlierArchitectAttempt, Launch: 1,
 						Session: live.Session, Status: report.Accepted}})
 			}
 			client := &architectPlacedClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun},
 				placement: report.Placement{Workspace: "worktree", PlaceKey: custodyTestIssue + "/build",
-					Repository: "acme/widgets", Revision: placedRevision}, sessions: map[string]string{}}
+					Repository: repository, Revision: placedRevision}, sessions: map[string]string{}}
 			logs := &syncBuffer{}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
 				outbox: &outbox{supervisor: r.sup}, log: slog.New(slog.NewJSONHandler(logs, nil))}
@@ -798,6 +802,70 @@ func TestAPlacedTaskTheOwnerOwnsRunsInTheArchitectsLiveSession(t *testing.T) {
 				t.Errorf("the daemon's record of the launch is %q, want a line naming the issue's copy and the session %s", recorded, live.Session)
 			}
 		})
+	}
+}
+
+func TestAPlacedTaskDoesNotBindAnArchitectWithNoRecordedRepository(t *testing.T) {
+	t.Parallel()
+	t.Run("repository known before confirmation", func(t *testing.T) {
+		t.Parallel()
+		checkPlacedTaskDoesNotBindArchitect(t, "acme/widgets")
+	})
+	t.Run("repository learned from confirmation", func(t *testing.T) {
+		t.Parallel()
+		checkPlacedTaskDoesNotBindArchitect(t, "")
+	})
+}
+
+func checkPlacedTaskDoesNotBindArchitect(t *testing.T, requestedRepository string) {
+	t.Helper()
+	ctx := t.Context()
+	const repository = "acme/widgets"
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim = st.HasTaskClaim
+	owner, err := claim.NewToken(r.project, custodyTestIssue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifetime, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "legacy-architect-session"
+	if _, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{
+		Token: owner, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: lifetime.Epoch,
+		Role: claim.RoleArchitect, State: supervise.StateReady, Session: session, Generation: 2,
+		Locator: &runtime.Locator{Claim: owner, Incarnation: "legacy-architect-process"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.conns.Register(owner, fake.NewConn())
+	r.rt.ScriptProbeOf(owner, fake.ProbeResult{Kind: runtime.Gone})
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	placement := report.Placement{Workspace: "worktree", PlaceKey: custodyTestIssue + "/build",
+		Repository: repository, Revision: placedRevision}
+	client := &architectPlacedClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun},
+		placement: placement, sessions: map[string]string{}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: r.sup}}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true,
+		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: requestedRepository, Workspace: &placement.Workspace}}
+	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	err = w.launchSelectedTask(ctx, dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{attempt}}, slot)
+	if got, attempted := client.sessions[custodyTestAttempt]; !attempted || got != "" {
+		t.Fatalf("confirmation used session %q, attempted %t, launch returned %v; want a fresh launch", got, attempted, err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
