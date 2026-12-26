@@ -396,8 +396,6 @@ type Client struct {
 	severable                   atomic.Pointer[severableConnection]
 	js                          nats.JetStreamContext
 	publisher                   *asyncPublisher
-	waitLifeOnce                sync.Once
-	waitLife                    context.Context
 	urls                        []string
 	name                        string
 	logger                      *slog.Logger
@@ -770,7 +768,7 @@ func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	if err != nil || c.effectiveRequestWait().end.IsZero() {
 		return js, err
 	}
-	return retainJetStream(js, c, c.retainedWaitLifetime())
+	return retainJetStream(js, c, context.Background())
 }
 
 func (c *Client) customAcknowledgementClock() bool {

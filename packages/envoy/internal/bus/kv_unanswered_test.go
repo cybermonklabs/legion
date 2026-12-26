@@ -423,9 +423,9 @@ func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {
 	}
 }
 
-func unansweredKeyValue(t *testing.T, relay *testnats.UnansweredRelay, fake *clocktest.Fake) (*nats.Conn, nats.JetStreamContext, nats.KeyValue) {
+func unansweredKeyValue(t *testing.T, relay *testnats.UnansweredRelay, fake *clocktest.Fake, options ...ConnectOption) (*nats.Conn, nats.JetStreamContext, nats.KeyValue) {
 	t.Helper()
-	conn, js := relayedJetStream(t, relay, fake)
+	conn, js := relayedJetStream(t, relay, fake, options...)
 	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: unansweredBucket, Storage: nats.MemoryStorage})
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
@@ -484,7 +484,7 @@ func TestAnUnansweredHandleOpenOffAStartIsSentOnce(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), openSubject(unansweredBucket))
-	conn, _, kv := unansweredKeyValue(t, relay, fake)
+	conn, _, kv := unansweredKeyValue(t, relay, fake, WithFallbackWaitUntil(clock.Deadline{}))
 
 	relay.Arm(1)
 	opened := runCall(func() (KeyValue, error) { return WrapKeyValue(conn, kv) })

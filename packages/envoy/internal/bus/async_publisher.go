@@ -41,11 +41,6 @@ func (c *Client) newAsyncPublisher(conn *nats.Conn) (*asyncPublisher, error) {
 	}, nil
 }
 
-func (c *Client) retainedWaitLifetime() context.Context {
-	c.waitLifeOnce.Do(func() { c.waitLife, _ = c.untilStopped() })
-	return c.waitLife
-}
-
 func (p *asyncPublisher) retire() <-chan struct{} {
 	p.once.Do(func() {
 		p.mu.Lock()

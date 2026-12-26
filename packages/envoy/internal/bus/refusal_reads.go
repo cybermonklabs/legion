@@ -56,7 +56,7 @@ func refusalCall[T any](r refusalReads, ctx context.Context, send func(refusalRe
 		ctx, cancel = retained.context(ctx, retained.request)
 		defer cancel()
 	}
-	return watchedRequest(namedRequests{conn: r.conn, unwatched: r.unwatched, retained: retained}, ctx, func() (T, error) {
+	return namedCall(namedRequests{conn: r.conn, unwatched: r.unwatched, retained: retained}, ctx, func() (T, error) {
 		r.unwatched = true
 		r.JetStreamContext = unwatchedJetStream(r.JetStreamContext)
 		return send(r)
