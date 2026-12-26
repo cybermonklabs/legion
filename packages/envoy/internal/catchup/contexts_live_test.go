@@ -1847,7 +1847,7 @@ func publishesOn(t *testing.T, r *rig, subject string) func() int {
 	r.replicas.mu.Lock()
 	before := make(map[*replica]int, len(r.replicas.all))
 	for _, p := range r.replicas.all {
-		before[p] = p.count(t, subject)
+		before[p] = countOf(p.subjects(t), subject)
 	}
 	r.replicas.mu.Unlock()
 	return func() int {
@@ -1856,7 +1856,7 @@ func publishesOn(t *testing.T, r *rig, subject string) func() int {
 		defer r.replicas.mu.Unlock()
 		n := 0
 		for _, p := range r.replicas.all {
-			n += p.count(t, subject) - before[p]
+			n += countOf(p.subjects(t), subject) - before[p]
 		}
 		return n
 	}
@@ -1967,6 +1967,54 @@ func TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered(t *testin
 			t.Errorf("a found registration's retry over the lost head was challenged %+v, want unknown", challenge.Challenge)
 		}
 	}
+	subject := "$KV." + native.ContextRecordsBucket + ".fixture_observation"
+	quiet := publishesOn(t, r, subject+"_untouched")
+	r.replicas.mu.Lock()
+	existing := slices.Clone(r.replicas.all)
+	r.replicas.mu.Unlock()
+	var writers []jetstream.JetStream
+	for _, p := range existing {
+		for _, proxy := range []*testnats.Proxy{p.proxy, p.pinned} {
+			conn := testnats.Connect(t, proxy.URL(), r.cluster.Writer.Options(t)...)
+			t.Cleanup(conn.Close)
+			js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.Publish(testnats.Context(t), subject, []byte("before")); err != nil {
+				t.Fatal(err)
+			}
+			writers = append(writers, js)
+		}
+	}
+	observed := publishesOn(t, r, subject)
+	for _, js := range writers {
+		if _, err := js.Publish(testnats.Context(t), subject, []byte("after")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := r.start("observer-later", 2, replicaConfig{})
+	for _, proxy := range []*testnats.Proxy{later.proxy, later.pinned} {
+		conn := testnats.Connect(t, proxy.URL(), r.cluster.Writer.Options(t)...)
+		t.Cleanup(conn.Close)
+		js, err := jetstream.New(conn, testnats.RequestTimeout(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.Publish(testnats.Context(t), subject, []byte("later replica")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if n := observed(); n != 6 {
+			t.Errorf("the all-replica recorder control counted %d publications, want exactly 6 after its snapshot", n)
+		}
+		if n := quiet(); n != 0 {
+			t.Errorf("the no-write recorder control counted %d publications, want exactly 0", n)
+		}
+	}
+	t.Log("recorder control finished two existing replicas and one later replica on both connection recorders")
+
 }
 
 // lostUnconfirmed writes, as a test identity, mark as the lost member of c's head over a
