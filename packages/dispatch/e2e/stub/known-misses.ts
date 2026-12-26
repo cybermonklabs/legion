@@ -36,19 +36,18 @@ function sortedQuery(search: string): string {
   const pairs = search
     .slice(1)
     .split("&")
-    .filter((pair) => pair !== "")
     .map((pair, index) => ({ index, name: decodedName(pair), pair }));
   pairs.sort((left, right) =>
     left.name === right.name ? left.index - right.index : left.name < right.name ? -1 : 1
   );
-  return pairs.length === 0 ? "" : `?${pairs.map(({ pair }) => pair).join("&")}`;
+  return search === "" ? "" : `?${pairs.map(({ pair }) => pair).join("&")}`;
 }
 
 export type RequestBody = string | Uint8Array | null | undefined;
 
 export function requestKey(method: string, url: string, body?: RequestBody): string {
   const parsed = new URL(url);
-  const read = `${method.toUpperCase()} ${parsed.pathname}${sortedQuery(parsed.search)}`;
+  const read = `${method.toUpperCase()} //${parsed.hostname}${parsed.pathname}${sortedQuery(parsed.search)}`;
   const empty = body === undefined || body === null || body.length === 0;
   if (empty) return read;
   return `${read} body:${createHash("sha256").update(body).digest("hex")}`;

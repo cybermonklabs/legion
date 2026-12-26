@@ -23,7 +23,7 @@ import { stubbed } from "./stub/stub-test";
 
 const abortsUnanswered = knownMisses({
   project: "stub",
-  request: "GET /api/v1/issues/CORE-999/asks?state=open",
+  request: "GET //127.0.0.1/api/v1/issues/CORE-999/asks?state=open",
   row: "issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes",
 });
 

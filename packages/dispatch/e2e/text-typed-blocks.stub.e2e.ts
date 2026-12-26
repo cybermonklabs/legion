@@ -23,7 +23,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses({
   project: "stub",
   request:
-    "GET /api/v1/issues/CORE-1/asks?document=3f580a91-0841-4735-bb7c-180654c3b93a&include_issue_open=1&state=all",
+    "GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=3f580a91-0841-4735-bb7c-180654c3b93a&include_issue_open=1&state=all",
   row: "a comment's ask block shows the decision card",
 });
 

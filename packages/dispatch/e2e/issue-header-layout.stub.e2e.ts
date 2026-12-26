@@ -16,25 +16,25 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET /api/v1/asks/3f8a4ec3-208f-4bd0-9333-2c437087923c",
+    request: "GET //127.0.0.1/api/v1/asks/3f8a4ec3-208f-4bd0-9333-2c437087923c",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
   },
   {
     project: "stub",
     request:
-      "GET /api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F3f8a4ec3-208f-4bd0-9333-2c437087923c",
+      "GET //127.0.0.1/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F3f8a4ec3-208f-4bd0-9333-2c437087923c",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
   },
   {
     project: "stub",
     request:
-      "PUT /api/v1/me/issues/CORE-1/state body:d754cbe1ba52cbc7130eeb98fcd0ac621fd1ae85c67ee4ee7937338d077f228b",
+      "PUT //127.0.0.1/api/v1/me/issues/CORE-1/state body:d754cbe1ba52cbc7130eeb98fcd0ac621fd1ae85c67ee4ee7937338d077f228b",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
   },
   {
     project: "stub",
     request:
-      "PUT /api/v1/me/issues/CORE-1/state body:f2122825ce102ce61460f4f00981d1bac71bf9225868a2a1bdb3f0c8451183db",
+      "PUT //127.0.0.1/api/v1/me/issues/CORE-1/state body:f2122825ce102ce61460f4f00981d1bac71bf9225868a2a1bdb3f0c8451183db",
     row: "every issue tab lies inside the tab list and the viewport, and opens its panel, at 360 and 1280 px",
   }
 );

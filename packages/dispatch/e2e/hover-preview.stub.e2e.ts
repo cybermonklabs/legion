@@ -22,77 +22,77 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET /api/v1/issues/CORE-2/asks?document=39b3aacb-51c6-4f2f-8c1b-1fd49e7e59b8&include_issue_open=1&state=all",
+      "GET //127.0.0.1/api/v1/issues/CORE-2/asks?document=39b3aacb-51c6-4f2f-8c1b-1fd49e7e59b8&include_issue_open=1&state=all",
     row: "a card survives a held-button drag that leaves its reference and comes back",
   },
   {
     project: "stub",
     request:
-      "GET /api/v1/issues/CORE-2/asks?document=3ce136d5-afbc-4f39-a96d-f1bb21f6e508&include_issue_open=1&state=all",
+      "GET //127.0.0.1/api/v1/issues/CORE-2/asks?document=3ce136d5-afbc-4f39-a96d-f1bb21f6e508&include_issue_open=1&state=all",
     row: "a card survives a held-button move from the card back onto its reference",
   },
   {
     project: "stub",
-    request: "GET /api/v1/artifacts/396cbd48-59cb-446f-a490-dd7fcdadb444/blocks",
+    request: "GET //127.0.0.1/api/v1/artifacts/396cbd48-59cb-446f-a490-dd7fcdadb444/blocks",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
     request:
-      "GET /api/v1/issues/CORE-1/asks?document=396cbd48-59cb-446f-a490-dd7fcdadb444&include_issue_open=1&state=all",
+      "GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=396cbd48-59cb-446f-a490-dd7fcdadb444&include_issue_open=1&state=all",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
     request:
-      "GET /api/v1/issues/CORE-1/comments?artifact=396cbd48-59cb-446f-a490-dd7fcdadb444&limit=100&order=activity",
+      "GET //127.0.0.1/api/v1/issues/CORE-1/comments?artifact=396cbd48-59cb-446f-a490-dd7fcdadb444&limit=100&order=activity",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
-    request: "GET /api/v1/issues/CORE-1/coverage",
+    request: "GET //127.0.0.1/api/v1/issues/CORE-1/coverage",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
-    request: "GET /api/v1/issues/CORE-1/decisions?view=spec-marks",
+    request: "GET //127.0.0.1/api/v1/issues/CORE-1/decisions?view=spec-marks",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
-    request: "GET /api/v1/issues/CORE-1/subscribers",
+    request: "GET //127.0.0.1/api/v1/issues/CORE-1/subscribers",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
-    request: "GET /api/v1/issues?open=true&project=CORE",
+    request: "GET //127.0.0.1/api/v1/issues?open=true&project=CORE",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
-    request: "GET /api/v1/me/documents/396cbd48-59cb-446f-a490-dd7fcdadb444/read",
+    request: "GET //127.0.0.1/api/v1/me/documents/396cbd48-59cb-446f-a490-dd7fcdadb444/read",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
-    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+    request: "GET //127.0.0.1/api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
-    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+    request: "GET //127.0.0.1/api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
     row: "hovering a board card previews the issue and moving onto the card keeps it open",
   },
   {
     project: "stub",
     request:
-      "GET /api/v1/issues/CORE-2/asks?document=f6d19746-94c9-4071-8acb-475066d90522&include_issue_open=1&state=all",
+      "GET //127.0.0.1/api/v1/issues/CORE-2/asks?document=f6d19746-94c9-4071-8acb-475066d90522&include_issue_open=1&state=all",
     row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
   },
   {
     project: "stub",
     request:
-      "PUT /api/v1/me/issues/CORE-2/state body:e1af0a1110da8c4086e0b464cd1a92c577ebc4eb2d9ba82e02115af8469db725",
+      "PUT //127.0.0.1/api/v1/me/issues/CORE-2/state body:e1af0a1110da8c4086e0b464cd1a92c577ebc4eb2d9ba82e02115af8469db725",
     row: "hovering a dispatch:// reference in a comment previews the target issue; Escape closes it",
   }
 );

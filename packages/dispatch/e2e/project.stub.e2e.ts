@@ -17,7 +17,7 @@ import { assertPageFits } from "./unclipped";
 const abortsUnanswered = knownMisses({
   project: "stub",
   request:
-    "GET /api/v1/issues/CORE-1/asks?document=eb3a2821-b4bd-4639-b3bc-76bfb8769fa6&include_issue_open=1&state=all",
+    "GET //127.0.0.1/api/v1/issues/CORE-1/asks?document=eb3a2821-b4bd-4639-b3bc-76bfb8769fa6&include_issue_open=1&state=all",
   row: "an issue's Artifacts tab lists its reference closure and a document page lists its referrers",
 });
 

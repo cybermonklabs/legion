@@ -19,22 +19,22 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
+    request: "GET //127.0.0.1/api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   },
   {
     project: "stub",
-    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
+    request: "GET //127.0.0.1/api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   },
   {
     project: "stub",
-    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
+    request: "GET //127.0.0.1/api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   },
   {
     project: "stub",
-    request: "GET /api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
+    request: "GET //127.0.0.1/api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
     row: "the Board lists its own roving keys once: the List's are not registered while it shows",
   }
 );
