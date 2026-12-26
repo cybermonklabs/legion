@@ -7,6 +7,8 @@ export interface RouteEntry {
   readonly redirectTo?: string;
   readonly screen?: string;
   readonly markdown?: true;
+  /** The route's page is behind this preview, so nothing of it loads before a reader turns it on. */
+  readonly preview?: "issues.across";
 }
 
 export const ROUTES = [
@@ -112,6 +114,7 @@ export const ROUTES = [
     module: "features/issues-across/IssuesAcrossPage.tsx",
     component: "IssuesAcrossPage",
     load: "lazy",
+    preview: "issues.across",
   },
   {
     id: "priorities",

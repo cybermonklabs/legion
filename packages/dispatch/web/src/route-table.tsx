@@ -4,6 +4,7 @@ import { matchRoutes } from "react-router-dom";
 import { LiveViewRoute } from "./features/agent-view/MountedLiveViews";
 import { MachineLoginRoute } from "./features/credentials/MachineLoginRoute";
 import { NotFoundPage } from "./features/shell/NotFoundPage";
+import { previewStoredOn, type UserPreference } from "./features/shell/userPreference";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
 
@@ -82,6 +83,15 @@ const LAZY_ROUTE_COMPONENTS = Object.fromEntries(
   (Object.keys(LAZY_ROUTES) as LazyRouteId[]).map((id) => [id, LAZY_ROUTES[id].component])
 ) as { [K in LazyRouteId]: RouteComponent };
 
+const ROUTE_PREVIEWS = new Map<string, UserPreference>(
+  ROUTES.flatMap((entry) => ("preview" in entry ? [[entry.id, entry.preview] as const] : []))
+);
+
+function previewHoldsOpen(id: string): boolean {
+  const preview = ROUTE_PREVIEWS.get(id);
+  return preview === undefined || previewStoredOn(preview);
+}
+
 function isLazyRoute(id: string): id is LazyRouteId {
   return Object.hasOwn(LAZY_ROUTES, id);
 }
@@ -97,7 +107,10 @@ export function routeAt(pathname: string): { id: string; markdown: boolean } | u
 export function preloadRoute(
   route: { id: string } | undefined
 ): Promise<RouteComponent> | undefined {
-  return route !== undefined && isLazyRoute(route.id) ? LAZY_ROUTES[route.id].preload() : undefined;
+  if (route === undefined || !isLazyRoute(route.id) || !previewHoldsOpen(route.id)) {
+    return undefined;
+  }
+  return LAZY_ROUTES[route.id].preload();
 }
 
 export const ROUTE_COMPONENTS: Record<RouteId, RouteComponent> = {

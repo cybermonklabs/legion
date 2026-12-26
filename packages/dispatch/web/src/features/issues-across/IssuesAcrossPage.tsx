@@ -1,8 +1,9 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { Json200, Op } from "../../api/paths";
+import { whoAmIQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import {
   DataTable,
@@ -182,12 +183,13 @@ function IssuesAcrossTable({
   );
 }
 
-function IssuesAcross(): ReactNode {
+function IssuesAcross({ viewer }: { viewer: string }): ReactNode {
   useDocumentTitle("Issues · Dispatch");
   const issues = useInfiniteQuery({
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
-    queryKey: ["issues-across", "open-rank"],
+    gcTime: 0,
+    queryKey: ["issues-across", viewer, "open-rank"],
     queryFn: ({ pageParam }) =>
       api.get(
         "/api/v2/issues",
@@ -238,5 +240,8 @@ function IssuesAcross(): ReactNode {
 
 export function IssuesAcrossPage(): ReactNode {
   const [shown] = useIssuesAcrossPreview();
-  return shown ? <IssuesAcross /> : <NotFoundPage />;
+  const viewer = useQuery(whoAmIQuery()).data?.login;
+  if (!shown) return <NotFoundPage />;
+  if (viewer === undefined) return <LoadingSkeleton label="Loading open issues" />;
+  return <IssuesAcross key={viewer} viewer={viewer} />;
 }

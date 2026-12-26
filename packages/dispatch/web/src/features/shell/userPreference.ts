@@ -25,6 +25,19 @@ export function userPreferenceStorageKey(login: string, preference: UserPreferen
   return `dispatch.${preference}:${login}`;
 }
 
+/** Whether any reader of this browser has turned a preview on, which no login is needed to read. */
+export function previewStoredOn(preference: UserPreference): boolean {
+  const prefix = `dispatch.${preference}:`;
+  try {
+    for (let index = 0; index < window.localStorage.length; index++) {
+      const key = window.localStorage.key(index);
+      if (key?.startsWith(prefix) === true && window.localStorage.getItem(key) === "on")
+        return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function legacyPinnedAgentsKey(login: string): string {
   return `dispatch.agents.pinned:${login}`;
 }

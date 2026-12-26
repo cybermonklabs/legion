@@ -139,3 +139,16 @@ test("the Inbox loads through the route preloader on both of its entry paths", a
   expect(preloadRoute(routeAt("/credentials"))).toBe(page);
   expect(await page).toBe(InboxPage);
 });
+
+test("T16: a preview route preloads nothing until a reader of this browser turns it on", () => {
+  const key = "dispatch.issues.across:alice";
+  window.localStorage.removeItem(key);
+  try {
+    expect(preloadRoute(routeAt("/issues"))).toBeUndefined();
+    expect(preloadRoute(routeAt("/priorities/zlib"))).toBeDefined();
+    window.localStorage.setItem(key, "on");
+    expect(preloadRoute(routeAt("/issues"))).toBeDefined();
+  } finally {
+    window.localStorage.removeItem(key);
+  }
+});
