@@ -208,9 +208,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("Legion keeps %s in active = %v and out of the waiting line %v once its gate opened; an issue waiting on another "+
 			"holds no slot and stands in the line\nstate %s", free, state.Admission.Active, state.Admission.Waiting, body)
 	}
-	if waits, ok := blockedOn(state, free); !ok || !slices.Equal(waits, []string{pending}) {
-		t.Fatalf("the state's admission.blocked is %v once the gate of %s opened; want it named as waiting on %s\nstate %s",
-			state.Admission.Blocked, free, pending, body)
+	if waits, ok := blockedOn(state, free); !ok || len(waits) != 0 {
+		t.Fatalf("the state's admission.blocked is %v once the gate of %s opened; want %s listed as blocked with no blocker named (R68)\nstate %s",
+			state.Admission.Blocked, free, free, body)
 	}
 
 	setDispatchStatus(t, baseURL, pending, "done")
