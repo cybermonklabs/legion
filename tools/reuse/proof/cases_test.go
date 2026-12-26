@@ -3,6 +3,7 @@ package proof
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,15 @@ const (
 	otherKind
 )
 
+type genFault int
+
+const (
+	noFault genFault = iota
+	dropForeignRecords
+	foreignLast
+	dropAbsentReads
+)
+
 type genRecord struct {
 	complete   bool
 	result     string
@@ -46,28 +56,6 @@ type genRecord struct {
 }
 
 func (r genRecord) resultToken() string { return string(r.resultKind) + "~" + r.result }
-
-func (r genRecord) holds(world map[string]genAnswer) bool {
-	for _, rd := range r.reads {
-		if rd.answer != worldAnswer(world, rd.question) {
-			return false
-		}
-	}
-	return true
-}
-
-func (r genRecord) wouldWin(world map[string]genAnswer) bool {
-	return r.complete && r.holds(world)
-}
-
-func (r genRecord) mismatchAt(world map[string]genAnswer) (int, bool) {
-	for k, rd := range r.reads {
-		if rd.answer != worldAnswer(world, rd.question) {
-			return k, true
-		}
-	}
-	return 0, false
-}
 
 func worldAnswer(world map[string]genAnswer, q string) genAnswer {
 	if a, ok := world[q]; ok {
@@ -79,10 +67,12 @@ func worldAnswer(world map[string]genAnswer, q string) genAnswer {
 type genCase struct {
 	id      string
 	kind    reuse.UnitKind
+	name    []string
 	world   map[string]genAnswer
 	order   []string
 	records []genRecord
 	oneRun  bool
+	fault   genFault
 }
 
 func (c genCase) runOf(i int) string {
@@ -92,17 +82,26 @@ func (c genCase) runOf(i int) string {
 	return "run-" + c.id + "-" + strconv.Itoa(i)
 }
 
-func (c genCase) unit() reuse.Unit { return reuse.Unit{Kind: c.kind, Name: []string{c.id}} }
+func (c genCase) unit() reuse.Unit { return reuse.Unit{Kind: c.kind, Name: c.name} }
 
 func (c genCase) unitOf(r genRecord) reuse.Unit {
 	switch r.foreign {
 	case otherName:
-		return reuse.Unit{Kind: c.kind, Name: []string{c.id, "other"}}
+		return reuse.Unit{Kind: c.kind, Name: foreignName(c.name)}
 	case otherKind:
-		return reuse.Unit{Kind: otherKindThan(c.kind), Name: []string{c.id}}
+		return reuse.Unit{Kind: otherKindThan(c.kind), Name: c.name}
 	default:
 		return c.unit()
 	}
+}
+
+func foreignName(name []string) []string {
+	other := slices.Clone(name)
+	if len(other) == 1 {
+		return append(other, "other")
+	}
+	other[len(other)-2] = "other"
+	return other
 }
 
 func otherKindThan(kind reuse.UnitKind) reuse.UnitKind {
@@ -149,18 +148,29 @@ func (c genCase) request() reuse.Request {
 		answers[questionOf(q)] = a.reuse()
 	}
 	records := make([]reuse.Record, 0, len(c.records))
+	last := make([]reuse.Record, 0, len(c.records))
 	for i, r := range c.records {
+		if r.foreign != ownUnit && c.fault == dropForeignRecords {
+			continue
+		}
 		reads := make([]reuse.Read, 0, len(r.reads))
 		for _, rd := range r.reads {
+			if rd.answer.absent && c.fault == dropAbsentReads {
+				continue
+			}
 			reads = append(reads, reuse.Read{Question: questionOf(rd.question), Answer: rd.answer.reuse()})
 		}
 		result := reuse.Result{Kind: r.resultKind, Hash: r.result}
 		rec := reuse.NewRecord(c.unitOf(r), result, c.runOf(i), "commit-"+c.id, "trusted-writer", reads, r.complete)
+		if r.foreign != ownUnit && c.fault == foreignLast {
+			last = append(last, rec)
+			continue
+		}
 		records = append(records, rec)
 	}
 	return reuse.Request{
 		Unit:      c.unit(),
-		Records:   reuse.RecordSetOf(records...),
+		Records:   reuse.RecordSetOf(append(records, last...)...),
 		Answers:   answers,
 		Trust:     reuse.TrustedWriters{"trusted-writer"},
 		Invalid:   reuse.NoInvalidations(),
@@ -168,31 +178,161 @@ func (c genCase) request() reuse.Request {
 	}
 }
 
-func (c genCase) own() []genRecord {
-	own := make([]genRecord, 0, len(c.records))
-	for _, r := range c.records {
-		if r.foreign == ownUnit {
+func (c genCase) class() string { return sentCaseOf(c.request()).class() }
+
+type sentCase struct {
+	id      string
+	unit    reuse.Unit
+	world   map[string]genAnswer
+	records []sentRecord
+}
+
+type sentRecord struct {
+	unit     reuse.Unit
+	run      string
+	result   string
+	complete bool
+	reads    []genRead
+}
+
+func sentCaseOf(req reuse.Request) sentCase {
+	answers, ok := req.Answers.(reuse.AnswerMap)
+	if !ok {
+		panic("a generated request carries no answer map, so the world it sends cannot be read back")
+	}
+	sent := sentCase{id: req.Unit.Name[0], unit: req.Unit, world: map[string]genAnswer{}}
+	for q, a := range answers {
+		sent.world[tokenOf(q)] = genAnswer{absent: a.Absent, hash: a.Hash}
+	}
+	for _, rec := range req.Records.Records() {
+		held := sentRecord{
+			unit:     rec.Unit,
+			run:      rec.Run,
+			result:   string(rec.Result.Kind) + "~" + rec.Result.Hash,
+			complete: rec.Complete,
+		}
+		for _, read := range rec.Reads {
+			held.reads = append(held.reads, genRead{
+				question: tokenOf(read.Question),
+				answer:   genAnswer{absent: read.Answer.Absent, hash: read.Answer.Hash},
+			})
+		}
+		sent.records = append(sent.records, held)
+	}
+	return sent
+}
+
+func (s sentCase) wire() string {
+	worlds := make([]string, 0, len(s.world))
+	for q, a := range s.world {
+		if a.absent {
+			continue
+		}
+		worlds = append(worlds, q+"="+a.token())
+	}
+	sort.Strings(worlds)
+	own := s.own()
+	recStrs := make([]string, 0, len(own))
+	for _, r := range own {
+		rs := make([]string, 0, len(r.reads))
+		for _, rd := range r.reads {
+			rs = append(rs, rd.question+"="+rd.answer.token())
+		}
+		flag := "0"
+		if r.complete {
+			flag = "1"
+		}
+		recStrs = append(recStrs, flag+":"+r.result+":"+strings.Join(rs, ","))
+	}
+	return s.id + "\t" + strings.Join(worlds, ",") + "\t" + strings.Join(recStrs, ";")
+}
+
+func sameNamedUnit(a, b reuse.Unit) bool {
+	return a.Kind == b.Kind && slices.Equal(a.Name, b.Name)
+}
+
+func (s sentCase) own() []sentRecord {
+	own := make([]sentRecord, 0, len(s.records))
+	for _, r := range s.records {
+		if sameNamedUnit(r.unit, s.unit) {
 			own = append(own, r)
 		}
 	}
 	return own
 }
 
-func (c genCase) chosen() (int, bool) {
-	for i, r := range c.own() {
-		if r.wouldWin(c.world) {
+func (r sentRecord) holds(world map[string]genAnswer) bool {
+	for _, rd := range r.reads {
+		if rd.answer != worldAnswer(world, rd.question) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r sentRecord) wouldWin(world map[string]genAnswer) bool {
+	return r.complete && r.holds(world)
+}
+
+func (r sentRecord) mismatchAt(world map[string]genAnswer) (int, bool) {
+	for k, rd := range r.reads {
+		if rd.answer != worldAnswer(world, rd.question) {
+			return k, true
+		}
+	}
+	return 0, false
+}
+
+func (r sentRecord) becameAnswered(world map[string]genAnswer) bool {
+	for _, rd := range r.reads {
+		if rd.answer.absent && !worldAnswer(world, rd.question).absent {
+			return true
+		}
+	}
+	return false
+}
+
+func (r sentRecord) recordsAnAbsence() bool {
+	for _, rd := range r.reads {
+		if rd.answer.absent {
+			return true
+		}
+	}
+	return false
+}
+
+func (s sentCase) chosen() (int, bool) {
+	for i, r := range s.own() {
+		if r.wouldWin(s.world) {
 			return i, true
 		}
 	}
 	return -1, false
 }
 
-func (c genCase) class() string {
-	own := c.own()
+func (s sentCase) winnerIgnoringTheUnit() (sentRecord, bool) {
+	for _, r := range s.records {
+		if r.wouldWin(s.world) {
+			return r, true
+		}
+	}
+	return sentRecord{}, false
+}
+
+func (s sentCase) examined() []sentRecord {
+	own := s.own()
+	if chosen, ok := s.chosen(); ok {
+		return own[:chosen+1]
+	}
+	return own
+}
+
+func (s sentCase) class() string {
+	own := s.own()
 	if len(own) == 0 {
 		return "no-record"
 	}
-	if _, ok := c.chosen(); ok {
+	if _, ok := s.chosen(); ok {
 		return "reused"
 	}
 	for _, r := range own {
@@ -203,56 +343,68 @@ func (c genCase) class() string {
 	return "incomplete"
 }
 
-func (c genCase) combos() []string {
+func (s sentCase) combos() []string {
 	combos := []string{}
-	add := func(s string) { combos = append(combos, s) }
-	own := c.own()
+	named := map[string]bool{}
+	add := func(s string) {
+		if !named[s] {
+			named[s] = true
+			combos = append(combos, s)
+		}
+	}
+	own := s.own()
+	examined := s.examined()
 	if len(own) == 0 {
 		add("no-record")
 	}
 	if len(own) >= 2 {
 		add("several-records")
-		if c.runsOfOwnRecords() == len(own) {
+		if s.runsOfOwnRecords() == len(own) {
 			add("several-records-of-one-unit")
 		}
 	}
-	for _, r := range own {
+	for _, r := range examined {
 		if len(r.reads) >= 2 {
 			add("several-recorded-reads")
 			break
 		}
 	}
-	for _, r := range own {
-		if recordsAnAbsence(r) {
+	for _, r := range examined {
+		if r.recordsAnAbsence() {
 			add("absent-answer")
+			break
+		}
+	}
+	for _, r := range examined {
+		if r.becameAnswered(s.world) {
+			add("absent-read-now-answered")
 			break
 		}
 	}
 	for kind, combo := range map[reuse.ResultKind]string{reuse.ResultValue: "result-value", reuse.ResultFailure: "result-failure"} {
 		for _, r := range own {
-			if r.resultKind == kind {
+			if strings.HasPrefix(r.result, string(kind)+"~") {
 				add(combo)
 				break
 			}
 		}
 	}
 	if len(own) > 0 {
-		add("kind-" + string(c.kind))
+		add("kind-" + string(s.unit.Kind))
 	}
-	for _, r := range c.records {
-		switch r.foreign {
-		case otherName:
-			if r.wouldWin(c.world) {
-				add("foreign-name-would-win")
-			}
-		case otherKind:
-			if r.wouldWin(c.world) {
-				add("foreign-kind-would-win")
-			}
+	if winner, ok := s.winnerIgnoringTheUnit(); ok && !sameNamedUnit(winner.unit, s.unit) {
+		switch {
+		case winner.unit.Kind != s.unit.Kind:
+			add("foreign-kind-would-win")
+		case len(winner.unit.Name) == len(s.unit.Name):
+			add("foreign-name-would-win")
+			add("foreign-name-of-the-same-length-would-win")
+		default:
+			add("foreign-name-would-win")
 		}
 	}
-	for _, r := range own {
-		at, moved := r.mismatchAt(c.world)
+	for _, r := range examined {
+		at, moved := r.mismatchAt(s.world)
 		if !moved {
 			continue
 		}
@@ -265,7 +417,7 @@ func (c genCase) combos() []string {
 			add("differ-at-a-middle-read")
 		}
 	}
-	chosen, ok := c.chosen()
+	chosen, ok := s.chosen()
 	if !ok {
 		return combos
 	}
@@ -295,7 +447,7 @@ func (c genCase) combos() []string {
 	}
 	for i := chosen + 1; i < len(own); i++ {
 		r := own[i]
-		if r.wouldWin(c.world) && r.resultToken() != own[chosen].resultToken() {
+		if r.wouldWin(s.world) && r.result != own[chosen].result {
 			add("two-holding-records-differ")
 			break
 		}
@@ -303,29 +455,20 @@ func (c genCase) combos() []string {
 	return combos
 }
 
-func (c genCase) runsOfOwnRecords() int {
+func (s sentCase) runsOfOwnRecords() int {
 	runs := map[string]bool{}
-	for _, rec := range c.request().Records.Records() {
-		if rec.Unit.Kind == c.kind && len(rec.Unit.Name) == 1 {
-			runs[rec.Run] = true
-		}
+	for _, r := range s.own() {
+		runs[r.run] = true
 	}
 	return len(runs)
-}
-
-func recordsAnAbsence(r genRecord) bool {
-	for _, rd := range r.reads {
-		if rd.answer.absent {
-			return true
-		}
-	}
-	return false
 }
 
 func questionOf(token string) reuse.Question {
 	kind, name, _ := strings.Cut(token, "_")
 	return reuse.Question{Kind: kind, Name: name}
 }
+
+func tokenOf(q reuse.Question) string { return q.Kind + "_" + q.Name }
 
 var genKinds = []reuse.UnitKind{reuse.UnitTest, reuse.UnitModuleBuild, reuse.UnitPipelineStage, reuse.UnitAnalysisStep}
 
@@ -339,6 +482,10 @@ func generateCases(n int) []genCase {
 		class := classes[i%4]
 		kind := genKinds[(i/4)%4]
 		c := genCase{id: fmt.Sprintf("c%d", i), kind: kind, world: map[string]genAnswer{}}
+		c.name = []string{c.id}
+		if (i/16)%2 == 1 {
+			c.name = []string{c.id, "here", "TestX"}
+		}
 		nq := 1 + rng.IntN(3)
 		for j := range nq {
 			qi++
@@ -366,7 +513,11 @@ func generateCases(n int) []genCase {
 		}
 		differAt := func(at int) []genRead {
 			rs := holdReads()
-			rs[at] = genRead{question: c.order[at], answer: newAnswer()}
+			answer := newAnswer()
+			if i%5 == 0 && !c.world[c.order[at]].absent {
+				answer = genAnswer{absent: true}
+			}
+			rs[at] = genRead{question: c.order[at], answer: answer}
 			return rs
 		}
 		differReads := func(where int) []genRead {
@@ -452,6 +603,7 @@ var requiredCombos = []string{
 	"match-last-of-several",
 	"two-holding-records-differ",
 	"foreign-name-would-win",
+	"foreign-name-of-the-same-length-would-win",
 	"foreign-kind-would-win",
 	"kind-test",
 	"kind-module-build",
@@ -461,6 +613,7 @@ var requiredCombos = []string{
 	"result-failure",
 	"no-record",
 	"absent-answer",
+	"absent-read-now-answered",
 }
 
 type verdict struct {
@@ -470,23 +623,41 @@ type verdict struct {
 
 func (v verdict) String() string { return v.state + ": " + v.reason }
 
-func countCases(cases []genCase) (map[string]int, map[string]int) {
+func sentCases(cases []genCase) []sentCase {
+	sent := make([]sentCase, len(cases))
+	for i, c := range cases {
+		sent[i] = sentCaseOf(c.request())
+	}
+	return sent
+}
+
+func count(sent []sentCase) (map[string]int, map[string]int) {
 	classCount := map[string]int{}
 	comboCount := map[string]int{}
-	for _, c := range cases {
-		classCount[c.class()]++
-		for _, combo := range c.combos() {
+	for _, s := range sent {
+		classCount[s.class()]++
+		for _, combo := range s.combos() {
 			comboCount[combo]++
 		}
 	}
 	return classCount, comboCount
 }
 
+func countCases(cases []genCase) (map[string]int, map[string]int) { return count(sentCases(cases)) }
+
 func judgeCounts(cases []genCase) verdict {
 	if len(cases) < diffCaseMinimum {
 		return verdict{"incomplete", fmt.Sprintf("fewer than %d cases", diffCaseMinimum)}
 	}
-	classCount, comboCount := countCases(cases)
+	sent := sentCases(cases)
+	for i, s := range sent {
+		if line := cases[i].wire(); s.wire() != line {
+			return verdict{"mismatched", fmt.Sprintf(
+				"case %s sends the shipped decision and the proved rule different cases: %q against %q",
+				cases[i].id, s.wire(), line)}
+		}
+	}
+	classCount, comboCount := count(sent)
 	for _, class := range requiredClasses {
 		if classCount[class] < classFloor {
 			return verdict{"incomplete", fmt.Sprintf("class %q has %d cases, under the floor of %d", class, classCount[class], classFloor)}

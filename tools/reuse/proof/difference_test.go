@@ -23,6 +23,9 @@ const (
 // the proved rule give the same decision and result for every generated case. It fails on any
 // disagreement, and reports incomplete (t.Fatal naming the gap) when a class is under its floor or
 // a required combination never occurred, so a run that enumerated nothing cannot read as a pass.
+// Every class and combination is counted from the request the shipped decision receives, read
+// back from it, and a case whose request and whose line for the proved rule describe different
+// cases fails the run: a generator that describes a case it does not send certifies nothing.
 func TestDifferenceShippedMatchesProvedRule(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
