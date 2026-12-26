@@ -18,6 +18,7 @@ import (
 
 const checkoutMarkerFile = "legion-checkout"
 const exactCheckoutCompleteFile = "legion-checkout-complete"
+const exactCreationPendingSuffix = ".legion-exact-creation-pending"
 
 func writeCheckoutMarker(dir string) error {
 	jj, err := openJJ(dir, nil)
@@ -129,23 +130,78 @@ func prepareCheckoutMarker(ctx context.Context, run Runner, workspace Workspace,
 	return true, marked, nil
 }
 
+// The intent is beside the copy so it can be written before workspace add makes the directory.
+func exactCreationPending(dir string) (bool, error) {
+	parent := filepath.Dir(dir)
+	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, parent, parent)
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(fd)
+	name := filepath.Base(dir) + exactCreationPendingSuffix
+	mode, err := rolefile.ModeAt(fd, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !mode.IsRegular() {
+		return false, fmt.Errorf("exact creation intent %s is not a regular file", filepath.Join(parent, name))
+	}
+	return true, nil
+}
+
+func setExactCreationPending(dir string, pending bool) error {
+	parent := filepath.Dir(dir)
+	fd, err := rolefile.OpenDirectory(unix.AT_FDCWD, parent, parent)
+	if !pending && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	directory := os.NewFile(uintptr(fd), parent)
+	defer directory.Close()
+	name := filepath.Base(dir) + exactCreationPendingSuffix
+	if pending {
+		return writeWorkspaceRecord(directory, name, "")
+	}
+	err = rolefile.Unlinkat(fd, name, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func clearExactCheckoutPending(dir string) error {
+	if err := setExactCreationPending(dir, false); err != nil {
+		return err
+	}
+	return removeCheckoutMarker(dir)
+}
+
 func resumeExactCheckout(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
 	marked, err := HasCheckoutMarker(workspace.Dir)
 	if err != nil {
 		return false, err
 	}
-	_, recorded, err := Created(workspace.Dir)
-	if err != nil && !(marked && errors.Is(err, errInvalidCreationRecord)) {
+	pending, err := exactCreationPending(workspace.Dir)
+	if err != nil {
 		return false, err
 	}
-	if recorded && !marked {
+	_, recorded, err := Created(workspace.Dir)
+	if err != nil && !((marked || pending) && errors.Is(err, errInvalidCreationRecord)) {
+		return false, err
+	}
+	if !marked && !pending {
 		return false, nil
 	}
 	complete, err := workspaceRecordExists(workspace.Dir, exactCheckoutCompleteFile)
 	if err != nil {
 		return false, err
 	}
-	if !marked && !complete {
+	if !marked && pending && !complete {
 		if err := writeCheckoutMarker(workspace.Dir); err != nil {
 			return false, err
 		}
@@ -155,8 +211,8 @@ func resumeExactCheckout(ctx context.Context, run Runner, workspace Workspace) (
 			return false, err
 		}
 	}
-	if complete {
-		return false, removeCheckoutMarker(workspace.Dir)
+	if complete || !pending {
+		return false, clearExactCheckoutPending(workspace.Dir)
 	}
 	gitDir, skipped, err := exactCheckoutIndex(ctx, run, workspace)
 	if err != nil {
@@ -179,21 +235,40 @@ func resumeExactCheckout(ctx context.Context, run Runner, workspace Workspace) (
 	return true, nil
 }
 
-func exactCheckoutIndex(ctx context.Context, run Runner, workspace Workspace) (string, []string, error) {
+func exactCheckoutGitDir(ctx context.Context, run Runner, workspace Workspace) (string, error) {
 	pointer, err := readGitdir(filepath.Join(workspace.Dir, ".git"))
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	target, _, err := gitPointerTarget(workspace.Dir, []byte(pointer))
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	owned, _, err := gitWorktreeEntries(workspace.Clone, workspace.Dir)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	if !slices.Contains(owned, target) {
-		return "", nil, fmt.Errorf("workspace %s has no linked Git index at %s", workspace.Dir, target)
+		return "", fmt.Errorf("workspace %s has no linked Git worktree at %s", workspace.Dir, target)
+	}
+	gitDir, err := filepath.EvalSymlinks(filepath.Join(workspace.Clone, ".git"))
+	if err != nil {
+		return "", err
+	}
+	result, err := CacheGit(ctx, run, target, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", fmt.Errorf("open Git worktree %s: %w", workspace.Dir, err)
+	}
+	if common := strings.TrimSuffix(result.Stdout, "\n"); common != gitDir {
+		return "", fmt.Errorf("Git worktree %s opened the common directory %q, expected %s", workspace.Dir, common, gitDir)
+	}
+	return target, nil
+}
+
+func exactCheckoutIndex(ctx context.Context, run Runner, workspace Workspace) (string, []string, error) {
+	target, err := exactCheckoutGitDir(ctx, run, workspace)
+	if err != nil {
+		return "", nil, err
 	}
 	dir, err := rolefile.OpenDirectory(unix.AT_FDCWD, target, target)
 	if err != nil {
@@ -235,7 +310,7 @@ func recordFinishedExactCheckout(dir string) error {
 	if err := writeWorkspaceRecord(jj, exactCheckoutCompleteFile, ""); err != nil {
 		return fmt.Errorf("record completed checkout of %s: %w", dir, err)
 	}
-	return removeCheckoutMarker(dir)
+	return clearExactCheckoutPending(dir)
 }
 
 func finishExactCheckout(ctx context.Context, run Runner, workspace Workspace, bound time.Duration, acquire func(context.Context) (func(), error)) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,9 @@ type Checkout struct {
 }
 
 func (c Checkout) hasRevision() bool { return c.Ref != "" || c.Commit != "" }
+
+// ErrWorkspaceCheckoutPending means attachment found a shared checkout before it finished.
+var ErrWorkspaceCheckoutPending = errors.New("workspace checkout is pending")
 
 // Copy carries any pins made by this call. Reopening a separate copy needs no pins.
 type Copy struct {
@@ -38,7 +42,7 @@ func ProvisionCheckout(ctx context.Context, run Runner, req Request, target Chec
 			return Copy{}, err
 		}
 		if !exists {
-			issue, err = Provision(ctx, run, req)
+			issue, err = provision(ctx, run, req, true)
 			if err != nil {
 				return Copy{}, err
 			}
@@ -50,9 +54,8 @@ func ProvisionCheckout(ctx context.Context, run Runner, req Request, target Chec
 		return Copy{}, err
 	}
 	issue.DefaultBranch = req.DefaultBranch
-	seed := taskCopySeed{lock: req.StoreLock, prepareIssue: func() error {
-		_, err := Provision(ctx, run, req)
-		return err
+	seed := taskCopySeed{lock: req.StoreLock, prepareClone: func() error {
+		return provisionCloneOnly(ctx, run, issue, req)
 	}}
 	return prepareSeparateCheckout(ctx, run, issue, checkoutOrigin(req, issue), target, seed, req.Log)
 }
@@ -74,6 +77,27 @@ func PrepareCheckout(ctx context.Context, run Runner, issue Workspace, origin Re
 		return prepareSeparateCheckout(ctx, run, issue, origin, target, taskCopySeed{lock: lock}, log)
 	}
 	if _, err := guardWorkspace(issue.Dir, issue.Clone, true); err != nil {
+		return Copy{}, err
+	}
+	marked, err := HasCheckoutMarker(issue.Dir)
+	if err != nil {
+		return Copy{}, err
+	}
+	if marked {
+		return Copy{}, fmt.Errorf("open shared workspace %s: %w", issue.Dir, ErrWorkspaceCheckoutPending)
+	}
+	_, recorded, err := Created(issue.Dir)
+	if err != nil {
+		return Copy{}, err
+	}
+	if !recorded {
+		return Copy{}, fmt.Errorf("open shared workspace %s: %w", issue.Dir, ErrWorkspaceCheckoutPending)
+	}
+	if underDirectory(virtualRoot, issue.Dir) {
+		if err := verifyVirtualGitBackend(issue); err != nil {
+			return Copy{}, err
+		}
+	} else if _, err := exactCheckoutGitDir(ctx, run, issue); err != nil {
 		return Copy{}, err
 	}
 	copy := Copy{Workspace: issue}

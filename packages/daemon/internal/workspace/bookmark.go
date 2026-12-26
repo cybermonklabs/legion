@@ -406,7 +406,8 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return err
 	}
-	if workspace.TaskCopy || strings.Contains(filepath.Base(workspace.Dir), ".") {
+	taskCopy := workspace.TaskCopy || strings.Contains(filepath.Base(workspace.Dir), ".")
+	if taskCopy {
 		if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
 			return err
 		}
@@ -468,6 +469,9 @@ func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Loc
 	held.unlock()
 	if err := rolefile.RemoveTree(aside); err != nil {
 		return fmt.Errorf("remove workspace directory: %w", err)
+	}
+	if taskCopy {
+		return setExactCreationPending(workspace.Dir, false)
 	}
 	return nil
 }

@@ -19,6 +19,10 @@ import (
 )
 
 func Provision(ctx context.Context, run Runner, request Request) (Workspace, error) {
+	return provision(ctx, run, request, false)
+}
+
+func provision(ctx context.Context, run Runner, request Request, onlyNew bool) (Workspace, error) {
 	workspace, err := Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
 		return Workspace{}, err
@@ -26,25 +30,25 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if _, err := guardWorkspace(workspace.Dir, workspace.Clone, false); err != nil {
 		return Workspace{}, err
 	}
-	if request.CredentialHelper == "" {
-		return Workspace{}, fmt.Errorf("workspace credential helper is required")
-	}
-	if request.Log == nil {
-		return Workspace{}, errors.New("workspace request names no log")
-	}
-	if request.DefaultBranch == "" {
-		return Workspace{}, errors.New("workspace default branch is required")
-	}
-	workspace.DefaultBranch = request.DefaultBranch
-	if request.Source == nil {
-		return Workspace{}, errors.New("workspace request names no repository source")
-	}
-	if err := request.Source.check(request.Repo); err != nil {
+	if err := checkProvisionRequest(request); err != nil {
 		return Workspace{}, err
 	}
+	workspace.DefaultBranch = request.DefaultBranch
 	steps := StepsOf(request.Steps)
 
-	if err := clearStaleAside(workspace.Dir, steps); err != nil {
+	if onlyNew {
+		if err := os.MkdirAll(filepath.Dir(workspace.Dir), 0o700); err != nil {
+			return Workspace{}, err
+		}
+		unlock, err := lockTaskCopy(ctx, workspace.Dir, request.Log)
+		if err != nil {
+			return Workspace{}, err
+		}
+		defer unlock()
+		if request.StoreLock == nil {
+			request.StoreLock = CloneLock(workspace.Clone)
+		}
+	} else if err := clearStaleAside(workspace.Dir, steps); err != nil {
 		return Workspace{}, err
 	}
 
@@ -55,32 +59,22 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err != nil {
 		return Workspace{}, err
 	}
+	if onlyNew {
+		if exists {
+			return workspace, nil
+		}
+		if err := clearStaleAside(workspace.Dir, steps); err != nil {
+			return Workspace{}, err
+		}
+	}
 	if exists {
 		steps.Begin("update-stale")
 		if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"}); err != nil {
 			return Workspace{}, err
 		}
 	}
-	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
+	issuePod, err := prepareProvisionClone(ctx, run, workspace, request, steps)
 	if err != nil {
-		return Workspace{}, err
-	}
-	source.stepClock = steps
-	source.origin = request.Origin
-	source.env = request.Origin.trust(source.env)
-	defer func() {
-		_ = source.remove()
-	}()
-	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
-		return Workspace{}, err
-	}
-	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
-		return Workspace{}, err
-	}
-	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
-		return Workspace{}, err
-	}
-	if err := source.remove(); err != nil {
 		return Workspace{}, err
 	}
 
@@ -105,27 +99,7 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := lockGitWorktree(workspace.Clone, workspace.Dir); err != nil {
 		return Workspace{}, err
 	}
-	if err := configureRepositoryCredential(ctx, run, workspace.Clone, request.CredentialHelper); err != nil {
-		return Workspace{}, err
-	}
-	if err := configureCloneReads(ctx, run, workspace.Clone); err != nil {
-		return Workspace{}, err
-	}
-	if source.issue != nil {
-		if err := configureIssueCloneMaintenance(ctx, run, workspace.Clone); err != nil {
-			return Workspace{}, err
-		}
-	}
-	if err := configurePackWindows(ctx, run, workspace.Clone); err != nil {
-		return Workspace{}, err
-	}
-	if err := configureCloneDefaultRepository(ctx, run, workspace.Clone); err != nil {
-		return Workspace{}, err
-	}
-	if err := removeRepositoryIdentity(ctx, run, workspace.Clone); err != nil {
-		return Workspace{}, err
-	}
-	if err := excludeCodegraphDirectory(workspace.Clone); err != nil {
+	if err := configureProvisionClone(ctx, run, workspace, request, issuePod); err != nil {
 		return Workspace{}, err
 	}
 	store.unlock()
@@ -141,6 +115,89 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		}
 	}
 	return workspace, nil
+}
+
+func checkProvisionRequest(request Request) error {
+	if request.CredentialHelper == "" {
+		return errors.New("workspace credential helper is required")
+	}
+	if request.Log == nil {
+		return errors.New("workspace request names no log")
+	}
+	if request.DefaultBranch == "" {
+		return errors.New("workspace default branch is required")
+	}
+	if request.Source == nil {
+		return errors.New("workspace request names no repository source")
+	}
+	return request.Source.check(request.Repo)
+}
+
+func prepareProvisionClone(ctx context.Context, run Runner, workspace Workspace, request Request, steps Steps) (bool, error) {
+	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
+	if err != nil {
+		return false, err
+	}
+	source.stepClock = steps
+	source.origin = request.Origin
+	source.env = request.Origin.trust(source.env)
+	defer func() { _ = source.remove() }()
+	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
+		return false, err
+	}
+	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
+		return false, err
+	}
+	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
+		return false, err
+	}
+	return source.issue != nil, source.remove()
+}
+
+func configureProvisionClone(ctx context.Context, run Runner, workspace Workspace, request Request, issuePod bool) error {
+	if err := configureRepositoryCredential(ctx, run, workspace.Clone, request.CredentialHelper); err != nil {
+		return err
+	}
+	if err := configureCloneReads(ctx, run, workspace.Clone); err != nil {
+		return err
+	}
+	if issuePod {
+		if err := configureIssueCloneMaintenance(ctx, run, workspace.Clone); err != nil {
+			return err
+		}
+	}
+	if err := configurePackWindows(ctx, run, workspace.Clone); err != nil {
+		return err
+	}
+	if err := configureCloneDefaultRepository(ctx, run, workspace.Clone); err != nil {
+		return err
+	}
+	if err := removeRepositoryIdentity(ctx, run, workspace.Clone); err != nil {
+		return err
+	}
+	return excludeCodegraphDirectory(workspace.Clone)
+}
+
+func provisionCloneOnly(ctx context.Context, run Runner, workspace Workspace, request Request) error {
+	if _, err := guardWorkspace(workspace.Clone, workspace.Clone, false); err != nil {
+		return err
+	}
+	if err := checkProvisionRequest(request); err != nil {
+		return err
+	}
+	if request.StoreLock == nil {
+		request.StoreLock = CloneLock(workspace.Clone)
+	}
+	store := &storeLock{locker: request.StoreLock}
+	store.lock()
+	defer store.unlock()
+	steps := StepsOf(request.Steps)
+	issuePod, err := prepareProvisionClone(ctx, run, workspace, request, steps)
+	if err != nil {
+		return err
+	}
+	steps.Begin("configuration")
+	return configureProvisionClone(ctx, run, workspace, request, issuePod)
 }
 
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
@@ -441,7 +498,7 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 
 type taskCopySeed struct {
 	lock         sync.Locker
-	prepareIssue func() error
+	prepareClone func() error
 	pin          func() (string, error)
 }
 
@@ -463,7 +520,7 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 	if _, err := guardWorkspace(task.Dir, task.Clone, false); err != nil {
 		return Workspace{}, err
 	}
-	canPrepare := seed != nil && seed.prepareIssue != nil
+	canPrepare := seed != nil && seed.prepareClone != nil
 	if canPrepare {
 		if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
 			return Workspace{}, err
@@ -489,7 +546,7 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 	}
 	if canPrepare {
 		if !exists {
-			if err := seed.prepareIssue(); err != nil {
+			if err := seed.prepareClone(); err != nil {
 				return Workspace{}, err
 			}
 		}
@@ -532,6 +589,9 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
 			return Workspace{}, err
 		}
+		if _, err := exactCheckoutGitDir(ctx, run, task); err != nil {
+			return Workspace{}, err
+		}
 		unfinished, err = resumeExactCheckout(ctx, run, task)
 	} else {
 		unfinished, marked, err = prepareCheckoutMarker(ctx, run, task, exists, nil)
@@ -551,6 +611,9 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issueWorkspace
 	} else if seed != nil {
 		revision, err := seed.pin()
 		if err != nil {
+			return Workspace{}, err
+		}
+		if err := setExactCreationPending(task.Dir, true); err != nil {
 			return Workspace{}, err
 		}
 		if err := registerWorkspace(ctx, run, task, revision, nil); err != nil {

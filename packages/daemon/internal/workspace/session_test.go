@@ -231,7 +231,15 @@ func TestExactCheckoutFinishesACopyInterruptedBeforeItsMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runSetup(t, issue.Clone, "jj", "workspace", "add", at.Dir, "--name", filepath.Base(at.Dir), "--revision", seed, "--sparse-patterns", "empty")
+	initial := target
+	initial.Commit = seed
+	fault := exactCheckoutFault{Runner: run, dir: at.Dir, afterRegister: true}
+	if _, err := reopenCrashCase(t.Context(), fault, req, issue, initial); !errors.Is(err, errInterruptedExactCheckout) {
+		t.Fatalf("failed to interrupt after workspace registration: %v", err)
+	}
+	if marked, err := HasCheckoutMarker(at.Dir); marked || err != nil {
+		t.Fatalf("the usual checkout marker was already written: %t, %v", marked, err)
+	}
 	if _, err := os.Stat(filepath.Join(at.Dir, "seed.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the interrupted copy already has its seed file: %v", err)
 	}
@@ -244,6 +252,9 @@ func TestExactCheckoutFinishesACopyInterruptedBeforeItsMarker(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(copy.Dir, "seed.txt")); err != nil || string(got) != "pushed from another clone\n" {
 		t.Errorf("the recovered copy's seed file = %q, %v", got, err)
+	}
+	if pending, err := exactCreationPending(at.Dir); pending || err != nil {
+		t.Errorf("completed copy kept the creation intent: %t, %v", pending, err)
 	}
 }
 

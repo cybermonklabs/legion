@@ -104,6 +104,7 @@ go_test(
         "review_object_test.go",
         "review_prepare_test.go",
         "reviewclone_test.go",
+        "session_attach_test.go",
         "session_crash_test.go",
         "session_test.go",
         "sha256_bookmark_steps_test.go",

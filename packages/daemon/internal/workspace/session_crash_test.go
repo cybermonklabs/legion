@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,11 +15,19 @@ var errInterruptedExactCheckout = errors.New("checkout interrupted by test")
 
 type exactCheckoutFault struct {
 	Runner
-	dir       string
-	interrupt func(context.Context, Command) (Result, error)
+	afterRegister bool
+	dir           string
+	interrupt     func(context.Context, Command) (Result, error)
 }
 
 func (f exactCheckoutFault) Run(ctx context.Context, c Command) (Result, error) {
+	if f.afterRegister && slices.Contains(c.Argv, f.dir) && commandWith(c.Argv, "jj", "workspace", "add") {
+		result, err := f.Runner.Run(ctx, c)
+		if err == nil && result.ExitCode == 0 {
+			err = errInterruptedExactCheckout
+		}
+		return result, err
+	}
 	if c.Dir == f.dir && commandWith(c.Argv, "jj", "sparse", "reset") {
 		return f.interrupt(ctx, c)
 	}
@@ -104,6 +113,9 @@ func TestExactCrashCompletedSparseCopyKeepsItsPatterns(t *testing.T) {
 func TestExactCrashRestoresPrunedMetadataBeforeCheckingTheIndex(t *testing.T) {
 	t.Parallel()
 	run, req, issue, at, target := exactCrashFixture(t)
+	if err := setExactCreationPending(at.Dir, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := registerWorkspace(t.Context(), run, at, target.Commit, nil); err != nil {
 		t.Fatal(err)
 	}
