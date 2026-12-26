@@ -144,7 +144,7 @@ func (w *returnWalk) working(task string, at phase.Phase, run record.Run) string
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	if err := st.PutClaimAndDelivery(ctx, c, delivery); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, delivery); err != nil {
 		w.t.Fatal(err)
 	}
 	return session

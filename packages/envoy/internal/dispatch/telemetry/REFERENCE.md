@@ -127,6 +127,7 @@ The table the reader inserts into: a Null table that keeps no row, whose view wr
 
 Dispatch's event log rows: every event of an issue, a document or a project, from its outbox, one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_events_public`.
+The table has no version column. Until a merge folds them, it can hold two rows of one event, and the merge keeps the later insert: INFRA-979 row 63's repair of 2026-12-26 wrote a later row for 271 hand-offs (see `events.issue_facts`' `waits_for`). So a statement that copies a row's columns out of this table reads it with `FINAL`; without `FINAL` it can copy the earlier row last.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1690,15 +1691,15 @@ After Dispatch applies the migration to a store that already holds events, an ag
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '';
+FROM events.dispatch_events FINAL WHERE issue_key != '';
 
 INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE type = 'issue.pull_request_attribution_changed';
+FROM events.dispatch_events FINAL WHERE type = 'issue.pull_request_attribution_changed';
 
 INSERT INTO events.project_default_assignees (project, event_id, issued_at, payload, written_at)
 SELECT project, event_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
+FROM events.dispatch_events FINAL WHERE issue_key = '' AND type = 'settings.project_default_assignee.updated';
 
 INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
 SELECT fact_key, repository, number, kind, action, received_at, payload
@@ -1782,7 +1783,7 @@ WHERE type IN ('project.created', 'project.access_changed') AND project_key != '
 -- (d)
 INSERT INTO events.project_visibility (project_key, visibility, event_id, written_at, source_rank)
 SELECT project_key, JSONExtractString(payload, 'visibility') AS visibility, event_id, now64(3, 'UTC'), 1
-FROM events.dispatch_events
+FROM events.dispatch_events FINAL
 WHERE type IN ('project.created', 'project.access_changed') AND project_key != '' AND visibility IN ('public', 'private')
     AND event_id IN (SELECT event_id FROM events.dispatch_events_history);
 ```
@@ -2486,7 +2487,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
 | `asked_of` | `String` | An ask's named recipient; empty for none. |
-| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. |
+| `waits_for` | `Array(String)` | What a hand-off waits for: its event's `waits_for` (the hand-off body's, which Dispatch carries where it is a non-empty list of texts), sorted; empty for a hand-off that names no wait and for every other event. An event stored before this column reads empty. Dispatch's events carried no `waits_for` before 2026-12-24 09:10Z, so the live table's hand-offs from 2026-12-17 23:41:15Z until then had none; for the 271 of them whose hand-off names a wait, INFRA-979 row 63 wrote a later live row on 2026-12-26 that carries it, with `"waits_for_repaired_by": "INFRA-979 row 63"` in its payload and the repair's time as its `written_at`. |
 | `artifact_id` | `String` | The document an `issue.created` (its spec, `primary_artifact_id`), `artifact.created` or `artifact.version` names; empty otherwise. Added by migration `20261222063651_versions_prompts_blockers`. |
 | `artifact_name` | `String` | The document's name at an `artifact.created` or `artifact.version` (`spec.md`, `plan.md`). |
 | `artifact_role` | `LowCardinality(String)` | The part the document plays: `spec` for `issue.created` and a primary document's `artifact.created`, else the role an `artifact.created` carries or its slug names (`plan`, `verification`); empty for `artifact.version`, which carries none. |
@@ -3268,7 +3269,7 @@ The document versions read five columns this migration adds to `events.issue_fac
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('issue.created', 'artifact.created', 'artifact.version');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0
@@ -3581,7 +3582,7 @@ They read sixteen columns this migration adds to `events.issue_facts` (`result_*
 ```sql
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at
-FROM events.dispatch_events WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
+FROM events.dispatch_events FINAL WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted', 'deploy.recorded', 'issue.deployed');
 
 INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, source_rank)
 SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, 0

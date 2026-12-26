@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+lib=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=daemon-go-job-fakes.sh
+. "$lib/daemon-go-job-fakes.sh"
+daemon_go_fakes daemon-go-job-script-runner-envoy
+# shellcheck source-path=SCRIPTDIR source=daemon-go-job-runner-fakes.sh
+. "$lib/daemon-go-job-runner-fakes.sh"
+root=$(cd -- "$e2e/../.." && pwd -P)
+daemon_go_psql
+daemon_go_origin
+daemon_go_go_faults
+daemon_go_runner_fixture
+mkdir -p "$tools/bazel/go" "$tools/packages/envoy/scripts" "$runner_tree/packages/envoy/scripts"
+cp "$lib/daemon-go-job-envoy.py" "$tools/scripts/e2e/lib/"
+cp "$root/bazel/bazel_patterns.py" "$tools/bazel/"
+cp "$root/bazel/go/go_name_lists.py" "$root/bazel/go/go_build_tags.py" "$tools/bazel/go/"
+cp "$root/packages/envoy/scripts/database-skips.sh" "$tools/packages/envoy/scripts/"
+cp "$root/packages/envoy/scripts/database-skips.sh" "$runner_tree/packages/envoy/scripts/"
+
+runner_config '{"dir": "packages/envoy", "packages": ["."], "whole_package": true, "tests": [], "pg_stat_tests": []}' \
+  >"$scratch/envoy.json"
+FAKE_GO_TESTS=TestWhole runner valid "$scratch/envoy.json"
+expect 'packages/envoy, Go output that parses: the runner finishes' "$runner_status" 0
+[ "$runner_status" = 0 ] || cat "$scratch/valid.log" >&2
+expect 'packages/envoy, Go output that parses: the verdict names the test' \
+  "$(cut -f 2,3 "$scratch/valid-dest/verdict.tsv" 2>/dev/null)" $'TestWhole\tPASS'
+FAKE_GO_TESTS=TestWhole MALFORMED_GO=1 runner malformed "$scratch/envoy.json"
+dest=$scratch/malformed-dest
+expect 'packages/envoy, Go output that does not parse: the runner has no verdict' "$runner_status" 3
+expect 'packages/envoy, Go output that does not parse: no verdict is published' \
+  "$(test -e "$dest/verdict.tsv" && echo published || echo none)" none
+expect 'packages/envoy, Go output that does not parse: its log, with that output, is at the destination' \
+  "$(grep -cx NOT_A_GO_EVENT "$dest/step-1.log" 2>/dev/null || true)" 1
+expect "packages/envoy, Go output that does not parse: its error log, with Go's stderr, is at the destination" \
+  "$(grep -cx GO_STDERR_MARK "$dest/step-1.stderr.log" 2>/dev/null || true)" 1
+expect "packages/envoy, Go output that does not parse: the error log at the destination is all of the runner's own, which the Envoy check wrote to" \
+  "$(cmp -s "$scratch/malformed-out/step-1.stderr.log" "$dest/step-1.stderr.log" && echo the-same || echo differs)" the-same
+expect "packages/envoy, Go output that does not parse: the error log at the destination holds more than Go's own stderr" \
+  "$(grep -cvx GO_STDERR_MARK "$dest/step-1.stderr.log" 2>/dev/null || true)" 1
+
+exit "$failed"

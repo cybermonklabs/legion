@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -11,8 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -298,7 +295,7 @@ func TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing(t *testing.T) 
 	rig.reportsNothingRunning(claim.RoleImplementer)
 	rig.reportsBackgroundWork(claim.RoleTester, "async-job")
 	rig.reportsBackgroundWork(claim.RolePlanner, "subagent")
-	rig.suspendBy(claim.RoleTester, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleTester)
 	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != podUpdateRound || c.UpdateSignalledAt == nil {
 		t.Fatalf("the suspended tester = round %q answered=%t, want the round open on it and its answer standing",
 			c.UpdateRound, c.UpdateSignalledAt != nil)
@@ -353,6 +350,9 @@ func TestPodUpdateBackgroundReportedInTheLaunchTurnRefusesTheReplacement(t *test
 	}
 	if reason := fmt.Sprint(refusals[0]["reason"]); !strings.Contains(reason, string(claim.RoleImplementer)) || !strings.Contains(reason, "async-job") {
 		t.Errorf("the refusal's reason is %q, want it to name the implementer and the async job its report names", reason)
+	}
+	if replaced := loggedLines(t, rig.logs.String(), podUpdateReplacedLine); len(replaced) != 0 {
+		t.Errorf("the replacement was logged %+v with its refusal, want none: the refusal was the replacement's one outcome", replaced)
 	}
 
 	rig.clock.advance(time.Minute)
@@ -417,177 +417,6 @@ func TestPodUpdateBackgroundNoReportAtAllHoldsTheRound(t *testing.T) {
 	rig.awaitReplacement(1, "once the implementer sent its first report, that nothing runs")
 }
 
-func TestPodUpdateBackgroundDoesNotWaitForAnEndedProcess(t *testing.T) {
-	t.Parallel()
-	const ended, live = claim.RoleReviewer, claim.RoleImplementer
-	reviewer := readyWorker(ended)
-	reviewer.agent = "reviewer-2"
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(pauseLetOut)}, reviewer, readyWorker(live))
-	rig.openRoundAnsweredBy(ended, live)
-	rig.clock.advance(time.Minute)
-	rig.envoyTurn(ended)
-	rig.clock.advance(time.Minute)
-	rig.handle(ended, supervise.StreamTurnEnd{Claim: rig.tokens[ended]})
-
-	old := rig.claimOf(ended)
-	rig.handle(ended, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *old.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
-	}})
-	after := rig.claimOf(ended)
-	if after.State != supervise.StateIdle || after.UpdateSignalledAt == nil || podOf(after.Locator) != podUpdatePod ||
-		after.ProcessEndedAt().IsZero() || after.LastTurnStart.IsZero() {
-		t.Fatalf("the ended worker must still be idle, answered and recorded in the old pod with a turn and a process end: %+v", after)
-	}
-
-	releaser := projectReleaser{store: releasingStore{rig.st}, log: rig.log}
-	ask, hold := releaser.asks(rig.ctx, releaseRead{read: true}, []supervise.ClaimView{{Claim: after}})
-	if want := "reviewer " + string(rig.tokens[ended]); !ask || !slices.Equal(hold.unreported, []string{want}) {
-		t.Fatalf("project release asks = %t, unreported = %v; want an ask for %s despite its process end", ask, hold.unreported, want)
-	}
-
-	rig.sweepSettled()
-	if got := len(rig.replacements()); got != 0 {
-		t.Fatalf("replacement count = %d with a live worker still unreported, want 0", got)
-	}
-
-	rig.reportsNothingRunning(live)
-	rig.rt.HoldReplacePod(func() {
-		rig.rt.ScriptProbeOf(old.Token, fake.ProbeResult{Kind: runtime.Gone})
-	})
-	rig.sweepSettled()
-	if got := len(rig.replacements()); got != 1 {
-		t.Fatalf("replacement count = %d after the last live worker reported; the ended worker cannot report, want 1 before the bound", got)
-	}
-	rig.awaitClaim(live, "its round to end with the replacement", func(c supervise.Claim) bool {
-		return c.UpdateRound == ""
-	})
-}
-
-func TestPodUpdateBackgroundWaitsWhenTheRecordedProcessEndIsNotConfirmed(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name  string
-		probe fake.ProbeResult
-	}{
-		{"same process still runs", fake.ProbeResult{Kind: runtime.Alive}},
-		{"process status unknown", fake.ProbeResult{Kind: runtime.Uncertain}},
-		{"probe unavailable", fake.ProbeResult{Err: errors.New("launcher unavailable")}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			const reviewer, live = claim.RoleReviewer, claim.RoleImplementer
-			role := readyWorker(reviewer)
-			role.agent = "reviewer-2"
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(pauseLetOut)}, role, readyWorker(live))
-			rig.openRoundAnsweredBy(reviewer, live)
-			rig.clock.advance(time.Minute)
-			rig.envoyTurn(reviewer)
-			rig.clock.advance(time.Minute)
-			rig.handle(reviewer, supervise.StreamTurnEnd{Claim: rig.tokens[reviewer]})
-
-			before := rig.claimOf(reviewer)
-			rig.handle(reviewer, supervise.RuntimeObservation{Observation: runtime.Observation{
-				Locator: *before.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
-			}})
-			after := rig.claimOf(reviewer)
-			if after.ProcessEndedAt().IsZero() || after.Generation != before.Generation || after.Locator.Incarnation != before.Locator.Incarnation {
-				t.Fatal("the observation did not record the end of the same process")
-			}
-
-			rig.reportsNothingRunning(live)
-			rig.rt.HoldReplacePod(func() {
-				rig.rt.ScriptProbeOf(before.Token, tt.probe)
-			})
-			rig.sweepSettled()
-			if got := len(rig.replacements()); got != 0 {
-				t.Fatalf("replacement count = %d after the last report with %s, want 0 before the bound", got, tt.name)
-			}
-			if got := len(rig.notDue()); got != 1 {
-				t.Fatalf("the replacement's final decision refused %d times, want exactly 1", got)
-			}
-			if c := rig.claimOf(live); c.UpdateRound != podUpdateRound {
-				t.Fatalf("update round = %q, want %q still open", c.UpdateRound, podUpdateRound)
-			}
-		})
-	}
-}
-
-func TestPodUpdateBackgroundRechecksTheRoundAfterProbingAnExit(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		name   string
-		change func(*podUpdateRig, claim.Role)
-	}{
-		{"sibling reports running work", func(r *podUpdateRig, role claim.Role) {
-			r.reportsBackgroundWork(role, "async-job")
-		}},
-		{"sibling starts a turn", func(r *podUpdateRig, role claim.Role) {
-			r.envoyTurn(role)
-		}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			const ended, live = claim.RoleReviewer, claim.RoleImplementer
-			reviewer := readyWorker(ended)
-			reviewer.agent = "reviewer-2"
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{wakePace: pacedUntil(pauseLetOut)}, reviewer, readyWorker(live))
-			rig.openRoundAnsweredBy(ended, live)
-			rig.clock.advance(time.Minute)
-			rig.envoyTurn(ended)
-			rig.clock.advance(time.Minute)
-			rig.handle(ended, supervise.StreamTurnEnd{Claim: rig.tokens[ended]})
-			c := rig.claimOf(ended)
-			rig.handle(ended, supervise.RuntimeObservation{Observation: runtime.Observation{
-				Locator: *c.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
-			}})
-			rig.reportsNothingRunning(live)
-
-			changed := false
-			rig.rt.HoldReplacePod(func() {
-				rig.rt.ScriptProbeOf(c.Token, fake.ProbeResult{Kind: runtime.Gone})
-				rig.rt.HoldProbe(func(loc runtime.Locator) {
-					if loc.Claim != c.Token || loc.Incarnation != c.Locator.Incarnation {
-						return
-					}
-					rig.rt.HoldProbe(nil)
-					rig.clock.advance(time.Second)
-					tt.change(rig, live)
-					changed = true
-				})
-			})
-			rig.sweepSettled()
-			if !changed {
-				t.Fatal("the sibling did not change while replacement probed the reviewer's exit")
-			}
-			if got := len(rig.replacements()); got != 0 {
-				t.Fatalf("replacement count = %d after a %s during the exit probe, want 0", got, tt.name)
-			}
-			if got := len(rig.notDue()); got != 1 {
-				t.Fatalf("the replacement's final decision refused %d times, want exactly 1", got)
-			}
-			if c := rig.claimOf(live); c.UpdateRound != podUpdateRound {
-				t.Fatalf("update round = %q, want %q still open", c.UpdateRound, podUpdateRound)
-			}
-		})
-	}
-}
-
-func TestPodUpdateBackgroundKeepsMissingReportAfterALaterTurn(t *testing.T) {
-	t.Parallel()
-	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
-	loc := podUpdateLocator(token, podUpdateIssue, podUpdatePod)
-	worker := supervise.Claim{
-		Token: token, Role: claim.RoleImplementer, State: supervise.StateIdle, Generation: 1, Locator: loc,
-		ProcessEnded:  supervise.EndedProcess{At: podUpdateStart, Generation: 1, Incarnation: loc.Incarnation},
-		LastTurnStart: podUpdateStart.Add(time.Minute),
-		LastTurnEnd:   podUpdateStart.Add(2 * time.Minute),
-	}
-	hold := backgroundClaims([]supervise.Claim{worker}, podUpdateRound)
-	if !slices.Equal(hold.unreported, []string{holdName(t, claim.RoleImplementer)}) {
-		t.Fatalf("unreported = %v after a turn later than the process end, want the implementer", hold.unreported)
-	}
-}
-
 func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -598,7 +427,7 @@ func TestPodUpdateBackgroundViewOfALaterLaunchReadsAsNoReport(t *testing.T) {
 
 	group := rig.snapshot()
 	read := rig.claimOf(claim.RoleImplementer).Generation
-	rig.suspendBy(claim.RoleImplementer, supervise.SuspendedByDaemon)
+	rig.endSession(claim.RoleImplementer)
 	rig.resumeInPod(claim.RoleImplementer)
 	rig.settleAll()
 	if c := rig.claimOf(claim.RoleImplementer); c.Generation <= read || c.UpdateSignalledAt == nil {

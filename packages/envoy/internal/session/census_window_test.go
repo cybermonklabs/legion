@@ -1,0 +1,66 @@
+package session
+
+import (
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// The window of TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes
+// for the census view, the third copy the known-session store's read fills and sweeps (knownCache)
+// in a process whose census runs: another listener's census stores its clock row after this
+// store's read made its consumer and before the read began. The read's scan does not deliver the
+// row, since nothing was pending when its consumer was made, and every delivery after the scan's
+// end is held. A read that completes at its scan's end sweeps the row from the census view, so
+// this listener's census reads no clock while the bucket holds one. A read that waits, once its
+// scan has ended, for its consumer to deliver the newest record its bucket held then (kvwatch's
+// completeRead) completes only once the consumer has delivered the row, so the view holds it.
+// Every wait ends on its fact, bounded by the test binary's deadline alone (testwait).
+func TestACensusRowAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadCompletes(t *testing.T) {
+	t.Parallel()
+	const key = CensusKeyPrefix + "clock"
+	value := censusRows[key]
+	client := setupNATS(t)
+	open := func(whose string) *KnownSessions {
+		t.Helper()
+		known, err := OpenKnownSessions(t.Context(), client.Conn, WithKnownSessionReplicas(1), WithKnownSessionCensusView(true))
+		if err != nil {
+			t.Fatalf("open %s known-session store: %v", whose, err)
+		}
+		t.Cleanup(known.StopWatch)
+		testwait.Until(t, whose+" known-session store's first read to complete", func() (bool, bool) {
+			opened := known.Opened()
+			return opened, opened
+		})
+		return known
+	}
+	known := open("this listener's")
+	other := open("the other listener's")
+
+	base := known.watch()
+	base.End(t.Context())
+	kv := base.KV()
+	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
+	waits := &kvwatchtest.ReadWait{}
+	known.openMu.Lock()
+	known.watchOptions = append(known.watchOptions, waits.Option())
+	known.openMu.Unlock()
+	known.startWatch(bus.NewKeyValue(kv.Legacy(), window, kv.Streams()))
+	t.Cleanup(window.LetThrough)
+
+	testwait.Receive(t, "the read's consumer to be made", window.Made())
+	if _, err := watchHandle(other).Put(key, []byte(value)); err != nil {
+		t.Fatalf("store the census clock through the other listener's bucket handle: %v", err)
+	}
+	kvwatchtest.FinishHeldRead(t, window, waits, known.watch())
+	held := false
+	known.EachCensusRow(func(k string, _ CensusRow) { held = held || k == key })
+	if !held {
+		t.Fatalf("the census view holds no %s once the store's read completed: the read swept a row the bucket holds, and this listener's census reads no clock", key)
+	}
+	if !waits.Waiting() {
+		t.Fatal("the store's read completed at its scan's end without waiting for its newest record: its scan delivered the row, so the order this row forces did not hold")
+	}
+}

@@ -516,7 +516,8 @@ func (c *computation) idleByRole(issue *Issue, sampled []PhaseSpan) map[string]f
 			continue
 		}
 		inBar := intersect(holding, phaseSpansOf(sampled, bar.Phases...))
-		working := markSpans(issue.Observed[legion.ClaimFieldPrefix+bar.Role], end, claimWorking)
+		in, claim := legion.InTurnFieldPrefix+bar.Role, legion.ClaimFieldPrefix+bar.Role
+		working := append(markSpans(issue.Observed[in], end, turnReading(in)), markSpans(issue.Observed[claim], end, turnReading(claim))...)
 		idle[bar.Role] = hours(totalOf(subtract(inBar, working)))
 	}
 	return idle

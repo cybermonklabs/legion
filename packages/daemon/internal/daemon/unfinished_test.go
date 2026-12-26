@@ -67,7 +67,7 @@ func registerReady(t *testing.T, d *daemon, spec runtime.SpawnSpec) {
 
 func wantRelaunchedReady(t *testing.T, d *daemon, token claim.Token) {
 	t.Helper()
-	if c := d.claim(token); c.State != string(supervise.StateReady) || c.Generation != 2 || c.Budgets.LaunchFailures != 0 {
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateReady, d.stored(token)) || c.Generation != 2 || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("%s is %s at generation %d with %d launch failures, want ready at generation 2 with none",
 			token, c.State, c.Generation, c.Budgets.LaunchFailures)
 	}
@@ -205,7 +205,7 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 		}
 		testwait.Eventually(t, "the relaunch of "+string(token)+" to record its process", func() bool {
 			c := d.claim(token)
-			return c.State != string(supervise.StateQueued) && c.Locator != nil
+			return !claimHeldIn(c, supervise.StateQueued, nil) && c.Locator != nil
 		})
 		registerReady(t, d, spec)
 		wantRelaunchedReady(t, d, token)
@@ -297,11 +297,11 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: oldBootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion(),
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), "previous launch") {
+	if status != http.StatusConflict || !strings.Contains(string(body), "the launch records no process") {
 		t.Fatalf("the pre-restart process's registration = %d %s, want a named 409", status, body)
 	}
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunchUncertain || c.Locator != nil || c.Generation != 1 {
-		t.Fatalf("the admitted pre-restart hello left the claim stored %s at generation %d with locator %+v, want launch_uncertain at 1 with none",
+	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil || c.Generation != 1 {
+		t.Fatalf("the admitted pre-restart hello left the claim stored %s at generation %d with locator %+v, want launching at 1 with none",
 			c.State, c.Generation, c.Locator)
 	}
 	rt.mu.Lock()
@@ -311,7 +311,7 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 	letRelease()
 	testwait.Eventually(t, "the claim to relaunch once the store takes its release", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateLaunching) && c.Locator != nil
+		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})
 	spec := lastLaunch(t, rt.Runtime, token)
 	if spec.Generation != 2 {

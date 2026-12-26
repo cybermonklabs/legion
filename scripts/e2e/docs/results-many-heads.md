@@ -19,7 +19,8 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Record the checkout's commit with the result.
-The proof needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`.
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
+Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c6`, `c7`.
 It reaches the checkout's origin for the baseline and the npm registry for the released clients.
 Run it on a Linux host, not in an issue pod: it builds two servers and makes about seventy cold reads.
 The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
@@ -150,6 +151,9 @@ every check in the document's order, each `before_merge` check comparing with th
 
 Each item below names a cell, then what it runs and what must hold.
 The driver's `cells` list is the order they run in.
+The `Cases:` field above names these cells, `c1` to `c7`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
+It writes them before it runs cell 8, so a run that judged every cell and then could not read what they kept is a failed run, not a run without evidence.
+Cell 8 is no case of its own: a run that reports every cell and exits 0 reached the end of the report, which runs cell 8 on the way.
 
 - 1, the oracle (`c1-*`) — the baseline with no delay and the head's packed client:
   default full, `--brief`, `--json`, `--at` an open head, `--at` a commit that heads nothing, `GET /api/v2/issues/{key}/checks`, and `--json` of the second issue

@@ -27,6 +27,8 @@ packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
+packages/envoy/docker/loadtest.Dockerfile
+packages/envoy/docker/loadtest.Dockerfile.dockerignore
 packages/envoy/infra/*.md
 packages/envoy/infra/check-plugin-schema.sh
 packages/envoy/infra/docs/

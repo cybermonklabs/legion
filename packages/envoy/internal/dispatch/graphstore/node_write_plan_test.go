@@ -90,7 +90,23 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
 			nodeWrite, appended := queued[:3], queued[3]
-			explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the append", nodeWrite, appended)
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, pool, nodeWrite, appended, mode, "json")
+				forbidden, _ := explaintest.UnprobedReads(t, keys, plan, storeKeys)
+				if len(forbidden) != 0 {
+					t.Errorf("the append under %s reads its batch or store outside the index probes: %v", mode, forbidden)
+				}
+				var reads float64
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation == "graph_nodes" && node.Alias != "graph_nodes" {
+						reads += node.Loops
+					}
+				}
+				if reads != float64(len(nodes)) {
+					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node excluding the update target",
+						mode, reads, len(nodes))
+				}
+			}
 			mark := explaintest.Parameter(t, appended.SQL, appendMark)
 			sentinel := explaintest.Parameter(t, appended.SQL, appendSentinel)
 			for _, control := range writer.controls {

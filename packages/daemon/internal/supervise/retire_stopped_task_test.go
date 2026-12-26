@@ -63,7 +63,6 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 }
 
 func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
-	t.Parallel()
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
 	h := newHarnessOf(t, restored)
@@ -273,14 +272,14 @@ func childrenWaitHarness(t *testing.T, c Claim, waits, stands *atomic.Bool, pace
 	h.deps.WaitsOnChildren = func(context.Context, Claim) (bool, error) { return waits.Load(), nil }
 	h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return stands.Load(), nil }
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
 	return h
 }
 
-func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
+func TestTheEndOfAProcessQueuesAClaimItsIssuesWaitStopped(t *testing.T) {
 	t.Parallel()
 	ends := []struct {
 		name    string
@@ -334,17 +333,17 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 			role          claim.Role
 			waiting       bool
 			working, left bool
-			retired       bool
+			ended         bool
 			work          phase.Phase
 		}{
 			{name: "a waiting issue's architect", role: claim.RoleArchitect, waiting: true},
-			{name: "a waiting issue's implementer", role: claim.RoleImplementer, waiting: true, retired: true, work: phase.Implementing},
-			{name: "a waiting issue's planner", role: claim.RolePlanner, waiting: true, retired: true, work: phase.Planning},
+			{name: "a waiting issue's implementer", role: claim.RoleImplementer, waiting: true, ended: true, work: phase.Implementing},
+			{name: "a waiting issue's planner", role: claim.RolePlanner, waiting: true, ended: true, work: phase.Planning},
 			{name: "the architect of an issue that does not wait", role: claim.RoleArchitect},
 			{name: "the implementer of an issue that does not wait", role: claim.RoleImplementer},
 			{name: "the planner of an issue that does not wait", role: claim.RolePlanner},
 			{name: "a waiting issue's implementer in a turn on work its issue left", role: claim.RoleImplementer,
-				waiting: true, working: true, left: true, retired: true, work: phase.Implementing},
+				waiting: true, working: true, left: true, ended: true, work: phase.Implementing},
 			{name: "the control: a waiting issue's implementer in a turn on work its issue still holds", role: claim.RoleImplementer,
 				waiting: true, working: true},
 		} {
@@ -370,37 +369,32 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 
 				end.end(h)
 
-				if !tc.retired {
+				if !tc.ended {
 					h.wantStarts(h.token, starts+1)
 					h.wantState(StateLaunching)
 					return
 				}
 				h.wantStarts(h.token, starts)
 				c := h.claim()
-				if c.State != StateRetired || c.Session != session || c.Locator != nil {
-					t.Fatalf("the claim after the end is %s over the session %q, recording the process %+v; want it retired, its session %q kept and no process recorded",
+				if c.State != StateQueued || c.Session != session || c.Locator != nil {
+					t.Fatalf("the claim after the end is %s over the session %q, recording the process %+v; want it queued, its session %q kept and no process recorded",
 						c.State, c.Session, c.Locator, session)
 				}
 				if c.Budgets != budgets || c.DeathCharged {
-					t.Fatalf("the claim's budgets after the end are %+v and deathCharged %v, want %+v and false: the retirement charges and decides nothing",
+					t.Fatalf("the claim's budgets after the end are %+v and deathCharged %v, want %+v and false: the end charges and decides nothing",
 						c.Budgets, c.DeathCharged, budgets)
 				}
-				if stored := h.store.load(h.token); stored.State != StateRetired || stored.Session != session || stored.Budgets != budgets || stored.DeathCharged || !stored.RetireNoStop {
-					t.Fatalf("the stored claim is %s over the session %q with budgets %+v, deathCharged %v and retireNoStop %v, want it retired over %q with %+v, false and true",
-						stored.State, stored.Session, stored.Budgets, stored.DeathCharged, stored.RetireNoStop, session, budgets)
+				if stored := h.store.load(h.token); stored.State != StateQueued || stored.Session != session || stored.Budgets != budgets || stored.DeathCharged {
+					t.Fatalf("the stored claim is %s over the session %q with budgets %+v and deathCharged %v, want it queued over %q with %+v and false",
+						stored.State, stored.Session, stored.Budgets, stored.DeathCharged, session, budgets)
 				}
 				if w := h.m.View().WakeWaiting; w != nil {
-					t.Fatalf("the machine's waiting wake after the end is %+v, want none: nothing relaunches the retired claim", w)
+					t.Fatalf("the machine's waiting wake after the end is %+v, want none: nothing relaunches the queued claim", w)
 				}
 
-				releases := len(h.calls("Release"))
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true})
-				h.store.mu.Lock()
-				stamped := slices.Clone(h.store.stamped)
-				h.store.mu.Unlock()
-				if !slices.Equal(stamped, []claim.Token{h.token}) || h.claim().State != StateRetired || len(h.calls("Release")) != releases {
-					t.Fatalf("after the operator's stop the store stamped %v, the claim is %s and the runtime was asked for %d releases; want %s stamped, it retired, and the %d releases before",
-						stamped, h.claim().State, len(h.calls("Release")), h.token, releases)
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator, Asked: true})
+				if c := h.claim(); c.State != StateQueued || c.Session != session {
+					t.Fatalf("after the operator's stop the claim is %s over the session %q, want it queued over %q", c.State, c.Session, session)
 				}
 				h.wantStarts(h.token, starts)
 
@@ -421,10 +415,10 @@ func TestTheEndOfAProcessRetiresAClaimItsIssuesWaitStopped(t *testing.T) {
 					t.Fatalf("the claim's Resume calls after the next start are %+v, want one resuming its kept session file %q", resumes, sessionFile)
 				}
 
-				h.must(RequestStop{Claim: h.token, By: SuspendedByOperator, Asked: true})
-				if stored := h.store.load(h.token); stored.State != StateRetired || stored.RetireNoStop {
-					t.Fatalf("the stored claim after the stop of its relaunch is %s with retireNoStop %v, want it retired and false: that stop is a stop",
-						stored.State, stored.RetireNoStop)
+				h.must(RequestStop{Claim: h.token, By: AskedByOperator, Asked: true})
+				if stored := h.store.load(h.token); stored.State != StateQueued || stored.Session != session {
+					t.Fatalf("the stored claim after the stop of its relaunch is %s over the session %q, want it queued over %q",
+						stored.State, stored.Session, session)
 				}
 			})
 		}

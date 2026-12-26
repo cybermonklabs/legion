@@ -50,10 +50,10 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	}{
 		{checker, "LEGION-208", claim.Role("checker"), supervise.StateReady, "ses_checker"},
 		{impl1, "LEGION-208", claim.RoleImplementer, supervise.StateIdle, "ses_impl_1"},
-		{impl2, "LEGION-208", claim.RoleImplementer, supervise.StateRetired, "ses_impl_2"},
+		{impl2, "LEGION-208", claim.RoleImplementer, supervise.StateQueued, "ses_impl_2"},
 		{otherIssue, "LEGION-209", claim.RoleImplementer, supervise.StateIdle, "ses_other_issue"},
 	} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: tc.token, Project: "legion", Tree: tc.issue, Issue: tc.issue,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: tc.token, Project: "legion", Tree: tc.issue, Issue: tc.issue,
 			Role: tc.role, Generation: 1, Session: tc.session, State: tc.state}); err != nil {
 			t.Fatalf("seed claim %s: %v", tc.token, err)
 		}
@@ -382,63 +382,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 				lineJSON(line), impl1, impl2)
 		}
 	})
-}
-
-func TestProjectReleaseHeldByNamesKeyedAgents(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-208"
-	own := mustClaimToken(t, issue, claim.RoleImplementer)
-	impl1, err := claim.AgentToken("legion", issue, claim.Agent("implementer-1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	impl2, err := claim.AgentToken("legion", issue, claim.Agent("implementer-2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	workerA, err := claim.AgentToken("legion", issue, claim.Agent("worker-a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	held := func(token claim.Token, role claim.Role, by supervise.SuspendSource) supervise.ClaimView {
-		return supervise.ClaimView{Claim: supervise.Claim{
-			Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role,
-			State: supervise.StateSuspended, SuspendedBy: by,
-		}}
-	}
-	for _, tc := range []struct {
-		name   string
-		claims []supervise.ClaimView
-		want   string
-	}{
-		{
-			name:   "a role's own claim names the role alone",
-			claims: []supervise.ClaimView{held(own, claim.RoleImplementer, supervise.SuspendedByOperator)},
-			want:   "an operator suspended its implementer",
-		},
-		{
-			name: "two keyed agents of one role name each agent beside its role",
-			claims: []supervise.ClaimView{
-				held(impl1, claim.RoleImplementer, supervise.SuspendedByOperator),
-				held(impl2, claim.RoleImplementer, supervise.SuspendedByOperator),
-			},
-			want: "an operator suspended its implementer (implementer-1), implementer (implementer-2)",
-		},
-		{
-			name: "operator and controller holds over keyed agents name each holder and agent",
-			claims: []supervise.ClaimView{
-				held(impl1, claim.RoleImplementer, supervise.SuspendedByOperator),
-				held(workerA, claim.RoleTester, supervise.SuspendedByController),
-			},
-			want: "an operator suspended its implementer (implementer-1), and the controller suspended its tester (worker-a)",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := heldBy(tc.claims); got != tc.want {
-				t.Fatalf("heldBy = %q, want %q", got, tc.want)
-			}
-		})
-	}
 }
 
 func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {

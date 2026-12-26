@@ -535,13 +535,22 @@ export function daemonApiRecords(
   }));
   const composed = composeEntries(base, entries);
   const newest = composed.at(-1) ?? base;
+  const removed = new Set(
+    entries.flatMap(({ fixture }) =>
+      fixture.routes.filter((change) => change.change === "remove").map((change) => change.route)
+    )
+  );
   return {
     last,
     contract: newest.contract,
     entries: entries.map(({ name, number }) => ({ name, number })),
     records: [...records, ...composed.flatMap((contract) => contract.records)],
     requests: [...requests, ...composed.flatMap((contract) => contract.requests)],
-    answers: newest.answers,
+    answers: newest.answers.map((row) =>
+      row.routes.some((route) => removed.has(route))
+        ? { ...row, routes: row.routes.filter((route) => !removed.has(route)) }
+        : row
+    ),
     enumeratedFields: newest.enumeratedFields,
   };
 }

@@ -173,6 +173,7 @@ jobs:
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
+          restore-repository-cache: 'false'
           # A same-repository run without a cache setting fails and names it. A fork's run and a run
           # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
           require-remote-cache: 'true'

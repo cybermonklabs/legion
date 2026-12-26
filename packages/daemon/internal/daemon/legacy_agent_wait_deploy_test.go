@@ -63,8 +63,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	if err := st.BuildClaimIndexes(ctx); err != nil {
-		t.Fatalf("build the claims' indexes: %v", err)
+	if _, err := st.Pool().Exec(ctx, `create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		t.Fatalf("build claims_architect as the release before built it: %v", err)
 	}
 	return st
 }
@@ -158,6 +158,9 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("deploy: %v", err)
+	}
+	if err := st.BuildClaimIndexes(ctx); err != nil {
+		t.Fatalf("build the claims' indexes as the daemon does once it serves after the deploy: %v", err)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	if err := coreRuntime(t, pool, engine).booted(ctx, 42); err != nil {
