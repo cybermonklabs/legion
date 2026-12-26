@@ -260,12 +260,12 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 					t.Fatal("no native position before releasing the own read")
 				}
 				wantOwn = beforeOwn[len(beforeOwn)-1]
-				wantOwn.MailboxSeq, wantOwn.ReadSeq, wantOwn.Outcome = ownTail, ownTail, native.OutcomeAccounted
+				wantOwn.ReadSeq, wantOwn.Outcome = ownTail, native.OutcomeAccounted
 			}
 			own.Release()
 			v = r.awaitView(s, "own read complete", func(v nativeclient.ContextView) bool { return !v.Reading })
-			if late && (v.ReadSeq != ownTail || v.MailboxSeq != ownTail || v.SourceSeq != 1 || v.SourceStreamID != "source-stream" || !v.Activated) {
-				t.Fatalf("own term marker %d changed more than the native cursors: %+v", ownTail, v)
+			if late && (v.ReadSeq != ownTail || v.MailboxSeq != r.marker || v.SourceSeq != 1 || v.SourceStreamID != "source-stream" || !v.Activated) {
+				t.Fatalf("own term marker %d changed more than read_seq: %+v", ownTail, v)
 			}
 			inheritedTailReports(t, r, tap, inheritedP0, seqs[2])
 			if got := inheritedProgress(t, r, inheritedP).Progress; got != seqs[1] {
@@ -282,7 +282,7 @@ func TestLibsVProtocolInheritedPagesBeforeAndAfterActivation(t *testing.T) {
 				r.flushed(s)
 				written := positionsWritten(t, tap.carried.all(), r.ctx)[len(beforeOwn):]
 				if len(written) != 1 || written[0] != wantOwn {
-					t.Fatalf("native writes after releasing the own read %+v, want only the own term marker's accounted transition %+v", written, wantOwn)
+					t.Fatalf("native writes after releasing the own read %+v, want only the own term marker's accounted read %+v", written, wantOwn)
 				}
 				for _, msg := range messagesOf(tap.carried.all(), true) {
 					if strings.HasPrefix(msg.subject, "$KV."+native.PositionsBucket+".p.") {
