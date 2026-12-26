@@ -48,7 +48,7 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}
-		if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
+		if (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) && !record.VerificationParked(recorded) {
 			return nil, nil
 		}
 	}

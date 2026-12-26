@@ -11,7 +11,7 @@
 -- create index outbox_pause_due on outbox (project, next_at)
 --   where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message',
 --                  'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message',
---                  'check_wake', 'check_look', 'check_bound', 'wait_due')
+--                  'check_wake', 'check_look', 'check_bound', 'wait_due', 'goal_check_due')
 --      or (kind = 'supervise' and payload->>'op' = 'start');
 -- update outbox set payload = payload - 'reportable'
 --   where kind = 'step_record' and payload ? 'reportable';
@@ -40,14 +40,24 @@ create index workflow_report_launches_current
     on workflow_report_launches (claim, launch desc)
     where given;
 
+create trigger workflow_report_launches_tree_fence after insert or update or delete on workflow_report_launches
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger workflow_report_launches_truncate_fence before truncate on workflow_report_launches
+  for each statement execute function legion_tree_fence();
+
 create table workflow_report_return_notices (
     issue text not null references issues(key) on delete cascade,
     receipt uuid primary key
 );
 
+create trigger workflow_report_return_notices_tree_fence after insert or update or delete on workflow_report_return_notices
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger workflow_report_return_notices_truncate_fence before truncate on workflow_report_return_notices
+  for each statement execute function legion_tree_fence();
+
 drop index if exists outbox_pause_due;
 create index outbox_pause_due on outbox (project, next_at)
   where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message',
                  'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message', 'report_return',
-                 'check_wake', 'check_look', 'check_bound', 'wait_due')
+                 'check_wake', 'check_look', 'check_bound', 'wait_due', 'goal_check_due')
      or (kind = 'supervise' and payload->>'op' = 'start');

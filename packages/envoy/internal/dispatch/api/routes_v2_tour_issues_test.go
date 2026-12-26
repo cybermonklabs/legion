@@ -44,6 +44,19 @@ func issuesTourSteps() []tourStep {
 		tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
 		return tourRequest{Path: map[string]string{"key": issue.Key}, Body: resultBody("k1", "pass", headCommit, nil), As: alice}
 	}
+	carriesResult := func(t *testing.T, tour *routeTour) tourRequest {
+		issue := tour.issue(t)
+		tour.result(t, issue)
+		repo := "example-org/" + strings.ToLower(issue.Key)
+		storeHead(t, tour.database, repo, 70, formerB, "open", issue.Key, time.Now())
+		seedExec(t, tour.database, "the prior pull request head", `
+			insert into pull_request_former_heads (repo, number, head_sha, event_at)
+			values ($1, 70, $2, now())
+		`, repo, headCommit)
+		return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice, Body: map[string]any{
+			"check": "k1", "commit": formerB, "carried_from": headCommit, "reason": "The pass still holds.",
+		}}
+	}
 	return []tourStep{
 		{
 			Method: http.MethodGet, Pattern: "/issues", Status: http.StatusOK,
@@ -121,6 +134,10 @@ func issuesTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"limit": {"2"}, "offset": {"0"}}, nil), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,
@@ -255,6 +272,16 @@ func issuesTourSteps() []tourStep {
 			Setup: withChecks(url.Values{"at": {headCommit}}), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Status: http.StatusCreated,
+			Setup: carriesResult, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries/dry-run", Status: http.StatusOK,
+			Setup: carriesResult, Missing: issueMissing,
+			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/results", Status: http.StatusCreated,
 			Setup: recordsResult, Missing: issueMissing,
 		},
@@ -285,6 +312,29 @@ func issuesTourSteps() []tourStep {
 				return tourRequest{
 					Path: map[string]string{"id": tour.result(t, tour.issue(t))},
 					Body: map[string]any{"state": "retracted", "reason": "The tour ran it at the wrong commit."}, As: alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/results/{id}/supersession", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				repo := tour.architectureRepo(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, repo)
+				tour.github.answer(http.MethodGet, "/repos/"+repo+"/commits/"+shaOne, func(w http.ResponseWriter, _ *http.Request) {
+					WriteJSON(w, http.StatusOK, map[string]string{"sha": shaOne})
+				})
+				tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
+				earlier := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main"}))
+				later := recordBranchResultAsPerson(t, tour.handler, issue.Key, "bob",
+					resultBody("k1", "pass", shaOne, map[string]any{"run_branch": "main", "observed": "The replay also passed."}))
+				return tourRequest{
+					Path: map[string]string{"id": later.ID},
+					Body: supersessionBody(earlier.ID, "A clean environment confirmed the outcome."),
+					As:   alice,
 				}
 			},
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},

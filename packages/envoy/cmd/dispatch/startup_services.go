@@ -272,11 +272,14 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.SearchAddedIssues = boot.SearchAddedIssues
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.SafeDeleteHooks = boot.SafeDeleteHooks

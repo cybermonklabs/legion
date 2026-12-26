@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,6 +29,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, nil
 		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
+	}
+	if e.TaskRootStatusWaitsForHistory(*issue, fact) ||
+		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
+		return intake.Result{}, nil
 	}
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
@@ -74,6 +79,25 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	taskRootClose := e.taskSynchronize && claim.IsTreeRoot(issue.Key, issue.Tree) && fact.Type == "issue.closed" && fact.Status == record.DoneStatus
+	verifiedTaskRootClose := taskRootClose && fact.VerifiedCloseAt != nil
+	if taskRootClose && (verifiedTaskRootClose || issue.ClosedOnChecksAt != nil) {
+		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
+		if verifiedTaskRootClose && (issue.Phase == phase.Verifying || record.OnNextChange(*issue)) {
+			wait, err := storedWaitOf(*issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			wait.Closed = fact.VerifiedCloseAt
+			if err := putStoredWait(issue, wait); err != nil {
+				return intake.Result{}, err
+			}
+			issue.NextChange = 0
+		}
+		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {
@@ -82,7 +106,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if echoUnderClose(issue, fact) {
+	if staleOwnEcho(fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || kept {
@@ -100,7 +124,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Status == record.DoneStatus {
+		if fact.Status == record.DoneStatus && !verifiedTaskRootClose {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
 				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
@@ -120,6 +144,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			left.Status = fact.Status
 			if err := e.WriteIssue(ctx, tx, left); err != nil {
 				return intake.Result{}, err
+			}
+			if record.VerificationParked(*issue) {
+				if err := e.resumeChecks(ctx, tx, left); err != nil {
+					return intake.Result{}, err
+				}
 			}
 		}
 		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact))
@@ -165,18 +194,31 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 			return false, err
 		}
 		issue.Status = fact.Status
-		return true, e.keepStatus(ctx, tx, issue, fact)
-	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
-		issue.Status = PhaseStatus(phase.Verifying)
+		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+			return false, err
+		}
+		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
+	case resumesPark(issue, fact):
+		issue.Status = fact.Status
+		if fact.Status == "todo" {
+			issue.Status = PhaseStatus(phase.Verifying)
+		}
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
 		if err := e.store.OpenFlowRun(ctx, tx, issue, e.now(), "resume", false); err != nil {
 			return false, err
 		}
+		if err := e.resumeChecks(ctx, tx, issue); err != nil {
+			return false, err
+		}
 		return true, e.askCloseRead(ctx, tx, issue)
 	}
 	return false, nil
+}
+
+func resumesPark(issue record.Issue, fact intake.DispatchIssue) bool {
+	return record.VerificationParked(issue) && fact.Status != "" && !record.OutOfWorkflow(fact.Status)
 }
 
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
@@ -188,6 +230,9 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		return false, err
 	}
 	if !agent {
+		if resumesPark(issue, fact) {
+			return false, nil
+		}
 		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
 		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err
@@ -223,8 +268,8 @@ func statusMoved(recorded *record.Issue, fact intake.DispatchIssue) bool {
 	return fact.StatusMoveSeq > 0 && fact.StatusMoveSeq <= fact.Seq && !recorded.Outdates(record.EventSeq, fact.StatusMoveSeq)
 }
 
-func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
-	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || recorded == nil || recorded.Phase != phase.Done || recorded.Status != record.DoneStatus || fact.Status == record.DoneStatus {
+func staleOwnEcho(fact intake.DispatchIssue) bool {
+	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || fact.Status == record.DoneStatus {
 		return false
 	}
 	for _, status := range phaseStatus {

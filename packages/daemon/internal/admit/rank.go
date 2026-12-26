@@ -335,6 +335,7 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		if err := a.putRankState(ctx, tx, record.RankState{Decision: answer}); err != nil {
 			return false, err
 		}
+		a.rankedStarting = ask.Starting
 	}
 	serial := r.serial()
 	afterCommit(ctx, func() {

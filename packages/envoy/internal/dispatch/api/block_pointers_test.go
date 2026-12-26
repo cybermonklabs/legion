@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -414,6 +415,113 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	readNeeds(root, revised.Number, rootNeeds)
 }
 
+//nolint:paralleltest // this test toggles the process-wide staged-write setting.
+func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
+	handler, database := blockIndexHandler(t)
+	for _, project := range []string{"CORE", "OTHER", "HIDE"} {
+		createReferenceAPIProject(t, handler, project)
+	}
+	source := createSpecIssue(t, handler, "CORE", "# Source\n")
+	target := createSpecIssue(t, handler, "OTHER", "# Shared dependency\n")
+	private := createSpecIssue(t, handler, "HIDE", "# Private dependency\n")
+	publish := func(issue model.Issue, name, markdown, author string) *httptest.ResponseRecorder {
+		t.Helper()
+		path := "/api/v1/issues/" + issue.Key + "/artifacts"
+		return dispatchRequest(t, handler, http.MethodPost, path, map[string]any{
+			"name": name, "precondition": uploadBaseNamed(t, handler, path, name), "content": markdown,
+		}, author)
+	}
+	targetPlan := ":::plan_task{#build role=\"implementer\"}\nBuild it.\n:::\n\n" +
+		":::requirement{#rule}\nThe build works.\n:::\n"
+	for _, issue := range []model.Issue{target, private} {
+		wantStatus(t, "publish the target plan", publish(issue, "plan.md", targetPlan, "alice"), http.StatusCreated)
+	}
+	seedExec(t, database, "make the hidden project private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
+
+	task := func(role, attribute, value string) string {
+		return ":::plan_task{#work" + role + " " + attribute + "=\"" + value + "\"}\nUse the dependency.\n:::\n"
+	}
+	const authored = ` role="implementer"`
+	whole := "dispatch://" + target.Key
+	block := whole + "/artifact/plan-md#b-build"
+	defaultTask := whole + "/tasks/default/change"
+	for _, need := range []string{block, whole, defaultTask} {
+		t.Run("reader refuses "+need, func(t *testing.T) {
+			expectRefusal(t, "the current reader cannot introduce a qualified need",
+				publish(source, "plan.md", task(authored, "needs", need), "bob"),
+				http.StatusBadRequest, "INVALID_MARKDOWN", "cannot introduce")
+		})
+	}
+	restore := pmdoc.CreateStagedForTest()
+	t.Cleanup(restore)
+	expectRefusal(t, "positional needs keep their issue-tree scope",
+		publish(source, "plan.md", task(` steps="implementer"`, "needs", block), "bob"),
+		http.StatusBadRequest, "INVALID_MARKDOWN", "this issue tree")
+	expectRefusal(t, "another pointer keeps its target scope",
+		publish(source, "plan.md", task(authored, "attests", block), "bob"),
+		http.StatusBadRequest, "INVALID_MARKDOWN", "an issue above it")
+	expectRefusal(t, "a structured task cannot need a block of the wrong type",
+		publish(source, "plan.md", task(authored, "needs", whole+"/artifact/plan-md#b-rule"), "bob"),
+		http.StatusBadRequest, "INVALID_MARKDOWN", `"requirement"`)
+	for _, suffix := range []string{"", "/tasks/default/change", "/artifact/plan-md#b-build"} {
+		missing := "dispatch://HIDE-999999" + suffix
+		hidden := "dispatch://" + private.Key + suffix
+		var missingError string
+		for _, need := range []string{missing, hidden} {
+			response := publish(source, "plan.md", task(authored, "needs", need), "bob")
+			expectRefusal(t, "the target is absent or unreadable", response, http.StatusBadRequest, "INVALID_MARKDOWN", need)
+			problem := strings.ReplaceAll(decodeBody[apiErrorBody](t, response).Error, need, "<target>")
+			if need == missing {
+				missingError = problem
+			} else if problem != missingError {
+				t.Error("the refused private target was distinguishable from an absent target")
+			}
+		}
+	}
+	for _, row := range []struct{ role, attribute, need string }{
+		{` steps="implementer"`, "needs", whole},
+		{authored, "attests", whole},
+		{authored, "needs", whole + "/tasks/default/"},
+		{authored, "needs", whole + "/tasks/default/change/more"},
+		{authored, "needs", whole + "/comment/ae26e2eb-36d6-48a7-98ba-faa0eb00d31e"},
+	} {
+		expectRefusal(t, "other attributes and invalid forms stay refused",
+			publish(source, "plan.md", task(row.role, row.attribute, row.need), "bob"),
+			http.StatusBadRequest, "INVALID_MARKDOWN", row.need)
+	}
+	for _, row := range []struct{ name, slug, need string }{
+		{"plan.md", "plan-md", block},
+		{"whole.md", "whole-md", whole},
+		{"default.md", "default-md", defaultTask},
+		{"mixed.md", "mixed-md", block + " " + whole + " " + defaultTask},
+	} {
+		t.Run(row.slug, func(t *testing.T) {
+			wantStatus(t, "publish the qualified need", publish(source, row.name, task(authored, "needs", row.need), "bob"), http.StatusCreated)
+			path := "/api/v1/issues/" + source.Key + "/artifacts/" + row.slug + "/versions/1?blocks=true"
+			read := wantStatus(t, "read the published task", dispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+			saved := decodeBody[versionBlocksAnswer](t, read)
+			requireTaskAttribute(t, row.name, saved, "needs", pmdoc.BlockAttributeBlockList, map[string]string{"work": row.need})
+		})
+	}
+	t.Run("private target visible to the author", func(t *testing.T) {
+		privateIssue := "dispatch://" + private.Key
+		privateNeeds := privateIssue + " " + privateIssue + "/tasks/default/change " + privateIssue + "/artifact/plan-md#b-build"
+		wantStatus(t, "publish the visible private needs",
+			publish(source, "private-needs.md", task(authored, "needs", privateNeeds), "alice"), http.StatusCreated)
+	})
+	if t.Failed() {
+		return
+	}
+	restore()
+	revised := editIssueDocumentAs(t, handler, source.Key, "mixed-md", "bob", []map[string]any{
+		{"op": "insert", "after": "end", "markdown": "Notes."},
+	})
+	path := "/api/v1/issues/" + source.Key + "/artifacts/mixed-md/versions/" + strconv.Itoa(revised.Number) + "?blocks=true"
+	read := wantStatus(t, "the current reader keeps all stored forms", dispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+	requireTaskAttribute(t, "stored mixed needs", decodeBody[versionBlocksAnswer](t, read), "needs", pmdoc.BlockAttributeBlockList,
+		map[string]string{"work": block + " " + whole + " " + defaultTask})
+}
+
 // An issue created in one request seeds its spec inside the transaction that creates the issue,
 // so neither the spec's artifacts row nor the issue's own row is readable while the seed runs:
 // the pointer the spec introduces is held to the address the ledger carries - the spec's key,
@@ -481,7 +589,8 @@ func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 }
 
 func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
-	documents, handler, database := browserDocumentService(t)
+	settles := clocktest.New(time.Now())
+	documents, handler, database := browserDocumentServiceOn(t, settles)
 	issue, _ := pointerSpec(t, handler)
 	if response := uploadChecks(t, handler, issue.Key, "Before.\n"); response.Code != http.StatusCreated {
 		t.Fatalf("upload checks.md: status=%d body=%s, want 201", response.Code, response.Body.String())
@@ -497,9 +606,7 @@ func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 	if !owed {
 		t.Fatal("checks.md owes no settlement, want the upload's still owed")
 	}
-	if err := documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
-		t.Fatalf("settle the issue's documents: %v", err)
-	}
+	settleIssueDocumentsOn(t, documents, issue.Key, settles)
 	if version := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+checks.ID+"/versions/2", nil, "alice"); version.Code != http.StatusOK {
 		t.Fatalf("checks.md version 2 once settled: status=%d body=%s, want 200", version.Code, version.Body.String())
 	}
@@ -509,6 +616,27 @@ func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 		t.Fatalf("block_refs of checks.md = %#v, want c1's serves row at the missing block", stored)
 	}
 	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
+}
+
+func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey string, settles *clocktest.Fake) {
+	t.Helper()
+	var err error
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		err = documents.SettleIssueDocuments(context.Background(), issueKey)
+	}()
+	awaitSettledOn(t, "the settlement of "+issueKey+"'s documents to return (whether it had)", func() (bool, bool) {
+		select {
+		case <-returned:
+			return true, true
+		default:
+			return false, false
+		}
+	}, settles)
+	if err != nil {
+		t.Fatalf("settle the issue's documents: %v", err)
+	}
 }
 
 func insertLiveBlocks(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor) error {

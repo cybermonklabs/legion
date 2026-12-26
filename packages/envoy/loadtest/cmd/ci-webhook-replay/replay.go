@@ -97,6 +97,12 @@ type classCount struct {
 }
 
 func replay(ctx context.Context, args []string) error {
+	return replayThrough(ctx, args, func(concurrency int) http.RoundTripper {
+		return &http.Transport{MaxIdleConns: concurrency, MaxIdleConnsPerHost: concurrency, IdleConnTimeout: 90 * time.Second}
+	})
+}
+
+func replayThrough(ctx context.Context, args []string, transport func(concurrency int) http.RoundTripper) error {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
 	url := fs.String("url", "", "the listener's GitHub webhook URL")
 	secretPath := fs.String("secret-file", "", "file holding the webhook secret")
@@ -146,12 +152,12 @@ func replay(ctx context.Context, args []string) error {
 		return err
 	}
 	defer f.Close()
-	transport := &http.Transport{MaxIdleConns: concurrency, MaxIdleConnsPerHost: concurrency, IdleConnTimeout: 90 * time.Second}
-	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport(concurrency), Timeout: requestTimeout}
+	defer client.CloseIdleConnections()
 	r := &replayer{
 		url:    *url,
 		secret: string(secret),
-		client: &http.Client{Transport: transport, Timeout: requestTimeout},
+		client: client,
 		heads:  &heads{every: rates.HeadsEvery},
 		badAt:  *badAt,
 		slots:  make(chan struct{}, concurrency),

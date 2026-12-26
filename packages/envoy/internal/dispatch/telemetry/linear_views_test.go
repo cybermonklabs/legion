@@ -13,62 +13,89 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// The views 20261222201500_issue_state_spans_linear makes again, events.issue_state_spans and
-// events.issue_intervals, in memory that grows with an issue's state changes rather than with their
-// square. The reference for each is its quadratic text as the newest migration before it writes it
-// (quadraticMigrations): an applied migration's file does not change
-// (//packages/envoy:edited_migrations), so the test reads that text from the file and makes it
-// beside the store's view (quadraticView).
 var quadraticMigrations = map[string]string{
 	"issue_state_spans": "20261222150106_design_gate_stepless.up.sql",
 	"issue_intervals":   "20261222150341_check_attempts.up.sql",
 }
 
-// The linear views' rows equal the quadratic views' rows, compared as the whole multiset of each
-// issue's rows (EXCEPT ALL both ways), on the timeline fixture (TL-1 to TL-6: TL-2's phases, slot,
-// claims and wait, TL-3's claims after done) and on project MIX: five issues of 600 state events
-// each in an even mix of the six fields, whose changes share commit times in threes (ordered by
-// store, then sequence) and two in each fourth event (ordered by place), and MIX-9, whose changes
-// give each rule an edge (mixFill). Each issue is read alone, as the quadratic views take memory
-// that grows with the square of an issue's changes, beyond the test server's 819 MiB for a
-// project read whole. Each view's controls: the linear view made again with one rule broken gives
-// rows the quadratic view does not.
 func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
-	store := fixtureStore(t)
+	setupStart := time.Now()
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	seedStart := time.Now()
+	timelineIssues(t).send(store)
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range mixFill {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill MIX: %v", err)
 		}
 	}
+	comparisonStart := time.Now()
+	t.Logf("store setup: %s; seed TL and MIX: %s", seedStart.Sub(setupStart), comparisonStart.Sub(seedStart))
 	// The columns that run to now read NULL, as each side reads now at its own moment.
 	columns := map[string]string{
 		"issue_state_spans": "*",
 		"issue_intervals":   "project, issue_key, issue_type, position, from_at, if(open, NULL, to_at), if(open, NULL, minutes), kind, segment, state, person, detail, ref, open",
 	}
-	// differ answers the linear view's rows of each issue of project, the quadratic view's rows it
-	// lacks and the rows it gives that the quadratic view does not, summed over the issues.
-	differ := func(t *testing.T, view, project string) (rows, missing, extra int) {
+	readRows := func(view, projection, where string, counts map[string]int) int {
 		t.Helper()
-		issues := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = '"+project+"' ORDER BY issue_key"))
-		if len(issues) == 0 {
-			t.Fatalf("project %s has no issue", project)
+		answer := store.Query(t, telemetrytest.Admin, "SELECT "+projection+" FROM "+view+" WHERE "+where)
+		if answer == "" {
+			return 0
 		}
-		for _, issue := range issues {
-			read := func(name string) string {
-				return "SELECT " + columns[view] + " FROM events." + name + " WHERE project = '" + project + "' AND issue_key = '" + issue + "'"
-			}
-			linear, quadratic := read(view), read(view+"_quadratic")
-			rows += count(t, store, "SELECT count() FROM ("+linear+")")
-			missing += count(t, store, "SELECT count() FROM ("+quadratic+" EXCEPT ALL "+linear+")")
-			extra += count(t, store, "SELECT count() FROM ("+linear+" EXCEPT ALL "+quadratic+")")
+		rows := 0
+		for row := range strings.SplitSeq(answer, "\n") {
+			counts[row]++
+			rows++
+		}
+		return rows
+	}
+	differ := func(view, project string, want map[string]int) (rows, missing, extra int) {
+		t.Helper()
+		got := make(map[string]int, len(want))
+		rows = readRows("events."+view, columns[view], "project = '"+project+"'", got)
+		for row, n := range want {
+			missing += max(0, n-got[row])
+		}
+		for row, n := range got {
+			extra += max(0, n-want[row])
 		}
 		return rows, missing, extra
 	}
+	changedIssues := func(project string) []string {
+		t.Helper()
+		found := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = '"+project+"' ORDER BY issue_key"))
+		if len(found) == 0 {
+			t.Fatalf("project %s has no issue with a timeline change", project)
+		}
+		return found
+	}
+	changedIssues("TL")
+	mixIssues := changedIssues("MIX")
+	columnTypes := func(table string) string {
+		t.Helper()
+		return store.Query(t, telemetrytest.Admin,
+			"SELECT name, type FROM system.columns WHERE database = 'events' AND table = '"+strings.TrimPrefix(table, "events.")+"' ORDER BY position")
+	}
+	mixQuadratic := make(map[string]map[string]int, len(columns))
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		quadraticView(t, store, view)
+		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
+		wantTypes := columnTypes(quadratic)
+		if got := columnTypes("events." + view); wantTypes == "" || got != wantTypes {
+			t.Fatalf("events.%s columns and types: got %q, quadratic view has %q", view, got, wantTypes)
+		}
 		for _, project := range []string{"TL", "MIX"} {
-			rows, missing, extra := differ(t, view, project)
+			want := make(map[string]int)
+			where := "project = '" + project + "'"
+			if project == "MIX" {
+				for _, issue := range mixIssues {
+					readRows(quadratic, columns[view], where+" AND issue_key = '"+issue+"'", want)
+				}
+				mixQuadratic[view] = want
+			} else {
+				readRows(quadratic, columns[view], where, want)
+			}
+			rows, missing, extra := differ(view, project, want)
 			t.Logf("events.%s of %s: %d rows; %d of the quadratic view's rows missing, %d rows it lacks", view, project, rows, missing, extra)
 			if rows == 0 {
 				t.Errorf("events.%s of %s gives no row to compare", view, project)
@@ -89,13 +116,14 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 		{"issue_intervals", "keeps a claim state past its end", []string{"held.1 = e.1 AND held.5 > e.2", "held.1 = e.1"}},
 	} {
 		restore := changedView(t, store, control.view, control.replacements...)
-		_, missing, extra := differ(t, control.view, "MIX")
+		_, missing, extra := differ(control.view, "MIX", mixQuadratic[control.view])
 		t.Logf("control: events.%s that %s: %d of the quadratic view's rows missing, %d rows it lacks", control.view, control.what, missing, extra)
 		if missing == 0 && extra == 0 {
 			t.Errorf("control: events.%s that %s still gives the quadratic view's rows", control.view, control.what)
 		}
 		restore()
 	}
+	t.Logf("parity queries and controls: %s", time.Since(comparisonStart))
 }
 
 // One issue of LINUX-3996's shape, the issue production's refresh failed on (7,825 claim changes
@@ -135,7 +163,7 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 			t.Errorf("events.%s of CLM-1 under max_memory_usage %d: %v", view, readLimit, err)
 		}
 		t.Logf("events.%s of CLM-1: %d bytes at its peak", view, memory)
-		quadratic := quadraticView(t, store, view)
+		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
 		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+oneIssue, readLimit)
 		t.Logf("control: the quadratic events.%s of CLM-1: %d bytes at its peak, %v", view, memory, err)
 		if !telemetry.IsCode(err, 241) {
@@ -145,7 +173,7 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 
 	refresh := refreshSelect(t)
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		restore := quadraticInPlace(t, store, view)
+		restore := viewInPlace(t, store, view, quadraticMigrations[view])
 		memory, err := readUnder(t, store, telemetrytest.Schema, refresh, refreshLimit)
 		t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
 		if !telemetry.IsCode(err, 241) {
@@ -184,13 +212,11 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 // 760 MiB beside it (volumeClickHouseMemory), so the controls stop at their query's limit.
 const linearViewsClickHouseMemory = 4 << 30
 
-// quadraticView makes the view as quadraticMigrations names it, as events.<view>_quadratic, as the
-// schema login, and answers its name; the test's end drops it.
-func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string {
+func viewBeside(t *testing.T, store *telemetrytest.Store, view, file, suffix string) string {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
-	name := "events." + view + "_quadratic"
-	statement := strings.Replace(migrationStatement(t, quadraticMigrations[view], start), start, "CREATE OR REPLACE VIEW "+name+"\n", 1)
+	name := "events." + view + suffix
+	statement := strings.Replace(migrationStatement(t, file, start), start, "CREATE OR REPLACE VIEW "+name+"\n", 1)
 	schema := store.Client(telemetrytest.Schema)
 	if err := schema.Exec(t.Context(), statement); err != nil {
 		t.Fatalf("make %s: %v", name, err)
@@ -206,14 +232,12 @@ func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string
 	return name
 }
 
-// quadraticInPlace makes the store's view as quadraticMigrations names it, as the schema login, so
-// the views that read it read the quadratic one; restore makes it as its newest migration writes it.
-func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (restore func()) {
+func viewInPlace(t *testing.T, store *telemetrytest.Store, view, file string) (restore func()) {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
 	schema := store.Client(telemetrytest.Schema)
-	if err := schema.Exec(t.Context(), migrationStatement(t, quadraticMigrations[view], start)); err != nil {
-		t.Fatalf("make events.%s quadratic: %v", view, err)
+	if err := schema.Exec(t.Context(), migrationStatement(t, file, start)); err != nil {
+		t.Fatalf("make events.%s as %s writes it: %v", view, file, err)
 	}
 	return func() {
 		t.Helper()

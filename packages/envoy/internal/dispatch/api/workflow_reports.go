@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -504,6 +505,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if launch.Retired && launch.Session != "" && launch.EndResult == report.CheckoutMismatch {
 		return nil, errorf(apicode.RunReportConflict, "this imported launch's checkout does not cover its retained task; report from a compatible replacement launch")
 	}
+	if refused := blockBoundError(itemblocks.Check("summary", input.Summary)); refused != nil {
+		return nil, refused
+	}
 	var taskReport *taskReportWrite
 	var role string
 	var legacyRetro bool
@@ -596,7 +600,8 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if taskReport != nil {
-		notices, err := appendTaskDependentNotices(ctx, write.tx, s.deps.Events, write.issue, noticeBasis)
+		finding := taskFixNoticeSource{receipt: receipt, event: events[len(events)-1]}
+		notices, err := appendTaskDependentNotices(ctx, write.tx, s.deps.Events, write.issue, noticeBasis, finding)
 		if err != nil {
 			return nil, err
 		}

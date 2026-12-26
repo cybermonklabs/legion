@@ -30,6 +30,9 @@
       "format": "date-time",
       "type": "string"
     },
+    "completed_without_commit": {
+      "type": "boolean"
+    },
     "delegated_result": {
       "$ref": "#/components/schemas/TaskDependencyResult"
     },

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -31,9 +33,11 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	if !found {
 		return nil
 	}
-	for _, original := range a.Launches {
-		if original.Number == launch.Launch && incompatibleImportedCheckout(original) {
-			return w.endFencedImportedTask(ctx, launch, original.Session)
+	if !isOutsideTaskLaunch(launch) {
+		for _, original := range a.Launches {
+			if original.Number == launch.Launch && incompatibleImportedCheckout(original) {
+				return w.endFencedImportedTask(ctx, launch, original.Session)
+			}
 		}
 	}
 	if slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
@@ -62,57 +66,107 @@ func incompatibleImportedCheckout(launch dispatch.WorkflowLaunch) bool {
 	return launch.Retired && launch.EndResult == report.CheckoutMismatch && launch.Session != ""
 }
 
+func fencedImportedPredecessor(next, checkoutRetired uint64, launches []dispatch.WorkflowLaunch) uint64 {
+	// Reconciliation may have confirmed this retirement since reading the snapshot.
+	if checkoutRetired != 0 && checkoutRetired+1 == next {
+		next = checkoutRetired
+	}
+	for _, prior := range slices.Backward(launches) {
+		if prior.Number >= next {
+			continue
+		}
+		if prior.Number+1 != next || !prior.Retired || prior.EndResult != report.CheckoutMismatch {
+			return 0
+		}
+		if prior.Session != "" {
+			return prior.Number
+		}
+		// A failed checkout before registration consumed a number without establishing a compatible session.
+		next = prior.Number
+	}
+	return 0
+}
+
+func isFencedImportedTaskProcess(launch store.SavedTaskLaunch) bool {
+	locator := launch.ProcessLocator
+	return launch.Session == "" && launch.ProcessGeneration > 0 && launch.ProcessGeneration == launch.Launch &&
+		locator != nil && locator.Claim == launch.Claim && locator.Incarnation != "" && !isOutsideTaskLaunch(launch)
+}
+
 func (w *workflowRuntime) endFencedImportedTask(ctx context.Context, launch store.SavedTaskLaunch, session string) error {
-	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)
+	locator := launch.ProcessLocator
+	if !isFencedImportedTaskProcess(launch) {
+		return fmt.Errorf("the fenced task launch %s/%d has no exact teardown-only process", launch.Attempt, launch.Launch)
+	}
+	sup := w.outbox.supervisor
+	m, unpin, exists, err := sup.MachineOf(ctx, launch.Claim)
 	if err != nil {
 		return err
 	}
-	if !exists {
-		return w.endReleasedTaskLaunch(ctx, launch)
-	}
-	defer unpin()
-	c := m.View().Claim
-	if c.Generation != launch.ProcessGeneration || c.Session != session {
+	if exists {
+		defer unpin()
+		c := m.View().Claim
 		if c.Generation == launch.ProcessGeneration {
-			return fmt.Errorf("the fenced task process belongs to another session")
+			delivery, err := w.fencedImportedDelivery(ctx, launch, c.Pending)
+			if err != nil {
+				return err
+			}
+			if err := m.StopFencedImportedTask(ctx, launch.ProcessGeneration, session, *locator, launch.TaskLaunch, launch.TaskLaunchProof, delivery); err != nil {
+				return err
+			}
+			return w.bootStore.RecordTaskProcessExit(ctx, launch)
 		}
-		return w.endReleasedTaskLaunch(ctx, launch)
 	}
-	locator := launch.ProcessLocator
-	if locator == nil {
-		return fmt.Errorf("the fenced task launch %s has no recorded process locator", launch.Attempt)
+	runner := sup.deps.Runtime
+	observed, err := runner.Probe(ctx, *locator)
+	if err != nil {
+		return err
 	}
-	delivery := ""
-	if p := c.Pending; p != nil && p.TaskLaunch == nil {
-		stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), launch.Issue)
+	if observed.Kind == runtime.Alive {
+		// The claim may now address another process. Stop only through a generation-fenced runtime call.
+		stopper, ok := runner.(runtime.TaskScopeStopper)
+		if !ok {
+			return fmt.Errorf("the runtime cannot stop the displaced fenced process of %s/%d", launch.Attempt, launch.Launch)
+		}
+		if err := stopper.StopTaskScope(ctx, *locator, launch.ProcessGeneration); err != nil {
+			return err
+		}
+		observed, err = runner.Probe(ctx, *locator)
 		if err != nil {
 			return err
 		}
-		var source legacyTaskWorkflow
-		if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-			return err
-		}
-		for _, run := range source.Runs {
-			if run.ID(launch.Issue) == launch.Attempt && run.Claim == string(launch.Claim) {
-				for _, d := range source.Deliveries {
-					if d.Claim == run.Claim && d.Generation == run.Generation && d.Entry == run.Entry && d.ID == p.ID {
-						delivery = d.ID
-						break
-					}
-				}
-				break
+	}
+	return w.bootStore.RecordObservedTaskExit(ctx, launch, observed)
+}
+
+func (w *workflowRuntime) fencedImportedDelivery(ctx context.Context, launch store.SavedTaskLaunch, pending *supervise.Delivery) (string, error) {
+	if pending == nil || pending.TaskLaunch != nil {
+		return "", nil
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), launch.Issue)
+	if err != nil || !stage.Imported {
+		return "", err
+	}
+	var source store.LegacyTaskSource
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		return "", err
+	}
+	for _, run := range source.Runs {
+		if run.ID(launch.Issue) == launch.Attempt && run.Claim == string(launch.Claim) {
+			d := source.DeliveryForRun(run)
+			if d != nil && d.ID == pending.ID && d.Generation == int64(pending.Generation) &&
+				cmp.Or(d.Entry, d.PhaseAssignmentEntry) == cmp.Or(pending.Entry, pending.PhaseAssignmentEntry) {
+				return d.ID, nil
 			}
+			break
 		}
 	}
-	if err := m.StopFencedImportedTask(ctx, launch.ProcessGeneration, session, *locator, launch.TaskLaunch, delivery); err != nil {
-		return err
-	}
-	return w.bootStore.RecordTaskProcessExit(ctx, launch)
+	return "", nil
 }
 
 func (w *workflowRuntime) importedReplacementCoversInput(ctx context.Context, issue, attempt, head string) (bool, error) {
 	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
-	if err != nil {
+	if err != nil || !stage.Imported {
 		return false, err
 	}
 	var source store.LegacyTaskSource
@@ -121,8 +175,7 @@ func (w *workflowRuntime) importedReplacementCoversInput(ctx context.Context, is
 	}
 	for _, run := range source.Runs {
 		if run.ID(issue) == attempt {
-			return source.RequireRetainedReviewCoverage(stage.Tasks, run, head) == nil &&
-				source.RequireFrozenReviewCoverage(stage.Payload, issue, attempt, run, head) == nil, nil
+			return source.RequireFrozenReviewCoverage(stage.Tasks, stage.Payload, issue, attempt, run, head) == nil, nil
 		}
 	}
 	return false, nil

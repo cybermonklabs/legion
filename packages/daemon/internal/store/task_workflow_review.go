@@ -97,22 +97,23 @@ func retainNamedReviewPlacement(ctx context.Context, tx pgx.Tx, issue string, ru
 	}
 	location.Repository, location.Revision = strings.ToLower(repo), facts.Commit
 	fixed := sealed || worker.ReviewReportPlacement != nil
-	if place.Revision == location.Revision && place.PullRequest == location.PullRequest &&
-		strings.EqualFold(place.Repository, location.Repository) {
-		return nil
-	}
-	if fixed {
-		return legacyReviewConflict("HANDOFF_REVIEW_PLACEMENT_MISMATCH", fmt.Sprintf(
-			"GitHub review %d of %s#%d at %s remains recorded. The retained launch is bound to %s#%d at %s; nothing was staged",
-			named.ID, location.Repository, location.PullRequest, location.Revision, place.Repository, place.PullRequest, place.Revision))
-	}
-	if generation != worker.Generation {
+	exactPlacement := place.Revision == location.Revision && place.PullRequest == location.PullRequest &&
+		strings.EqualFold(place.Repository, location.Repository)
+	if generation != worker.Generation && (generation != 0 || !exactPlacement && !fixed) {
 		return legacyReviewConflict("HANDOFF_REVIEW_PROCESS_UNPROVEN", fmt.Sprintf(
 			"GitHub review %d of %s#%d at %s remains recorded, but its submitting process does not identify this retained reviewing launch; nothing was staged",
 			named.ID, location.Repository, location.PullRequest, location.Revision))
 	}
 	if (event == "approve" && facts.Verdict != "pass") || (event == "request_changes" && facts.Verdict != "fail") {
 		return legacyReviewConflict("HANDOFF_REVIEW_UNPROVEN", "the report verdict disagrees with the recorded GitHub review; nothing was staged")
+	}
+	if exactPlacement {
+		return nil
+	}
+	if fixed {
+		return legacyReviewConflict("HANDOFF_REVIEW_PLACEMENT_MISMATCH", fmt.Sprintf(
+			"GitHub review %d of %s#%d at %s remains recorded. The retained launch is bound to %s#%d at %s; nothing was staged",
+			named.ID, location.Repository, location.PullRequest, location.Revision, place.Repository, place.PullRequest, place.Revision))
 	}
 	_, err = tx.Exec(ctx, `update task_workflow_imports set legacy = jsonb_set(legacy, $2::text[], $3::jsonb)
 		where issue = $1`, issue, []string{"claims", strconv.Itoa(claimIndex), "review_report_placement"}, location)

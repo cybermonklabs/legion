@@ -91,7 +91,7 @@ func (r *conflictMergerLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}
-	r.admitReleased(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
+	r.admitSuspended(r.token(claim.RoleReviewer), r.key, claim.RoleReviewer, "ses_reviewer")
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleReviewer} {
 		writePrompt(t, r.cfg, r.token(role))
 	}
@@ -110,10 +110,10 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	r.note("drove a push onto %s, after which GitHub answers %s CONFLICTING", conflictBase, mergerAcceptedHead)
 	first := r.awaitLogged(conflictFirstReadLine, r.key, testwait.Bounded(t, time.Minute, time.Second))
 	r.note("read back: the daemon logged %q for %s, head %v against base %v", first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
+	r.bringConfirmationDue()
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 	second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
-	r.note("read back: the second read ran %s after the first was logged: GitHub answered %v for head %v",
-		second.at.Sub(first.at).Round(time.Second), second.Attrs["mergeable"], second.Attrs["readHead"])
+	r.note("read back: the second read found %v at head %v", second.Attrs["mergeable"], second.Attrs["readHead"])
 	if second.Attrs["mergeable"] != string(record.MergeabilityConflicting) || second.Attrs["readHead"] != mergerAcceptedHead {
 		t.Fatalf("second read = %+v, want CONFLICTING at %s", second.Attrs, mergerAcceptedHead)
 	}
@@ -190,7 +190,6 @@ func (r *conflictMergerLive) startMergerOnConflict() {
 	task := r.merger.takeTask("Phase: merging")
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
-	time.Sleep(liveSettle)
 	notices := r.architectNoticesSince()
 	for _, notice := range notices {
 		if notice.Kind == "checks-red" {
@@ -235,9 +234,10 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	t := r.t
 	r.published(r.key)
 	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	implementer := r.d.claim(r.imp.token)
-	if implementer.State != string(supervise.StateIdle) {
-		t.Fatalf("the implementer's claim is %s before the settlement, want idle: a released claim would end a message to it unpublished, and the read would see nothing either way", implementer.State)
+	implementer, stored := r.d.claim(r.imp.token), storedClaimState(t, r.st.Pool(), r.imp.token)
+	if !claimHeldIn(implementer, supervise.StateIdle, func() supervise.ClaimState { return stored }) {
+		t.Fatalf("the implementer's claim is %s (inTurn %t), %s in the store, before the settlement, want idle: a suspended claim would end a message to it unpublished, and the read would see nothing either way",
+			implementer.State, implementer.InTurn, stored)
 	}
 	r.note("read back: the implementer's claim is %s, so a message the daemon addressed to it would be published", implementer.State)
 	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})
@@ -252,7 +252,6 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 		r.note("read back: the %s's role topic took — %s", role, told[0].Message)
 	}
 	r.published(r.key)
-	time.Sleep(liveSettle)
 	want := maps.Clone(r.heard)
 	want[claim.RoleMerger]++
 	want[claim.RoleArchitect]++
@@ -268,7 +267,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	}); len(lines) != 0 {
 		t.Fatalf("the daemon logged %q for the implementer's role, want no role message to it in merging", lines[0].Message)
 	}
-	r.note("read back over %s: the implementer's role topic took nothing and the daemon logged no role message to it; nothing else reached any role topic, and none refused a publish", liveSettle)
+	r.note("read back after the settlement's outbox messages finished: the implementer's role topic took nothing, and none refused a publish")
 	if got := r.issue(r.key); got.Phase != phase.Merging {
 		t.Fatalf("%s is in %s after the red settlement, want merging: a CI result moves no issue", r.key, got.Phase)
 	}

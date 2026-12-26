@@ -40,7 +40,8 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	headRepo := headRepositoryOf(payload, repository)
 	facts := payloadFacts(repository, payload)
 	attributed, err := a.attributeHead(ctx, a.waits, slog.Default(), pool, client,
-		func() (string, error) { return token, nil }, nil, facts, headRepo, repository, number)
+		func(context.Context) (string, error) { return token, nil }, nil,
+		headCommitRead{at: payloadCommitHead(payload)}, facts, headRepo, repository, number)
 	if err != nil {
 		return PullRequestHead{}, err
 	}
@@ -49,7 +50,7 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 		head.CheckedAt = nil
 	}
 	if attributed.complete {
-		facts.CommitMessages = attributed.messages
+		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 	}
 	return head, nil
@@ -115,11 +116,11 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return fmt.Errorf("the head of %s#%d cannot be attributed to %s", repo, number, issue)
 	}
 	head := PullRequestHead{Repo: repo, Number: number, IssueKey: &issue,
-		AttributionSource: string(sourceTaskBinding), AttributionReason: taskPullAttributionReason}
+		AttributionSource: string(sourceTaskBinding), AttributionReason: taskPullAttributionReason, AttributionComplete: true}
 	if err := tx.QueryRow(ctx, `
 		update pull_request_heads set issue_key = $3, attribution_source = $4, attribution_complete = true
-		where repo = $1 and number = $2 returning url`,
-		repo, number, issue, head.AttributionSource).Scan(&head.URL); err != nil {
+		where repo = $1 and number = $2 returning url, state`,
+		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return err
 	}
 	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, broker != nil && left == nil); err != nil {

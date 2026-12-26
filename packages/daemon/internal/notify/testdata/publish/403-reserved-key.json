@@ -1,0 +1,33 @@
+{
+  "answer": "403-reserved-key",
+  "listener": "10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b",
+  "base": "10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b",
+  "command": "capture.sh 10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b 403-reserved-key",
+  "run": "job/infra-9590-reserved-key",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19024"
+    },
+    "body": {
+      "message": "owner-step on ACME-9001",
+      "payload": "{\"kind\":\"owner-step\",\"role\":\"architect\",\"phase\":\"accepting\",\"reason\":\"Accept ACME-9001: read the pull request's checks against the issue's verification, then sign off or ask for changes.\",\"ownerStep\":{\"task\":\"default\",\"kind\":\"step\",\"place\":5,\"starts\":1}}",
+      "dedupe_key": "legion-outbox:122",
+      "handoff": false,
+      "topic": "notifications.role.legion-acme-acme-9001-architect",
+      "keep": false
+    },
+    "body_sha256": "7cb2ab9d036985611d0e5a9277f3b64037532c6072e13f5542905d36830981e6"
+  },
+  "response": {
+    "status": 403,
+    "headers": {
+      "Content-Length": "131",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"dedupe_key begins legion-, which only the Legion daemon's own broker token may publish under\",\"expected\":[\"dedupe_key\"]}\n"
+  }
+}

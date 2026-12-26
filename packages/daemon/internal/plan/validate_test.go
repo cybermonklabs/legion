@@ -346,8 +346,8 @@ func TestValidateRefusesARoleThePlanCannotRun(t *testing.T) {
 		return []Refusal{{Reason: "the plan defines the role " + role + ", the name of the GitHub directory the tmux runtime keeps for the agent " + agent + " beside its files" + fails}}
 	}
 	slotTaken := func(role, agent, volume string) []Refusal {
-		return []Refusal{{Reason: "the role " + role + " has the agent " + agent + ", whose slot would hold the volume " + volume +
-			", the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name."}}
+		return []Refusal{{Reason: "the role " + role + " has the agent " + agent + ", whose slot in the earlier issue-pod layout would hold the volume " + volume +
+			", already named in runtime.kubernetes.pod.volumes; these names remain reserved for the controller and earlier issue pods."}}
 	}
 	for _, tc := range []struct {
 		name string

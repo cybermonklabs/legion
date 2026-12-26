@@ -1239,6 +1239,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
+	var taskChanges []int64
 	want := newWanted()
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
@@ -1258,6 +1259,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		resolvable = append(resolvable, event)
 		if taskDependencySource(event.event) {
 			dependencySources[*event.event.IssueKey] = struct{}{}
+			if event.event.Type == report.TaskChangedEvent {
+				taskChanges = append(taskChanges, event.event.ID)
+			}
 		}
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
@@ -1265,6 +1269,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	// last (lanes.statement), so no other batch's statement is run between two of them.
 	var found *lookups
 	var dependentIssues map[string][]taskDependentIssue
+	var grantTargets map[int64]taskDependentIssue
 	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
@@ -1274,6 +1279,9 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		}
 		if len(dependencySources) != 0 {
 			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)), deps.TaskPlanDependents)
+		}
+		if dependencyErr == nil && len(taskChanges) != 0 {
+			grantTargets, dependencyErr = readTaskGrantWakeTargets(ctx, deps.Store.Pool, taskChanges)
 		}
 		return nil
 	}); err != nil {
@@ -1296,6 +1304,14 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 					}
 					to.addDestination(dest)
 				}
+				if target, held := grantTargets[event.event.ID]; held {
+					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
+					if buildErr != nil {
+						err = errors.Join(err, buildErr)
+					} else {
+						to.addDestination(dest)
+					}
+				}
 			}
 		}
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
@@ -1312,10 +1328,11 @@ func taskDependencySource(event model.Event) bool {
 		return false
 	}
 	switch event.Type {
-	case report.TaskChangedEvent, report.Event, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
+	case report.TaskChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		return true
 	case "issue.updated":
-		return slices.Contains(payloadStrings(event.Payload, "changed"), "status")
+		changed := payloadStrings(event.Payload, "changed")
+		return slices.Contains(changed, "status") || slices.Contains(changed, "blocked_by")
 	default:
 		return false
 	}
@@ -1324,6 +1341,40 @@ func taskDependencySource(event model.Event) bool {
 type taskDependentIssue struct {
 	project string
 	issue   string
+}
+
+// A team can hold a task without depending on it. A delayed event asks the
+// currently executing issue to reread its grants.
+func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, eventIDs []int64) (map[int64]taskDependentIssue, error) {
+	rows, err := db.Query(ctx, `
+		select e.id, team.project_key, team.key
+		from events e
+		join issues source on source.key = e.issue_key
+		join projects project on project.key = source.project_key
+		cross join lateral (
+			select s.attempt, s.closed_at, s.cancelled from workflow_task_slots s
+			where s.issue_key = e.issue_key and (s.task_key = e.payload->>'task' or s.task_id = e.payload->>'task')
+			order by (s.task_key = e.payload->>'task') desc, s.task_key limit 1
+		) slot
+		join workflow_task_attempts a on a.issue_key = e.issue_key and a.id = slot.attempt
+		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
+		where e.id = any($1::bigint[]) and slot.closed_at is null and not slot.cancelled
+		  and team.key <> source.key and (team.project_key = source.project_key or project.visibility <> 'private')
+	`, eventIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read task grant wake destinations: %w", err)
+	}
+	defer rows.Close()
+	targets := make(map[int64]taskDependentIssue)
+	for rows.Next() {
+		var id int64
+		var target taskDependentIssue
+		if err := rows.Scan(&id, &target.project, &target.issue); err != nil {
+			return nil, err
+		}
+		targets[id] = target
+	}
+	return targets, rows.Err()
 }
 
 func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []string,
@@ -1629,6 +1680,11 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if event.Type == model.ControllerFeedEventType {
+		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
+		d.addRole(role, "controller feed", role)
+		return d, nil
+	}
 	var err error
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
@@ -2283,6 +2339,18 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.Type == model.ControllerFeedEventType {
+		return nil
+	}
+	if event.Type == model.RoleUndeliveredEventType {
+		sourceType := payloadString(event.Payload, "event_type")
+		if payload, ok := event.Payload.(model.RoleUndeliveredEventPayload); ok {
+			sourceType = payload.EventType
+		}
+		if sourceType == model.ControllerFeedEventType {
+			return nil
+		}
+	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
@@ -2425,6 +2493,17 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
 
 func payloadSummary(event model.Event, slug string) string {
+	if event.Type == model.ControllerFeedEventType {
+		body := payloadString(event.Payload, "text")
+		if payload, ok := event.Payload.(model.ControllerFeedEventPayload); ok {
+			body = payload.Text
+		}
+		first, _, _ := strings.Cut(body, "\n")
+		if first == "" {
+			return contracts.DispatchPayloadSummary(event.Project, event.Type+":", "")
+		}
+		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
+	}
 	detail := ""
 	switch {
 	case event.Type == "ask.answered":

@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const planArtifact = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
@@ -157,7 +159,7 @@ func TestTheDaemonDoesNotSelectAPlanFromTheFormerPositionalFact(t *testing.T) {
 	}
 }
 
-func TestACarriedPlanKeepsThePreparationStopAndArchitectNotice(t *testing.T) {
+func TestACarriedPlanPreparesTheReaderAndTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -170,28 +172,39 @@ func TestACarriedPlanKeepsThePreparationStopAndArchitectNotice(t *testing.T) {
 		t.Fatal("the old generation has no retained plan")
 	}
 	root.Generation++
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `update issues set generation = $2 where key = $1`, root.Key, root.Generation); err != nil {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "carry the retained plan", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set generation = $2 where key = $1`, root.Key, root.Generation); err != nil {
 			return err
 		}
-		return engine.takeFirstPlan(t.Context(), tx, root, earlier, nil)
-	})
+		return engine.takeFirstPlan(ctx, tx, root, earlier, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	standing := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
 	if standing == nil {
 		t.Fatal("the new generation has no carried plan")
 	}
-	const want = "task reader needs an implementer before step 1, tester:read, to prepare its branch and open its pull request. This release of Legion does not carry it out yet."
 	reader, found := standing.TaskOf("reader")
-	if !found || reader.State != record.TaskStopped || reader.StoppedReason != want {
-		t.Fatalf("carried reader = %+v, want the preparation stop %q", reader, want)
+	if !found || reader.State != record.TaskWaiting || reader.StoppedReason != "" || !slices.Equal(reader.Needs, []string{"input"}) {
+		t.Fatalf("carried reader = %+v, want it waiting for its original input", reader)
+	}
+	steps := standing.Steps["reader"]
+	if len(steps) != 2 || steps[0].Position != 1 || steps[0].Role != string(claim.RoleImplementer) ||
+		steps[0].Type != plan.TypeImplementation || steps[1].Position != 2 || steps[1].Role != string(claim.RoleTester) ||
+		steps[1].Agent != earlier.Steps["reader"][0].Agent {
+		t.Fatalf("carried reader steps = %+v, want preparation before the original tester", steps)
 	}
 	input, found := standing.TaskOf("input")
 	if !found || input.State != record.TaskWaiting {
 		t.Fatalf("carried input = %+v, want the eligible input preserved", input)
 	}
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect || notices[0].Reason != want {
-		t.Fatalf("carry recorded %+v, want one preparation notice to the architect", notices)
+	if len(noticesOf(t, pool, root.Key, "task-stopped")) != 0 {
+		t.Fatal("carrying the prepared plan also stopped its reader")
+	}
+	notices := noticesOf(t, pool, root.Key, "plan-not-taken")
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
+		!strings.Contains(notices[0].Reason, "added the implementer "+string(steps[0].Agent)+" as step 1 of task reader") {
+		t.Fatalf("carry recorded %+v, want one preparation notice to the architect for %+v", notices, steps[0])
 	}
 }
 

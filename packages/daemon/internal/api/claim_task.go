@@ -287,7 +287,7 @@ func (s *server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request, r
 }
 
 func matchesTaskDelivery(c supervise.Claim, generation uint64, delivery string, launch claim.TaskLaunch) bool {
-	return c.Generation == generation && c.Session != "" && c.State != supervise.StateRetired &&
+	return c.Generation == generation && c.Session != "" && !supervise.ClaimOver(&c) &&
 		c.Pending != nil && c.Pending.ID == delivery && c.Pending.TaskLaunch != nil && *c.Pending.TaskLaunch == launch
 }
 

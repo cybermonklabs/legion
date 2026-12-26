@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// MaxWaitAhead is the longest delay a declared wait may request.
+const MaxWaitAhead = 24 * time.Hour
+
 var ErrWaiting = errors.New("waiting")
 
 func New(text string) error {

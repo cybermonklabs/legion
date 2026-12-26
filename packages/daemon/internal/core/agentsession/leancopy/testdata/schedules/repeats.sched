@@ -1,0 +1,14 @@
+# Events fed twice, as a driver feeds its own write and then reads it from the log: each applies
+# once. Wake inputs that arrive while a turn ends start the next turn after its turn_ended.
+input 1 wake
+input 1 wake
+turn_started 2 1
+turn_started 2 1
+reply 3 1 1 final none
+reply 3 1 1 final none
+input 4 wake
+turn_ended 5 1 done
+turn_ended 5 1 done
+turn_started 6 2
+reply 7 2 1 final none
+turn_ended 8 2 done

@@ -74,6 +74,17 @@ func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	return c.conn.Exec(ctx, sql, storableArgs(args)...)
 }
 
+// Listen subscribes this dedicated connection to channel until it closes.
+func (c *Conn) Listen(ctx context.Context, channel string) error {
+	_, err := c.conn.Exec(ctx, "listen "+(pgx.Identifier{channel}).Sanitize())
+	return err
+}
+
+// WaitForNotification waits for a notification on this connection's LISTEN session.
+func (c *Conn) WaitForNotification(ctx context.Context) (*pgconn.Notification, error) {
+	return c.conn.WaitForNotification(ctx)
+}
+
 func (c *Conn) PID() uint32 { return c.conn.PgConn().PID() }
 
 func (c *Conn) ServerVersion() string { return c.conn.PgConn().ParameterStatus("server_version") }

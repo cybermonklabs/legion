@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -41,7 +42,7 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	}
 	architect := supervise.Claim{Token: owner, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue,
 		TreeEpoch: lifetime.Epoch, Role: claim.RoleArchitect, State: supervise.StateQueued}
-	machine, _, err := createPinnedForTest(t, r.sup, ctx, architect, "")
+	machine, _, err := createPinnedForTest(t, r.sup, ctx, architect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +67,7 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 		t.Fatal(err)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
-	if err != nil || !found || launch.Claim != owner || launch.Session == "" || launch.ProcessGeneration == 0 {
+	if err != nil || !found || launch.Claim != owner || launch.Session == "" || launch.ProcessGeneration == 0 || launch.ProcessLocator == nil {
 		t.Fatalf("the original architect's exact task was not delivered: %+v, found %t, %v", launch, found, err)
 	}
 	snapshot.Attempts[0].Report = &report.Receipt{ID: "the-architects-implementation-receipt", Issue: custodyTestIssue,
@@ -86,15 +87,16 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 	}
 
 	start := supervise.StartWork{Phase: phase.Admitted, Generation: 2, PlanTask: bootstrap}
-	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: owner, Reason: "a superseded bootstrap", Start: start}); !errors.Is(err, supervise.ErrStartLeft) {
-		t.Fatalf("resume a superseded phase = %v, want refusal before launch", err)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: owner, Start: start}); !errors.Is(err, supervise.ErrStartLeft) {
+		t.Fatalf("start a superseded phase = %v, want refusal before launch", err)
 	}
-	if c := machine.View().Claim; c.Generation != launch.ProcessGeneration || c.State != supervise.StateSuspended {
-		t.Fatalf("a superseded bootstrap changed the architect to generation %d, state %s", c.Generation, c.State)
+	if c := machine.View().Claim; c.Generation != launch.ProcessGeneration || c.State != supervise.StateQueued ||
+		c.ProcessEndedAt().IsZero() || c.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation {
+		t.Fatalf("a superseded bootstrap did not leave the exact architect process ended and queued: %+v", c)
 	}
 	start.Generation = 1
-	if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: owner, Reason: "the standing old phase needs its architect", Start: start}); err != nil {
-		t.Fatal(err)
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: owner, Start: start}); err != nil {
+		t.Fatalf("start the standing legacy bootstrap: %v", err)
 	}
 	if c := machine.View().Claim; c.Generation == launch.ProcessGeneration || c.Locator == nil || c.State != supervise.StateLaunching {
 		t.Fatalf("the standing legacy bootstrap left the architect at generation %d, state %s, locator %+v", c.Generation, c.State, c.Locator)
@@ -103,15 +105,50 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 
 func TestFencedImportedReviewerEndsBeforeFreshCompatibleCheckout(t *testing.T) {
 	t.Parallel()
-	checkFencedImportedReviewerReplacement(t, false)
+	checkFencedImportedReviewerReplacement(t, false, 0)
 }
 
 func TestFencedImportedReviewerDoesNotReuseANewerLegacyCheckout(t *testing.T) {
 	t.Parallel()
-	checkFencedImportedReviewerReplacement(t, true)
+	checkFencedImportedReviewerReplacement(t, true, 0)
 }
 
-func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
+func TestRetainedReviewerRecoversAfterLaterDeaths(t *testing.T) {
+	for _, deaths := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d_deaths", deaths), func(t *testing.T) {
+			checkFencedImportedReviewerReplacement(t, false, deaths)
+		})
+	}
+}
+
+func TestImportedReviewerStaysFencedUntilACompatibleLaunch(t *testing.T) {
+	imported := dispatch.WorkflowLaunch{Number: 1, Session: "old-review", Retired: true, EndResult: report.CheckoutMismatch}
+	unregistered := dispatch.WorkflowLaunch{Number: 2}
+	failedBeforeRegistration := dispatch.WorkflowLaunch{Number: 2, Retired: true, EndResult: report.CheckoutMismatch}
+	compatible := dispatch.WorkflowLaunch{Number: 3, Session: "compatible-review", Retired: true}
+	for _, tc := range []struct {
+		name     string
+		next     uint64
+		retired  uint64
+		launches []dispatch.WorkflowLaunch
+		want     uint64
+	}{
+		{"first replacement", 2, 0, []dispatch.WorkflowLaunch{imported}, 1},
+		{"retry before registration", 3, 0, []dispatch.WorkflowLaunch{imported, failedBeforeRegistration}, 1},
+		{"retired since the snapshot", 3, 2, []dispatch.WorkflowLaunch{imported, unregistered}, 1},
+		{"still active", 3, 0, []dispatch.WorkflowLaunch{imported, unregistered}, 0},
+		{"after the compatible process", 4, 0, []dispatch.WorkflowLaunch{imported, failedBeforeRegistration, compatible}, 0},
+		{"without the immediate predecessor", 3, 0, []dispatch.WorkflowLaunch{imported}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := fencedImportedPredecessor(tc.next, tc.retired, tc.launches); got != tc.want {
+				t.Fatalf("imported predecessor of launch %d = %d, want %d", tc.next, got, tc.want)
+			}
+		})
+	}
+}
+
+func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool, deaths int) {
 	t.Helper()
 	const headA = "a4ba76b44b4d357cb77483639d9f411355408968"
 	const headB = "b4ba76b44b4d357cb77483639d9f411355408968"
@@ -123,8 +160,10 @@ func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
 	st := taskCustodyTestStore(t)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.deps.Specs = custodyPlacementSpecs{}
-	r.sup.deps.TaskClaim = st.HasTaskClaim
+	r.sup.deps.Specs = retainedReviewSpecs{}
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	clock := &heldClock{}
+	r.rt.Now, r.sup.deps.Clock = clock.Now, clock
 	worker, err := claim.NewToken(r.project, issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +173,7 @@ func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
 		t.Fatal(err)
 	}
 	held := supervise.Claim{Token: worker, Project: r.project, Issue: issue, Tree: issue, TreeEpoch: lifetime.Epoch, Role: claim.RoleReviewer, State: supervise.StateQueued}
-	m, _, err := createPinnedForTest(t, r.sup, ctx, held, "")
+	m, _, err := createPinnedForTest(t, r.sup, ctx, held)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +201,15 @@ func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
 	review := store.LegacyTaskRun{Generation: 1, Task: "change", Place: 2, Kind: "step", Starts: 1, Entry: 4,
 		Role: "reviewer", State: "open", Claim: string(worker), StartedAt: &now, StartCommit: headA}
 	review.Record.ID = custodyTestAttempt
+	locator, err := json.Marshal(old.Locator)
+	if err != nil {
+		t.Fatal(err)
+	}
 	source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{
 		Runs: []store.LegacyTaskRun{produced, review},
 		Claims: []store.LegacyTaskClaim{{Token: string(worker), Session: old.Session, Generation: old.Generation,
-			ReviewLaunchGeneration: old.Generation, ReviewLaunchHead: headB, Locator: old.Locator}},
+			Role: "reviewer", State: string(old.State), ServingGeneration: review.Generation, ServedEntry: review.Entry,
+			ReviewLaunchGeneration: old.Generation, ReviewLaunchHead: headB, Locator: new(json.RawMessage(locator))}},
 	}}
 	stage := store.TaskWorkflowImportStage{ID: importID, Generation: 1,
 		Tasks: json.RawMessage(`[{"id":"implementation","role":"implementer","type":"implementation","generation":1,"legacy_task":"change","legacy_place":1},
@@ -208,7 +252,7 @@ func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
 		t.Fatalf("the incompatible reviewer still has local delivery custody: %t, %v", held, err)
 	}
 
-	client := &fencedCheckoutClient{oldNumber: fenced.Number, revision: headA}
+	client := &fencedCheckoutClient{oldNumber: fenced.Number, revision: headA, store: st, task: reviewKey}
 	w := workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}}
 	reviewer := dispatch.WorkflowAttempt{ID: attempt.ID, Task: reviewID, TaskKey: reviewKey, TeamRun: take.TeamRun, Current: true,
@@ -256,7 +300,7 @@ func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
 		}
 		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
 		err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer)
-		lastStop := r.rt.CallsOf("Suspend")
+		lastStop := r.rt.CallsOf("Stop")
 		if err == nil || len(r.rt.CallsOf("Spawn")) != spawnCount || client.confirms != 1 || client.lastBinding.Session != "" ||
 			len(lastStop) == 0 || lastStop[len(lastStop)-1].Locator.Incarnation != preceding.Locator.Incarnation ||
 			!m.Claim().ProcessEndedAt().IsZero() {
@@ -285,6 +329,11 @@ func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
 	if err := m.Handle(ctx, supervise.RequestReady{Claim: worker, Generation: fresh.ProcessGeneration, Session: freshSession}); err != nil {
 		t.Fatal(err)
 	}
+	if client.placement == nil || client.lastBinding.Session != "" {
+		t.Fatalf("replacement was not confirmed with an unbound placement: %+v, %+v", client.placement, client.lastBinding)
+	}
+	reviewer.Launches = append(reviewer.Launches, dispatch.WorkflowLaunch{Number: fresh.Launch, Placement: client.placement})
+	snapshot.Attempts[1] = reviewer
 	if err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer); err != nil {
 		t.Fatal(err)
 	}
@@ -292,32 +341,123 @@ func checkFencedImportedReviewerReplacement(t *testing.T, startNewer bool) {
 		!owns || client.lastBinding.Session != freshSession || len(r.rt.CallsOf("Spawn")) != spawnCount+1 {
 		t.Fatalf("the compatible fresh process did not obtain its exact report binding: owns %t, binding %+v, %v", owns, client.lastBinding, err)
 	}
+	if deaths == 0 {
+		return
+	}
+
+	handle := func(event supervise.Event) {
+		t.Helper()
+		if err := m.Handle(ctx, event); err != nil {
+			t.Fatalf("handle %T: %v", event, err)
+		}
+	}
+	reconcile := func() store.SavedTaskLaunch {
+		t.Helper()
+		snapshot.Attempts[1] = reviewer
+		if err := w.runSelectedTask(ctx, client, snapshot, slot, reviewer); err != nil {
+			t.Fatal(err)
+		}
+		latest, found, err := st.LatestTaskLaunch(ctx, issue, reviewKey, custodyTestAttempt)
+		if err != nil || !found {
+			t.Fatalf("select the review's latest launch: found=%t err=%v", found, err)
+		}
+		return latest
+	}
+
+	active, found, err := st.LatestTaskLaunch(ctx, issue, reviewKey, custodyTestAttempt)
+	if err != nil || !found || active.Session != freshSession || active.ProcessLocator == nil {
+		t.Fatalf("the compatible reviewer did not acquire durable process custody: %+v found=%t err=%v", active, found, err)
+	}
+	if deaths == 2 {
+		// Set up the native recovery process independently. The very same imported launch is restored before the second death.
+		reviewer.Launches = reviewer.Launches[1:]
+	}
+	client.allowRecovery = true
+	for death := 1; death <= deaths; death++ {
+		m.Wait()
+		pending := m.Claim().Pending
+		if pending == nil || death == 1 && (pending.TaskLaunch == nil || *pending.TaskLaunch != active.TaskLaunch) ||
+			death == 2 && (!pending.Relaunch() || pending.TaskLaunch != nil) {
+			t.Fatalf("death %d needs that process's pending delivery, got %+v", death, pending)
+		}
+		handle(supervise.StreamTurnStart{Claim: worker, DeliveryID: pending.ID})
+		clock.advance(time.Second)
+		r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		handle(supervise.RuntimeObservation{Observation: runtime.Observation{Kind: runtime.Gone, Locator: *active.ProcessLocator, At: clock.Now()}})
+		ended := m.Claim()
+		if ended.State != supervise.StateQueued || ended.ProcessEndedAt().IsZero() || ended.Session != freshSession ||
+			death == 2 && (ended.Pending == nil || ended.Pending.ID != pending.ID) {
+			t.Fatalf("death %d did not preserve the compatible session and its end: %+v", death, ended)
+		}
+		reviewer.Launches[len(reviewer.Launches)-1].Retired = true
+		next := reconcile()
+		resumes := r.rt.CallsOf("Resume")
+		if next.Launch != active.Launch+1 || next.BindingID == active.BindingID || next.ProcessGeneration <= active.ProcessGeneration ||
+			next.ProcessLocator == nil || len(resumes) != death || resumes[death-1].Spec.ResumeSessionID != freshSession ||
+			len(r.rt.CallsOf("Spawn")) != spawnCount+1 {
+			t.Fatalf("death %d did not resume the compatible reviewer: next=%+v resumes=%+v spawns=%d", death, next, resumes, len(r.rt.CallsOf("Spawn")))
+		}
+		if death == 2 && next.RecoveryNotice != pending.ID {
+			t.Fatalf("second death started with recovery notice %q, want %q", next.RecoveryNotice, pending.ID)
+		}
+		r.conns.Register(worker, fake.NewConn())
+		handle(supervise.RequestRegister{Claim: worker, Generation: next.ProcessGeneration, Session: freshSession,
+			SessionFile: "/sessions/fresh-review.jsonl", PluginContract: r.sup.deps.PluginContract})
+		handle(supervise.RequestReady{Claim: worker, Generation: next.ProcessGeneration, Session: freshSession})
+		reviewer.Launches = append(reviewer.Launches, dispatch.WorkflowLaunch{Number: next.Launch, Placement: client.placement})
+		if deaths == 2 && death == 1 {
+			reviewer.Launches = append([]dispatch.WorkflowLaunch{fenced.WorkflowLaunch}, reviewer.Launches...)
+		}
+		active = next
+	}
+}
+
+type retainedReviewSpecs struct{ custodyPlacementSpecs }
+
+func (s retainedReviewSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.custodyPlacementSpecs.SpawnSpec(ctx, c)
+	if launch, found := taskLaunchFrom(ctx); err == nil && found && launch.Placement.Repository != "" {
+		spec.Repository, err = ghrepo.Parse("retained reviewer repository", launch.Placement.Repository)
+	}
+	return spec, err
 }
 
 type fencedCheckoutClient struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
 	dispatch.RunReports
-	oldNumber    uint64
-	revision     string
-	confirms     int
-	lastBinding  report.Binding
-	freshSession string
+	oldNumber     uint64
+	revision      string
+	confirms      int
+	lastBinding   report.Binding
+	placement     *report.Placement
+	freshSession  string
+	store         *store.Store
+	task          string
+	retired       uint64
+	allowRecovery bool
 }
 
-func (c *fencedCheckoutClient) RetireReportLaunch(_ context.Context, _, _ string, launch uint64) (report.Retirement, error) {
-	if launch != c.oldNumber {
-		return report.Retirement{}, fmt.Errorf("retirement named launch %d", launch)
+func (c *fencedCheckoutClient) RetireReportLaunch(ctx context.Context, issue, attempt string, launch uint64) (report.Retirement, error) {
+	if launch == c.oldNumber {
+		return report.Retirement{Result: report.CheckoutMismatch}, nil
 	}
-	return report.Retirement{Result: report.CheckoutMismatch}, nil
+	key := claim.TaskLaunch{Issue: issue, Task: c.task, Attempt: attempt, Launch: launch}
+	saved, err := c.store.ReadTaskLaunch(ctx, key, c.lastBinding.TeamRun)
+	if !c.allowRecovery || err != nil || saved.EndedAt == nil || saved.ProcessLocator == nil || saved.ProcessGeneration == 0 {
+		return report.Retirement{}, fmt.Errorf("retirement of launch %d has no exact process end: %+v, %v", launch, saved, err)
+	}
+	c.retired = launch
+	return report.Retirement{}, nil
 }
 
 func (c *fencedCheckoutClient) ConfirmTaskLaunch(_ context.Context, issue, _ string, launch uint64, binding report.Binding) (report.Confirmation, error) {
 	c.lastBinding = binding
-	if launch != c.oldNumber+1 || binding.Revision != c.revision || binding.Session != "" && binding.Session != c.freshSession {
+	if launch != c.oldNumber+1 && (!c.allowRecovery || launch != c.retired+1) ||
+		binding.Revision != c.revision || binding.Session != "" && binding.Session != c.freshSession {
 		return report.Confirmation{}, fmt.Errorf("unexpected replacement binding: launch %d %+v", launch, binding)
 	}
 	c.confirms++
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue,
-		Repository: binding.Repository, Revision: c.revision}}, nil
+	c.placement = &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: binding.Repository, Revision: c.revision}
+	return report.Confirmation{Placement: c.placement}, nil
 }

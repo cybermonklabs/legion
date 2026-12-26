@@ -1,14 +1,63 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
+
+func TestTaskRollbackRefusesASecondWriterAndAnUnpausedProject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dsn := testpg.Clone(t, "legion_task_rollback_gate")
+	st, err := store.OpenGated(ctx, dsn, pg.Gate{Project: testpg.Project}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+
+	cfg := config.Config{Project: testpg.Project, PostgresDSN: dsn}
+	log := quietLogger()
+	hold, err := st.TakeProject(ctx, cfg.Project, store.ProjectLockOptions{IdleBound: projectIdleBound, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hold.Release(context.WithoutCancel(ctx)) })
+	ownerEpoch, err := st.PG().TakeEpoch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareTaskWorkflowRollback(ctx, cfg, log); !errors.Is(err, store.ErrProjectHeld) {
+		t.Fatalf("rollback while another process holds the project = %v, want ErrProjectHeld", err)
+	}
+	if err := hold.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareTaskWorkflowRollback(ctx, cfg, log); err == nil || !strings.Contains(err.Error(), "pause "+cfg.Project+" before") {
+		t.Fatalf("rollback while the project is unpaused = %v, want a pause refusal", err)
+	}
+	epoch, err := store.ReadOnly(ctx, st.Pool(), "read the rollback control's leader epoch", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		var epoch int64
+		err := tx.QueryRow(ctx, `select epoch from leader where project=$1`, cfg.Project).Scan(&epoch)
+		return epoch, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if epoch != ownerEpoch.Epoch {
+		t.Fatalf("a refused rollback advanced the leader epoch from %d to %d", ownerEpoch.Epoch, epoch)
+	}
+}
 
 func TestTaskRollbackRefusesAnUnrepresentableGraph(t *testing.T) {
 	t.Parallel()

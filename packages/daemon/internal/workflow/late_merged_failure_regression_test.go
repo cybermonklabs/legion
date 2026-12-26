@@ -34,8 +34,8 @@ func TestLateMergedFailureRejoinsThroughEngine(t *testing.T) {
 	mustTake(t, "the late review report", f.complete("c", claim.RoleReviewer, "rev-c", "", "late-review"))
 	wantDefects(t, f.pool, f.issue.Key)
 	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-	if c.StepWait != record.StepWaitNone || c.Counts.Pass != before["c"].Counts.Pass+1 ||
-		c.JoinAttempt != before["c"].JoinAttempt+1 || c.JoinedInputs["a"] != "head-a" {
+	if c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone ||
+		c.Counts.Pass != before["c"].Counts.Pass+1 || c.JoinAttempt != before["c"].JoinAttempt+1 || c.JoinedInputs["a"] != "head-a" {
 		t.Fatalf("C after its late report = %+v; want one direct rejoin on A's passed head after %+v", c, before["c"])
 	}
 	var rejoined []record.SuperviseRequest

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -45,13 +43,14 @@ type supervisor struct {
 	streamPassed    func() <-chan struct{}
 	pumping         atomic.Bool
 
-	mu                  sync.RWMutex
-	stopped             bool
-	keepRetiredMachines bool
-	feeding             sync.WaitGroup
-	members             sync.Map
-	all                 atomic.Pointer[[]*supervise.Machine]
-	loading             map[claim.Token]chan struct{}
+	mu               sync.RWMutex
+	stopped          bool
+	keepOverMachines bool
+	feeding          sync.WaitGroup
+	members          sync.Map
+	all              atomic.Pointer[[]*supervise.Machine]
+	loading          map[claim.Token]chan struct{}
+	overMoves        uint64
 }
 
 type member struct {
@@ -109,17 +108,17 @@ func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.Cla
 	}
 }
 
-func (s *supervisor) Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error) {
-	m, release, _, created, err := s.acquire(ctx, c.Token, &c, rolePrompt)
+func (s *supervisor) Create(ctx context.Context, c supervise.Claim) (*supervise.Machine, func(), bool, error) {
+	m, release, _, created, err := s.acquire(ctx, c.Token, &c)
 	return m, release, created, err
 }
 
 func (s *supervisor) MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error) {
-	m, release, found, _, err := s.acquire(ctx, token, nil, "")
+	m, release, found, _, err := s.acquire(ctx, token, nil)
 	return m, release, found, err
 }
 
-func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, bool, error) {
+func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *supervise.Claim) (*supervise.Machine, func(), bool, bool, error) {
 	for {
 		s.mu.Lock()
 		held, ok := s.supervisedMember(token)
@@ -146,6 +145,7 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 		}
 		ready := make(chan struct{})
 		s.loading[token] = ready
+		moves := s.overMoves
 		s.mu.Unlock()
 
 		var c supervise.Claim
@@ -155,19 +155,8 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			c, found, err = s.store.ClaimOfProject(ctx, s.project, token)
 		}
 		if err == nil && !found && create != nil {
-			if rolePrompt != "" {
-				path := rolePromptPath(s.stateDir, token)
-				if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-					err = os.WriteFile(path, []byte(rolePrompt), 0o600)
-				}
-				if err != nil {
-					err = fmt.Errorf("keep the role prompt of %s: %w", token, err)
-				}
-			}
-			if err == nil {
-				c, err = s.deps.Store.AdmitClaim(ctx, *create)
-				found, created = err == nil, err == nil
-			}
+			c, err = s.deps.Store.AdmitClaim(ctx, *create)
+			found, created = err == nil, err == nil
 		}
 		var machine *supervise.Machine
 		if err == nil && found {
@@ -183,6 +172,9 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			s.add(token, machine)
 			held, _ := s.supervisedMember(token)
 			release = s.pinLocked(token, held)
+			if s.overMoves != moves {
+				held.inbox.put(supervise.OverMoved{Claim: token})
+			}
 		}
 		close(ready)
 		s.mu.Unlock()
@@ -217,7 +209,7 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if s.keepRetiredMachines || held.pins != 0 || !held.machine.Evict() {
+	if s.keepOverMachines || held.pins != 0 || !held.machine.Evict() {
 		return
 	}
 	s.members.Delete(token)
@@ -231,6 +223,61 @@ func (s *supervisor) evictLocked(token claim.Token, held *member) {
 		s.all.Store(&next)
 	}
 	held.inbox.close()
+}
+
+func (s *supervisor) overMoved(issue string, left bool) {
+	go func() {
+		select {
+		case <-s.restored:
+		case <-s.ctx.Done():
+			return
+		}
+		s.takeOverMove(pg.Worker(s.ctx, pg.ClassSupervise), issue, left)
+	}()
+}
+
+func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) {
+	s.mu.Lock()
+	s.overMoves++
+	s.mu.Unlock()
+	if !left {
+		s.superviseLiveClaimsOf(ctx, issue)
+		return
+	}
+	s.everyMember(func(token claim.Token, held *member) bool {
+		if held.machine.Published().Issue == issue {
+			s.post(token, supervise.OverMoved{Claim: token})
+		}
+		return true
+	})
+}
+
+func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
+	claims, err := s.store.IssueClaims(ctx, s.project, issue)
+	if err != nil {
+		s.log.Warn("supervise: the claims of an issue that came back into the workflow could not be read; each is supervised on demand",
+			"issue", issue, "error", err)
+		return
+	}
+	for _, c := range claims {
+		if c.Over {
+			continue
+		}
+		machine, release, found, err := s.MachineOf(ctx, c.Token)
+		if err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not be supervised; it is supervised on demand",
+				"claim", c.Token, "issue", issue, "error", err)
+			continue
+		}
+		if !found {
+			continue
+		}
+		if err := machine.Handle(ctx, supervise.OverMoved{Claim: c.Token}); err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; its machine stays, its claim taken as not over",
+				"claim", c.Token, "issue", issue, "error", err)
+		}
+		release()
+	}
 }
 
 func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
@@ -276,27 +323,29 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 			return nil, err
 		}
 		dropped := supervise.DropStaleStartFailure(&c)
-		repaired := c.UnfinishedLaunch()
+		unfinishedLaunch := c.UnfinishedLaunch()
+		repaired := unfinishedLaunch && c.State != supervise.StateLaunching
 		if repaired {
-			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launch_uncertain; no process is recorded for it",
+			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launching; no process is recorded for it",
 				"claim", c.Token, "stored", c.State, "generation", c.Generation)
-			c.State = supervise.StateLaunchUncertain
+			c.State = supervise.StateLaunching
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
-			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			over, err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
 			if err != nil {
 				return nil, err
 			}
+			c.Over = over
 			claims[i] = c
 		}
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if c.State == supervise.StateLaunchUncertain {
+		if unfinishedLaunch {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -508,6 +557,13 @@ func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	}
 }
 
+func (p *pendingFinals) started(key record.LaunchKey) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	write := p.writes[key]
+	return write != nil && write.begun
+}
+
 func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -644,6 +700,40 @@ func (s *supervisor) helloResolver(tokens *api.BootTokens, timeout time.Duration
 	}
 }
 
+func (s *supervisor) recordTaskScopeEnd(ctx context.Context, token claim.Token, generation uint64, pid int) error {
+	verifier, ok := s.deps.Runtime.(interface {
+		VerifyTaskScopePeer(context.Context, runtime.Locator, int) error
+	})
+	if !ok {
+		return errors.New("the runtime cannot verify the task scope's Unix peer")
+	}
+	ctx = pg.Worker(ctx, pg.ClassSupervise)
+	launches, err := s.store.TaskProcessLaunches(ctx, token, generation)
+	if err != nil {
+		return err
+	}
+	recorded := false
+	for _, launch := range launches {
+		if launch.ProcessLocator == nil || !isOutsideTaskLaunch(launch) {
+			continue
+		}
+		loc := *launch.ProcessLocator
+		if err := verifier.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
+			return err
+		}
+		if err := s.store.RecordObservedTaskExit(ctx, launch, runtime.Observation{
+			Locator: loc, Kind: runtime.Gone, At: s.deps.Clock.Now(),
+		}); err != nil {
+			return err
+		}
+		recorded = true
+	}
+	if !recorded {
+		return store.ErrTaskCustodyChanged
+	}
+	return nil
+}
+
 func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	switch ev := ev.(type) {
 	case stream.Hello:
@@ -698,10 +788,10 @@ func claimOf(ev supervise.Event) claim.Token {
 	return ""
 }
 
-func knownClaims(claims []supervise.Claim) []runtime.Known {
-	var known []runtime.Known
+func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtime.Known {
+	known := make([]runtime.Known, 0, max(0, len(claims)-len(unread)))
 	for _, c := range claims {
-		if c.State != supervise.StateRetired {
+		if !unread[c.Token] {
 			known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
 		}
 	}

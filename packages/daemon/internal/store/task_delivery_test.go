@@ -12,7 +12,7 @@ func TestPendingTaskDeliveryRetainsTheExactLaunchProof(t *testing.T) {
 	ctx := t.Context()
 	st := migratedStore(t)
 	worker := tmuxClaim("legion-LEGION-209-implementer")
-	if err := st.PutClaim(ctx, worker); err != nil {
+	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
 	launch := claim.TaskLaunch{Issue: worker.Issue, Task: "build", Attempt: "cc2a4c01-fd55-4492-9b27-3b9d7de7e8f4", Launch: 3}

@@ -564,7 +564,9 @@ func seedImportedHandoffClaim(t *testing.T, h *harness, worker liveClaim, role c
 	}
 	if _, err := h.store.Pool().Exec(t.Context(), `
 		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
-		values ($1, 'LEGION', '9d774929-dd26-4dee-b6ea-32ea949b3da7', 1, '[]'::jsonb, $2::jsonb)`, worker.issue, legacy); err != nil {
+		values ($1, 'LEGION', '9d774929-dd26-4dee-b6ea-32ea949b3da7', 1,
+			jsonb_build_array(jsonb_build_object('id', 'default', 'role', $3::text, 'generation', 1, 'legacy_task', 'default', 'legacy_place', 1)),
+			$2::jsonb)`, worker.issue, legacy, string(role)); err != nil {
 		t.Fatalf("retain the imported %s: %v", role, err)
 	}
 	return generation
@@ -1406,14 +1408,21 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 		name    string
 		verdict string
 		last    bool
+		parked  bool
 	}{
 		{name: "a pass", verdict: "pass"},
 		{name: "a fail", verdict: "fail"},
 		{name: "a pending on the last look", verdict: "pending", last: true},
+		{name: "a pending on the last look while its issue is parked", verdict: "pending", last: true, parked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-			seedIssueAt(t, h, "LEGION-208", phase.Done)
+			if tc.parked {
+				recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: "LEGION-208", Project: testProject, Title: "LEGION-208", Generation: 1, Status: "backlog"}, phase.Verifying)
+			} else {
+				seedIssueAt(t, h, "LEGION-208", phase.Done)
+			}
 			seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, tc.last)
 			implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
 
@@ -1421,6 +1430,9 @@ func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
 				http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
 			if !strings.Contains(message, "wakeAt") {
 				t.Fatalf("refusal of %s = %q, want it to name the field", tc.name, message)
+			}
+			if tc.parked && (!strings.Contains(message, "resume") || strings.Contains(message, "not run")) {
+				t.Fatalf("refusal of %s = %q, want it to say the issue's resume starts the last look again, not that the check closes as not run", tc.name, message)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none", got)
@@ -2275,11 +2287,11 @@ func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
 				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 					t.Fatalf("end the turn: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("suspend: %v", err)
+				if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: tester.token, Reason: "the daemon ended the session"}); err != nil {
+					t.Fatalf("end the session: %v", err)
 				}
-				if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("resume: %v", err)
+				if err := machine.Handle(context.Background(), supervise.RequestSpawn{Claim: tester.token}); err != nil {
+					t.Fatalf("start the session again: %v", err)
 				}
 				tester.replaceRegistration(t)
 			}

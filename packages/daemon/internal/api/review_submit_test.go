@@ -533,18 +533,24 @@ const assignedSideHead = "7777777777777777777777777777777777777777"
 
 func TestImportedReviewerUsesTheHeadItsOwnProcessReviewed(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		pull       int
-		head       string
-		launchHead string
-		sealed     bool
-		refusal    string
+		name         string
+		pull         int
+		head         string
+		launchHead   string
+		verdict      string
+		oldReceipt   bool
+		otherProcess bool
+		sealed       bool
+		refusal      string
 	}{
 		{name: "same_pull_new_process_head", pull: 42, head: pushedSHA, launchHead: pushedSHA},
+		{name: "same_pull_older_receipt_without_generation", pull: 42, head: pushedSHA, launchHead: pushedSHA, oldReceipt: true},
+		{name: "same_pull_from_another_process", pull: 42, head: pushedSHA, launchHead: pushedSHA, otherProcess: true, refusal: "HANDOFF_REVIEW_PROCESS_UNPROVEN"},
+		{name: "same_pull_verdict_contradicts_review", pull: 42, head: pushedSHA, launchHead: pushedSHA, verdict: "pass", refusal: "HANDOFF_REVIEW_UNPROVEN"},
 		{name: "linked_pull_with_exact_process_proof", pull: 77, head: assignedSideHead, launchHead: headSHA},
 		{name: "linked_pull_does_not_cover_old_attested_input", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_INPUT_UNCOVERED"},
 		{name: "linked_pull_without_process_proof", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_PROCESS_UNPROVEN"},
-		{name: "linked_pull_from_another_process", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_PROCESS_UNPROVEN"},
+		{name: "linked_pull_from_another_process", pull: 77, head: assignedSideHead, launchHead: headSHA, otherProcess: true, refusal: "HANDOFF_REVIEW_PROCESS_UNPROVEN"},
 		{name: "linked_pull_sealed_to_old_head", pull: 77, head: assignedSideHead, launchHead: headSHA, sealed: true, refusal: "HANDOFF_REVIEW_PLACEMENT_MISMATCH"},
 		{name: "linked_pull_foreign_review", pull: 77, head: assignedSideHead, launchHead: headSHA, refusal: "HANDOFF_REVIEW_UNPROVEN"},
 	} {
@@ -580,13 +586,13 @@ func TestImportedReviewerUsesTheHeadItsOwnProcessReviewed(t *testing.T) {
 			assertReviewReceipt(t, h, reviewer, answer, tc.pull, record.ReviewRequestChanges)
 			keptReview := reviewReceipt(t, h, repo, answer.ReviewID)
 			reportedID := answer.ReviewID
-			if tc.refusal == "HANDOFF_REVIEW_UNPROVEN" || tc.refusal == "HANDOFF_REVIEW_PROCESS_UNPROVEN" {
+			if tc.oldReceipt || tc.otherProcess || tc.refusal == "HANDOFF_REVIEW_PROCESS_UNPROVEN" || tc.name == "linked_pull_foreign_review" {
 				earlier := record.SubmittedReview{
 					Request: strings.Repeat("e", 64), Issue: keptReview.Issue, Repo: keptReview.Repo, Number: keptReview.Number,
 					Head: keptReview.Head, Event: keptReview.Event, Claim: keptReview.Claim, Session: keptReview.Session, Entry: keptReview.Entry,
 					ReviewID: keptReview.ReviewID + 1, SubmittedAt: keptReview.SubmittedAt, RecordedAt: keptReview.RecordedAt,
 				}
-				if tc.refusal == "HANDOFF_REVIEW_UNPROVEN" {
+				if tc.name == "linked_pull_foreign_review" {
 					earlier.Session = "another-reviewer-session"
 					earlier.Entry++
 				}
@@ -594,7 +600,7 @@ func TestImportedReviewerUsesTheHeadItsOwnProcessReviewed(t *testing.T) {
 					return records.PutSubmittedReview(ctx, tx, earlier)
 				})
 				reportedID = earlier.ReviewID
-				if tc.name == "linked_pull_from_another_process" {
+				if tc.otherProcess {
 					tag, err := h.store.Pool().Exec(t.Context(), `update submitted_reviews set process_generation = $2 where request = $1`,
 						earlier.Request, machineOf(t, reviewer).Claim().Generation+1)
 					if err != nil || tag.RowsAffected() != 1 {
@@ -640,8 +646,8 @@ func TestImportedReviewerUsesTheHeadItsOwnProcessReviewed(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				payload := fmt.Sprintf(`{"import_id":%q,"attempts":[{"id":%q,"task":"review","launches":[{"number":%d,"session":%q,"binding_id":"55c0828f-11b5-4240-af26-a801a839933d","placement":{"workspace":"issue","place_key":"default/review","repository":"acme/widgets","pull_request":42,"revision":%q}}]}]}`,
-					stage.ID, reviewAttempt, launch, reviewer.session, headSHA)
+				payload := fmt.Sprintf(`{"import_id":%q,"attempts":[{"id":%q,"task":"review","current":true,"launches":[{"number":%d,"session":%q,"agent_key":%q,"binding_id":"55c0828f-11b5-4240-af26-a801a839933d","placement":{"workspace":"issue","place_key":"default/review","repository":"acme/widgets","pull_request":42,"revision":%q}}]}]}`,
+					stage.ID, reviewAttempt, launch, reviewer.session, reviewer.token, headSHA)
 				if _, err := store.KeepTaskWorkflowImport(t.Context(), h.store.Pool(), reviewer.issue, stage, json.RawMessage(payload)); err != nil {
 					t.Fatal(err)
 				}
@@ -651,7 +657,11 @@ func TestImportedReviewerUsesTheHeadItsOwnProcessReviewed(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := fmt.Sprintf(`{"head":%q,"review":{"verdict":"changes","reviewId":%d,"pullRequest":"https://github.com/acme/widgets/pull/%d"}}`, tc.head, reportedID, tc.pull)
-			response := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "Changes requested", Verdict: "fail", Commit: tc.head, Report: body})
+			verdict := tc.verdict
+			if verdict == "" {
+				verdict = "fail"
+			}
+			response := h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "Changes requested", Verdict: verdict, Commit: tc.head, Report: body})
 			staged, err := store.ReadTaskWorkflowReports(t.Context(), h.store.Pool(), reviewer.issue)
 			if err != nil {
 				t.Fatal(err)
@@ -718,6 +728,7 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 }
 
 func TestSubmittingAnAssignedReviewLeavesItsReplacementUntilReplay(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	const issue = "LEGION-208"
 	seedTree(t, h, issue)
@@ -762,6 +773,7 @@ func TestSubmittingAnAssignedReviewLeavesItsReplacementUntilReplay(t *testing.T)
 }
 
 func TestRepeatingAnOwnApprovalCompletesTheReplacementAssignment(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	const issue, repo = "LEGION-208", "acme/widgets"
 	const number = 42
@@ -826,6 +838,7 @@ func TestRepeatingAnOwnApprovalCompletesTheReplacementAssignment(t *testing.T) {
 }
 
 func TestANamedReviewSubmissionUsesTheActiveAssignmentHead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		assign    bool

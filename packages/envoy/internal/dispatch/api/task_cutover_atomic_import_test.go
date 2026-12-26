@@ -18,6 +18,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestTaskCutoverStartsFromBaseAfterACarriedTaskWithoutACommit(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	importID, planID := uuid.NewString(), uuid.NewString()
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{
+			"id": planID, "source": "default", "generation": 2,
+			"tasks": []map[string]any{
+				{"id": "a", "role": "implementer", "merges": false},
+				{"id": "x", "role": "implementer", "needs": []string{"a"}, "merges": false},
+			},
+		},
+		"attempts":                 []map[string]any{},
+		"completed_without_commit": []string{"a"},
+	}
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 1)
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 0)
+	if snapshot := rig.snapshot(t); len(snapshot.Attempts) != 0 {
+		t.Fatalf("carrying a completed task created a worker attempt: %+v", snapshot.Attempts)
+	}
+	team := uuid.NewString()
+	wantStatus(t, "a completed task cannot start again", rig.call(t, http.MethodPost, "/tasks/a/take",
+		rig.daemon, takeTaskBody(team, uuid.NewString(), rig.revision(t, "a"))), http.StatusConflict)
+	attempt := rig.take(t, "x", team)
+	var joins int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_task_attempt_inputs
+		where issue_key = $1 and attempt = $2`, rig.issue.Key, attempt).Scan(&joins); err != nil || joins != 0 {
+		t.Fatalf("the successor needs no join inputs and starts from its base: inputs %d, error %v", joins, err)
+	}
+}
+
 func TestTaskCutoverImportRollsBackOnALateMismatchedReport(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	issue := rig.issue.Key

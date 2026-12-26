@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held supervise.Claim, reason string, wakeAt time.Time) bool {
@@ -29,7 +29,7 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for; nothing was recorded")
 		return true
 	}
-	if wakeAt.Sub(s.now()) > workflow.MaxWaitAhead {
+	if wakeAt.Sub(s.now()) > wait.MaxWaitAhead {
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration; nothing was recorded")
 		return true
 	}

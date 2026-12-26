@@ -5,20 +5,27 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const bootRoot, bootChild, bootGrandchild = "LEGION-1", "LEGION-20", "LEGION-12"
@@ -199,4 +206,148 @@ func TestTheBootReadHoldsATodoChildThatWaitsOnUnfinishedWork(t *testing.T) {
 			t.Fatalf("the boot read started the %s of the blocked child, want nothing started while it waits on %s", request.Role, blocker)
 		}
 	}
+}
+
+func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name       string
+		status     int
+		body       string
+		mirrorWait bool
+		takesSlot  bool
+	}{
+		{name: "legacy route absent", status: http.StatusNotFound, body: `{"code":"NO_ROUTE"}`, takesSlot: true},
+		{name: "legacy blocker unresolved", status: http.StatusNotFound, body: `{"code":"NO_ROUTE"}`, mirrorWait: true},
+		{name: "issue absent", status: http.StatusNotFound, body: `{"code":"ISSUE_NOT_FOUND"}`},
+		{name: "unknown response", status: http.StatusNotFound, body: `404 page not found`},
+		{name: "canonical blocker unresolved", status: http.StatusOK,
+			body: `{"issue":"LEGION-1","project":"LEGION","revision":7,"admission":{"eligible":false}}`},
+		{name: "canonical delivery with stale mirror", status: http.StatusOK, mirrorWait: true, takesSlot: true,
+			body: `{"issue":"LEGION-1","project":"LEGION","revision":7,"admission":{"eligible":true}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			seedWaitingForProject(t, pool, testProject, bootRoot, "A")
+			if test.mirrorWait {
+				const blocker = "LEGION-99"
+				seedMirror(t, pool, blocker, "in_progress")
+				seedMirror(t, pool, bootRoot, "todo", blocker)
+			} else {
+				seedMirror(t, pool, bootRoot, "todo")
+			}
+			seedFixtureRank(t, pool, admission)
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+bootRoot+"/workflow" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				calls.Add(1)
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			}))
+			t.Cleanup(upstream.Close)
+			client := dispatch.New(upstream.URL, api.DaemonAPIVersion(), upstream.Client().Transport)
+			admission.UseTaskAdmission(client.WorkflowSnapshot, func(string) {})
+			ctx := admission.ReadTaskAdmission(t.Context(), []string{bootRoot})
+			if calls.Load() != 1 {
+				t.Fatalf("expected one HTTP read before the admission fact, got %d", calls.Load())
+			}
+			if _, err := applyRankedFact(t, ctx, pool, "controller", "legacy workflow route", intake.ControllerTick{}, admission); err != nil {
+				t.Fatal(err)
+			}
+			var want []record.Slot
+			if test.takesSlot {
+				want = []record.Slot{{Issue: bootRoot, Index: 0, AdmittedAt: fixedNow}}
+			}
+			assertSlots(t, pool, want)
+			if calls.Load() != 1 {
+				t.Fatalf("slot promotion made another HTTP read inside the fact, total %d", calls.Load())
+			}
+		})
+	}
+}
+
+func TestCanonicalAdmissionCanStartAChildStillHeldByTheMirror(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	seedLiveTree(t, pool)
+	root := bootRoot
+	putIssue(t, pool, record.Issue{
+		Key: bootChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: bootChild, Tree: root, Parent: &root, Phase: phase.Admitted,
+		Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 7,
+	})
+	const blocker = "LEGION-99"
+	seedMirror(t, pool, blocker, "in_progress")
+	seedMirror(t, pool, bootChild, "todo", blocker)
+	if line := waitingLine(t, pool, testProject, admission.engine.GatedSteps()); slices.Contains(line, bootChild) {
+		t.Fatalf("the mirror still blocks %s, but its legacy line contains it: %v", bootChild, line)
+	}
+	seedFixtureRank(t, pool, admission)
+	var owed, reads []string
+	admission.UseTaskAdmission(func(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+		reads = append(reads, issue)
+		if issue != bootChild {
+			t.Fatalf("the readiness read named %s instead of %s", issue, bootChild)
+		}
+		return dispatch.WorkflowSnapshot{Issue: bootChild, Project: testProject, Revision: 7,
+			Open: true, Status: "todo", Parent: &dispatch.WorkflowTaskReference{Issue: bootRoot, TaskKey: "parent-task"},
+			Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+	}, func(issue string) { owed = append(owed, issue) })
+	ctx := admission.ReadTaskAdmission(t.Context(), []string{bootChild})
+	factsPool := testpg.ForProject(pool)
+	if _, err := intake.ApplyFact(ctx, factsPool, "controller", "canonical child delivery", intake.ControllerTick{}, admission); err != nil {
+		t.Fatal(err)
+	}
+	ask, ok := admission.TakeRankAsk()
+	if !ok || !slices.Contains(ask.Starting, bootChild) {
+		t.Fatalf("rank request did not enumerate %s as first-phase work: present=%t request=%+v", bootChild, ok, ask)
+	}
+	answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
+	if _, err := intake.ApplyFact(t.Context(), factsPool, "test-rank", "rank canonical child",
+		intake.RankDecisionRead{Ask: ask, Answer: &answer}, admission); err != nil {
+		t.Fatal(err)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
+	if !slices.Equal(reads, []string{bootChild}) {
+		t.Fatalf("applying the rank read Dispatch again: %v", reads)
+	}
+	if !slices.Equal(owed, []string{bootChild}) {
+		t.Fatalf("applying the rank owed reads for %v, want a fresh admission read of %s", owed, bootChild)
+	}
+	ctx = admission.ReadTaskAdmission(t.Context(), owed)
+	if err := store.ReadScoped(ctx, factsPool, "read the child's ranked line before the fresh admission pass", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			judged, err := (&operation{Admission: admission}).finalJudgement(ctx, tx)
+			if err != nil {
+				return err
+			}
+			facts := judged.judgedFacts
+			at := slices.IndexFunc(judged.line, func(entry record.LineEntry) bool { return entry.Issue.Key == bootChild })
+			t.Logf("fresh read: rank=%+v unread=%+v line position=%d ranked=%d held=%v",
+				facts.RankState.Decision, facts.RankState.Unread, at, facts.RankRanked, facts.Held[bootChild])
+			if at < 0 || judged.line[at].Kind != record.LineFirstPhase || at >= facts.RankRanked {
+				t.Fatalf("the stored rank does not include %s as a first-phase candidate: %+v", bootChild, judged.line)
+			}
+			return nil
+		}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.ApplyFact(ctx, factsPool, "controller", "reread canonical child after ranking", intake.ControllerTick{}, admission); err != nil {
+		t.Fatal(err)
+	}
+	want := []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: bootChild, Index: 1, AdmittedAt: fixedNow}}
+	assertSlots(t, pool, want)
+	t.Logf("fresh fact committed child slot; status=%s release mark=%v", issue(t, pool, bootChild).Status, issue(t, pool, bootChild).ReleasedForWaitAt)
+	settleAdmission(t, factsPool, admission)
+	if got := issue(t, pool, bootChild); got.ReleasedForWaitAt != nil {
+		t.Fatalf("a follow-up rank fact released the child after its canonical grant: %s", *got.ReleasedForWaitAt)
+	}
+	if !slices.Equal(reads, []string{bootChild, bootChild}) {
+		t.Fatalf("admission reads = %v, want the two reads outside the facts", reads)
+	}
+	assertSlots(t, pool, want)
 }

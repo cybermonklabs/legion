@@ -199,3 +199,37 @@ func (w *TaskWorkflow) taskAttestations(failed map[string]bool) []taskNoticeChan
 	}
 	return attestations
 }
+
+// ActiveCIFixTargets returns the running repairs already holding the exact accepted finding.
+func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttempt {
+	a := w.Attempt(attempt)
+	if a == nil || a.Report == nil || a.Report.ID != receipt || a.storedDecision != "fail" {
+		return nil
+	}
+	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
+	if !valid {
+		return nil
+	}
+	var fixes []*TaskAttempt
+	for _, round := range w.FailureRounds {
+		if !slices.Contains(round.Members, attempt) || !slices.Contains(round.Reports, receipt) {
+			continue
+		}
+		for _, failure := range w.CIFailures {
+			if failure.Round != round.ID || !slices.Contains(targets, failure.Source) ||
+				!slices.Contains(round.Failed, failure.Source) || !slices.Contains(round.Members, failure.Fix) ||
+				slices.Contains(round.Released, failure.Fix) {
+				continue
+			}
+			fix := w.Attempt(failure.Fix)
+			if fix == nil || !fix.Current || fix.FixCheck == "" || fix.Report != nil || slices.Contains(fixes, fix) {
+				continue
+			}
+			launch := fix.LatestLaunch()
+			if launch != nil && launch.Session != "" && !launch.Retired && launch.EndedAt == nil && launch.Placement != nil {
+				fixes = append(fixes, fix)
+			}
+		}
+	}
+	return fixes
+}

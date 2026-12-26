@@ -19,6 +19,52 @@ import (
 
 var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App is installed on")
 
+type RepositoryLeaseRole struct {
+	App     AppRole `json:"app"`
+	Profile string  `json:"profile"`
+}
+
+func (a RoleApps) RepositoryRole(ctx context.Context, issue string, role claim.Role) (RepositoryLeaseRole, error) {
+	planned, err := a.planned(ctx, issue, role)
+	if err != nil {
+		return RepositoryLeaseRole{}, err
+	}
+	app, err := AppRoleFor(role, planned)
+	if err != nil {
+		return RepositoryLeaseRole{}, err
+	}
+	profile, err := LeaseRoleFor(role, planned)
+	if err != nil {
+		return RepositoryLeaseRole{}, err
+	}
+	return RepositoryLeaseRole{App: app, Profile: profile}, nil
+}
+
+type RepositoryCredential func(context.Context, RepositoryLeaseRole, ghrepo.Repository) (ghconfig.Bundle, error)
+
+func GitHubRepositoryCredential(source Source, serving func(ghrepo.Repository) ghrepo.Repository) RepositoryCredential {
+	return func(ctx context.Context, role RepositoryLeaseRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		tokens, ok := source.(interface {
+			RepositoryToken(context.Context, RepositoryLeaseRole, ghrepo.Repository) (Lease, error)
+		})
+		if !ok {
+			return ghconfig.Bundle{}, fmt.Errorf("%w: the configured GitHub Apps cannot mint repository-only tokens", ErrNarrowingRefused)
+		}
+		canonical := serving(repo)
+		lease, err := tokens.RepositoryToken(ctx, role, canonical)
+		if err != nil {
+			return ghconfig.Bundle{}, err
+		}
+		owner := strings.ToLower(canonical.Owner())
+		rendered := ghconfig.RenderInstallation(lease.Token, string(role.App), lease.ExpiresAt, lease.Installation)
+		bundle := ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}
+		if !strings.EqualFold(repo.String(), canonical.String()) {
+			bundle.Pairs = []ghrepo.Rename{{From: repo, To: canonical}}
+		}
+		return bundle, nil
+	}
+}
+
 type RoleCredential func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 
 func GitHubCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,

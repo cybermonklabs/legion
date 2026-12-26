@@ -1,3 +1,4 @@
+-- It carries no way back: earlier releases ignore the nullable column and the added snapshot fields.
 alter table submitted_reviews add column process_generation bigint check (process_generation > 0);
 
 with retained as (

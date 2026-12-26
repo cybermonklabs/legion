@@ -18,19 +18,11 @@ type LegacyTaskAttestation struct {
 	SourceHead string `json:"source_head"`
 }
 
-type LegacyTaskState struct {
-	Task         string            `json:"task"`
-	Generation   int64             `json:"generation"`
-	JoinedHead   string            `json:"joined_head"`
-	JoinedInputs map[string]string `json:"joined_inputs"`
-	JoinReported []int             `json:"join_reported"`
-	JoinReturnTo int               `json:"join_return_to"`
-}
-
 type legacyReviewTask struct {
 	ID         string   `json:"id"`
 	Generation int64    `json:"generation"`
 	Task       string   `json:"legacy_task"`
+	BlockID    string   `json:"block_id"`
 	Place      int      `json:"legacy_place"`
 	Attests    []string `json:"attests"`
 }
@@ -63,40 +55,50 @@ func (s LegacyTaskSource) RequireReviewInputCoverage(check, input LegacyTaskRun,
 	return fmt.Errorf("review head %s has no verified coverage of retained input %s at %s", head, input.Task, source)
 }
 
-// RequireRetainedReviewCoverage checks all declared attesting edges without changing their input attempts.
-func (s LegacyTaskSource) RequireRetainedReviewCoverage(raw json.RawMessage, check LegacyTaskRun, head string) error {
+func (s LegacyTaskSource) retainedReviewInputs(raw json.RawMessage, taskID string, check LegacyTaskRun, head string) ([]LegacyTaskRun, error) {
 	if len(raw) == 0 {
-		return nil
+		return nil, nil
 	}
 	var tasks []legacyReviewTask
 	if err := json.Unmarshal(raw, &tasks); err != nil {
-		return fmt.Errorf("read retained review inputs: %w", err)
+		return nil, fmt.Errorf("read retained review inputs: %w", err)
 	}
-	byID := make(map[string]legacyReviewTask)
 	var generation int64
 	for _, task := range tasks {
 		generation = max(generation, task.Generation)
 	}
-	var checkTask legacyReviewTask
+	byID := make(map[string]legacyReviewTask)
+	blocks := make(map[string]string)
 	for _, task := range tasks {
-		if task.Generation != generation {
-			continue
-		}
-		byID[task.ID] = task
-		if task.Task == check.Task && task.Place == check.Place {
-			checkTask = task
+		if task.Generation == generation {
+			byID[task.ID] = task
+			if task.BlockID != "" {
+				blocks[task.Task] = task.BlockID
+			}
 		}
 	}
+	checkTask, found := byID[taskID]
+	if !found {
+		return nil, fmt.Errorf("review has no selected task %s in the retained graph", taskID)
+	}
+	var inputs []LegacyTaskRun
 	for _, id := range checkTask.Attests {
 		input, found := byID[id]
 		if !found {
-			return fmt.Errorf("review head %s has no retained input task %s", head, id)
+			return nil, fmt.Errorf("review head %s has no retained input task %s", head, id)
 		}
 		var best *LegacyTaskRun
 		for i := range s.Runs {
 			run := &s.Runs[i]
-			if run.Generation != check.Generation || run.Kind != "step" || run.Starts < 1 || run.Task != input.Task || run.Place != input.Place ||
+			if run.Generation != check.Generation || run.Kind != "step" || run.Starts < 1 || run.Place != input.Place ||
 				run.Record.Result != "passed" || !run.StartedNoLaterThan(check) || !s.HasAttestationInput(check, *run) {
+				continue
+			}
+			if block, retained := blocks[input.Task], s.retainedTaskBlock(*run); block != "" && retained != "" {
+				if block != retained {
+					continue
+				}
+			} else if input.Task != run.Task {
 				continue
 			}
 			if best == nil || best.StartedNoLaterThan(*run) {
@@ -104,9 +106,31 @@ func (s LegacyTaskSource) RequireRetainedReviewCoverage(raw json.RawMessage, che
 			}
 		}
 		if best == nil {
-			return fmt.Errorf("review head %s has no exact retained completion for input %s", head, id)
+			return nil, fmt.Errorf("review head %s has no exact retained completion for input %s", head, id)
 		}
 		if err := s.RequireReviewInputCoverage(check, *best, head); err != nil {
+			return nil, err
+		}
+		inputs = append(inputs, *best)
+	}
+	return inputs, nil
+}
+
+// RequireRetainedReviewCoverage checks that the selected task's declared inputs still have their original attempts.
+func (s LegacyTaskSource) RequireRetainedReviewCoverage(raw json.RawMessage, issue, taskID string,
+	check LegacyTaskRun, head string, attested []string,
+) error {
+	inputs, err := s.retainedReviewInputs(raw, taskID, check, head)
+	if err != nil {
+		return err
+	}
+	for _, input := range inputs {
+		if id := input.ID(issue); !slices.Contains(attested, id) {
+			return fmt.Errorf("review head %s has no imported attempt for retained input %s", head, id)
+		}
+	}
+	for _, id := range attested {
+		if err := s.RequireReviewAttemptCoverage(issue, id, check, head); err != nil {
 			return err
 		}
 	}
@@ -114,13 +138,14 @@ func (s LegacyTaskSource) RequireRetainedReviewCoverage(raw json.RawMessage, che
 }
 
 // RequireFrozenReviewCoverage checks the input attempts in the exact saved import.
-func (s LegacyTaskSource) RequireFrozenReviewCoverage(payload json.RawMessage, issue, attempt string, check LegacyTaskRun, head string) error {
+func (s LegacyTaskSource) RequireFrozenReviewCoverage(raw, payload json.RawMessage, issue, attempt string, check LegacyTaskRun, head string) error {
 	if len(payload) == 0 {
-		return nil
+		return fmt.Errorf("review has no frozen import for attempt %s", attempt)
 	}
 	var frozen struct {
 		Attempts []struct {
 			ID     string `json:"id"`
+			Task   string `json:"task"`
 			Inputs []struct {
 				Attempt string `json:"attempt"`
 				Attests bool   `json:"attests"`
@@ -134,14 +159,13 @@ func (s LegacyTaskSource) RequireFrozenReviewCoverage(payload json.RawMessage, i
 		if run.ID != attempt {
 			continue
 		}
+		var attested []string
 		for _, edge := range run.Inputs {
 			if edge.Attests {
-				if err := s.RequireReviewAttemptCoverage(issue, edge.Attempt, check, head); err != nil {
-					return err
-				}
+				attested = append(attested, edge.Attempt)
 			}
 		}
-		return nil
+		return s.RequireRetainedReviewCoverage(raw, issue, run.Task, check, head, attested)
 	}
 	return fmt.Errorf("review has no original attempt %s in the frozen import", attempt)
 }

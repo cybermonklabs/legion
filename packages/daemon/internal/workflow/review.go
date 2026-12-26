@@ -21,7 +21,7 @@ import (
 
 const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no pull request is recorded for it"
 
-func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks, woken []claim.Token) (intake.Result, error) {
+func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestChecks) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
@@ -47,7 +47,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, fact.StatusesUnread)
 }
 
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
@@ -301,8 +301,6 @@ func namedConclusions(shown map[string]string) string {
 
 const skippedRanNothing = "a skipped check ran nothing on this head"
 
-const neutralWord = "neutral"
-
 func skippedClause(shown map[string]string) string {
 	for _, word := range shown {
 		if word == string(record.RunSkipped) {
@@ -338,7 +336,7 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 
 const settlementUnnamedLine = "workflow: a CI settlement left out a recipient whose claim the daemon cannot name"
 
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -440,13 +438,21 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	checks, statuses := ciListed(*pr, statusesUnread)
-	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
+	delivered, err := deliveredCheckFailures(ctx, tx, *pr)
+	if err != nil {
+		return err
+	}
+	bodyOf := func(pr record.PullRequest) string {
+		checks, statuses := ciListed(pr, statusesUnread)
+		return "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(settledViewOf(pr).shown) + statuses + ciMessageEnd
+	}
+	body := bodyOf(*pr)
 	for _, to := range addressed {
-		if slices.Contains(woken, to.token) {
-			continue
+		message := body
+		if remaining := withoutDeliveredCheckFailures(*pr, delivered[string(to.token)]); len(remaining.Failing) != len(pr.Failing) {
+			message = bodyOf(remaining) + " Failures already reported are omitted from this summary."
 		}
-		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: body}); err != nil {
+		if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: message}); err != nil {
 			return err
 		}
 	}
@@ -674,6 +680,8 @@ func (r round) stuckAs(other round) bool {
 		r.cause == other.cause && r.head == other.head
 }
 
+const headChecksUnrecorded = "GitHub's read of the head found no check of it running, and no check run of it is stored"
+
 func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome) string {
 	held := ""
 	switch outcome {
@@ -683,8 +691,12 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 	case classify.MergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", *pr.ReviewsRequested)
 	}
+	checks := headChecks(pr)
+	if checks == "" {
+		checks = headChecksUnrecorded
+	}
 	return fmt.Sprintf("the reviewer's approval stands on head %s of pull request %s, and GitHub reports that head %s.%s %s",
-		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
+		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, checks)
 }
 
 func mergesInRound(pr record.PullRequest, own bool) bool {

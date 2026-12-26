@@ -184,6 +184,13 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 	return started
 }
 
+func startedIssueLinks(rows map[string]Row, issue string, facts record.LineFacts) []string {
+	if waits, hasTaskAdmission := facts.TaskIssueWaits[issue]; hasTaskAdmission {
+		return waits
+	}
+	return UnfinishedStarted(rows, issue)
+}
+
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) record.StartedWait {
 	rule := facts.Rule.OrMain()
 	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
@@ -200,7 +207,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) re
 	}
 	var waits record.StartedWait
 	if rule.LinkWaitGivesBack {
-		waits.Issues = UnfinishedStarted(rows, issue.Key)
+		waits.Issues = slices.Clone(startedIssueLinks(rows, issue.Key, facts))
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {
 		if !slices.Contains(waits.Issues, child.Key) {
@@ -229,6 +236,13 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
 	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time,
 ) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
+	return JudgeLineForAdmission(ctx, tx, store, project, issues, slots, facts, rows, now, nil)
+}
+
+// JudgeLineForAdmission lets task promotion judge the supplied candidates' first-phase holds.
+func JudgeLineForAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
+	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time, taskReady func(record.Issue) bool,
+) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
 	facts.Now = now
 	if rows == nil {
 		rows = map[string]Row{}
@@ -249,6 +263,13 @@ func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project strin
 		return rows, facts, nil, nil, err
 	}
 	facts.Held = HeldIssues(rows, issues)
+	if taskReady != nil {
+		for _, issue := range issues {
+			if len(facts.Held[issue.Key]) != 0 && taskReady(issue) {
+				delete(facts.Held, issue.Key)
+			}
+		}
+	}
 	facts.ChildWaits = record.ChildWaitsOf(facts)
 	facts.Waits = startedWaits(rows, issues, started, facts)
 	line, held := record.Waiting(issues, slots, facts)

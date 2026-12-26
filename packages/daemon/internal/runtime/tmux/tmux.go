@@ -71,14 +71,7 @@ type Options struct {
 	Log                     *slog.Logger
 }
 
-type taskScopeWitness struct {
-	incarnation string
-	generation  uint64
-	peer        runtime.TaskScopeConn
-}
-
 type Runtime struct {
-	taskScopes              map[claim.Token]taskScopeWitness
 	socket                  string
 	stateDir                string
 	streamAddress           string
@@ -98,6 +91,7 @@ type Runtime struct {
 	stopGrace               time.Duration
 	probeInterval           time.Duration
 	commandTimeout          time.Duration
+	pipeDrainDelay          time.Duration
 	conns                   runtime.Conns
 	paneEnv                 map[string]string
 	environ                 []string
@@ -331,6 +325,9 @@ func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
 	cmd := exec.CommandContext(bounded, r.tmuxPath, argv[1:]...)
 	cmd.Env = r.environ
 	cmd.WaitDelay = pipeDrainDelay
+	if r.pipeDrainDelay > 0 {
+		cmd.WaitDelay = r.pipeDrainDelay
+	}
 	killed := procgroup.KilledByContext(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -444,12 +441,33 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 }
 
 func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	r.trackedMu.Lock()
-	previous := r.taskScopes[loc.Claim]
-	r.trackedMu.Unlock()
-	if previous.incarnation == loc.Incarnation && previous.generation == generation {
-		return nil
+	_, _, err := r.taskScopeConn(ctx, loc, generation)
+	return err
+}
+
+func (r *Runtime) taskScopeConn(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.Conn, runtime.TaskScopeConn, error) {
+	conn, ok := r.conns.Conn(loc.Claim)
+	if !ok {
+		return nil, nil, fmt.Errorf("task scope of %s has no worker connection", loc.Claim)
 	}
+	peer, ok := conn.(runtime.TaskScopeConn)
+	if !ok {
+		return nil, nil, fmt.Errorf("task scope of %s has no process witness", loc.Claim)
+	}
+	pid, gen, err := peer.TaskScopePeer()
+	if err != nil {
+		return nil, nil, err
+	}
+	if gen != generation {
+		return nil, nil, fmt.Errorf("task scope of %s: the worker connection is from another generation", loc.Claim)
+	}
+	if err := r.VerifyTaskScopePeer(ctx, loc, pid); err != nil {
+		return nil, nil, err
+	}
+	return conn, peer, nil
+}
+
+func (r *Runtime) VerifyTaskScopePeer(ctx context.Context, loc runtime.Locator, pid int) error {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return err
@@ -461,64 +479,33 @@ func (r *Runtime) TrackTaskScope(ctx context.Context, loc runtime.Locator, gener
 	if !verified.verified() {
 		return fmt.Errorf("task scope of %s: %s", loc.Claim, describeVerdict(pane, inc, verified))
 	}
-	conn, ok := r.conns.Conn(loc.Claim)
-	if !ok {
-		return fmt.Errorf("task scope of %s has no worker connection", loc.Claim)
-	}
-	peer, ok := conn.(runtime.TaskScopeConn)
-	if !ok {
-		return fmt.Errorf("task scope of %s has no process witness", loc.Claim)
-	}
-	pid, gen, err := peer.TaskScopePeer()
-	if err != nil {
-		return err
-	}
 	shimPID, _, err := r.paneShim(inc)
 	if err != nil {
 		return err
 	}
-	if pid != shimPID || gen != generation {
-		return fmt.Errorf("task scope of %s: the worker connection is from another process or generation", loc.Claim)
+	if pid != shimPID {
+		return fmt.Errorf("task scope of %s: the worker connection is from another process", loc.Claim)
 	}
-	r.trackedMu.Lock()
-	defer r.trackedMu.Unlock()
-	if r.taskScopes == nil {
-		r.taskScopes = make(map[claim.Token]taskScopeWitness)
-	}
-	if current := r.taskScopes[loc.Claim]; current.generation > generation {
-		return fmt.Errorf("task scope of %s: a newer generation is recorded", loc.Claim)
-	}
-	r.taskScopes[loc.Claim] = taskScopeWitness{incarnation: loc.Incarnation, generation: generation, peer: peer}
 	return nil
 }
 
 func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	if err := r.TrackTaskScope(ctx, loc, generation); err != nil {
-		return err
-	}
-	r.trackedMu.Lock()
-	witness := r.taskScopes[loc.Claim]
-	r.trackedMu.Unlock()
-	if witness.incarnation != loc.Incarnation || witness.generation != generation {
-		return fmt.Errorf("stop task %s: the process scope changed", loc.Claim)
-	}
-	if err := r.stop(ctx, loc); err != nil {
-		return err
-	}
-	if !witness.peer.TaskScopeEnded(ctx) {
-		return fmt.Errorf("stop task %s generation %d: the shim did not prove its process scope ended", loc.Claim, generation)
-	}
-	observed, err := r.Probe(ctx, loc)
+	conn, peer, err := r.taskScopeConn(ctx, loc, generation)
 	if err != nil {
 		return err
 	}
-	if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
-		return fmt.Errorf("stop task %s generation %d: the shim still has a process", loc.Claim, generation)
+	if err := conn.Shutdown(ctx); err != nil {
+		return err
+	}
+	stopping, cancel := context.WithTimeout(ctx, r.stopGrace)
+	defer cancel()
+	if !peer.TaskScopeEnded(stopping) {
+		return fmt.Errorf("stop task %s generation %d: the shim did not prove its process scope ended", loc.Claim, generation)
 	}
 	return nil
 }
 
-func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 

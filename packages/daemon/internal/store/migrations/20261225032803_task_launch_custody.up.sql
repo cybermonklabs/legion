@@ -6,6 +6,11 @@ create table task_issue_custody (
     team_run uuid not null unique default gen_random_uuid()
 );
 
+create trigger task_issue_custody_tree_fence after insert or update or delete on task_issue_custody
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger task_issue_custody_truncate_fence before truncate on task_issue_custody
+  for each statement execute function legion_tree_fence();
+
 create table task_take_requests (
     issue text not null references task_issue_custody(issue) on delete cascade,
     task_key text not null,
@@ -17,6 +22,11 @@ create table task_take_requests (
 );
 
 create unique index unconfirmed_task_take on task_take_requests (issue, task_key) where attempt is null and not refused;
+
+create trigger task_take_requests_tree_fence after insert or update or delete on task_take_requests
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger task_take_requests_truncate_fence before truncate on task_take_requests
+  for each statement execute function legion_tree_fence();
 
 create table task_agent_launches (
     issue text not null references task_issue_custody(issue) on delete cascade,
@@ -34,3 +44,8 @@ create table task_agent_launches (
 
 create index task_agent_launches_of_claim on task_agent_launches (claim_token);
 create index task_agent_launches_of_task on task_agent_launches (issue, task_key);
+
+create trigger task_agent_launches_tree_fence after insert or update or delete on task_agent_launches
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger task_agent_launches_truncate_fence before truncate on task_agent_launches
+  for each statement execute function legion_tree_fence();

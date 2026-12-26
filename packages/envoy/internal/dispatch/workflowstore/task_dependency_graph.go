@@ -66,8 +66,8 @@ func DependentTaskPlanIssueKeys(ctx context.Context, q store.Queryer, source str
 func (p *Plan) TaskByKey(key string) *PlanTask {
 	if p != nil {
 		for i := range p.Tasks {
-			if p.Tasks[i].TaskKey() == key {
-				return &p.Tasks[i]
+			if task := &p.Tasks[i]; task.TaskKey() == key || task.BlockID != "" && task.BlockID == key {
+				return task
 			}
 		}
 	}

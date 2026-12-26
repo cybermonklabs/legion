@@ -3,13 +3,35 @@
 -- 20261224031636 retagged pending ancestry reads as task_attestation_read. Leave those rows
 -- untouched. The heads checkpoint lived in the deleted writer rows, not in a separate table.
 -- Keep the 'join' wait and its attempt legal so the workflow can recover tasks that were waiting.
--- Keep the earlier guard where no task conversion has preserved that exact plan role.
+-- A task whose plan has no implementer to prepare its branch keeps its rows here: the workflow
+-- adds the implementer when such a task first starts or its plan is carried into a new run, and
+-- stops a task whose saved start waited for a join, since no other role joins its inputs.
+--
+-- The deleted task_branch rows are kept whole in task_branch_rows_removed, which only the way
+-- back reads: the preceding release requeues a join from its row's saved heads, and a row
+-- rebuilt without them would read newer branch tips.
 --
 -- Run the way back with every daemon sharing this database stopped. It restores the previous
--- due index. It does not requeue deleted writes or retag the ancestry reads: the preceding release
--- already understands task_attestation_read.
+-- due index and the deleted task_branch rows; a store that applied an earlier text of this
+-- migration kept no rows, and its way back restores the index alone. It does not retag the
+-- ancestry reads: the preceding release already understands task_attestation_read.
 --
 -- begin;
+-- do $$
+-- declare
+--   kept_columns text;
+-- begin
+--   if to_regclass('task_branch_rows_removed') is null then
+--     return;
+--   end if;
+--   select string_agg(quote_ident(column_name), ', ' order by ordinal_position) into kept_columns
+--   from information_schema.columns
+--   where table_schema = current_schema() and table_name = 'outbox' and is_generated = 'NEVER'
+--     and not (is_identity = 'YES' and identity_generation = 'ALWAYS');
+--   execute format('insert into outbox (%s) select %s from task_branch_rows_removed', kept_columns, kept_columns);
+-- end;
+-- $$;
+-- drop table if exists task_branch_rows_removed;
 -- drop index outbox_project_kind_due;
 -- create index outbox_project_kind_due on outbox (project, kind, next_at)
 --   where kind in ('supervise', 'issue_suspend', 'issue_bundle', 'issue_release',
@@ -19,50 +41,7 @@
 -- delete from schema_version where version = 20261224031758;
 -- commit;
 
-do $$
-declare
-  blocked record;
-begin
-  select t.issue, t.generation, t.task, r.role, r.position into blocked
-  from plan_tasks t
-  join issue_plans p on (p.issue, p.generation, p.version) = (t.issue, t.generation, t.plan_version)
-  left join issues i on i.key = t.issue
-  join plan_steps r on (r.issue, r.generation, r.task) = (t.issue, t.generation, t.task)
-  where p.source = 'owner'
-    and (t.generation = 0 or (t.generation = i.generation and i.phase <> 'done'))
-    and t.state in ('waiting', 'running', 'held', 'stopped')
-    and (r.role in ('tester', 'reviewer', 'acceptance') or cardinality(t.needs) > 1 or t.merges
-      or not exists (
-        select 1 from plan_tasks downstream
-        where (downstream.issue, downstream.generation) = (t.issue, t.generation)
-          and t.task = any(downstream.needs)))
-    and not exists (
-      select 1 from plan_steps w
-      where (w.issue, w.generation, w.task) = (r.issue, r.generation, r.task)
-        and w.role = 'implementer' and (r.role not in ('tester', 'reviewer', 'acceptance') or w.position < r.position))
-    and (not exists (
-      select 1 from step_starts s
-      where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task)
-        and s.kind = 'step' and s.started_at is not null)
-      or (t.step_wait = 'join' and not exists (
-        select 1 from pull_requests pr
-        where (pr.issue, pr.generation, pr.branch) = (t.issue, t.generation, t.branch)
-          and pr.state = 'open' and pr.head_sha ~* '^([0-9a-f]{40}|[0-9a-f]{64})$'
-          and (not t.start_pull_known or (lower(pr.repo), pr.number) = (lower(t.start_pull_repo), t.start_pull_number)))))
-    and not exists (
-      select 1 from task_workflow_imports cutover
-      where cutover.issue = t.issue
-        and cutover.tasks @> jsonb_build_array(jsonb_build_object(
-          'generation', t.generation, 'legacy_task', t.task, 'legacy_place', r.position)))
-  order by t.issue, t.generation, t.task, r.position
-  limit 1;
-  if found then
-    raise exception 'pull request preparation required: issue %, generation %, task %, step % (%). Register a plan with an implementer before this step on the earlier release',
-      blocked.issue, blocked.generation, blocked.task, blocked.position, blocked.role;
-  end if;
-end;
-$$;
-
+create table task_branch_rows_removed as select * from outbox where kind = 'task_branch';
 delete from outbox where kind = 'task_branch';
 
 drop index outbox_project_kind_due;

@@ -62,7 +62,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     "conclusion",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(24);
+  expect(version).toBe(25);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -122,7 +122,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 28 }, () => 25)
+    Array.from({ length: 27 }, () => 26)
   );
   const beforeDefectWriting = { ...compiledBlockSchema, version: 23 };
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
@@ -231,15 +231,15 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   ).toBe(13);
   expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(beforeDefectWriting)))).toBe(12);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(18);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(23);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(24);
 });
 
-test("the writer release creates the defect reference and stages earlier task fields for version 25", () => {
+test("the writer can create task attestations and defect references with other task fields staged", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
     since: 20,
-    creatable_since: 25,
+    creatable_since: 26,
   });
   expect(task?.attributes.attests).toMatchObject({
     kind: "block[]",
@@ -252,7 +252,7 @@ test("the writer release creates the defect reference and stages earlier task fi
     kind: "enum",
     choices: ["issue", "worktree", "pod"],
     since: 22,
-    creatable_since: 25,
+    creatable_since: 26,
   });
   expect(task?.attributes.fixes_defect).toEqual({
     kind: "string",
@@ -261,7 +261,7 @@ test("the writer release creates the defect reference and stages earlier task fi
   });
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(23);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(24);
 });
 
 test("the writer release keeps the change request types and attributes staged", () => {
@@ -274,10 +274,10 @@ test("the writer release keeps the change request types and attributes staged", 
   for (const [name, attributes] of Object.entries(changeRequest)) {
     const type = compiledBlockSchema.types.find(({ name: candidate }) => candidate === name);
     if (name === "component" || name === "conclusion") {
-      expect(type).toMatchObject({ since: 23, creatable_since: 25 });
+      expect(type).toMatchObject({ since: 23, creatable_since: 26 });
     }
     for (const attribute of attributes) {
-      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 25 });
+      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 26 });
     }
   }
 });

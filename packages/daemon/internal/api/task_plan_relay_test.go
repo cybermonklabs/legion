@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -276,10 +277,98 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRelaysDispositionOnlyForTaskForm(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	const selected = "291ed4bc-059e-4722-9e7a-0f2d03429c0d"
+	const archivedCommit = "a0123456789abcdef0123456789abcdef0123456"
+	artifact := planDoc
+	positionalVersion := 1
+	h, documents, writes := newPlanWireHarness(t, map[string]dispatch.WorkflowSnapshot{
+		issue: {
+			Issue: issue, Project: "LEGION", Open: true,
+			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: 1, Group: "owner",
+				Source: "owner", ArtifactID: &artifact, Version: &positionalVersion},
+		},
+	}, "")
+	seedTree(t, h, issue)
+	documents.documents[planDoc] = issue
+	documents.approvals[planDoc] = dispatch.Approval{LatestVersion: 2}
+	block := dispatch.DocumentBlock{ID: "continued", BlockID: "54471dd0-900d-47c9-8d1b-ce4b9233a9cc",
+		Type: plan.TaskBlockType, Text: "Continue the work.", Attributes: map[string]string{"steps": "implementer"}}
+	documents.givePlan(planDoc, positionalVersion, block)
+	block.Attributes = map[string]string{"role": "implementer"}
+	documents.givePlan(planDoc, 2, block)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	disposition := map[string][]map[string]string{
+		"cancellations": {{"task": "duplicate", "reason": "Keep its previous work."}},
+		"transfers":     {{"task": "obsolete", "binding": "continued"}},
+		"archives":      {{"task": "duplicate", "repository": "example/source", "tag": "retained/v2", "commit": archivedCommit}},
+	}
+	register := func(version int, fields map[string][]map[string]string) *httptest.ResponseRecorder {
+		body := map[string]any{"grantId": grant, "issue": issue, "artifactId": planDoc, "version": version}
+		for field, value := range fields {
+			body[field] = value
+		}
+		return h.request(http.MethodPost, "/legion/v1/plans/register", body, nil)
+	}
+
+	t.Run("native relay and replay", func(t *testing.T) {
+		for range 2 {
+			if answer := register(2, disposition); answer.Code != http.StatusOK {
+				t.Fatalf("register task-form disposition: HTTP %d %s", answer.Code, answer.Body)
+			}
+			got := requireTaskPlanWrite(t, writes)
+			if got.path != "/api/v2/issues/"+issue+"/plans/"+selected ||
+				got.PlanDocument == nil || got.ArtifactID != planDoc || got.Version != 2 || got.Generation != 1 {
+				t.Fatalf("Dispatch got the wrong selected plan or document version: %s %s", got.path, got.body)
+			}
+			var wire map[string]json.RawMessage
+			if err := json.Unmarshal(got.body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			for field, want := range disposition {
+				var actual []map[string]string
+				if err := json.Unmarshal(wire[field], &actual); err != nil || !reflect.DeepEqual(actual, want) {
+					t.Errorf("Dispatch got %s=%s, want %v", field, wire[field], want)
+				}
+			}
+		}
+	})
+	t.Run("positional registration refuses each field", func(t *testing.T) {
+		if answer := register(positionalVersion, nil); answer.Code != http.StatusOK {
+			t.Fatalf("read the selected positional plan: HTTP %d %s", answer.Code, answer.Body)
+		}
+		for _, field := range []string{"transfers", "archives"} {
+			t.Run(field, func(t *testing.T) {
+				for _, value := range [][]map[string]string{disposition[field], {}} {
+					answer := register(positionalVersion, map[string][]map[string]string{field: value})
+					body := answer.Body.String()
+					requireTaskPlanRefusal(t, answer)
+					if !strings.Contains(body, field) {
+						t.Errorf("expected the refusal to name %s, got %s", field, body)
+					}
+					requireNoTaskPlanWrite(t, writes)
+				}
+			})
+		}
+	})
+	t.Run("null is not a disposition list", func(t *testing.T) {
+		for _, field := range []string{"transfers", "archives"} {
+			answer := register(positionalVersion, map[string][]map[string]string{field: nil})
+			if answer.Code != http.StatusBadRequest {
+				t.Errorf("positional registration with null %s: HTTP %d %s", field, answer.Code, answer.Body)
+			}
+			requireNoTaskPlanWrite(t, writes)
+		}
+	})
+}
+
 type taskPlanWireWrite struct {
 	dispatch.TaskPlanWrite
 	Actor struct{ ID string } `json:"actor"`
 	path  string
+	body  json.RawMessage
 }
 
 func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnapshot, rejectIssue string) (*harness, *statusRecorder, <-chan taskPlanWireWrite) {
@@ -296,7 +385,12 @@ func newPlanWireHarness(t *testing.T, snapshots map[string]dispatch.WorkflowSnap
 		case found && r.Method == http.MethodPut && planPath:
 			var got taskPlanWireWrite
 			got.path = r.URL.Path
-			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			if err := json.NewDecoder(r.Body).Decode(&got.body); err != nil {
+				t.Errorf("read the plan relay: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if err := json.Unmarshal(got.body, &got); err != nil {
 				t.Errorf("decode the plan relay: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
