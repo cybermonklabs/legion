@@ -54,7 +54,8 @@ The three share one module, which pins their dependency versions, and one image;
   It leaves unread the CI of a commit where only unproven heads of the issue stand, and a proven head of the issue at the same repository and commit keeps that commit's CI answer.
   A shared CI repository and commit identifies one fetch, not one pull-request basis: recorded and derived results use the same repository-qualified, proven matching basis where one is available, without changing the required subjects.
   The close transaction confirms the head proofs the passing comparison used, including proof learned during discovery, through each proof's original query, issue/repository scope and request-local answers before it can close from that answer.
-  The delivery reconcile retries unproven merged parent pull requests through the fork's installation after transient history or pull-request failures.
+  The delivery reconcile retries unproven merged parent pull requests after transient history or pull-request failures.
+  A parent row read through a fork uses the fork's installation; a fork-keyed row whose URL names an installed parent reads the parent with the parent's installation, without confusing a same-number fork pull request.
   A refusal of the history, pull request or repository can end that retry without proving the credit.
   A read whose history went unanswered leaves the row unread for a pass to read again, but an open parent row stays stamped, since the parent pull requests step reads every open parent row again once its last read is old enough, whatever that read left.
   Its failure time records that this stamped read was not a refusal, so a results read can try the row again before the parent step's next read; a later answer or refusal clears it.
@@ -120,15 +121,23 @@ The three share one module, which pins their dependency versions, and one image;
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
-- Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
+- A check's `ci_check` names an individual CI job, not a merge gate such as `merge-bot` or `merge-window` (`INVALID_CI_CHECK`).
+  Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
+  The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
+  A counted run takes precedence at that repository and commit, even if it arrives after the agent's result.
+  Expiry of the listener record does not restore a superseded result.
   A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since ci-ok is a roll-up of every job and a check names the job or target that proves it, and the ci-ok runs from before then still decide a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): the one selection of a check's runs holds the rule for the results read, the check states settler and the merge gate alike (`internal/dispatch/cichecks`).
   A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses; the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
-- Dispatch's CI intake writes a Postgres CI record from copies on the GitHub lane, using the `dispatch-ci` durable on the notification stream.
-  The intake binds an existing durable without deleting or changing it, because an interest-retention stream can remove unread copies when a consumer is deleted.
+- Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
+  The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself; it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
+  `check.state_changed` carries that failure as evidence without making it the check's verdict.
+  A plan, step or role-holder change can change whether an absent-job result counts.
+  Its write marks the issue that owns the check for publication and the merge window in the same transaction.
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.

@@ -13,6 +13,7 @@ import {
   psql,
   publishPullRequestEnvelope,
   publishRoleHolders,
+  reportCase,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 import { holdForStatementCost, productionStatementMs } from "./lib/pg-delay-proxy";
@@ -4696,6 +4697,11 @@ function withBareTally(text: string, check: string): string | undefined {
   return planted === block ? undefined : text.replace(block, () => planted);
 }
 
+function caseOf(id: string): string {
+  const [name] = id.split("-");
+  return name ?? id;
+}
+
 function report(): number {
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
@@ -4706,11 +4712,17 @@ function report(): number {
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
   ];
   const chosen = chosenCells();
+  const chosenIds = new Set(chosen.map((cell) => cell.id));
+  const cases = new Set(chosen.map((cell) => caseOf(cell.id)));
+  const unrun = new Set(
+    cellsOf().filter((cell) => !chosenIds.has(cell.id)).map((cell) => caseOf(cell.id))
+  );
   for (const cell of chosen) {
     const stored = loadCell(cell.id);
     const kind = cell.judge.kind;
     if (stored === undefined) {
       failures.push(`${cell.id}: not run`);
+      unrun.add(caseOf(cell.id));
       rows.push({ id: cell.id, plan: cell.plan, verdict: "not run" });
       table.push(`| ${cell.id} | ${cell.plan} | ${cell.server} | | | | | | | not run |`);
       continue;
@@ -4745,7 +4757,8 @@ function report(): number {
       `| ${cell.id} | ${cell.plan} | ${stored.server.label} ${stored.server.commit.slice(0, 12)} | ${[...new Set(stored.reads.map((read) => `${read.client.label} ${read.client.version}`))].join(", ")} | ${stored.delay_ms} | ${stored.fault ?? ""} | ${stored.reads.map((read) => read.code).join(", ")} | ${stored.reads.map((read) => read.wall_ms).join(", ")} | ${github.join(", ")} | ${verdict} |`
     );
   }
-  const { controls, skipped } = negativeControls(manifest, new Set(chosen.map((cell) => cell.id)));
+  for (const name of cases) if (!unrun.has(name)) reportCase(name);
+  const { controls, skipped } = negativeControls(manifest, chosenIds);
   for (const control of controls) {
     if (!control.rejected) failures.push(`cell 8: the checker did not reject ${control.name}`);
   }

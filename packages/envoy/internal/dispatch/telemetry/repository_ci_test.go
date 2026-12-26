@@ -209,7 +209,9 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 }
 
 func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.T) {
-	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	options := telemetrytest.EnvOptions()
+	options.EmptyStore = true
+	store := sharedStore.Start(t, options)
 	schema := store.Client(telemetrytest.Schema)
 	if _, err := telemetry.MigrateBefore(t.Context(), schema, repositoryCIVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", repositoryCIVersion, err)

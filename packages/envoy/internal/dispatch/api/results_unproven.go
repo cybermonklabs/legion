@@ -112,8 +112,12 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 				"repo", row.repo, "number", row.number, "error", failed[index])
 			c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyPull, repo: row.repo, number: row.number}, err: failed[index]}
 		} else {
-			c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyHistory, repo: row.repo, number: row.number},
-				err: cmp.Or(c.messages.ReadError(row.repo, row.number), errStillUnproven)}
+			sourceRepo, err := c.messages.HistoryReadError(row.repo, row.number, "")
+			c.unprovenCauses[key] = readCause{
+				key:     causeKey{dependency: dependencyHistory, repo: sourceRepo, number: row.number},
+				err:     cmp.Or(err, errStillUnproven),
+				rowRepo: row.repo,
+			}
 		}
 		if row.merged {
 			c.server.recordRefresh(ctx, c.fills, row.repo, row.number, failed[index])

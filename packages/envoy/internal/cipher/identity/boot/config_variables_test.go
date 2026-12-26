@@ -31,6 +31,9 @@ const (
 	varRepository    = "example-org/example-repo"
 	varWorkflow      = ".github/workflows/release.yaml"
 	varRef           = "refs/heads/main"
+	varRepoID        = "1234"
+	varRecorder      = ".github/workflows/dispatch-record.yaml"
+	varDeploySession = "example-deploys"
 	varFleetAccount  = "example-fleet@example-project.iam.gserviceaccount.com"
 	varFleet         = "example-fleet"
 	varGoogleIssuer  = "https://accounts.google.com"
@@ -316,6 +319,21 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 			},
 			bad:   map[string]string{"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=" + varWorkflow + "=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson},
 			names: []string{"BROKER_EXCHANGE_RESULT_WORKFLOWS", "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE"},
+		},
+		{
+			variable: "BROKER_EXCHANGE_DEPLOY_WORKFLOWS",
+			good: withGitHubIssuer(map[string]string{
+				"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=" + varRepoID + "=" + varWorkflow + "=" + varRef + "=" + varRecorder + "=" + varDeploySession,
+			}),
+			read: func(t *testing.T, cfg config.Config) {
+				runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
+				want := github.DeployEntry{Repository: varRepository, RepositoryID: varRepoID, Workflow: varWorkflow, Ref: varRef, Recorder: varRecorder, Session: varDeploySession}
+				if len(runs.Deploys) != 1 || runs.Deploys[0] != want {
+					t.Errorf("the github provider's deploy entries = %+v, want [%+v]", runs.Deploys, want)
+				}
+			},
+			bad:   map[string]string{"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=" + varRepoID + "=" + varWorkflow + "=" + varRef + "=" + varRecorder + "=" + varDeploySession},
+			names: []string{"BROKER_EXCHANGE_DEPLOY_WORKFLOWS", "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE"},
 		},
 		{
 			variable: "BROKER_GOOGLE_OIDC_ISSUER",

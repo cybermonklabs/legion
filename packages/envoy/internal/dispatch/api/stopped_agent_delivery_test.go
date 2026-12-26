@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -25,7 +26,6 @@ const (
 	unknownSession = "gone"
 )
 
-// hand-off subject it publishes it on (listenerwire.LegionHandoffSubject). While refuseSends is set
 type stoppedAgentListener struct {
 	*httptest.Server
 	refuseSends        atomic.Bool
@@ -187,9 +187,10 @@ func requireHandedOffTo(t *testing.T, listener *stoppedAgentListener, sessionID 
 	}
 }
 
-func assertHandedOff(t *testing.T, name string, message model.Message, sessionID string) {
+func assertHandedOff(t *testing.T, database *store.Store, name string, message model.Message, sessionID string) {
 	t.Helper()
-	if got := message.Deliveries; len(got) != 1 || got[0].Attempt != 1 || got[0].State != "sent" ||
+	awaitAttemptSettled(t, database, message.ID, "", 1)
+	if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].Attempt != 1 || got[0].State != "sent" ||
 		got[0].SessionID != sessionID || got[0].Error != nil {
 		t.Fatalf("%s: deliveries = %#v, want attempt 1 sent to %s", name, got, sessionID)
 	}
@@ -212,21 +213,16 @@ func assertAnswered(t *testing.T, name string, response *httptest.ResponseRecord
 	}
 }
 
-// A message to a session whose read answers handoff true, on an issue and on the conversation
-// page, is sent to that session in any mode and recorded sent there, the listener hands each to
-// the session's daemon, nothing is published, and the session's reply, which its daemon posts,
-// answers each. A session whose idle issue pod the daemon released is such a session too: the
-// listener's read says which it hands off, and Dispatch reads nothing else of it.
 func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Stopped agent", "before")
 
 	onIssue := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Why did you pick this?", "target": "session:" + stoppedAgent, "delivery": "steer",
 	}, "alice")
-	assertHandedOff(t, "an issue message", onIssue, stoppedAgent)
+	assertHandedOff(t, database, "an issue message", onIssue, stoppedAgent)
 
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+stoppedAgent+"/messages", map[string]any{
 		"body": "And on the conversation page?", "delivery": "btw",
@@ -238,7 +234,7 @@ func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	if issueless.IssueKey != nil {
 		t.Fatalf("conversation page message = %#v, want no issue", issueless)
 	}
-	assertHandedOff(t, "an issue-less message", issueless, stoppedAgent)
+	assertHandedOff(t, database, "an issue-less message", issueless, stoppedAgent)
 
 	if got := listener.sent(); len(got) != 2 || got[0] != stoppedAgent || got[1] != stoppedAgent {
 		t.Fatalf("listener sends = %v, want both messages sent to %s", got, stoppedAgent)
@@ -252,9 +248,6 @@ func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	assertAnswered(t, "the issue-less message", replyAs(t, handler, issueless.ID, stoppedAgent, "Same answer."), issueless.ID)
 }
 
-// A mention of a session whose read answers handoff true is sent to that session and recorded sent
-// there, the listener hands it to the session's daemon, and the session's reply, which its daemon
-// posts, answers it in the mentioning comment's thread.
 func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)
@@ -293,19 +286,6 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	}
 }
 
-// A session read and a role read whose 404s say no Legion daemon takes the send - leaving handoff
-// and answering out, as a listener that predates them, an edge listener and one whose project does
-// not answer do, or writing them false - get main's answer, and nothing is sent: a message to the
-// session, whose answer is no live session, is queued by Dispatch itself on the session's own
-// subject (queueForUnknownSession), a mention of the session fails with that answer, and a role
-// message fails with the listener's no-holder answer. A comment's mention of a Legion role of its
-// own issue is the one delivery published (keptForIssueRole): the listener keeps it for
-// the role's first holder, a project that does not answer gets no hand-off, and the attempt reads
-// queued with the kept copy's envelope. A mention of a role of another issue of the same project,
-// or of another project, fails with the listener's no-holder answer and publishes nothing. A
-// session whose read names no handoff while its project answers - one no daemon answers for - is
-// answered the same way.
-// If this test fails because it is brittle, delete it.
 func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -334,7 +314,8 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 
 			queued := func(name string, message model.Message) {
 				t.Helper()
-				if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != tc.session ||
+				awaitAttemptSettled(t, database, message.ID, "", 1)
+				if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != tc.session ||
 					got[0].Error != nil || got[0].EnvelopeID == nil {
 					t.Fatalf("%s: deliveries = %#v, want queued for %s by Dispatch, naming its envelope and no error", name, got, tc.session)
 				}
@@ -359,7 +340,8 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 					roleMessage := createIssueMessage(t, handler, issue.Key, map[string]any{
 						"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
 					}, "alice")
-					if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
+					awaitAttemptSettled(t, database, roleMessage.ID, "", 1)
+					if got := messageAttempts(t, database, roleMessage.ID); len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
 						deref(got[0].Error) != noHolder {
 						t.Fatalf("a role message: deliveries = %#v, want failed %q with no session", got, noHolder)
 					}
@@ -415,15 +397,6 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 	}
 }
 
-// A session whose read said handoff true may still be handed to no daemon by the time it is sent
-// to: the listener refuses the send, or, for a project that said it stopped answering after the
-// read, only stores it for the stopped session. Either is the listener's own answer for the route,
-// no live session: a message to the session, on an issue and on the conversation page, is queued by
-// Dispatch itself on the session's own subject (queueForUnknownSession), and a mention of it fails
-// with that answer and no session. Every try - a delivery tries again inside the take-over window,
-// since no live session is what a take-over answers too - goes to that session, and nothing is
-// published.
-// If this test fails because it is brittle, delete it.
 func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -444,7 +417,8 @@ func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *te
 
 			queued := func(name string, message model.Message) {
 				t.Helper()
-				if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != stoppedAgent ||
+				awaitAttemptSettled(t, database, message.ID, "", 1)
+				if got := messageAttempts(t, database, message.ID); len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].SessionID != stoppedAgent ||
 					got[0].Error != nil || got[0].EnvelopeID == nil {
 					t.Fatalf("%s: deliveries = %#v, want queued for %s by Dispatch, naming its envelope and no error", name, got, stoppedAgent)
 				}

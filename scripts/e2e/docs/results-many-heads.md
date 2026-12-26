@@ -38,7 +38,8 @@ DATABASE_URL="$LEGION_TEST_PG_DSN" RESULTS_MANY_HEADS_CELLS=c9l-expired-read-hea
 ```
 
 Record the checkout's commit with the result.
-The proof needs `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum` and `base64`.
+Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
+Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c5i`, `c5j`, `c6`, `c7`, `c9a`, `c9b`, `c9c`, `c9d`, `c9e`, `c9f`, `c9g`, `c9h`, `c9i`, `c9j`, `c9k`, `c9l`, `c9m`, `c9n`, `c9o`, `c9q`.
 Every invocation fetches the baseline and each required prior or before commit by name from the checkout's origin, builds them into its fresh work directory, and packs the checkout's client there.
 It reaches the npm registry for the released clients a chosen cell reads, and starts no container.
 A whole run builds four servers and the head's supporting binaries, packs the head's client, seeds three times (the third seed the head's cold read of the large issue) and makes about a hundred and fifty cold reads, so run it whole on a Linux host, not in an issue pod.
@@ -285,6 +286,9 @@ Cell 6's two reads are held to cell 1's full read alone.
 
 Each item below names a cell, then what it runs and what must hold.
 The driver's `cells` list is the order they run in.
+The `Cases:` field above names these cells, `c1` to `c9q`, and the report writes a receipt for each one whose cells all ran, which a build Job holds the run to ([Script steps](daemon-go-job.md#script-steps)).
+It writes them before it runs cell 8, so a run that judged every cell and then could not read what they kept is a failed run, not a run without evidence.
+Cell 8 is no case of its own: a run that reports every cell and exits 0 reached the end of the report, which runs cell 8 on the way.
 
 - 1, the oracle (`c1-*`) — the baseline with no delay and the head's packed client:
   default full, `--brief`, `--json`, `--at` an open head, `--at` a commit that heads nothing, `GET /api/v2/issues/{key}/checks`, and `--json` of the second issue

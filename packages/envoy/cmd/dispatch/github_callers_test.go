@@ -19,6 +19,8 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -65,6 +67,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_settings set population_authors = array['octocat'] where singleton;
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -72,7 +75,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
 		values ('acme/window', 5, 'alice', 1, 'APPROVED', 'sha5', now());
 	`); err != nil {
-		t.Fatalf("seed the projects, the architecture source and the approval: %v", err)
+		t.Fatalf("seed the population author, projects, architecture source and approval: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
 	makeCIStateBucket(t, natsURL)
@@ -246,7 +249,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil,
+		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -425,6 +429,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			evaluator.Pass(t.Context())
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
+			before := sentTo(intakePullRequest)
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
 				"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/deploy", "number": "77", "author": "octocat",
 				"head_repo": "acme/deploy", "head_ref": "a-branch", "head_sha": fmt.Sprintf("%040d", 77),
@@ -433,6 +438,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				events := consumer(bus.DispatchDeliveryDurable)
 				return events != nil && events.AckFloor.Consumer >= 1 && events.NumAckPending == 0 && kinds.rowTotal() > 0
 			})
+			if reads := sentTo(intakePullRequest) - before; reads == 0 {
+				t.Fatal("the GitHub intake read no merged pull request from GitHub")
+			}
 		}},
 		{"github_intake_ci_results", "the GitHub intake's read of a completed CI-results run (delivery.CIResults.Read, from readCIResultsRun)", "webhook_intake", func(t *testing.T) {
 			owner, name, _ := strings.Cut(ciResultsRepo, "/")

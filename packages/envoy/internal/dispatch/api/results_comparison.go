@@ -1304,14 +1304,18 @@ func (c *comparisonReader) incompleteAt(sha string, pulls delivery.CommitPulls, 
 }
 
 func (c *comparisonReader) pullHistoryCause(head delivery.PullRequestHead, earlier map[pullHistoryKey]delivery.EarlierRead) readCause {
-	return historyReadCause(head.Repo, head.Number, c.messages.ReadErrorAt(head.Repo, head.Number, head.HeadSHA), earlier[pullHistoryOf(head)])
+	sourceRepo, err := c.messages.HistoryReadError(head.Repo, head.Number, head.HeadSHA)
+	if err == nil {
+		sourceRepo = head.HistoryRepository()
+	}
+	return historyReadCause(sourceRepo, head.Repo, head.Number, err, earlier[pullHistoryOf(head)])
 }
 
-func historyReadCause(repo string, number int, err error, earlier delivery.EarlierRead) readCause {
+func historyReadCause(repo, rowRepo string, number int, err error, earlier delivery.EarlierRead) readCause {
 	if err == nil {
 		err = earlierReadErr(errAttributionIncomplete, earlier)
 	}
-	return readCause{key: causeKey{dependency: dependencyHistory, repo: repo, number: number}, err: err}
+	return readCause{key: causeKey{dependency: dependencyHistory, repo: repo, number: number}, err: err, rowRepo: rowRepo}
 }
 
 const (

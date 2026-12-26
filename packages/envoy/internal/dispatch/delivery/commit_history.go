@@ -409,11 +409,13 @@ type historyKey struct {
 // a history deadline stopped (WithHistoryDeadline) is its key's answer, an incomplete one. Nil
 // holds nothing and reads every time.
 type CommitMessageReads struct {
-	Writer bool
-	Logger *slog.Logger
-	mu     sync.Mutex
-	reads  map[historyKey]*commitMessageRead
-	pulls  map[pullRequestKey]*pullRequestRead
+	Writer         bool
+	Logger         *slog.Logger
+	mu             sync.Mutex
+	reads          map[historyKey]*commitMessageRead
+	pulls          map[pullRequestKey]*pullRequestRead
+	historySources map[historyKey]string
+	pullSources    map[pullRequestKey][]historyKey
 }
 
 type commitMessageRead struct {
@@ -510,6 +512,64 @@ func (m *CommitMessageReads) ReadErrorAt(repoFull string, number int, head strin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.reads[historyKey{repo: strings.ToLower(repoFull), number: number, head: head}].failed()
+}
+
+func (m *CommitMessageReads) noteHistoryRepository(rowRepo string, number int, head, sourceRepo string) {
+	if m == nil || sourceRepo == "" || strings.EqualFold(rowRepo, sourceRepo) {
+		return
+	}
+	key := historyKey{repo: strings.ToLower(rowRepo), number: number, head: head}
+	pull := pullRequestKey{repo: key.repo, number: number}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.historySources == nil {
+		m.historySources = map[historyKey]string{}
+	}
+	if _, held := m.historySources[key]; !held {
+		if m.pullSources == nil {
+			m.pullSources = map[pullRequestKey][]historyKey{}
+		}
+		m.pullSources[pull] = append(m.pullSources[pull], key)
+	}
+	m.historySources[key] = sourceRepo
+}
+
+// HistoryReadError returns the actual history repository and completed, non-abandoned error of a
+// history read associated with pull request number of rowRepo. With a non-empty head it resolves
+// that head directly through any recorded source alias without scanning other heads; with an empty
+// head it returns the first completed failure associated with rowRepo and number at any head.
+func (m *CommitMessageReads) HistoryReadError(rowRepo string, number int, head string) (sourceRepo string, err error) {
+	if m == nil {
+		return rowRepo, nil
+	}
+	row := strings.ToLower(rowRepo)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if head != "" {
+		key := historyKey{repo: row, number: number, head: head}
+		if source, routed := m.historySources[key]; routed {
+			if err := m.reads[historyKey{repo: strings.ToLower(source), number: number, head: head}].failed(); err != nil {
+				return source, err
+			}
+			return source, nil
+		}
+		return rowRepo, m.reads[key].failed()
+	}
+	for _, key := range m.pullSources[pullRequestKey{repo: row, number: number}] {
+		source := m.historySources[key]
+		if err := m.reads[historyKey{repo: strings.ToLower(source), number: number, head: key.head}].failed(); err != nil {
+			return source, err
+		}
+	}
+	for key, held := range m.reads {
+		if key.repo != row || key.number != number {
+			continue
+		}
+		if err := held.failed(); err != nil {
+			return rowRepo, err
+		}
+	}
+	return rowRepo, nil
 }
 
 func (r *commitMessageRead) failed() error {

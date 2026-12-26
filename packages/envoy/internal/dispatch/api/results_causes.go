@@ -62,12 +62,13 @@ func (c *comparisonReader) unattributedCauses(ctx context.Context, sha string, h
 		switch {
 		case !head.Unattributed:
 		case own != "" && head.Incomplete.By == own:
-			causes = append(causes, historyReadCause(head.Repo, head.Number,
-				c.messages.ReadErrorAt(head.Repo, head.Number, sha), delivery.EarlierRead{}))
+			sourceRepo, err := c.messages.HistoryReadError(head.Repo, head.Number, sha)
+			causes = append(causes, historyReadCause(sourceRepo, head.Repo, head.Number, err, delivery.EarlierRead{}))
 		default:
 			causes = append(causes, readCause{
-				key: causeKey{dependency: dependencyStoredHeads, repo: head.Repo, commit: sha, number: head.Number},
-				err: earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
+				key:     causeKey{dependency: dependencyStoredHeads, repo: head.Repo, commit: sha, number: head.Number},
+				err:     earlierReadErr(errStoredHeadIncomplete, head.Incomplete),
+				rowRepo: head.Repo,
 			})
 		}
 	}
@@ -79,7 +80,11 @@ func reconcileIncompleteCauses(sha string, stored, fresh []readCause) []readCaus
 		return stored
 	}
 	keyOf := func(cause readCause) pullHistoryKey {
-		return pullHistoryKey{repo: strings.ToLower(cause.key.repo), number: cause.key.number, head: sha}
+		repo := cause.rowRepo
+		if repo == "" {
+			repo = cause.key.repo
+		}
+		return pullHistoryKey{repo: strings.ToLower(repo), number: cause.key.number, head: sha}
 	}
 	current := make(map[pullHistoryKey]readCause, len(fresh))
 	for _, cause := range fresh {
@@ -123,8 +128,9 @@ type causeKey struct {
 }
 
 type readCause struct {
-	key causeKey
-	err error
+	key     causeKey
+	err     error
+	rowRepo string
 }
 
 func causesErr(causes []readCause) error {

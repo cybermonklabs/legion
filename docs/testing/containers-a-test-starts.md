@@ -22,6 +22,8 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Their ClickHouse configuration (`bazel/clickhouse/config.xml`) writes the query log with a 64 KiB compression block (`max_compress_block_size`), since a wide part of that log takes a compression buffer for each substream it writes, beside the memory the store's own queries take.
   The test starts Redpanda Connect from a declared binary after migrating the store.
   The reader's startup owns cleanup before it waits for readiness, including when that wait gives up.
+  Dispatch's `event_store_containers_test` suite runs boot and the two repository checks with separate services.
+  The boot starts from an older ClickHouse state built by Bazel and applies the pending migrations; the repository checks start from the current state.
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.

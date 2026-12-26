@@ -298,6 +298,84 @@ func TestCommitMessageReadsKeysByHead(t *testing.T) {
 	}
 }
 
+func TestCommitMessageReadsHistoryReadErrorSeparatesHeadsAndAbandonedReads(t *testing.T) {
+	t.Parallel()
+	const (
+		rowRepo      = "acme/widgets"
+		sourceRepo   = "upstream/widgets"
+		failedNumber = 19
+		heldNumber   = 20
+		headFailed   = "1111111111111111111111111111111111111111"
+		headOther    = "2222222222222222222222222222222222222222"
+		headCancel   = "3333333333333333333333333333333333333333"
+	)
+	fake := newFakeGitHub(t)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	fake.handle("GET /repos/upstream/widgets/pulls/19/commits", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"message":"upstream down"}`)
+	})
+	fake.handle("GET /repos/upstream/widgets/pulls/20/commits", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	client := fake.newTestClient()
+	token := func(ctx context.Context) (string, error) { return client.RepositoryToken(ctx, "upstream", "widgets") }
+
+	var reads CommitMessageReads
+	reads.noteHistoryRepository(rowRepo, failedNumber, headFailed, sourceRepo)
+	if _, err := reads.read(t.Context(), noPageWaits{}, client, token, "upstream", "widgets", failedNumber, historyOptions{head: headFailed}); err == nil {
+		t.Fatalf("expected 502 history failure at %s", headFailed)
+	}
+
+	source, err := reads.HistoryReadError(rowRepo, failedNumber, headFailed)
+	var statusErr *githubapp.StatusError
+	if source != sourceRepo || !errors.As(err, &statusErr) || statusErr.Status != http.StatusBadGateway {
+		t.Fatalf("HistoryReadError(%s, %d, %s) = (%q, %v); want (%q, 502)", rowRepo, failedNumber, headFailed, source, err, sourceRepo)
+	}
+	if source, err := reads.HistoryReadError(rowRepo, failedNumber, headOther); source != rowRepo || err != nil {
+		t.Fatalf("HistoryReadError at an unread head = (%q, %v); want (%q, nil)", source, err, rowRepo)
+	}
+	source, err = reads.HistoryReadError(rowRepo, failedNumber, "")
+	statusErr = nil
+	if source != sourceRepo || !errors.As(err, &statusErr) || statusErr.Status != http.StatusBadGateway {
+		t.Fatalf("HistoryReadError with an empty head = (%q, %v); want (%q, 502)", source, err, sourceRepo)
+	}
+
+	var cancelled CommitMessageReads
+	cancelled.noteHistoryRepository(rowRepo, heldNumber, headCancel, sourceRepo)
+	cancelCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := cancelled.read(cancelCtx, noPageWaits{}, client, token, "upstream", "widgets", heldNumber, historyOptions{head: headCancel})
+		done <- err
+	}()
+	testwait.Receive(t, "the parent's history read to start", entered)
+	if _, err := cancelled.HistoryReadError(rowRepo, heldNumber, headCancel); err != nil {
+		t.Fatalf("a read under way answered %v, want nil", err)
+	}
+	cancel()
+	err = testwait.Receive(t, "the cancelled parent history read", done)
+	close(release)
+	if err == nil {
+		t.Fatal("the cancelled read answered no error")
+	}
+	if source, err := cancelled.HistoryReadError(rowRepo, heldNumber, headCancel); source != sourceRepo || err != nil {
+		t.Fatalf("an abandoned read at its exact head answered (%q, %v); want (%q, nil)", source, err, sourceRepo)
+	}
+	if source, err := cancelled.HistoryReadError(rowRepo, heldNumber, ""); source != rowRepo || err != nil {
+		t.Fatalf("an abandoned read at an empty head answered (%q, %v); want (%q, nil)", source, err, rowRepo)
+	}
+}
+
 // TestAShortCommitListThatEndsAtAnotherHeadIsIncomplete: a commit list under the 250 commits
 // GitHub lists is whole only where it ends at the head its caller holds the pull request at
 // (historyOptions.head). Here the caller holds the head before the pull request's last push, and

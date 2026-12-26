@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The branch-reread test keeps the root's exact future goal timer while requiring every other
+  outbox row to finish, instead of waiting for an open root's outbox to become empty.
+time: 2026-12-26T05:50:00Z
+custom:
+  Issue: pr11645

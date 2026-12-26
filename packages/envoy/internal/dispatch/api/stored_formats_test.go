@@ -352,7 +352,7 @@ func encodeStoredFormatValue(t *testing.T, value any) []byte {
 	return encoded.Bytes()
 }
 
-func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]storedFormatAnswer) {
+func (d *storedFormatDocument) holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]storedFormatAnswer) {
 	t.Helper()
 	stable := stableStoredFormatAnswers(t, answers)
 	path := filepath.Join(storedFormatsDir, fixture, "answers.json")
@@ -381,6 +381,8 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 			names = append(names, name)
 		}
 	}
+	reads := scopedReadInventory()
+	scopes := scopedExpectations{database: d.database, f: &scopedReadFixture{cut: d.cut}, cache: map[string]string{}}
 	for _, name := range names {
 		recorded, wasRecorded := heldAnswers[name]
 		answered, wasAnswered := stable[name]
@@ -390,11 +392,106 @@ func holdStoredFormatAnswers(t *testing.T, fixture string, answers map[string]st
 		case !wasRecorded:
 			t.Errorf("%s: this build reads %s, which %s does not hold", fixture, name, path)
 		default:
+			for _, read := range reads {
+				if read.key() != name || read.form != "" {
+					continue
+				}
+				for _, text := range scopedTextsOf(answers[name].Body, read) {
+					scopes.requireNamed(t, read, scopedReaders[0], text)
+				}
+				projectStoredFormatBaseRead(read, recorded, answered)
+			}
 			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
 			if !bytes.Equal(want, got) {
 				t.Errorf("%s: %s does not read back as at the base:\n%s", fixture, name, storedFormatDifference(want, got))
 			}
 		}
+	}
+}
+
+func projectStoredFormatBaseRead(read scopedRead, recorded, answered any) {
+	base, _ := recorded.(map[string]any)
+	current, _ := answered.(map[string]any)
+	held := scopedTextsOf(base["body"], read)
+	for _, text := range scopedTextsOf(current["body"], read) {
+		for _, previous := range held {
+			if previous.kind != text.kind || previous.id != text.id || previous.at != text.at || previous.field != text.field {
+				continue
+			}
+			if _, recorded := previous.object[previous.field]; !recorded {
+				delete(text.object, text.field)
+			}
+			break
+		}
+	}
+}
+
+func requireStoredFormatBaseProjection(t *testing.T) {
+	t.Helper()
+	var read scopedRead
+	for _, candidate := range scopedReadInventory() {
+		if candidate.key() == "GET /api/v1/issues/{key}/decisions" && candidate.form == "" {
+			read = candidate
+			break
+		}
+	}
+	if read.route == "" {
+		t.Fatal("the decisions read has no reader-specific text inventory")
+	}
+	for _, tc := range []struct {
+		name     string
+		recorded string
+		answered string
+		matches  bool
+	}{
+		{
+			name:     "only the new reader member is projected",
+			recorded: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question":"Keep the stored question."}]}}`,
+			answered: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question":"Keep the stored question.","question_document":"document-1"}]}}`,
+			matches:  true,
+		},
+		{
+			name:     "removing an original property remains visible",
+			recorded: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question":"Keep the stored question."}]}}`,
+			answered: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question_document":"document-1"}]}}`,
+		},
+		{
+			name:     "a recorded reader member remains compared",
+			recorded: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question_document":"document-1"}]}}`,
+			answered: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question_document":"document-2"}]}}`,
+		},
+		{
+			name:     "removing a recorded reader member remains visible",
+			recorded: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question_document":"document-1"}]}}`,
+			answered: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"}}]}}`,
+		},
+		{
+			name:     "an unrelated new member remains visible",
+			recorded: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"}}]}}`,
+			answered: `{"body":{"entries":[{"node":{"kind":"ask","id":"ask-1"},"question_document":"document-1","other":"new"}]}}`,
+		},
+		{
+			name:     "a decision block is not a reader-scoped ask",
+			recorded: `{"body":{"entries":[{"node":{"kind":"block","id":"decision-1"}}]}}`,
+			answered: `{"body":{"entries":[{"node":{"kind":"block","id":"decision-1"},"question_document":"document-1"}]}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			decode := func(body string) any {
+				value, err := decodeAsOfBody([]byte(body))
+				if err != nil {
+					t.Fatalf("decode the comparison control: %v", err)
+				}
+				return value
+			}
+			recorded, answered := decode(tc.recorded), decode(tc.answered)
+			projectStoredFormatBaseRead(read, recorded, answered)
+			want, got := encodeStoredFormatValue(t, recorded), encodeStoredFormatValue(t, answered)
+			if matches := bytes.Equal(want, got); matches != tc.matches {
+				t.Errorf("the projected answer matches the base: %t, want %t:\n%s", matches, tc.matches, storedFormatDifference(want, got))
+			}
+		})
 	}
 }
 
@@ -411,11 +508,12 @@ func storedFormatDifference(recorded, answered []byte) string {
 
 func TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase(t *testing.T) {
 	t.Parallel()
+	t.Run("the base projection preserves original members", requireStoredFormatBaseProjection)
 	for _, fixture := range storedFormatFixtures {
 		t.Run(fixture, func(t *testing.T) {
 			t.Parallel()
 			d := writeStoredFormat(t, readStoredFormatRows(t, fixture))
-			holdStoredFormatAnswers(t, fixture, d.answers(t))
+			d.holdStoredFormatAnswers(t, fixture, d.answers(t))
 		})
 	}
 	t.Run("a version declaring a newer schema version", func(t *testing.T) {

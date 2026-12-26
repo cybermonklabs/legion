@@ -11,6 +11,7 @@ import type { DatadogRum } from "@datadog/browser-rum-slim";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
   createBroadcast,
@@ -34,6 +35,7 @@ import { codeSamples } from "./code-samples";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
   binaryB,
@@ -126,6 +128,7 @@ const session: FakeSession = {
 
 const shown = {
   agentReply: "The release notes are read.",
+  answerCard: "The stand-in model answers beside both builds.",
   child: "Split the rollout",
   comment: "The rollout waits on the canary.",
   document: "The handbook explains the rollout.",
@@ -159,6 +162,12 @@ interface Seeded {
 }
 
 async function seedEveryRoute(): Promise<Seeded> {
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: { text: JSON.stringify({ answer: shown.answerCard, block: { kind: "none" } }) },
+    },
+  ]);
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
   await seedFakeGithub({
@@ -266,6 +275,7 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   readonly press?: (page: Page) => Locator;
+  readonly act?: (page: Page) => Promise<void>;
   readonly outline?: true;
 }
 
@@ -283,6 +293,7 @@ function openDocument(page: Page, text: string): readonly Locator[] {
 
 async function pressFor(page: Page, visit: Visit): Promise<void> {
   if (visit.press !== undefined) await visit.press(page).click();
+  await visit.act?.(page);
 }
 
 const deliveryWindow = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
@@ -299,6 +310,8 @@ const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
 
+const answerCardChunk = /^\/assets\/GoingCard-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -306,6 +319,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
+  const answers = [...dist.files.keys()].some((file) => answerCardChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -590,11 +604,40 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
+      act: async (page) => {
+        await page.getByRole("button", { name: /^search/i }).click();
+        await page.getByRole("combobox", { exact: true, name: "Search" }).fill("rollout");
+        if (answers) {
+          await expect(page.getByTestId("going-answer")).toHaveAttribute("data-state", "ended");
+        }
+      },
+      loads: ["answer-card"],
+      route: "/settings",
+      shows: (page) => [
+        page.getByRole("dialog", { exact: true, name: "Search" }),
+        ...(answers
+          ? [page.getByTestId("going-answer-text").filter({ hasText: shown.answerCard })]
+          : []),
+      ],
+      url: "/settings",
+    },
+    {
       loads: ["echarts"],
       route: "/delivery",
       shows: (page) => [
         heading(page, "Delivery timeline"),
         page.getByTestId("delivery-chart").locator("canvas").first(),
+      ],
+      url: `/delivery?${deliveryWindow}`,
+    },
+    {
+      loads: ["pr-list"],
+      press: (page) => page.getByRole("button", { exact: true, name: "List" }),
+      route: "/delivery",
+      shows: (page) => [
+        heading(page, "Delivery timeline"),
+        page.locator("tbody tr[data-pr-row]").filter({ hasText: "feat: a shipped widget" }),
+        page.locator("tbody tr[data-pr-row]").filter({ hasText: "fix: a waiting widget" }),
       ],
       url: `/delivery?${deliveryWindow}`,
     },
@@ -733,6 +776,7 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const offOriginRum = new Set<string>();
   await context.route(
     (url) =>
@@ -1009,6 +1053,7 @@ async function roll(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
+  await withAnswerCard(context, "alice");
   const page = await context.newPage();
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 

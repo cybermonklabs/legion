@@ -115,7 +115,7 @@ Without the grant the join answers `403 ISSUE_CREATE_SCOPE_REQUIRED` and release
 The grant allows no other create, and the daemon's create on either issue API is refused.
 The pod the broker's `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod, gets `issue-create` alone when its trade proves the key bound to its live registration and does not ask for `read`.
 With `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
-See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
+See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [deploy tokens](#deploy-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
 Only that caller decides whether to give a box sign-in `approve`.
@@ -216,6 +216,8 @@ For each result commit of a `before_merge` check, in a repository the read can r
 It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads the pull request's whole history only for a head in the repository its credit is held to (`delivery.heldHeadRepository`): the pull request's own repository, or, for a parent's pull request that GitHub names for a fork's commit, the fork the read goes through.
+A parent's pull request is read from the parent with the parent's installation token where the App is installed there, and otherwise with the fork's.
+The stored row and a failed history read can therefore name different repositories: diagnostics name the repository whose history was read, while proof and reconciliation keep the stored row's identity.
 It skips that read where an external link, an eligible GitHub issue citation, the head branch, a title naming exactly one issue of the repository, or a body `Dispatch:` trailer decides attribution, whatever else its title or body mentions (`delivery.attributeHead`).
 That history is the pull request's commit list (`GET /repos/{owner}/{repo}/pulls/{number}/commits`), which GitHub's REST documentation says holds at most 250 commits, three pages of 100; where the list holds 250, the pull request (`GET /repos/{owner}/{repo}/pulls/{number}`); and where that counts more commits, the comparison of its base and head (`GET /repos/{owner}/{repo}/compare/{base}...{head}`, 250 commits a page, under 10,000 commits, since GitHub's count of a comparison stops at 10,000, so the read takes none that counts 10,000 as whole).
 Each page of the commit list and of the comparison is read within 16 MiB (`commitPageLimit`), and the pull request within 1 MiB, the client's default bound; each of those calls counts under the caller kind `commit_history`.
@@ -356,6 +358,17 @@ Every other route of the table, every other `/api/v2` route among them, `GET /ws
 The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and both sockets included.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
 
+## Deploy tokens
+
+The broker issues a deploy token only to the reusable recorder named by a `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` entry.
+The signed repository name and ID, caller workflow, branch ref and recorder workflow at that ref must all match.
+The token names the caller workflow as its service and uses the entry's fixed session, with no person or project.
+Its OAuth scope and project scope are both `deploys`.
+Dispatch accepts the token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+The deploy record names the session and service from the token, and the identity reads return those same values.
+Other mounted routes and `GET /ws/live` answer `403 DEPLOYS_ONLY_TOKEN` before the handler runs.
+A verifier without `ServesDeploys`, including the Envoy listener, refuses the token.
+
 ## Approve-only tokens
 
 An approve-only token is the token the secrets broker mints for a person's approve grant.
@@ -391,13 +404,15 @@ A service whose verifier does not set the switch answers such a token `401`, and
 
 ## Caller introspection
 
-A caller-introspection route tells a caller what its own credential may do, so every credential class reaches it: its row states `CallerIntrospection` (`routeRow.CallerIntrospection`, in its file under `internal/dispatch/api`).
-`refuseLimitedToken` resolves a personal token as on every route and then runs the route for every caller, so a delegated token, a results token, an approve-only token, a read-only token and one that carries a cut each reach its handler, which applies the credential's own limits inside its answer.
+A caller-introspection route tells a caller what its own credential may do.
+Its row states `CallerIntrospection` (`routeRow.CallerIntrospection`).
+Delegated, results, approve-only and read-only tokens, including those with a cut, reach its handler.
+A deploy token does not: it has [its own route list](#deploy-tokens).
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
 The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
-The `/api/v2` document lists none of the limited-token codes on such a route's operation (`openAPIOperationCodes`).
+The `/api/v2` document lists `DEPLOYS_ONLY_TOKEN` for `GET /api/v2/openapi`, but none of the other limited-token codes (`openAPIOperationCodes`).
 
 ## Job tokens
 
@@ -578,8 +593,10 @@ a cookie, a personal token, a Kubernetes service-account token and the shared to
 
 ## Sign-in required
 
-The sign-in check refuses writes by broker tokens that name a service but no person, unless their project scope is `named` or `public`.
-This exception admits both kinds of [job token](#job-tokens), the `named` exchange account token that names no person, and a [delegated token](#delegated-tokens) whose subject names a service and no person, since Dispatch reads every broker project scope as its base (`oauthwire.BaseProjectScope`), `delegated` and `read-named` as `named`.
+The sign-in check admits service writes under `named` and `public`.
+It also admits `deploys` on routes that declare `DeploysScope`, which limits that token to the two deploy writes.
+The `named` and `public` exceptions admit both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
+A [delegated token](#delegated-tokens) whose subject names a service and no person can also write because Dispatch reads its base scope as `named` (`oauthwire.BaseProjectScope`).
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
 It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
