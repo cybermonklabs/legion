@@ -52,10 +52,12 @@ func CompareRanked(a, b Ranked) Order {
 	return Compare(a.Own, b.Own)
 }
 
-// Standing is an issue's place in admission: Todo while it waits to start, Eligible while no
-// blocker of it is unmet.
+// Standing is an issue's place in admission: Todo while it waits to start, Active while it is
+// started and waits for no slot of its own status (a status of UnorderedStatuses waits for none),
+// and Eligible while no blocker of it is unmet.
 type Standing struct {
 	Todo     bool
+	Active   bool
 	Eligible bool
 }
 
@@ -81,11 +83,14 @@ func CompareAdmission(a, b Admission) Order {
 	return CompareRanked(a.Ranked, b.Ranked)
 }
 
+// compareStanding is R48's rule alone: an eligible active issue comes before one in todo. An issue
+// of any other standing — in todo itself, not eligible, or of a status that waits for no slot —
+// takes no turn from another.
 func compareStanding(a, b Standing) Order {
 	switch {
-	case a.Eligible && !a.Todo && b.Todo:
+	case a.Eligible && a.Active && b.Todo:
 		return Higher
-	case b.Eligible && !b.Todo && a.Todo:
+	case b.Eligible && b.Active && a.Todo:
 		return Below
 	}
 	return Same

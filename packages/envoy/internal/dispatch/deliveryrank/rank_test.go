@@ -85,10 +85,11 @@ func TestCompareRanked(t *testing.T) {
 }
 
 // R48: at one rank an eligible active issue comes before one in todo. A rank of its own still
-// decides first, an ineligible active issue takes no turn from the issue in todo, and two issues
-// that carry no rank keep the order of their creation.
+// decides first; an ineligible active issue, and an eligible issue of a status that waits for no
+// slot, take no turn from the issue in todo; and two issues that carry no rank keep the order of
+// their creation.
 func TestCompareAdmission(t *testing.T) {
-	active := Standing{Eligible: true}
+	active := Standing{Active: true, Eligible: true}
 	waiting := Standing{Todo: true, Eligible: true}
 	at := func(key, board string, minute int, standing Standing) Admission {
 		base := own(key, board, minute)
@@ -109,6 +110,8 @@ func TestCompareAdmission(t *testing.T) {
 			at("CORE-1", "", 0, waiting), at("CORE-2", "", 5, active), Higher},
 		{"two eligible active issues at one rank keep the order of their creation",
 			at("CORE-1", "m", 0, active), at("CORE-2", "m", 5, active), Higher},
+		{"an eligible issue of a status that waits for no slot takes no turn from the issue in todo",
+			at("CORE-1", "m", 0, waiting), at("CORE-2", "m", 5, Standing{Eligible: true}), Higher},
 		{"at one rank the eligible active issue that inherits it comes before the issue in todo",
 			Admission{Ranked: Ranked{Own: own("CORE-9", "z", 9), Effective: own("OTHER-1", "m", 0)}, Standing: active},
 			at("CORE-1", "m", 0, waiting), Higher},

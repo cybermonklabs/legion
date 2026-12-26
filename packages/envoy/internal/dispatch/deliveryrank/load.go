@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -284,6 +285,16 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 	return closure, nil, nil
 }
 
+// unorderedStatusesSQL is UnorderedStatuses as a SQL array literal, so the statuses that wait for
+// no slot are named once, where the committed order names them.
+var unorderedStatusesSQL = func() string {
+	quoted := make([]string, len(UnorderedStatuses))
+	for i, status := range UnorderedStatuses {
+		quoted[i] = "'" + status + "'"
+	}
+	return "array[" + strings.Join(quoted, ", ") + "]"
+}()
+
 // rankInputs reads each subject's rank inputs and its admission standing. blockers holds every
 // blocked_by target of the subjects, judged once by issue_unmet_blockers: the unmet ones that are
 // subjects themselves lend their rank (prerequisites), and a subject with none unmet is eligible.
@@ -309,7 +320,8 @@ var rankInputs = `
 	)
 	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at,
 	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}'),
-	       s.status = 'todo', coalesce(cardinality(blockers.unmet), 0) = 0
+	       s.status = 'todo', s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
+	       coalesce(cardinality(blockers.unmet), 0) = 0
 	from subjects s
 	left join blockers on blockers.issue_key = s.key
 	left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
@@ -328,7 +340,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		var prerequisites []string
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
 			&input.base.Board, &input.base.CreatedAt, &issueSeq, &issueRevision, &prerequisites,
-			&input.standing.Todo, &input.standing.Eligible); err != nil {
+			&input.standing.Todo, &input.standing.Active, &input.standing.Eligible); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input
