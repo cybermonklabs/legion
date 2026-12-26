@@ -60,10 +60,6 @@ type pkg struct {
 	linknamed map[string]bool
 	decls     []DeclReport
 
-	// skipped is how many declarations of the package hold code that runs with no mark: those of a
-	// cgo file, which is copied through, the C code of one, and those a compiler directive or a
-	// missing body refuses. The registration carries the count into the run, because a record of a
-	// package that holds one can name less than its test ran.
 	skipped int
 }
 
@@ -314,8 +310,6 @@ func rewriteFile(s *source, variable string, stub *testingStub, report *Report) 
 	return apply(s.src, splices), nil
 }
 
-// unmarked counts what of a cgo file runs with no mark: its C code, as one, and each declaration
-// the rewriter would mark in another file.
 func unmarked(s *source) int {
 	n := 1
 	for _, d := range codedDecls(s) {
@@ -326,10 +320,6 @@ func unmarked(s *source) int {
 	return n
 }
 
-// directives are the texts of the compiler directives that decide how a declaration is compiled:
-// those written between the declaration before it and its own end, and those written above the
-// package clause, which is where a file's build constraint stands. They are in source order, so
-// where a declaration stands in its file still decides nothing.
 func directives(s *source, above, end token.Pos) []string {
 	var out []string
 	for _, group := range s.file.Comments {
@@ -343,8 +333,6 @@ func directives(s *source, above, end token.Pos) []string {
 	return out
 }
 
-// isDirective reports whether a comment is one the compiler or the linker reads, rather than
-// prose. go generate alone reads //go:generate, and what it writes is source of its own.
 func isDirective(text string) bool {
 	if strings.HasPrefix(text, "//go:generate ") {
 		return false

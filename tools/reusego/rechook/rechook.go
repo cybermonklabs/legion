@@ -2,8 +2,8 @@
 //
 // A rewritten package registers its declaration table with [Package] and calls [Pkg.F] at the
 // start of each body of every declaration the table names: the function's own, and that of each
-// function literal written in it. A test wrapper opens a record around each test and
-// subtest with [Enter]. A mark lands in the record the goroutine's profile label holds, and the
+// function literal written in it. A test wrapper opens a record around each test and subtest with
+// [Enter]. A mark lands in the record the goroutine's profile label holds, and the
 // runtime gives a new goroutine the label of the goroutine that started it, so work a test starts
 // is in the test's record and work started before it is not.
 //
@@ -29,7 +29,8 @@
 // held is written as it is first marked, once the first test of the process has begun, and the
 // initialization that runs before that test is written at its end, before its line. Each
 // unattributed line holds the declarations no unattributed line before it held, and a reader
-// unions them.
+// unions them. Such a declaration waits for no test to end, because with t.Parallel any test can be
+// the last, and after the last one no line would ever carry it.
 //
 // Work that cannot be tied to a test counts for every test. That includes the rest of a test that
 // calls runtime/pprof's Do or SetGoroutineLabels: Do puts back the label set of the context it was
@@ -37,6 +38,28 @@
 // test ends, and every mark it makes is unattributed. It includes too each function that a
 // goroutine with no open record is still running as a test ends, because a function marks itself
 // only as it is entered, and one that a worker loops on in can serve a later test.
+//
+// As a test ends, the stack of every goroutine that holds no open record is read, not only of those
+// that held this one: a goroutine that dropped its label by pprof.Do is in the same place. A test
+// that started no goroutine skips the read. A goroutine that has told its test it is done can still
+// be on its way out, so a function counts only where the goroutine has stayed for a moment. A frame
+// that names no declaration of its package, such as a literal of a package variable, which the
+// runtime names after the package's initialization, stands for everything the test ran. That holds
+// the variable, because the literal marked it as it was entered.
+//
+// The end of a record closes it and then reads its marks. So a mark looks at whether its record is
+// open before it sets its bit and again after, and one that finds the record closed the second
+// time is unattributed: with one look, a mark that races the end could be in no line.
+//
+// A label set of this package begins as the runtime's own does, because tracebacks and profiles
+// read one through the label pointer of any goroutine. The runtime keeps the functions that read
+// and set the pointer for packages that link to them (go.dev/issue/67401). The sets stand in arenas
+// that are never freed. An address in an arena is how the package knows a set of its own, and a
+// goroutine can outlive its test, so memory given back could hold a set that other code made.
+//
+// A reader cannot see that a line is missing. So a process that fails to write one records nothing
+// more and removes its file, and a process whose file is there already, from an earlier one of the
+// same id, writes none. A test with no record is only run again.
 package rechook
 
 import (
@@ -54,30 +77,22 @@ type Pkg struct {
 	decls  []string
 	hashes []string
 
-	// skipped is how many of the package's declarations the rewriter could not mark, such as
-	// those of a cgo file and those a compiler directive refuses. They run without a trace, so a
-	// reader holds every record of a file that names such a package to be incomplete.
 	skipped int
 
-	// unheld are the package's declarations that ran where no record was held, by their index in
-	// the package.
 	unheld bitmap
 
-	// reported are the bits of unheld that an unattributed line holds, and written says the
-	// package's line is in the file. The lock of raw guards both.
 	reported []uint64
 	written  bool
 
-	// names are the runtime's names of the declarations, made where a stack first needs them. The
-	// lock of raw guards them.
 	names map[string]int
 }
 
 // Package registers the declaration table of one rewritten package and returns the handle its
 // marks go through, or nil where the process does not record. Index i of the table is the
 // declaration decls[i], whose answer is hashes[i]. skipped is how many declarations of the
-// package the rewriter left without a mark. The slices are held, not copied, and must not change
-// afterwards.
+// package the rewriter left without a mark: they run without a trace, so a reader holds every
+// record of a file that names such a package to be incomplete. The slices are held, not copied, and
+// must not change afterwards.
 func Package(importPath string, decls, hashes []string, skipped int) *Pkg {
 	if !Recording() {
 		return nil
@@ -110,9 +125,6 @@ func (p *Pkg) mark(i int) {
 	if l := ownLabels(getProfLabel()); l != nil && l.mark(p.base+i) {
 		return
 	}
-	// Such a mark counts for every test of the file, those that have ended among them, so one made
-	// after the first test began waits for no test to end: with t.Parallel the test that ends last
-	// can be any of them, and after the last one has ended no line would ever carry it.
 	if p.unheld.set(i) && started.Load() {
 		reportUnheld(p, i)
 	}
@@ -133,6 +145,12 @@ const (
 // writes its line. name is the test's full name, and result gives how the test ended when the
 // end function runs. A nil p is a package that registered nothing: the record holds the test's
 // marks, and its line names no package, which a reader takes as a record that is not whole.
+//
+// A subtest takes its package from the record of the test around it and not from p, which is the
+// registration of the file that registers it: a helper that registers subtests often belongs to
+// another package than the test. Two more kinds of record name no package. One is a subtest whose
+// parent held no record, because nothing says where it belongs. The other is a test that another
+// calls as a function, because its name is not under the caller's and no run has a unit of it.
 //
 // The record is held by the current goroutine and every goroutine it starts from here on. A mark
 // one of them makes after the end is outside every record, and so is what it is running then.
@@ -163,14 +181,6 @@ func Enter(p *Pkg, name string, result func() Result) func() {
 	}
 }
 
-// newRecord returns the record of a test of the package p, under the record of the test around it.
-//
-// A subtest takes its package from that record, not from p: p is the registration of the file the
-// call that registered it was written in, and a helper that registers subtests often belongs to
-// another package than the test. Two kinds of record take no package, which a reader takes as a
-// record that is not whole: a subtest whose parent held no record, because nothing names the
-// package it belongs to, and a test that another test calls as a function, because its name is not
-// under the caller's and no run has a unit of that name.
 func newRecord(p *Pkg, name string, up *record) *record {
 	r := &record{marks: newMarks(), up: up, name: name, parts: []string{name}}
 	switch {

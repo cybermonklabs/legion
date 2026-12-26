@@ -95,7 +95,7 @@ load(
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:gofmt.bzl", "daemon_source_checks")
-load("//bazel/go:record.bzl", "record_refusal", "record_selects", "recorded_binary", "records_itself")
+load("//bazel/go:record.bzl", "RECORD_FLAG", "record_refusal", "record_selects", "recorded_binary", "records_itself")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests", _go_case_cap = "go_case_cap")
@@ -290,14 +290,25 @@ _go_tree_srcs = macro(
 )
 
 def _control_selects(name, srcs, embedsrcs):
-    """srcs and embedsrcs, each a select of its control-patched copy (control_sources, in
-    bazel/control/defs.bzl) when //bazel/control:library names this target, as a
-    go_control_run_test's transition sets it, and of the sources as given otherwise."""
+    """The sources of a target a go_control_run_test can patch.
+
+    Returns:
+      struct(attrs, unrecorded). attrs is srcs and embedsrcs, each a select of its control-patched copy
+      (control_sources, in bazel/control/defs.bzl) when //bazel/control:library names this target, as a
+      go_control_run_test's transition sets it, and of the sources as given otherwise. unrecorded is
+      what record_selects chooses srcs from in a build that does not record."""
     match = name + "_control_enabled"
+    match_unrecorded = name + "_control_enabled_unrecorded"
     mutant = name + "_control_sources"
+    library = {"//bazel/control:library": _label(name)}
     native.config_setting(
         name = match,
-        flag_values = {"//bazel/control:library": _label(name)},
+        flag_values = library,
+        visibility = ["//visibility:private"],
+    )
+    native.config_setting(
+        name = match_unrecorded,
+        flag_values = library | {RECORD_FLAG: "False"},
         visibility = ["//visibility:private"],
     )
     control_sources(
@@ -322,11 +333,15 @@ def _control_selects(name, srcs, embedsrcs):
             group = name + "_original_" + attr_name
             native.filegroup(name = group, srcs = sources, visibility = ["//visibility:private"])
             sources = [":" + group]
+        original[attr_name] = sources
         selected[attr_name] = select({
             ":" + match: [":" + patched],
             "//conditions:default": sources,
         })
-    return selected
+    return struct(attrs = selected, unrecorded = {
+        ":" + match_unrecorded: [":" + mutant + "_srcs"],
+        "//conditions:default": original["srcs"],
+    })
 
 _CGO_OFF = Label("@rules_go//go/toolchain:cgo_off")
 
@@ -341,9 +356,17 @@ def _cgo_cdeps(name, kwargs):
 
 def go_library(name, srcs = [], embedsrcs = [], **kwargs):
     all_files()
-    attrs = _cgo_cdeps(name, kwargs) | _control_selects(name, srcs, embedsrcs)
+    control = _control_selects(name, srcs, embedsrcs)
+    attrs = _cgo_cdeps(name, kwargs) | control.attrs
     if not records_itself():
-        attrs = attrs | record_selects(name, attrs["srcs"], kwargs.get("deps", []), importpath = kwargs.get("importpath"))
+        attrs = attrs | record_selects(
+            name,
+            attrs["srcs"],
+            kwargs.get("deps", []),
+            unrecorded = control.unrecorded,
+            importpath = kwargs.get("importpath"),
+            testonly = kwargs.get("testonly", False),
+        )
     _go_library(name = name, **attrs)
 
 def go_binary(**kwargs):
@@ -410,15 +433,18 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
             fail("%s: fixture_binary cannot set runner attributes" % name)
         _go_test(name = name, data = data, tags = tags, **kwargs)
         return
+    unrecorded = None
     if control_sources:
-        kwargs.update(_control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", [])))
+        control = _control_selects(name, kwargs.get("srcs", []), kwargs.get("embedsrcs", []))
+        kwargs.update(control.attrs)
+        unrecorded = control.unrecorded
     named = _record_naming(kwargs)
     refusal = record_refusal(record, bool(named), records_itself())
     if refusal:
         fail("%s: %s" % (_label(name), refusal))
     record_target = _record_target(name, kwargs)
     if record_target:
-        kwargs.update(record_selects(name, kwargs.get("srcs", []), kwargs.get("deps", []), external = True, **named))
+        kwargs.update(record_selects(name, kwargs.get("srcs", []), kwargs.get("deps", []), unrecorded = unrecorded, external = True, testonly = True, **named))
     _go_test_or_wrapper(
         name = name,
         data = data,

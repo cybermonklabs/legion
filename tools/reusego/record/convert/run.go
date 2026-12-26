@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 )
 
-// The names under the directory reuse of a recorded test's undeclared outputs. The runner of a
-// Go test, bazel/go/wrapper.sh, writes the run file, and the test binary the raw files.
 const (
 	runName = "run.json"
 	rawName = "raw"
@@ -18,13 +16,9 @@ const (
 
 // RunFile is what only the run of a test knows of itself.
 type RunFile struct {
-	// Target is the Bazel label of the test target. A target with shards has one label here,
-	// whichever shard ran.
 	Target string `json:"target"`
-	// Shard is the shard that ran, counted from 1, and 0 where the target has none.
-	Shard int `json:"shard"`
-	// Exit is the exit status of the test binary.
-	Exit int `json:"exit"`
+	Shard  int    `json:"shard"`
+	Exit   int    `json:"exit"`
 }
 
 // ReadRun reads the run file of a recorded test's directory. It refuses a file that lacks a field:

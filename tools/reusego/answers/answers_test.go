@@ -80,7 +80,6 @@ func TestReadRefusesAFileItCannotTellFromOneThatLostItsAnswers(t *testing.T) {
 			}
 		})
 	}
-	// The control: with nothing changed the same file is read.
 	if _, err := Read(write(t, whole())); err != nil {
 		t.Fatalf("a whole file was refused: %v", err)
 	}

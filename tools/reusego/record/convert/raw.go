@@ -30,13 +30,8 @@ type rawLine struct {
 	IDs     string   `json:"ids"`
 }
 
-// testName is what tells one test of a run from another: the package it belongs to and its name
-// parts joined by a byte no part holds, so that a subtest whose own name has a slash is not the
-// test a nesting of that name would be.
 type testName struct{ pkg, key string }
 
-// results are the results of the words a test line ends with. The core has no kind for a test that
-// skipped itself, which is no pass, because its body did not run to its end, and no failure.
 var results = map[string]reuse.Result{
 	"pass": {Kind: reuse.ResultPass},
 	"fail": {Kind: reuse.ResultFailure},
@@ -53,7 +48,6 @@ type testLine struct {
 	fault  string
 }
 
-// name is the test's name as a run prints it, for a note a person reads.
 func (l testLine) name() string { return strings.Join(l.parts, "/") }
 
 type rawFile struct {
@@ -165,12 +159,6 @@ func (f *rawFile) settle() {
 	})
 }
 
-// reads are the questions one test line asks and the answers it gets, and the causes that leave
-// its record incomplete. Where the answers of the commit are there, each mark is answered by the
-// content key of its declaration, which closes over what the declaration refers to, and the line
-// also asks how the binary was built and what ran before any test. Where they are not, a mark is
-// answered by the hash of the declaration's own syntax, which closes over nothing; the caller
-// names that as the one cause every record of the run shares.
 func (f *rawFile) reads(line testLine, ans *answers.File) ([]reuse.Read, []string) {
 	ids := slices.Concat(line.ids, f.shared)
 	slices.Sort(ids)
@@ -216,17 +204,12 @@ func (f *rawFile) reads(line testLine, ans *answers.File) ([]reuse.Read, []strin
 	if len(unanswered) > 0 {
 		causes = append(causes, fmt.Sprintf("marks %d declarations the answers of the commit do not answer, the first %s", len(unanswered), unanswered[0]))
 	}
-	// The test's own marks, not those of the file's unattributed lines, which every record of the
-	// file holds alike: a test that marked none of its own ran nothing this recorder can see, and
-	// a record of it would name reads the test never made.
 	if len(line.ids) == 0 {
 		causes = append(causes, "marks no declaration")
 	}
 	return reads, causes
 }
 
-// declaration gives the identity and the syntax hash a package line of this file holds for a
-// mark, and whether one names it.
 func (f *rawFile) declaration(id uint64) (name, syntax string, known bool) {
 	at, found := slices.BinarySearchFunc(f.packages, id, func(p rawLine, id uint64) int { return cmp.Compare(p.Base, id) })
 	if !found {

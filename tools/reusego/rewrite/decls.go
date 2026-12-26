@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// coded is one top-level declaration that holds code a test can run: what names it, or the reason
-// nothing marks it, and the bodies that its code is in.
 type coded struct {
 	decl   ast.Decl
 	name   string
@@ -19,17 +17,6 @@ type coded struct {
 	bodies []*ast.BlockStmt
 }
 
-// codedDecls returns every declaration of a file that holds code a test can run, in source order.
-//
-// Go holds statements in two places that are not statements themselves: the body of a function
-// declaration and the body of a function literal. A literal is an expression, and at the top level
-// only a variable's initializer holds one that can ever run, because the compiler works out what a
-// constant or a type holds and runs none of it. So each body belongs to one function or to one
-// variable. A literal belongs to the declaration it is written in and not to whatever calls it, so
-// each literal marks that declaration as it runs: a test can run a literal that another test, or
-// the start of the process, left in a variable.
-//
-// The rest of an initializer runs once, before any test, and marks nothing.
 func codedDecls(s *source) []coded {
 	var all []coded
 	var count counters
@@ -56,8 +43,6 @@ func codedDecls(s *source) []coded {
 	return all
 }
 
-// codedVars returns the variables of one specification whose initializers hold a literal. Where one
-// call gives several variables their values, its literals belong to the first of them.
 func codedVars(s *source, spec *ast.ValueSpec, above token.Pos, count *counters) []coded {
 	var all []coded
 	for i, name := range spec.Names {
@@ -93,19 +78,12 @@ func bodiesIn(node ast.Node) []*ast.BlockStmt {
 	return bodies
 }
 
-// counters count the declarations of a file whose identity is their place among their own kind in
-// it rather than their name.
 type counters struct {
 	init, blank int
 }
 
-// blankReason is the reason a declaration named _ has no identity: nothing can call it, so its
-// absence from a package's table is no hole in the record.
 const blankReason = "blank"
 
-// identity returns the string that names a declaration wherever a run of it is read, and the reason
-// a declaration has none. A function named _ gets none: it can never be called, and _#<file>#<n> is
-// the identity of the blank variables of that file.
 func identity(importPath, base string, fn *ast.FuncDecl, count *counters) (id, reason string) {
 	name := fn.Name.Name
 	switch {

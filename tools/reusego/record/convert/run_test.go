@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// fakeInner stands for a test binary that records: it lists two tests, writes one raw file and
-// the case records its runner asks for, and exits with the status it is told to.
 const fakeInner = `#!/bin/sh
 if [ "${1:-}" = -test.list ]; then
   printf '%s\n' TestFirst TestSecond
@@ -20,7 +18,6 @@ printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 exit "$FAKE_INNER_EXIT"
 `
 
-// recordedBy runs the real runner over the fake test binary and returns the directory it leaves.
 func recordedBy(t *testing.T, exit string, flags ...string) string {
 	t.Helper()
 	work := t.TempDir()
