@@ -4282,7 +4282,7 @@ for (const order of [
       for (const name of order) {
         await act(async () => {
           gates[name].resolve();
-          await tick(0);
+          await Promise.resolve();
         });
       }
       await act(async () => {
@@ -4313,11 +4313,10 @@ test("a refused pick keeps the newest answer when one key answers with an older 
   });
   // The same key answers again with something the issue has moved past.
   await act(async () => {
-    await client.fetchQuery({
-      queryFn: async () => ({ ...answers.narrow, updated_at: OLDEST }),
-      queryKey: WHOLE_KEY,
-      staleTime: 0,
+    client.setQueryDefaults(WHOLE_KEY, {
+      queryFn: async () => ({ ...answers.narrow, priority: 3, updated_at: OLDEST }),
     });
+    await client.refetchQueries({ queryKey: WHOLE_KEY });
   });
   try {
     await refusePick(client, refusal);
