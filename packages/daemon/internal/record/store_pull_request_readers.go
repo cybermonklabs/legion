@@ -21,7 +21,8 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, ` + pullRequestLinke
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at, merge_read_fence,
 	conflicting_head, merge_sha, conflict_read, forward_read, conflict_notice, merged_at, merged_as_own,
-	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences`
+	review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences,
+	coalesce(repository_id, 0), reobserved_merge`
 
 const pullRequestPlan = `(select json_build_object('githubRepo', i.github_repo, 'repo', i.repo, 'defaultBranch', i.default_branch, 'tasks',
 	(select json_agg(json_build_object('task', t.task, 'branch', t.branch, 'needs', t.needs, 'state', t.state,
@@ -845,7 +846,8 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.MergeReadFence, &pr.ConflictingHead, &pr.MergeSHA,
 		&conflictRead, &forwardRead, &conflictNotice, &mergedAt, &pr.MergedAsOwn, &reviewDecision,
-		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences); err != nil {
+		&pr.DismissedReviewIDs, &pr.ReviewApplied.ID, &pr.ReviewApplied.SubmittedAt, &pr.ReviewAppliedHead, &directReview, &reviewFences,
+		&pr.RepositoryID, &pr.ReobservedMerge); err != nil {
 		return nil, err
 	}
 	if len(pr.DismissedReviewIDs) == 0 {

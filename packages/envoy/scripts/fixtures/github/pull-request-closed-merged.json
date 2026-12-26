@@ -13,11 +13,16 @@
       "sha": "2222222222222222222222222222222222222222",
       "ref": "acceptance-driver",
       "repo": {
+        "id": 973,
         "full_name": "example-org/example-repo"
       }
     },
     "base": {
-      "ref": "main"
+      "ref": "main",
+      "repo": {
+        "id": 710,
+        "full_name": "example-org/example-repo"
+      }
     },
     "state": "closed",
     "merged": true,
@@ -32,6 +37,7 @@
     "type": "User"
   },
   "repository": {
+    "id": 123,
     "name": "example-repo",
     "full_name": "example-org/example-repo",
     "owner": {

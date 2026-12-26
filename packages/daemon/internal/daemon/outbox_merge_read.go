@@ -311,7 +311,14 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 		answer := progress.Candidates[at].Answer
 		switch {
 		case answer != nil && answer.Merged && answer.Names:
-			return mergeRequest{}, mergeWithMetadata(known, progress.Candidates[at]), true
+			candidate := progress.Candidates[at]
+			merge := mergeWithMetadata(known, candidate)
+			// A numbered check can locate a new observation, but it cannot bind
+			// the ID of its repository to a different merge.
+			if source == mergeSourceProduction && (known.SHA == "" || known.SHA == answer.SHA) {
+				merge.RepositoryID = answer.RepositoryID
+			}
+			return mergeRequest{}, merge, true
 		case answer == nil && progress.State == "":
 			progress.Stage = mergeStageMetadata
 			return mergeRequest{stage: mergeStageMetadata, candidate: at}, record.Merge{}, false
@@ -356,6 +363,12 @@ func nextMergeRequest(issue string, recorded ghrepo.Repository, evidence record.
 
 func mergeWithMetadata(known record.Merge, candidate record.MergeReadCandidate) record.Merge {
 	answer := candidate.Answer
+	// A repository can reuse the name and number of another repository's pull.
+	// Do not keep an ID on a snapshot whose missing fields came from an
+	// observation that did not confirm it, and do not fill an unknown ID here.
+	if known.RepositoryID != answer.RepositoryID {
+		known.RepositoryID = 0
+	}
 	if known.Head == "" {
 		known.Head = answer.Head
 	}
@@ -428,7 +441,8 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 		if answer == nil || !answer.Merged || !answer.Names {
 			continue
 		}
-		merge := record.Merge{Number: candidate.Number, Head: answer.Head, SHA: answer.SHA, Base: answer.Base, Repo: candidate.Repo, MergedAt: answer.MergedAt}
+		merge := record.Merge{Number: candidate.Number, Head: answer.Head, SHA: answer.SHA, Base: answer.Base, Repo: candidate.Repo,
+			MergedAt: answer.MergedAt, RepositoryID: answer.RepositoryID}
 		if !newest.Merged() || merge.MergedAt.After(newest.MergedAt) || merge.MergedAt.Equal(newest.MergedAt) && merge.Number > newest.Number {
 			newest = merge
 		}
@@ -573,7 +587,7 @@ func mergeAnswerOf(issue string, pull githubPullRequest) *record.MergeReadAnswer
 		names = strings.EqualFold(key, issue)
 	}
 	return &record.MergeReadAnswer{Merged: pull.Merged, Names: names, Head: pull.Head.SHA, SHA: pull.MergeCommitSHA, Base: pull.Base.Ref,
-		MergedAt: pull.MergedAt.UTC()}
+		MergedAt: pull.MergedAt.UTC(), RepositoryID: pull.Base.Repo.RepositoryID()}
 }
 
 func pullRequestOfLink(link string) (string, int, bool) {

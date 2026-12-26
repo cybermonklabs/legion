@@ -336,7 +336,7 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 		spelled = fact.HeadRepo
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: spelled, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
-		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: fact.State}
+		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: fact.State, RepositoryID: fact.RepositoryID}
 	if fact.State == record.PullRequestMerged {
 		pr.State = record.PullRequestOpen
 	}
@@ -417,17 +417,22 @@ func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 
 func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone, recorded record.PullRequest) (intake.Result, error) {
 	switch {
-	case fact.State == record.PullRequestMerged && recorded.State != record.PullRequestMerged:
-		return e.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
-			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
+	case fact.State == record.PullRequestMerged:
+		merge := intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
+			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt, RepositoryID: fact.RepositoryID}
+		if recorded.State == record.PullRequestMerged {
+			merge.Repo = fact.Repo
+			return intake.Result{}, e.replaceMergeObservation(ctx, tx, recorded.Issue, merge)
+		}
+		return e.merged(ctx, tx, merge)
 	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
 		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, ClosedAt: fact.ClosedAt})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
 		return e.pullRequestOpened(ctx, tx, intake.PullRequestOpened{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch, Base: fact.Base,
-			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft})
+			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft, RepositoryID: fact.RepositoryID})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen && fact.HeadSHA != recorded.HeadSHA:
 		return e.pullRequestSynchronized(ctx, tx, intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
-			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft}, false)
+			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft, RepositoryID: fact.RepositoryID}, false)
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen:
 		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt, &recorded)
 		return intake.Result{}, err

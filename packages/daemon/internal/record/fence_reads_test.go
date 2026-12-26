@@ -57,6 +57,11 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"record Postgres.PutBlockerMergeReads": func(ctx context.Context, tx pgx.Tx) error {
 			return blockerMerges.PutBlockerMergeReads(ctx, tx, []BlockerMerge{{Issue: "A-2", ReadAt: time.Now()}})
 		},
+		"record Postgres.ReplacePullRequestMergeObservation": func(ctx context.Context, tx pgx.Tx) error {
+			return records.ReplacePullRequestMergeObservation(ctx, tx, "A-1", Merge{
+				Number: 86, Repo: "acme/widgets", Head: "head", Base: "main", SHA: "merge", RepositoryID: 710,
+			})
+		},
 		"record Postgres.ReconcileProvisionalBlockerMerges": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := blockerMerges.ReconcileProvisionalBlockerMerges(ctx, tx, "A-1", 1, time.Now(), []string{"A-2"}, nil, nil)
 			return err

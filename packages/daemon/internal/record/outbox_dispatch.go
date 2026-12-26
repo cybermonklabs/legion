@@ -279,12 +279,13 @@ type MergeReadCandidate struct {
 }
 
 type MergeReadAnswer struct {
-	Merged   bool      `json:"merged"`
-	Names    bool      `json:"names"`
-	Head     string    `json:"head,omitempty"`
-	SHA      string    `json:"sha,omitempty"`
-	Base     string    `json:"base,omitempty"`
-	MergedAt time.Time `json:"mergedAt,omitzero"`
+	Merged       bool      `json:"merged"`
+	Names        bool      `json:"names"`
+	Head         string    `json:"head,omitempty"`
+	SHA          string    `json:"sha,omitempty"`
+	Base         string    `json:"base,omitempty"`
+	MergedAt     time.Time `json:"mergedAt,omitzero"`
+	RepositoryID int64     `json:"repositoryId,omitempty"`
 }
 
 func validMergeRead(issue string, value MergeRead) error {

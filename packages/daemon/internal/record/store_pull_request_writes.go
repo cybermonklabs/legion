@@ -91,9 +91,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
 		forward_read, conflict_notice, merged_at, merged_as_own,
-		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted)
+		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted,
+		repository_id, repository_identity_write)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, coalesce($38::bigint[], '{}'), $39, $40, $41, $42, $43, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, coalesce($38::bigint[], '{}'), $39, $40, $41, $42, $43, 0, 0, '',
+		nullif($44::bigint, 0), case when $44::bigint > 0 then gen_random_uuid() end)
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -114,7 +116,12 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		review_decision = excluded.review_decision,
 		dismissed_review_ids = excluded.dismissed_review_ids,
 		review_applied = excluded.review_applied, review_applied_at = excluded.review_applied_at,
-		review_applied_head = excluded.review_applied_head, direct_review = excluded.direct_review, review_fences = excluded.review_fences
+		review_applied_head = excluded.review_applied_head, direct_review = excluded.direct_review, review_fences = excluded.review_fences,
+		repository_id = excluded.repository_id, repository_identity_write = excluded.repository_identity_write,
+		reobserved_merge = case when pull_requests.repository_id = excluded.repository_id
+			and (pull_requests.state, pull_requests.head_sha, pull_requests.base, pull_requests.merge_sha, pull_requests.merged_at)
+			is not distinct from (excluded.state, excluded.head_sha, excluded.base, excluded.merge_sha, excluded.merged_at)
+			then pull_requests.reobserved_merge end
 		where pull_requests.state <> 'merged' or excluded.state = 'merged'
 		returning issue`,
 		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
@@ -125,6 +132,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.StateReadAt,
 		pr.ConflictingHead, pr.MergeSHA, conflictRead, forwardRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
 		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
+		max(pr.RepositoryID, 0),
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -137,6 +145,35 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
+}
+
+// ReplacePullRequestMergeObservation records a new observation without rewriting
+// the merged row's workflow evidence or the issue's merge snapshot.
+func (s *Postgres) ReplacePullRequestMergeObservation(ctx context.Context, tx pgx.Tx, issue string, merge Merge) error {
+	if !merge.Complete() {
+		return nil
+	}
+	merge.RepositoryID = max(merge.RepositoryID, 0)
+	evidence, err := json.Marshal(merge)
+	if err != nil {
+		return fmt.Errorf("encode a merge observation for %s#%d: %w", merge.Repo, merge.Number, err)
+	}
+	var mergedAt *time.Time
+	if !merge.MergedAt.IsZero() {
+		mergedAt = &merge.MergedAt
+	}
+	_, err = tx.Exec(ctx, `update pull_requests set reobserved_merge = $4::jsonb
+		where issue = $1 and lower(repo) = lower($2) and number = $3 and state = 'merged'
+			and repository_id is not null and ($8::timestamptz is null or merged_at is null or merged_at <= $8)
+			and (case when $5::bigint > 0 then repository_id <> $5
+				else (head_sha, merge_sha, base) is distinct from ($6::text, $7::text, $9::text)
+					or ($8::timestamptz is not null and merged_at is distinct from $8) end)
+			and reobserved_merge is distinct from $4::jsonb`,
+		issue, merge.Repo, merge.Number, evidence, merge.RepositoryID, merge.Head, merge.SHA, mergedAt, merge.Base)
+	if err != nil {
+		return fmt.Errorf("record a distinct merge observation for %s#%d: %w", merge.Repo, merge.Number, err)
+	}
+	return nil
 }
 
 func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe string) error {

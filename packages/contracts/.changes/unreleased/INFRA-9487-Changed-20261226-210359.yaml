@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  GitHub pull request envelopes can carry `base_repository_id`, a decimal string from
+  `pull_request.base.repo.id`. This field is separate from `repository_id` and absent when unknown.
+time: 2026-12-26T21:03:59Z
+custom:
+    Issue: INFRA-9487

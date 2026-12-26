@@ -206,7 +206,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		return intake.Result{}, nil
 	}
 	pr := record.PullRequest{Issue: issue.Key, Repo: fact.Repo, Number: fact.Number, Branch: fact.Branch, Base: fact.Base, HeadSHA: fact.HeadSHA,
-		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen, Linked: linked || recorded != nil && recorded.Linked}
+		HeadUpdatedAt: fact.UpdatedAt, Failing: []string{}, State: record.PullRequestOpen, Linked: linked || recorded != nil && recorded.Linked,
+		RepositoryID: fact.RepositoryID}
 	s, err := pullRequestScope(ctx, e.store, tx, *issue, pr)
 	if err != nil {
 		return intake.Result{}, err
@@ -395,6 +396,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		*pr = classify.NameMove(*pr, named)
 	}
 	pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
+	if prior.RepositoryID > 0 {
+		pr.RepositoryID = fact.RepositoryID
+	}
 	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
@@ -447,6 +451,9 @@ func (e *Engine) pullRequestBaseObserved(ctx context.Context, tx pgx.Tx, fact in
 		}
 		e.holdPrior(ctx, *pr)
 		pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
+		if pr.RepositoryID > 0 {
+			pr.RepositoryID = fact.RepositoryID
+		}
 		if changed {
 			pr.Base, pr.BaseMoved = fact.Base, ""
 			pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
@@ -704,12 +711,12 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, err
 	}
 	if pr == nil {
-		left, err := e.writeLeftRow(ctx, tx, fact.Repo, fact.Number, func(left *record.PullRequest) bool {
+		left, err := e.writeLeftRow(ctx, tx, fact.Repo, fact.Number, func(left *record.PullRequest) (bool, error) {
 			if left.State == record.PullRequestMerged {
-				return false
+				return false, e.replaceMergeObservation(ctx, tx, left.Issue, fact)
 			}
 			markMerged(left, fact)
-			return true
+			return true, nil
 		})
 		if err != nil || left {
 			return intake.Result{}, err
@@ -717,7 +724,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, e.readUnrecordedLink(ctx, tx, fact.Repo, fact.Number, "merged")
 	}
 	if pr.State == record.PullRequestMerged {
-		return intake.Result{}, nil
+		return intake.Result{}, e.replaceMergeObservation(ctx, tx, pr.Issue, fact)
 	}
 	if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
 		return intake.Result{}, err
@@ -768,7 +775,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		return intake.Result{}, e.mergedNotOwn(ctx, tx, s, pr, prior)
 	}
 	if s.walk.Merges {
-		merge := record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: fact.MergeSHA, Base: pr.Base, Repo: fact.Repo, MergedAt: fact.MergedAt.UTC()}
+		merge := pr.MergeSnapshot()
+		merge.Repo, merge.MergedAt = fact.Repo, fact.MergedAt.UTC()
 		written, err := e.store.PutMergeSnapshot(ctx, tx, pr.Issue, merge)
 		if err != nil {
 			return intake.Result{}, err
@@ -805,8 +813,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, nil
 }
 
+func (e *Engine) replaceMergeObservation(ctx context.Context, tx pgx.Tx, issue string, fact intake.PullRequestMerged) error {
+	return e.store.ReplacePullRequestMergeObservation(ctx, tx, issue,
+		record.Merge{Repo: fact.Repo, Number: fact.Number, RepositoryID: fact.RepositoryID,
+			Head: fact.HeadSHA, Base: fact.Base, SHA: fact.MergeSHA, MergedAt: fact.MergedAt.UTC()})
+}
+
 func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
 	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	pr.RepositoryID = fact.RepositoryID
 	pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
 }
 
@@ -902,12 +917,12 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		return intake.Result{}, err
 	}
 	if pr == nil {
-		left, err := e.writeLeftRow(ctx, tx, fact.Repo, fact.Number, func(left *record.PullRequest) bool {
+		left, err := e.writeLeftRow(ctx, tx, fact.Repo, fact.Number, func(left *record.PullRequest) (bool, error) {
 			if left.State != record.PullRequestOpen || classify.LateLifecycle(fact.UpdatedAt, left.HeadUpdatedAt) {
-				return false
+				return false, nil
 			}
 			left.State, left.HeadUpdatedAt = record.PullRequestClosed, classify.LatestClock(left.HeadUpdatedAt, fact.UpdatedAt)
-			return true
+			return true, nil
 		})
 		if err != nil || left {
 			return intake.Result{}, err
@@ -956,13 +971,13 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
 }
 
-func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, number int, end func(left *record.PullRequest) bool) (bool, error) {
+func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, number int, end func(left *record.PullRequest) (bool, error)) (bool, error) {
 	left, issue, err := e.leftRow(ctx, tx, repo, number)
 	if err != nil || left == nil {
 		return false, err
 	}
-	if !end(left) {
-		return true, nil
+	if changed, err := end(left); err != nil || !changed {
+		return true, err
 	}
 	e.logOnCommit(ctx, "workflow: GitHub ended a pull request its issue left on another repository; the record writes the end on that row alone and tells nobody",
 		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number), "state", left.State)

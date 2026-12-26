@@ -237,7 +237,7 @@ func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.Outb
 	}
 	fact := intake.MergeSnapshotRead{Issue: row.Issue, Generation: issue.Generation, Merged: pull.Merged, Branch: pull.Head.Ref,
 		Merge: record.Merge{Number: number, Head: pull.Head.SHA, SHA: pull.MergeCommitSHA, Base: pull.Base.Ref, Repo: repo.String(),
-			MergedAt: pull.MergedAt.UTC()}}
+			MergedAt: pull.MergedAt.UTC(), RepositoryID: pull.Base.Repo.RepositoryID()}}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-snapshot-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...); err != nil {
 		r.log.Warn("outbox close read could not apply GitHub's answer for the pull request of an incomplete merge snapshot; the checks are read without it",
 			"row", row.ID, "issue", row.Issue, "pullRequest", number, "error", err)

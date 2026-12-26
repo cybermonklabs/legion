@@ -63,7 +63,7 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 				append(attributes, "readHead", pull.Head.SHA, "base", pull.Base.Ref, "mergeCommit", pull.MergeCommitSHA, "mergedAt", pull.MergedAt)...)
 			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("conflict-confirm-merged:%s:%d:%d", row.Issue, row.ID, attempt),
 				intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: pull.MergeCommitSHA,
-					HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt}, r.handlers...); err != nil {
+					HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt, RepositoryID: pull.Base.Repo.RepositoryID()}, r.handlers...); err != nil {
 				return fmt.Errorf("apply the merge from the second read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 			}
 			return nil

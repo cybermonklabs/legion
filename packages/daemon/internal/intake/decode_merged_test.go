@@ -55,3 +55,36 @@ func TestDecodeMergedCarriesItsBase(t *testing.T) {
 		t.Fatalf("merged time = %q, want %q", got, mergedAt)
 	}
 }
+
+func TestDecodeMergeRepositoryID(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		wire any
+		want int64
+	}{
+		{"base id", "4294967297", 4294967297},
+		{"missing base id", nil, 0},
+		{"invalid base id", "-1", 0},
+		{"overflow", "9223372036854775808", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fields := map[string]any{"kind": "pr", "action": "closed", "number": "42", "merged": "true",
+				"head_ref": "legion/ACME-1", "head_repo": "sjawhar/legion", "head_sha": "head-1", "merge_commit_sha": "merge-1",
+				"repository_id": "973"}
+			if tc.wire != nil {
+				fields["base_repository_id"] = tc.wire
+			}
+			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
+				githubEventEnvelope(t, "repository-id-"+tc.name, fields), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			merged, ok := decoded.Fact.(PullRequestMerged)
+			if !ok || merged.RepositoryID != tc.want {
+				t.Fatalf("merge decoded to %+v, want base repository ID %d", decoded.Fact, tc.want)
+			}
+		})
+	}
+}

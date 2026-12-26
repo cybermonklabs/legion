@@ -57,6 +57,8 @@ type PullRequest struct {
 	MergeSHA           string
 	MergedAt           time.Time
 	MergedAsOwn        bool
+	RepositoryID       int64  `json:",omitempty"` // GitHub base repository ID; zero means unknown.
+	ReobservedMerge    *Merge `json:"-"`          // Independent evidence at a reused repository name and pull number.
 }
 
 func (pr *PullRequest) ChangedAfter(other *PullRequest) bool {
@@ -75,7 +77,8 @@ func CompareMergeTimes(a, b *PullRequest) int {
 }
 
 func (p PullRequest) MergeSnapshot() Merge {
-	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo, MergedAt: p.MergedAt}
+	return Merge{Number: p.Number, Head: p.HeadSHA, SHA: p.MergeSHA, Base: p.Base, Repo: p.Repo,
+		MergedAt: p.MergedAt, RepositoryID: p.RepositoryID}
 }
 
 type PullRequestState string

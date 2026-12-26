@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Normalized GitHub pull request notifications include the base repository ID when the webhook
+  supplies it. This is separate from the ID of the repository that sent the webhook.
+time: 2026-12-26T21:03:59Z
+custom:
+    Issue: INFRA-9487

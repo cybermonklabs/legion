@@ -47,13 +47,13 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
 		}
 	}
-	return w.applyReadHead(ctx, pr, head, pull.Body, pull.UpdatedAt)
+	return w.applyReadHead(ctx, pr, head, pull)
 }
 
-func (w *workflowRuntime) applyReadHead(ctx context.Context, pr record.PullRequest, head, body string, updatedAt time.Time) (record.PullRequest, error) {
+func (w *workflowRuntime) applyReadHead(ctx context.Context, pr record.PullRequest, head string, pull githubPullRequest) (record.PullRequest, error) {
 	eventID := fmt.Sprintf("head-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, time.Now().UnixNano())
-	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: body, UpdatedAt: updatedAt,
-		ReadHeadSHA: pr.HeadSHA, ReadHeadUpdatedAt: pr.HeadUpdatedAt}
+	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
+		ReadHeadSHA: pr.HeadSHA, ReadHeadUpdatedAt: pr.HeadUpdatedAt, RepositoryID: pull.Base.Repo.RepositoryID()}
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
 		return pr, fmt.Errorf("apply the synchronize to %s: %w", head, err)
 	}
@@ -144,7 +144,7 @@ func (w *workflowRuntime) recheckHead(ctx context.Context, read pullRead, clock 
 	if pull.State != "open" || head == "" || head == pr.HeadSHA || classify.LateLifecycle(pull.UpdatedAt, pr.HeadUpdatedAt) {
 		return nil
 	}
-	_, err = w.applyReadHead(ctx, *pr, head, pull.Body, pull.UpdatedAt)
+	_, err = w.applyReadHead(ctx, *pr, head, pull)
 	return err
 }
 
@@ -166,7 +166,7 @@ func (w *workflowRuntime) openRecord(ctx context.Context, pr record.PullRequest)
 func (w *workflowRuntime) recordReadMerge(ctx context.Context, pr record.PullRequest, pull githubPullRequest, eventID string) error {
 	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
 		intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: pull.MergeCommitSHA,
-			HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt}, w.handlers...)
+			HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt, RepositoryID: pull.Base.Repo.RepositoryID()}, w.handlers...)
 	return err
 }
 
@@ -181,7 +181,11 @@ func (w *workflowRuntime) confirmReportedMerge(ctx context.Context, pr record.Pu
 		pull.Base.Ref == "" || pull.MergedAt.IsZero() {
 		return false, nil
 	}
-	return true, w.recordReadMerge(ctx, pr, pull, readEventID("merge-report", w.dispatchProject, pr.Repo, pr.Number, pull.MergeCommitSHA))
+	observed := []string{pull.MergeCommitSHA}
+	if id := pull.Base.Repo.RepositoryID(); id > 0 {
+		observed = append(observed, fmt.Sprintf("base-repository-%d", id))
+	}
+	return true, w.recordReadMerge(ctx, pr, pull, readEventID("merge-report", w.dispatchProject, pr.Repo, pr.Number, observed...))
 }
 
 func (w *workflowRuntime) recordReadEnd(ctx context.Context, pr record.PullRequest, pull githubPullRequest, answeredAt time.Time) (bool, error) {

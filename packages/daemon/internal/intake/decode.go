@@ -1174,7 +1174,7 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		}
 		url, _ := rawString(raw, "url")
 		return PullRequestOpened{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base, Body: body, URL: url, UpdatedAt: updatedAt,
-			Reopened: action == "reopened", Draft: draft}, nil
+			Reopened: action == "reopened", Draft: draft, RepositoryID: pullBaseRepositoryID(raw)}, nil
 	case "synchronize":
 		if sha == "" {
 			return nil, nil
@@ -1182,14 +1182,14 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		before, _ := rawString(raw, "before")
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
-			UpdatedAt: updatedAt, Draft: draft}, nil
+			UpdatedAt: updatedAt, Draft: draft, RepositoryID: pullBaseRepositoryID(raw)}, nil
 	case "edited":
 		state, _ := rawString(raw, "state")
 		if state != "open" || base == "" || sha == "" || updatedAt.IsZero() {
 			return nil, nil
 		}
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base,
-			UpdatedAt: updatedAt, BaseOnly: true}, nil
+			UpdatedAt: updatedAt, BaseOnly: true, RepositoryID: pullBaseRepositoryID(raw)}, nil
 	case "closed":
 		if merged, _ := rawString(raw, "merged"); merged == "true" {
 			return mergedFact(repo, number, sha, base, raw), nil
@@ -1222,7 +1222,24 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 func mergedFact(repo string, number int, sha, base string, raw map[string]json.RawMessage) PullRequestMerged {
 	mergeSHA, _ := rawString(raw, "merge_commit_sha")
 	mergedAt, _ := rawTimestamp(raw, "merged_at")
-	return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base, MergedAt: mergedAt}
+	return PullRequestMerged{Repo: repo, Number: number, MergeSHA: mergeSHA, HeadSHA: sha, Base: base,
+		MergedAt: mergedAt, RepositoryID: pullBaseRepositoryID(raw)}
+}
+
+func pullBaseRepositoryID(raw map[string]json.RawMessage) int64 {
+	const field = "base_repository_id"
+	if id, ok := rawInt64(raw, field); ok {
+		return max(id, 0)
+	}
+	text, _ := rawString(raw, field)
+	if !decimalDigits.MatchString(text) {
+		return 0
+	}
+	id, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
 }
 
 func linkName(links *linkIndex, repository ghrepo.Repository, number int) string {

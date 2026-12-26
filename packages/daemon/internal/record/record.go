@@ -87,12 +87,13 @@ type PhaseCopy struct {
 }
 
 type Merge struct {
-	Number   int
-	Head     string
-	SHA      string
-	Base     string
-	Repo     string
-	MergedAt time.Time
+	Number       int
+	Head         string
+	SHA          string
+	Base         string
+	Repo         string
+	MergedAt     time.Time
+	RepositoryID int64 `json:",omitempty"` // GitHub base repository ID; zero means unknown.
 }
 
 func (m Merge) Merged() bool { return m.Number > 0 }

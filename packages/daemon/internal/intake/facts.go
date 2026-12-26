@@ -664,14 +664,15 @@ type PullRequestOpened struct {
 	ForCompletion bool
 	Draft         *bool
 
-	StreamAt StreamPoint
+	StreamAt     StreamPoint
+	RepositoryID int64 `json:",omitempty"`
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
 func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
 	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
-		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}
+		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft, RepositoryID: pull.Base.Repo.RepositoryID()}
 }
 
 func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
@@ -700,6 +701,7 @@ type PullRequestSynchronized struct {
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
 	Draft             *bool
+	RepositoryID      int64 `json:",omitempty"`
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -795,12 +797,13 @@ type PullRequestDraft struct {
 func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 
 type PullRequestMerged struct {
-	Repo     string
-	Number   int
-	MergeSHA string
-	HeadSHA  string
-	Base     string
-	MergedAt time.Time
+	Repo         string
+	Number       int
+	MergeSHA     string
+	HeadSHA      string
+	Base         string
+	MergedAt     time.Time
+	RepositoryID int64 `json:",omitempty"`
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -945,7 +948,8 @@ type PullRequestLinkReadDone struct {
 	Unserved  string
 	Cleared   bool
 
-	StreamAt StreamPoint
+	StreamAt     StreamPoint
+	RepositoryID int64 `json:",omitempty"`
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
@@ -960,6 +964,7 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	}
 	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
 		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
+	fact.RepositoryID = pull.Base.Repo.RepositoryID()
 	switch {
 	case state == record.PullRequestMerged:
 		fact.MergeSHA = pull.MergeCommitSHA
@@ -970,6 +975,9 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 		fact.ClosedAt = pull.ClosedAt.UTC()
 	}
 	id := fmt.Sprintf("link-read:%s:%s:%s#%d:%s:%s:%s", project, issue, repo, pull.Number, state, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	if state == record.PullRequestMerged && fact.RepositoryID > 0 {
+		id += fmt.Sprintf(":base-repository-%d", fact.RepositoryID)
+	}
 	if pull.Draft {
 
 		id += ":draft"

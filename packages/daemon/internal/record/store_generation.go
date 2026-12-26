@@ -289,7 +289,7 @@ func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (kep
 
 func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, describe, key string, generation uint64, args ...any) error {
 	rows, err := tx.Query(ctx, `select issue, branch, state, number, head_sha, merge_sha, base, repo, merged_at, head_updated_at,
-		merged_as_own, `+pullRequestLinked+`,
+		merged_as_own, coalesce(repository_id, 0), `+pullRequestLinked+`,
 		(select i.generation from issues i where i.key = pull_requests.issue),
 		(select i.repo from issues i where i.key = pull_requests.issue),
 		(select i.github_repo from issues i where i.key = pull_requests.issue),
@@ -307,7 +307,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 		)
 		pr := &row.pr
 		if err := rows.Scan(&pr.Issue, &pr.Branch, &pr.State, &pr.Number, &pr.HeadSHA, &pr.MergeSHA, &pr.Base, &pr.Repo, &mergedAt,
-			&pr.HeadUpdatedAt, &pr.MergedAsOwn, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
+			&pr.HeadUpdatedAt, &pr.MergedAsOwn, &pr.RepositoryID, &pr.Linked, &current, &row.issueRepo, &row.issueGitHubRepo,
 			&row.issueDefaultBranch); err != nil {
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
@@ -359,8 +359,7 @@ type clearedRow struct {
 }
 
 func (row clearedRow) merge() Merge {
-	return Merge{Number: row.pr.Number, Head: row.pr.HeadSHA, SHA: row.pr.MergeSHA, Base: row.pr.Base, Repo: row.pr.Repo,
-		MergedAt: row.pr.MergedAt}
+	return row.pr.MergeSnapshot()
 }
 
 func (s *Postgres) clearedMerge(ctx context.Context, tx pgx.Tx, rows []clearedRow) (clearedRow, bool, error) {

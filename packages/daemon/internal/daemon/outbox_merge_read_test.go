@@ -81,6 +81,7 @@ type mergeReadPull struct {
 	branch, head, merge, base string
 	merged                    bool
 	at                        time.Time
+	repositoryID              int64
 }
 
 type mergeReadGitHub struct {
@@ -141,7 +142,8 @@ func (g *mergeReadGitHub) answer(t *testing.T, w http.ResponseWriter, r *http.Re
 			base = "main"
 		}
 		answer := map[string]any{"number": number, "state": "closed", "merged": pull.merged, "merge_commit_sha": pull.merge,
-			"head": map[string]string{"ref": pull.branch, "sha": pull.head}, "base": map[string]string{"ref": base}}
+			"head": map[string]string{"ref": pull.branch, "sha": pull.head},
+			"base": map[string]any{"ref": base, "repo": map[string]any{"full_name": parts[1] + "/" + parts[2], "id": pull.repositoryID}}}
 		if pull.merged {
 			answer["merged_at"] = pull.at.Format(time.RFC3339)
 		}
@@ -326,6 +328,31 @@ func (r *mergeReadRig) facts() []intake.MergeRead {
 		}
 	}
 	return read
+}
+
+func testMergeRepositoryIdentityRecovery(t *testing.T) {
+	for _, source := range []string{"cleared pull request", "numbered production check"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			r := newMergeReadRig(t)
+			r.withWorkflow()
+			r.exec("update issues set status = 'todo' where key = 'ACME-1'")
+			switch source {
+			case "cleared pull request":
+				r.clearedClock(41)
+			case "numbered production check":
+				r.productionCheck(41, "m41")
+			}
+			r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41", merge: "m41", at: mergeReadStart,
+				merged: true, repositoryID: 1371}
+			r.queue()
+			r.drain(20)
+			issue := readIssue(t, r.pool, mergeReadIssue)
+			if issue.Merge.Number != 41 || issue.Merge.SHA != "m41" || issue.Merge.RepositoryID != 1371 {
+				t.Fatalf("REST recovery stored %+v, want acme/widgets#41 at m41 with repository ID 1371", issue.Merge)
+			}
+		})
+	}
 }
 
 func TestAMergeReadRecoversTheSnapshot(t *testing.T) {

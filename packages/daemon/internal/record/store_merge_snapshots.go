@@ -28,13 +28,18 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 		madeAt = made
 	}
 	tag, err := tx.Exec(ctx, `update issues set merge_number = $2, merge_head = nullif($3::text, ''), merge_sha = nullif($4::text, ''),
-		merge_base = nullif($5::text, ''), merge_repo = nullif($6::text, ''), merged_at = $7::timestamptz
+		merge_base = nullif($5::text, ''), merge_repo = nullif($6::text, ''), merged_at = $7::timestamptz,
+		merge_repository_id = case
+			when merge_number = $2 and (merge_repo is null or lower(merge_repo) = lower($6))
+				then case when merge_repository_id = $9 then merge_repository_id end
+			else nullif($9::bigint, 0)
+		end, merge_repository_identity_write = case when $9::bigint > 0 then gen_random_uuid() end
 		where key = $1 and (merge_number is null or ($7::timestamptz is not null and (merged_at is null or merged_at < $7::timestamptz))
 			or ((merge_number is distinct from $2 or lower(merge_repo) is distinct from lower(nullif($6::text, '')))
 				and ($8::timestamptz is null or merged_at is null or merged_at <= $8::timestamptz)
 				and exists (select 1 from pull_requests p
 				where p.issue = $1 and p.number = $2 and lower(p.repo) = lower($6::text) and p.state = 'merged')))`,
-		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt, madeAt)
+		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt, madeAt, max(merge.RepositoryID, 0))
 	if err != nil {
 		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
 	}
@@ -98,15 +103,18 @@ func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue s
 	err := tx.QueryRow(ctx, `update issues set merge_number = coalesce(merge_number, $2),
 		merge_head = coalesce(merge_head, nullif($3::text, '')), merge_sha = coalesce(merge_sha, nullif($4::text, '')),
 		merge_base = coalesce(merge_base, nullif($5::text, '')), merge_repo = coalesce(merge_repo, nullif($6::text, '')),
-		merged_at = coalesce(merged_at, $7::timestamptz)
+		merged_at = coalesce(merged_at, $7::timestamptz),
+		merge_repository_id = case when merge_number is null then nullif($8::bigint, 0)
+			when merge_repository_id = $8 then merge_repository_id end,
+		merge_repository_identity_write = case when $8::bigint > 0 then gen_random_uuid() end
 		where key = $1 and (merge_number is null or merge_number = $2)
 			and (merge_number is null or (merge_head is null and $3::text <> '') or (merge_sha is null and $4::text <> '')
 				or (merge_base is null and $5::text <> '') or (merge_repo is null and $6::text <> '')
 				or (merged_at is null and $7::timestamptz is not null))
 		returning coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''),
-			coalesce(merge_repo, ''), merged_at`,
-		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt).
-		Scan(&stored.Number, &stored.Head, &stored.SHA, &stored.Base, &stored.Repo, &storedAt)
+			coalesce(merge_repo, ''), merged_at, coalesce(merge_repository_id, 0)`,
+		issue, merge.Number, merge.Head, merge.SHA, merge.Base, merge.Repo, mergedAt, max(merge.RepositoryID, 0)).
+		Scan(&stored.Number, &stored.Head, &stored.SHA, &stored.Base, &stored.Repo, &storedAt, &stored.RepositoryID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Merge{}, false, nil
 	}

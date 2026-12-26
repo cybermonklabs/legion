@@ -34,6 +34,7 @@ type PullRequest struct {
 
 type Repo struct {
 	FullName string `json:"full_name"`
+	ID       int64  `json:"id,omitempty"`
 }
 
 func sameRepo(a, b *Repo) bool {
@@ -61,6 +62,13 @@ func (r *Repo) fullName() string {
 		return ""
 	}
 	return r.FullName
+}
+
+func (r *Repo) RepositoryID() int64 {
+	if r == nil {
+		return 0
+	}
+	return max(r.ID, 0)
 }
 
 func (c Client) OpenPullRequestsOn(ctx context.Context, owner, branch string) ([]PullRequest, error) {

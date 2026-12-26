@@ -283,6 +283,8 @@ Two envelopes of a cut body carry no `body_inputs`, and Dispatch reads each from
 An envelope whose `body_inputs` is within the cap is read from them alone, with no read of GitHub.
 A session's card does not show `body_inputs`.
 `head_repo_deleted: "true"` says GitHub named the head repository null, as it does for a deleted fork; the payload then carries no `head_repo`.
+`base_repository_id`, when supplied, is the positive numeric ID of the pull request's base repository as a decimal string.
+It comes from `pull_request.base.repo.id`, not the outer `repository_id` or the head repository.
 
 ### CI check settlement
 

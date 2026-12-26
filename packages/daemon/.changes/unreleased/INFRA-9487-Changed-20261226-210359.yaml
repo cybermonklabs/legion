@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The daemon records GitHub's base repository ID when it observes a pull request or merge.
+  Renaming a repository preserves the ID. Previously recorded merges with no ID stay unknown.
+  A write from an older daemon clears a held ID if it writes the merge fields without recording
+  an identity for that write. Check matching and notices are unchanged.
+time: 2026-12-26T21:03:59Z
+custom:
+    Issue: INFRA-9487
