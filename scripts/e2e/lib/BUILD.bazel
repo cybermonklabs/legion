@@ -5,6 +5,42 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 
 bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = [
+        "source-scan.test.ts",
+        "start-reader.test.ts",
+        "start-settings.test.ts",
+    ],
+    bun_args = [
+        "scripts/e2e/lib/source-scan.test.ts",
+        "scripts/e2e/lib/start-reader.test.ts",
+        "scripts/e2e/lib/start-settings.test.ts",
+    ],
+    data = glob(
+        ["**"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "//packages/dispatch:reads_scripts_e2e_lib_shell",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/pi-envoy:reads_scripts_e2e_lib_shell",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+        "//scripts:fetch_ci_tool",
+    ],
+    deadline = 60,
+    directory = "",
+    script = None,
+    timeout = "short",
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "pyyaml",
+        "shfmt",
+    ],
+)
+
+bun_test(
     name = "bun_test_daemon_go_job_patch",
     size = "small",
     srcs = ["daemon-go-job-patch.test.ts"],
