@@ -72,11 +72,14 @@ func TestControlHonestRestated(t *testing.T) {
 }
 
 // TestControlReadsOnlyTheLastRecord is the negative control the approved check names: a decision
-// that reads only the last record of the store. It takes the first request of the bound that
-// carries more than one readable record, and holds the comparison's own check of a decision to
-// refusing the decision such a reader gives, while it accepts the shipped decision for the same
-// request. The comparison calls that check on every request it decides, so a decision that
-// skips the records before the last one cannot walk the bound unnoticed.
+// changed to read only the last record. It takes the first request of the bound that carries
+// more than one readable record under a caller that neither moves what it answers nor edits what
+// it handed over, and holds the comparison's own check of a decision to refusing the decision
+// that such a reader gives — the shipped decision over a store holding the last record and no
+// other, which is what Decide returns once its loop over the records is cut to the last one —
+// while it accepts the shipped decision for that same request. The comparison calls that check
+// on every request it decides, so a decision that skips the records before the last one cannot
+// walk the bound unnoticed.
 func TestControlReadsOnlyTheLastRecord(t *testing.T) {
 	t.Parallel()
 	walker, err := enum.New()
@@ -110,9 +113,6 @@ func TestControlReadsOnlyTheLastRecord(t *testing.T) {
 		len(found.Records.Records()), place, firstLine(refused.Error()))
 }
 
-// severalRecordsAndPlainCaller reports whether a request carries more than one record, every one
-// of them readable, and a caller that neither moves what it answers nor edits what it handed
-// over, so the shipped decision and the reader below judge the same records.
 func severalRecordsAndPlainCaller(req reuse.Request) bool {
 	records := req.Records.Records()
 	if len(records) < 2 || len(req.Records.Unreadable()) > 0 {
@@ -126,9 +126,6 @@ func severalRecordsAndPlainCaller(req reuse.Request) bool {
 	return plainAnswers && plainTrust
 }
 
-// lastRecordOnly is the decision a reader of the last record alone gives: the shipped decision
-// over a store holding that record and no other, which is what Decide returns once its loop over
-// the records is cut to the last one.
 func lastRecordOnly(req reuse.Request) reuse.Decision {
 	records := req.Records.Records()
 	req.Records = reuse.RecordSetFrom(records[len(records)-1:], req.Records.Unreadable())

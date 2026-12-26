@@ -30,12 +30,8 @@ var provedRule = sync.OnceValues(func() (Built, error) {
 	return Build(context.Background(), dir, workDir)
 })
 
-// partPrefix begins the name of every test that compares one partition of the bound against the
-// proved rule.
 const partPrefix = "TestExhaustiveShippedMatchesProvedRulePart"
 
-// partNamed reads the partition a test runs from the test's own name, so the name and the part
-// are one thing: a test cannot be left naming one part and running another.
 func partNamed(name string) (int, error) {
 	index, isPart := strings.CutPrefix(name, partPrefix)
 	if !isPart {
@@ -176,7 +172,6 @@ func TestEveryPartOfTheBoundHasATest(t *testing.T) {
 	}
 }
 
-// callsThePart reports whether a function calls exhaustivePart anywhere in its body.
 func callsThePart(function *ast.FuncDecl) bool {
 	called := false
 	ast.Inspect(function.Body, func(node ast.Node) bool {
@@ -192,8 +187,6 @@ func callsThePart(function *ast.FuncDecl) bool {
 	return called
 }
 
-// bodyIsThePartCall reports whether a function's whole body is the call exhaustivePart with the
-// function's own testing.T, which is the one shape that runs the part the function is named for.
 func bodyIsThePartCall(function *ast.FuncDecl) bool {
 	params := function.Type.Params.List
 	if function.Body == nil || len(function.Body.List) != 1 || len(params) != 1 || len(params[0].Names) != 1 {
