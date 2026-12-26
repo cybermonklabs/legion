@@ -684,6 +684,35 @@ func TestLoadReadsTheTestSecond(t *testing.T) {
 	}
 }
 
+func TestLoadReadsTheTestGiveUp(t *testing.T) {
+	t.Parallel()
+	if cfg, err := Load(env(validEnv())); err != nil || !cfg.TestGiveUp.IsZero() {
+		t.Fatalf("Load with BROKER_TEST_GIVE_UP unset = (TestGiveUp %q, %v), want the zero deadline and nil", cfg.TestGiveUp, err)
+	}
+	for _, raw := range []string{"2026-12-23T12:00:00Z", "none"} {
+		e := validEnv()
+		e["BROKER_TEST_GIVE_UP"] = raw
+		if cfg, err := Load(env(e)); err != nil || cfg.TestGiveUp.String() != raw {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q: got (TestGiveUp %q, %v), want (%q, nil)", raw, cfg.TestGiveUp, err, raw)
+		}
+	}
+	for _, bad := range []string{" ", "tomorrow", "12s", "2026-12-23 12:00:00"} {
+		e := validEnv()
+		e["BROKER_TEST_GIVE_UP"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_GIVE_UP") {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q: err = %v, want a refusal naming BROKER_TEST_GIVE_UP", bad, err)
+		}
+	}
+	for _, raw := range []string{"2026-12-23T12:00:00Z", "none"} {
+		e := validEnv()
+		e["KUBERNETES_SERVICE_HOST"] = "34.118.224.1"
+		e["BROKER_TEST_GIVE_UP"] = raw
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_GIVE_UP") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q in a cluster: err = %v, want a refusal naming BROKER_TEST_GIVE_UP and KUBERNETES_SERVICE_HOST", raw, err)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestLoadReadsTheProjectAccessTestFailureTTL(t *testing.T) {
 	withProjectAccess := func() map[string]string {
