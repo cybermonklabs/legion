@@ -1,77 +1,62 @@
 // -*- mode: Bluespec; -*-
 /// One small instance for each kind of event, searched whole, and one fault for each rule.
-module x_calm {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
+module f_mark_rec_restore {
+  import held_send(RULES = { mark: false, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 1, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
 }
-module x_crash {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+module f_claim_crash {
+  import held_send(RULES = { mark: true, claim: false, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 2), LAST = 5).* from "./held_send"
 }
-module x_down {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 1, "natsDown" -> 1, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
+module f_tryNamed_calm {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: false, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 3, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
 }
-module x_rollback {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 3, "retry" -> 1, "old" -> 2, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
+module f_unclaimedOnly_crash {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: false, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 2), LAST = 5).* from "./held_send"
 }
-module x_nats_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
+module f_retire_calm {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: false, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 3, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
 }
-module x_db_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 2, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
+module f_checked_rec_restore {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: false, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 1, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
 }
-module x_both_restores {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 2, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 1, "natsRestore" -> 1, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_mark_nats_restore {
-  import held_send(RULES = { mark: false, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_fence_calm {
-  import held_send(RULES = { mark: true, fence: false, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_storeNamed_nats_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: false, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_witness_db_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: false, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 2, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_tryNamed_nats_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: false, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_resolver_down {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: false, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 1, "natsDown" -> 1, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_reconcile_db_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: false, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 2, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_vouched_nats_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: false, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_moveOld_nats_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: false, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_age_down {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: false, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 1, "natsDown" -> 1, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_refusalKeeps_calm {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: false, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_offerMark_crash {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: false, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
-}
-module f_offerChecked_nats_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: false, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_withdraw_calm {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: false, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_offerWhole_nats_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: false, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 2, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_oldRefused_rollback {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: true, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: false }, BUDGET = Map("publish" -> 3, "retry" -> 1, "old" -> 2, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
-}
-module f_incarnation_both_restores {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: false, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 2, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 1, "natsRestore" -> 1, "answerLost" -> 0), LAST = 5).* from "./held_send"
+module f_compare_db_restore {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: false, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 1, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
 }
 module f_incarnation_db_restore {
-  import held_send(RULES = { mark: true, fence: true, storeNamed: true, witness: true, tryNamed: true, resolver: true, reconcile: true, incarnation: false, vouched: true, moveOld: true, age: true, refusalKeeps: true, offerMark: true, offerChecked: true, withdraw: true, offerWhole: true, oldRefused: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 2, "natsRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: false, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 1, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module f_incarnation_all_restores {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: false, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 2, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 1, "recRestore" -> 1, "streamRestore" -> 1, "answerLost" -> 0), LAST = 5).* from "./held_send"
+}
+module f_oldRefused_rollback {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: false, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 2, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module f_oldRelayBlind_rollback {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: false }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 2, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module x_calm {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 3, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 0), LAST = 5).* from "./held_send"
+}
+module x_crash {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 2), LAST = 5).* from "./held_send"
+}
+module x_down {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 1, "natsDown" -> 1, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module x_rollback {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 2, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module x_stream_restore {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 0, "streamRestore" -> 1, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module x_rec_restore {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 0, "recRestore" -> 1, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module x_envoy_restore_down {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 2, "dispatchDown" -> 0, "natsDown" -> 1, "dbRestore" -> 0, "recRestore" -> 1, "streamRestore" -> 1, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module x_db_restore {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 1, "old" -> 0, "session" -> 3, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 1, "recRestore" -> 0, "streamRestore" -> 0, "answerLost" -> 1), LAST = 5).* from "./held_send"
+}
+module x_all_restores {
+  import held_send(RULES = { mark: true, claim: true, tryNamed: true, unclaimedOnly: true, retire: true, checked: true, compare: true, incarnation: true, oldRefused: true, oldRelayBlind: true }, BUDGET = Map("publish" -> 2, "retry" -> 0, "old" -> 0, "session" -> 2, "dispatchDown" -> 0, "natsDown" -> 0, "dbRestore" -> 1, "recRestore" -> 1, "streamRestore" -> 1, "answerLost" -> 0), LAST = 5).* from "./held_send"
 }
