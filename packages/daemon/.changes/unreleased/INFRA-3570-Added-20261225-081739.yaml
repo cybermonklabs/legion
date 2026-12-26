@@ -2,6 +2,7 @@ kind: Added
 body: >-
   Architects can take tasks from other issues with their team's assigned capacity.
   The daemon checks access, tools and the original issue's approval before starting the task.
+  On Kubernetes, a task that requests its own pod does not need a free worker slot in the team's issue pod.
 time: 2026-12-25T08:17:39Z
 custom:
   Issue: INFRA-3570

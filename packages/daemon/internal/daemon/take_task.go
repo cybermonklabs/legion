@@ -116,7 +116,7 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 				}
 			}
 		}
-		if pods, agent := outsideTaskPodSlot(s.runtime, role); pods != nil {
+		if pods, agent := outsideTaskPodSlot(s.runtime, role, task.Workspace); pods != nil {
 			_, lack, err := pods.TaskPodPlacement(ctx, issue, agent, role)
 			if err != nil {
 				return err

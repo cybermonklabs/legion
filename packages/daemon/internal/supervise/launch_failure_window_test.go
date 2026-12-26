@@ -578,3 +578,35 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		}
 	})
 }
+
+func TestTaskPodHoldReturnsOnlyAnUnsuccessfulQueueWrite(t *testing.T) {
+	t.Parallel()
+	writeFailed := errors.New("the task queue write failed")
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "queued"},
+		{name: "store fails", err: writeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.rt.OnSpawn = func(context.Context) error {
+				if got := h.store.load(h.token); got.State != StateLaunching || got.Generation != 1 {
+					t.Fatalf("runtime start found stored state %s generation %d, want launching generation 1", got.State, got.Generation)
+				}
+				h.store.fail("PutClaim", tc.err)
+				return runtime.ErrTaskPodHeld
+			}
+			err := h.m.StartTaskProcess(h.ctx, nil)
+			if !errors.Is(err, tc.err) || errors.Is(err, runtime.ErrTaskPodHeld) {
+				t.Fatalf("held task start returned %v, want the queue write result %v", err, tc.err)
+			}
+			if tc.err == nil {
+				if got := h.store.load(h.token); got.State != StateQueued || got.Budgets.LaunchFailures != 0 {
+					t.Fatalf("held task saved %s with %d launch failures, want queued without a failure", got.State, got.Budgets.LaunchFailures)
+				}
+			}
+		})
+	}
+}

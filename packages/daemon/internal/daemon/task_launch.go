@@ -178,10 +178,28 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
+	issue, tree := snapshot.Issue, snapshot.Issue
+	if outsideTask {
+		team, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, attempt.TeamIssue, attempt.TeamRun)
+		if err != nil || !team.Admitted {
+			return err
+		}
+		issue, tree = attempt.TeamIssue, team.Tree
+	}
+	launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
+	if err != nil {
+		return err
+	}
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
 	if outsideTask {
-		podPlacement, podSlot = outsideTaskPodSlot(sup.deps.Runtime, role)
+		workspace := attempt.Definition.Workspace
+		if found {
+			if placed := taskBindingPlace(snapshot, launch.TaskLaunch); placed != nil {
+				workspace = &placed.Workspace
+			}
+		}
+		podPlacement, podSlot = outsideTaskPodSlot(sup.deps.Runtime, role, workspace)
 	}
 	agent := taskAgentKey(snapshot, attempt)
 	name := agent
@@ -192,13 +210,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		sum := sha256.Sum256([]byte(agent))
 		name = fmt.Sprintf("task-%x", sum[:12])
 	}
-	issue, tree := snapshot.Issue, snapshot.Issue
-	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
-		team, err := store.ReadTaskTeam(ctx, w.pool, w.dispatchProject, outside, attempt.TeamRun)
-		if err != nil || !team.Admitted {
-			return err
-		}
-		issue, tree = outside, team.Tree
+	if outsideTask {
 		if podPlacement == nil {
 			sum := sha256.Sum256([]byte(snapshot.Issue + "/" + slot.Key + "/" + name))
 			name = fmt.Sprintf("task-%x", sum[:12])
@@ -207,10 +219,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
-	if err != nil {
-		return err
-	}
-	launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
 	if err != nil {
 		return err
 	}
@@ -490,7 +498,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
 		return store.ErrTaskCustodyChanged
 	}
-	runs, _ := taskPlace(*confirmed.Placement, launch.Task, issue)
+	runs, err := taskPlace(*confirmed.Placement, launch.Task, issue)
+	if err != nil {
+		return err
+	}
 	if binding.Session != "" && architectInIssue {
 		runs = runtime.Place{}
 	}
@@ -571,13 +582,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		return w.bootStore.BindTaskProcess(ctx, launch, generation)
 	}
-	if podPlacement != nil {
+	if podPlacement != nil && runs.Kind != runtime.PlacePod {
 		slot, _ := worker.Slot()
 		uid, lack, err := podPlacement.TaskPodPlacement(ctx, issue, slot, role)
 		if err != nil || uid == "" || lack.Any() {
 			return err
 		}
 		launchSpec.PodUID = uid
+	}
+	// A failed provisioning attempt has no process to bind or retire.
+	if launchSpec.PodUID != "" || outside && runs.Kind == runtime.PlacePod {
 		launchSpec.PreparePod = func(ctx context.Context, loc runtime.Locator, roleType string) error {
 			if err := confirm(ctx, roleType); err != nil {
 				return err
@@ -587,9 +601,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		prepare = nil
 	}
 	err = m.StartTaskProcess(withTaskLaunch(ctx, launchSpec), prepare)
-	if errors.Is(err, runtime.ErrTaskPodHeld) {
-		return nil
-	}
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || confirmed.Placement.Revision == "" || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision {
 		return err

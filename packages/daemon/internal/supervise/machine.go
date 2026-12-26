@@ -1112,9 +1112,14 @@ func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Con
 		return err
 	}
 	var missing runtime.MissingCheckout
-	if errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) || errors.As(err, &missing) {
+	held := errors.Is(err, runtime.ErrTaskPodHeld)
+	if held || errors.Is(err, errTaskPreparation) || errors.As(err, &missing) {
 		m.claim.State = StateQueued
-		return errors.Join(err, m.persist(starting))
+		writeErr := m.persist(starting)
+		if held {
+			return writeErr
+		}
+		return errors.Join(err, writeErr)
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {

@@ -53,7 +53,19 @@ func TestPlacedPodUsesOneSandboxPerTask(t *testing.T) {
 		t.Fatalf("issue pod's workspace-init restores branches %q, want %q", got, runningBranch)
 	}
 	review := withTaskPlace(workerSpec(t), runtime.PlacePod, "review")
+	review.TaskScope = true
+	var bound runtime.Locator
+	review.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+		if state, connected := g.r.launchers.state(review.Claim, loc.Sandbox.PodUID); !connected || state.Child != nil {
+			t.Errorf("claim %s is not at an idle launcher before the custody write: connected %t, state %+v", review.Claim, connected, state)
+		}
+		bound = loc
+		return nil
+	}
 	first := g.spawn(review)
+	if bound.Claim != first.Claim || bound.Incarnation != first.Incarnation || bound.Sandbox == nil || *bound.Sandbox != *first.Sandbox {
+		t.Fatalf("bound task process = %+v, want the launched process %+v", bound, first)
+	}
 	same := g.spawn(withTaskPlace(testSpec(t, otherToken, claim.RoleReviewer, testTree), runtime.PlacePod, "review"))
 	other := g.spawn(withTaskPlace(testSpec(t, claim.Token("legion-legion-legion-208-planner"), claim.RolePlanner, testTree), runtime.PlacePod, "plan"))
 	if first.Sandbox.Name == shared.Sandbox.Name || first.Sandbox.PodUID == shared.Sandbox.PodUID {

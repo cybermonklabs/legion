@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,24 +40,37 @@ import (
 
 func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 	t.Parallel()
-	checkTakeTaskPlacement(t, "tmux", "")
+	checkTakeTaskPlacement(t, "tmux", "", false, false)
 }
 
 func TestTakeTaskChecksTheExecutingTeamsPlacement(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ deployment, workspace string }{
-		{"tmux", "pod"},
-		{"tmux", "worktree"},
-		{"kubernetes", "pod"},
+	for _, tc := range []struct {
+		deployment, workspace string
+		teamSlotBusy          bool
+		failProvisioning      bool
+	}{
+		{deployment: "tmux", workspace: "pod"},
+		{deployment: "tmux", workspace: "worktree"},
+		{deployment: "kubernetes", workspace: "pod"},
+		{deployment: "kubernetes", workspace: "pod", teamSlotBusy: true},
+		{deployment: "kubernetes", workspace: "pod", failProvisioning: true},
 	} {
-		t.Run(tc.deployment+"/"+tc.workspace, func(t *testing.T) {
+		name := tc.deployment + "/" + tc.workspace
+		if tc.teamSlotBusy {
+			name += "/busy-team-slot"
+		}
+		if tc.failProvisioning {
+			name += "/provisioning-failure"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			checkTakeTaskPlacement(t, tc.deployment, tc.workspace)
+			checkTakeTaskPlacement(t, tc.deployment, tc.workspace, tc.teamSlotBusy, tc.failProvisioning)
 		})
 	}
 }
 
-func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
+func checkTakeTaskPlacement(t *testing.T, deployment, workspace string, teamSlotBusy, failProvisioning bool) {
 	t.Helper()
 	r := newBusRig(t)
 	team, run := seedOutsideTaskQueueTeam(t, r)
@@ -171,9 +185,9 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pod := &takePreflightPod{Runtime: rt, team: team}
+	pod := &takePreflightPod{Runtime: rt, team: team, outsideWorkerMissing: teamSlotBusy}
 	var preflight runtime.Runtime = rt
-	if workspace == "" {
+	if workspace == "" || deployment == "kubernetes" {
 		preflight = pod
 	}
 	s := supervision{cfg: r.cfg, log: quietLogger(), runtime: preflight, plan: plan{tools: map[string]string{"git": executable, "jj": executable, "gh": executable}}}
@@ -229,18 +243,56 @@ func checkTakeTaskPlacement(t *testing.T, deployment, workspace string) {
 		sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, appOwners: noAppOwners, runtimeName: deployment}
 		w.outbox = &outbox{supervisor: sup}
 		var observed, issueDir string
+		var teamWorker claim.Token
 		if deployment == "tmux" {
 			var actual *tmux.Runtime
 			actual, observed, issueDir = tmuxForTakenPlacement(t, r.project, team, ghrepo.MustParse(repository), sup.deps.Conns)
 			sup.deps.Runtime = actual
+		} else if deployment == "kubernetes" {
+			sup.deps.Runtime = pod
+			teamWorker, err = claim.NewToken(r.project, team, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := w.runSelectedTask(ctx, queue.client, view, view.Tasks[0], view.Attempts[0]); err != nil {
-			t.Fatal(err)
+		if teamSlotBusy {
+			pod.outsideWorkerMissing = false
+			loc := runtime.Locator{
+				Runtime: runtime.RuntimeSandbox, Claim: teamWorker, Incarnation: runtime.SandboxIncarnation("team-pod", 1),
+				Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "team-sandbox", PodUID: "team-pod", Container: runtime.IssuePodContainer, Generation: 1},
+			}
+			if _, err := r.st.PutClaim(ctx, supervise.Claim{Token: teamWorker, Project: r.project, Tree: team, Issue: team,
+				Role: claim.RoleImplementer, Generation: 1, State: supervise.StateReady, Session: "ses_team_implementer", Locator: &loc}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if failProvisioning {
+			pod.provisionErr = errors.New("test pod provisioning failed")
+		}
+		launchErr := w.runSelectedTask(ctx, queue.client, view, view.Tasks[0], view.Attempts[0])
+		if failProvisioning {
+			if !errors.Is(launchErr, pod.provisionErr) {
+				t.Fatalf("launch returned %v, want %v", launchErr, pod.provisionErr)
+			}
+			saved, found, err := r.st.LatestTaskLaunch(ctx, source, key, attempt)
+			if err != nil || !found || saved.ProcessGeneration != 0 || saved.ProcessLocator != nil {
+				t.Fatalf("saved outside launch = %+v, found %t, error %v; provisioning must not bind a process", saved, found, err)
+			}
+			return
+		}
+		if launchErr != nil {
+			t.Fatal(launchErr)
 		}
 		if deployment == "kubernetes" {
 			starts := rt.CallsOf("Spawn")
-			if len(starts) != 1 || starts[0].Spec.Place.Kind != runtime.PlacePod {
-				t.Fatalf("pod-capable team started %+v, want the taken task in a pod", starts)
+			if len(starts) != 1 || starts[0].Spec.Place.Kind != runtime.PlacePod || starts[0].Spec.TaskPodUID != "" ||
+				!starts[0].Spec.TaskScope || starts[0].Spec.PrepareTaskPodStart == nil || starts[0].Spec.Claim == teamWorker {
+				t.Fatalf("starts = %+v, want one scoped launch in its own pod without the team's pod UID or claim", starts)
+			}
+			saved, found, err := r.st.LatestTaskLaunch(ctx, source, key, attempt)
+			if err != nil || !found || saved.Claim != starts[0].Spec.Claim || saved.ProcessGeneration != starts[0].Spec.Generation ||
+				saved.ProcessLocator == nil || saved.ProcessLocator.Sandbox == nil || saved.ProcessLocator.Sandbox.PodUID != "task-pod" {
+				t.Fatalf("saved outside launch = %+v, found %t, error %v; want the launched claim and its own pod's locator", saved, found, err)
 			}
 			return
 		}
@@ -329,6 +381,24 @@ type takePreflightPod struct {
 	*fake.Runtime
 	team                 string
 	outsideWorkerMissing bool
+	provisionErr         error
+}
+
+func (p *takePreflightPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if p.provisionErr != nil {
+		return runtime.Locator{}, p.provisionErr
+	}
+	loc := runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation("task-pod", spec.Generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "task-sandbox", PodUID: "task-pod", Container: runtime.IssuePodContainer, Generation: spec.Generation},
+	}
+	if spec.PrepareTaskPodStart != nil {
+		if err := spec.PrepareTaskPodStart(ctx, loc); err != nil {
+			return runtime.Locator{}, err
+		}
+	}
+	p.Runtime.ScriptSpawn(fake.SpawnResult{Locator: loc})
+	return p.Runtime.Spawn(ctx, spec)
 }
 
 func (p *takePreflightPod) TaskPodPlacement(_ context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {

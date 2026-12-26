@@ -38,7 +38,10 @@ func taskRuntimeRole(name string) claim.Role {
 	return claim.Role(name)
 }
 
-func outsideTaskPodSlot(rt runtime.Runtime, role claim.Role) (runtime.TaskPodPlacement, claim.Agent) {
+func outsideTaskPodSlot(rt runtime.Runtime, role claim.Role, workspace *string) (runtime.TaskPodPlacement, claim.Agent) {
+	if workspace != nil && *workspace == string(runtime.PlacePod) {
+		return nil, ""
+	}
 	placement, _ := rt.(runtime.TaskPodPlacement)
 	return placement, claim.Agent(role)
 }

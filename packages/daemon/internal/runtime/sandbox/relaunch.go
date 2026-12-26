@@ -569,11 +569,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if current := r.storedPod(s.Name); current == nil || string(current.UID) != spec.TaskPodUID || !r.livePod(s, current) {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
-		if spec.PrepareTaskPodStart != nil {
-			if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
-				return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
-			}
+	}
+	if spec.PrepareTaskPodStart != nil {
+		if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
+			return fail("confirm the task process in its pod", errors.Join(runtime.ErrTaskPreparation, err))
 		}
+	}
+	if taskPod {
 		r.forget(spec.Claim)
 	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
