@@ -74,6 +74,9 @@ func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
 	for _, call := range []struct{ name, args string }{
 		{"dispatch_read", `{"ref":"https://untrusted.example/issues/TEST-1"}`},
 		{"dispatch_read", `{"issue":"TEST-1","project":"TEST"}`},
+		{"dispatch_read", `{"issue":"TEST-1","limit":1}`},
+		{"dispatch_read", `{"issue":"TEST-1","offset":0}`},
+		{"dispatch_read", `{"issue":"TEST-1","view":"backlinks","limit":1,"offset":0}`},
 		{"dispatch_search", `{"query":"harbour","as_of":"2026-01-01T00:00:00Z"}`},
 		{"dispatch_search", `{"query":"harbour","limit":50.5}`},
 	} {

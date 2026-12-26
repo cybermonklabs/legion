@@ -120,7 +120,11 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 			query["kind"] = []string{"issue", "document"}
 		}
 		return get(goingtools.Search, nil, query)
-	case "dispatch_read", "dispatch_doc_read":
+	case "dispatch_read":
+		if args["limit"] != nil || args["offset"] != nil {
+			return refuse("candidate issue reads do not page backlinks")
+		}
+	case "dispatch_doc_read":
 	default:
 		return refuse("no candidate read of that name")
 	}

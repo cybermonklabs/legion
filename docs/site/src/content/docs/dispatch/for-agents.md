@@ -146,6 +146,21 @@ supplies it. A time-cut token cannot read the present-only directory.
 
 ## The commands
 
+An issue summary from `dispatch read --issue <KEY>` or `dispatch read --ref dispatch://<KEY>` shows up to 10 incoming rows under `Referenced by:`.
+When the graph read succeeds and more rows are available, the summary gives the omitted count and a command to continue.
+Use `dispatch read --issue <KEY> --view backlinks --limit 10 --offset 0` to read just the first page of those rows.
+The limit can be 1 to 100 and defaults to 10.
+The offset defaults to 0 and counts rows to skip.
+Each page reads the current graph with your credentials, so changes to links or to what you can read may repeat or skip rows between pages.
+Use the backlinks view with a live issue and omit the event and history flags.
+A token limited to a past time cannot read backlink pages.
+
+Backlink pages require the server's scoped issue graph.
+Deploy server support to every serving node and ensure every supported rollback version provides it before releasing clients that use it.
+During a rolling release, a server without that support still answers the ordinary issue summary and marks the graph sections unavailable.
+It refuses backlink pages, including continuations copied from a server that supports them.
+Once every server supports the scoped graph, start again with `dispatch read --issue <KEY> --view backlinks --offset 0`.
+
 Use `dispatch read --issue <KEY> --view plan` to read the Plan of an issue and its descendants.
 It follows all pages and identifies each task by its issue and block ID.
 It lists tasks after their prerequisites, groups cycles, and marks unscheduled tasks.

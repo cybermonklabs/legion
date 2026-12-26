@@ -18113,8 +18113,20 @@ describe("executeDispatchTool", () => {
           });
         }
         if (target.pathname === `/api/v1/issues/${key}/events`) return response([]);
-        if (target.pathname === `/api/v1/issues/${key}/references`) return response(answer);
-        if (target.pathname === "/api/v1/references") return response(references(target));
+        if (target.pathname === `/api/v1/issues/${key}/references`) {
+          const issueRef = `dispatch://${key}`;
+          const incoming = references(new URL(`/references?to=${issueRef}`, target)).edges.filter(
+            (edge) => edge.kind === "child_of" || edge.kind === "blocked_by"
+          );
+          return response({
+            ...answer,
+            graph: {
+              node: nodes[issueRef],
+              incoming,
+              outgoing: references(new URL(`/references?from=${issueRef}`, target)).edges,
+            },
+          });
+        }
         return response({ error: "missing", code: "NOT_FOUND" }, 404);
       };
       return (
@@ -18966,61 +18978,47 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
       if (target.pathname === "/api/v1/issues/DSP-42/references") {
         return response({
-          members: [
+          members: [],
+          truncated: false,
+          links: [
             {
-              artifact: { project: "CORE", slug: "runbook-md", name: "Runbook.md" },
-              depth: 1,
+              node: {
+                kind: "artifact",
+                id: "artifact-8",
+                ref: "dispatch://CORE/artifact/runbook-md",
+              },
+              name: "Runbook.md",
+              kinds: ["mentions"],
               via: { kind: "comment", id: "comment-1" },
             },
           ],
-          truncated: false,
-        });
-      }
-      if (
-        target.pathname === "/api/v1/references" &&
-        target.searchParams.get("to") === "dispatch://DSP-42"
-      ) {
-        return response({
-          node: { kind: "issue", id: "DSP-42", ref: "dispatch://DSP-42" },
-          edges: [
+          linked_from: [
             {
-              kind: "mentions",
-              direction: "in",
               node: {
                 kind: "artifact",
                 id: "artifact-9",
-                project: "OPS",
                 ref: "dispatch://OPS/artifact/design-notes",
               },
-              excerpt: {
-                block_id: "b7",
-                text: "The plan lives in dispatch://DSP-42 and nowhere else.",
-              },
-              created_at: "2026-09-11T10:00:00Z",
-              source_seq: 77,
-            },
-            {
-              kind: "child_of",
-              direction: "in",
-              node: {
-                kind: "issue",
-                id: "DSP-43",
-                issue_key: "DSP-43",
-                project: "DSP",
-                ref: "dispatch://DSP-43",
-              },
-              excerpt: { text: "Child work" },
-              created_at: "2026-09-10T10:00:00Z",
-              source_seq: null,
+              name: "Design notes",
+              kinds: ["mentions"],
+              via: { kind: "issue", id: "DSP-42" },
             },
           ],
+          graph: {
+            node: { kind: "issue", id: "DSP-42", ref: "dispatch://DSP-42" },
+            incoming: [
+              {
+                kind: "child_of",
+                direction: "in",
+                node: { kind: "issue", id: "DSP-43", ref: "dispatch://DSP-43" },
+                excerpt: { text: "Child work" },
+                created_at: "2026-09-10T10:00:00Z",
+                source_seq: null,
+              },
+            ],
+            outgoing: [],
+          },
         });
-      }
-      if (
-        target.pathname === "/api/v1/references" &&
-        target.searchParams.get("from") === "dispatch://DSP-42"
-      ) {
-        return response({ node: { kind: "issue", id: "DSP-42" }, edges: [] });
       }
       if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
         return response({
@@ -19047,7 +19045,9 @@ describe("executeDispatchTool", () => {
 
     expect(result.details).toEqual({ issue: "DSP-42" });
     expect(followedAsk(result.details)).toBeNull();
-    expect(result.text).toContain("References:\n- CORE/runbook-md · depth 1 via comment comment-1");
+    expect(result.text).toContain(
+      "References:\n- mentions artifact dispatch://CORE/artifact/runbook-md · via comment comment-1"
+    );
     expect(result.text).toContain("Labels: frontend, urgent");
     expect(result.text).toContain("Priority: P1");
     expect(result.text).toContain("Status: open\nAssignee: alice\n");
@@ -19065,7 +19065,7 @@ describe("executeDispatchTool", () => {
       result.text.endsWith(
         [
           "Referenced by:",
-          "- mentions from artifact dispatch://OPS/artifact/design-notes (The plan lives in dispatch://DSP-42 and nowhere else. · 2026-09-11T10:00:00Z)",
+          "- mentions from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
           "- parent of issue dispatch://DSP-43 (Child work · 2026-09-10T10:00:00Z)",
           "Links:",
           "- none",
@@ -19241,10 +19241,6 @@ describe("executeDispatchTool", () => {
         "2026-09-11T11:00:00Z"
       ),
     ];
-    const mentionsInLines = [
-      "- mentions from artifact dispatch://OPS/artifact/design-notes (The plan lives in dispatch://DSP-42. · 2026-09-11T10:00:00Z)",
-      "- mentions from artifact dispatch://CORE/artifact/c-md (Tracked in dispatch://DSP-42. · 2026-09-11T11:00:00Z)",
-    ];
     const ownContentIn = [
       edgeIn(
         "mentions",
@@ -19255,11 +19251,6 @@ describe("executeDispatchTool", () => {
       edgeIn("attached_to", nodes.spec, { text: "spec.md" }, "2026-09-01T10:00:00Z"),
       edgeIn("attached_to", nodes.checks, { text: "checks.md" }, "2026-09-02T10:00:00Z"),
     ];
-    const ownContentInLines = [
-      "- mentions from artifact dispatch://DSP-42/spec (This issue ships the parser. · 2026-09-05T10:00:00Z)",
-      "- attached_to from artifact dispatch://DSP-42/spec (spec.md · 2026-09-01T10:00:00Z)",
-      "- attached_to from artifact dispatch://DSP-42/artifact/checks-md (checks.md · 2026-09-02T10:00:00Z)",
-    ];
     const structuralIn = [
       edgeIn("child_of", nodes.child, { text: "Child work" }, "2026-09-10T10:00:00Z"),
       edgeIn("blocked_by", nodes.waiting, { text: "Waiting work" }, "2026-09-12T10:00:00Z"),
@@ -19269,7 +19260,6 @@ describe("executeDispatchTool", () => {
       "- blocks issue dispatch://DSP-45 (Waiting work · 2026-09-12T10:00:00Z)",
     ];
     const edgesIn = [...mentionsIn, ...ownContentIn, ...structuralIn];
-    const edgesInLines = [...mentionsInLines, ...ownContentInLines, ...structuralInLines];
 
     const viaComment: ReferenceVia = { kind: "comment", id: ownComment };
     const row = (
@@ -19309,14 +19299,41 @@ describe("executeDispatchTool", () => {
       "Links:",
       "- child_of issue dispatch://DSP-40 (Parent work · 2026-09-01T10:00:00Z)",
     ];
+    const outgoing = [
+      {
+        kind: "child_of",
+        direction: "out",
+        node: nodes.parent,
+        excerpt: { text: "Parent work" },
+        created_at: "2026-09-01T10:00:00Z",
+        source_seq: null,
+      },
+    ];
 
-    async function readIssue(references: () => Response, edgesInto: readonly EdgeIn[] = edgesIn) {
-      const requests: string[] = [];
+    async function readIssue(
+      references: (authorization: string | null) => Response,
+      edgesInto: readonly EdgeIn[] = edgesIn,
+      args: Record<string, unknown> = { issue: "DSP-42" },
+      options: {
+        issue?: number;
+        graph?: number;
+        requests?: string[];
+        legacy?: {
+          children: readonly string[];
+          blocks?: readonly string[];
+          source: (key: string) => { status: number; body: unknown };
+        };
+      } = {}
+    ) {
+      const requests = options.requests ?? [];
       const graphIn: string[] = [];
-      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname);
         if (target.pathname === "/api/v1/issues/DSP-42") {
+          if (options.issue !== undefined) {
+            return response({ code: "NOT_FOUND", error: "Issue not visible" }, options.issue);
+          }
           return response({
             key: "DSP-42",
             title: "Ship the parser",
@@ -19357,10 +19374,53 @@ describe("executeDispatchTool", () => {
             labels: [],
             advances: [],
             advances_revision: 0,
+            ...(options.legacy === undefined
+              ? {}
+              : {
+                  children: options.legacy.children.map((key) => ({
+                    key,
+                    title: `Raw candidate ${key}`,
+                  })),
+                  blocks: options.legacy.blocks,
+                }),
           });
         }
         if (target.pathname === "/api/v1/issues/DSP-42/events") return response([]);
-        if (target.pathname === "/api/v1/issues/DSP-42/references") return references();
+        if (target.pathname === "/api/v1/issues/DSP-42/references") {
+          if (options.issue !== undefined && options.legacy === undefined) {
+            return response({ code: "NOT_FOUND", error: "Issue not visible" }, options.issue);
+          }
+          const reply = references(new Headers(init?.headers).get("authorization"));
+          if (
+            !reply.ok ||
+            target.searchParams.get("graph") !== "true" ||
+            options.legacy !== undefined
+          ) {
+            return reply;
+          }
+          const body = await reply.json();
+          if (body.links === undefined || body.graph !== undefined) return response(body);
+          return response({
+            ...body,
+            graph: {
+              node: issueNode,
+              incoming: edgesInto.filter(
+                (edge) => edge.kind === "child_of" || edge.kind === "blocked_by"
+              ),
+              outgoing,
+            },
+          });
+        }
+        if (target.pathname === "/api/v2/reference-reads" && options.legacy !== undefined) {
+          const reads = target.searchParams.getAll("read");
+          const items = reads.map((read) => {
+            const key = read.match(/^\/api\/v1\/issues\/([^/]+)\/summary$/)?.[1];
+            if (key === undefined || options.legacy === undefined)
+              throw new Error(`Unexpected summary read ${read}`);
+            return { read, ...options.legacy.source(key) };
+          });
+          return response({ items, total: reads.length, limit: reads.length, offset: 0 });
+        }
         if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
           return response({
             issue: "DSP-42",
@@ -19385,6 +19445,15 @@ describe("executeDispatchTool", () => {
           if (target.searchParams.get("to") === "dispatch://DSP-42") {
             const kinds = target.searchParams.get("kind");
             graphIn.push(kinds ?? "");
+            if (options.graph === 403) {
+              return response(
+                { code: "RESTRICTED_MEMBER", error: "The raw reference graph is restricted" },
+                403
+              );
+            }
+            if (options.graph !== undefined) {
+              return response({ code: "GRAPH_TIMEOUT", error: "Graph timed out" }, options.graph);
+            }
             const asked = kinds?.split(",");
             const edges = edgesInto.filter(
               (edge) => asked === undefined || asked.includes(edge.kind)
@@ -19392,26 +19461,14 @@ describe("executeDispatchTool", () => {
             return response({ node: issueNode, edges });
           }
           if (target.searchParams.get("from") === "dispatch://DSP-42") {
-            return response({
-              node: issueNode,
-              edges: [
-                {
-                  kind: "child_of",
-                  direction: "out",
-                  node: nodes.parent,
-                  excerpt: { text: "Parent work" },
-                  created_at: "2026-09-01T10:00:00Z",
-                  source_seq: null,
-                },
-              ],
-            });
+            return response({ node: issueNode, edges: outgoing });
           }
         }
         throw new Error(`unexpected request: ${target.pathname}${target.search}`);
       };
       const result = await executeDispatchTool({
         tool: "dispatch_read",
-        args: { issue: "DSP-42" },
+        args,
         cwd: "/workspace",
         host: "omp",
         config,
@@ -19420,6 +19477,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       });
       return {
+        result,
         requests,
         graphIn,
         sections: result.text.slice(result.text.indexOf("\nReferences:\n") + 1),
@@ -19457,7 +19515,7 @@ describe("executeDispatchTool", () => {
           ...linksSection,
         ].join("\n")
       );
-      expect(graphIn).toEqual(["child_of,blocked_by"]);
+      expect(graphIn).toEqual([]);
     });
 
     test("reads links and linked_from of null as lists with no row", async () => {
@@ -19562,7 +19620,7 @@ describe("executeDispatchTool", () => {
       expect(sections).not.toContain(corrected.name);
     });
 
-    test("prints an answer without links as before: members with their depth, the cut walk's line and every edge in", async () => {
+    test("a pre-one-hop response keeps its members and reports backlinks unavailable", async () => {
       const answer: ReferencesAnswer = {
         members: [
           member("CORE", "a-md", 1, viaComment),
@@ -19579,44 +19637,309 @@ describe("executeDispatchTool", () => {
           `- CORE/a-md · depth 1 via comment ${ownComment}`,
           "- CORE/b-md · depth 2 via artifact artifact-a",
           "- more references beyond 8 hops",
-          ...between,
+          ...between.slice(0, 4),
           "Referenced by:",
-          ...edgesInLines,
-          ...linksSection,
+          "- unavailable: This Dispatch server does not provide scoped issue backlinks. Upgrade the server to read backlinks.",
+          "Links:",
+          "- unavailable: This Dispatch server does not provide scoped issue backlinks. Upgrade the server to read backlinks.",
         ].join("\n")
       );
-      expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+      expect(graphIn).toEqual([]);
+      await expect(
+        readIssue(() => response(answer), edgesIn, { issue: "DSP-42", view: "backlinks" })
+      ).rejects.toThrow("does not provide scoped issue backlinks");
     });
 
-    const refusedCases: [string, readonly EdgeIn[], readonly string[]][] = [
-      ["edges into the issue", edgesIn, edgesInLines],
-      ["no edge into the issue", [], ["- none"]],
+    const backlinkIssueKeys = [
+      "DSP-101",
+      "DSP-103",
+      "DSP-102",
+      "DSP-104",
+      "DSP-105",
+      "DSP-106",
+      "DSP-107",
+      "DSP-108",
+      "DSP-109",
+      "DSP-110",
+      "DSP-111",
     ];
-    // If this test fails because it is brittle, delete it.
-    test.each(refusedCases)(
-      "after a refused references read prints the refusal and Referenced by from the graph read (%s), asking the route once",
-      async (_case, edgesInto, referencedBy) => {
-        const { graphIn, requests, sections } = await readIssue(
-          () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503),
-          edgesInto
-        );
+    const firstHop = (keys: readonly string[]): ReferencesAnswer => ({
+      members: [],
+      truncated: false,
+      links: [],
+      linked_from: keys.map((key) =>
+        row(issueOf(key), `Issue ${key}`, ["mentions"], { kind: "issue", id: "DSP-42" })
+      ),
+    });
+    const backlinkLines = (keys: readonly string[]) =>
+      keys.map((key) => `- mentions from issue dispatch://${key} · to issue DSP-42`);
+    const shownBacklinks = (text: string): string[] =>
+      (text.split("\nReferenced by:\n")[1]?.split("\nLinks:")[0] ?? "")
+        .split("\n")
+        .filter((line) => line.startsWith("- ") && line !== "- none");
 
-        expect(sections).toBe(
-          [
-            "References:",
-            `- unavailable: REFERENCES_TIMEOUT: ${refusal}`,
-            ...between,
-            "Referenced by:",
-            ...referencedBy,
-            ...linksSection,
-          ].join("\n")
-        );
-        expect(requests.filter((path) => path === "/api/v1/issues/DSP-42/references")).toEqual([
-          "/api/v1/issues/DSP-42/references",
-        ]);
-        expect(graphIn).toEqual(["child_of,blocked_by", ""]);
+    test.each([0, 10, 11])("summarizes %i incoming backlinks", async (count) => {
+      const keys = backlinkIssueKeys.slice(0, count);
+      const read = () => response(firstHop(keys));
+      for (const args of [{ issue: "DSP-42" }, { ref: "dispatch://DSP-42" }]) {
+        const { result } = await readIssue(read, [], args);
+        expect(shownBacklinks(result.text)).toEqual(backlinkLines(keys.slice(0, 10)));
+        expect(result.details).toEqual({ issue: "DSP-42" });
+        expect(result.text).toContain("Title: Ship the parser");
+        expect(result.text).toContain("Which chart do we keep?");
+        expect(result.text).toContain("Events:\n- none");
+        expect(result.text).toContain(linksSection.join("\n"));
+        if (count === 11) {
+          expect(result.text).toContain("1 backlink omitted");
+          expect(result.text).toContain(
+            "dispatch read --issue DSP-42 --view backlinks --limit 10 --offset 10"
+          );
+        } else {
+          expect(result.text).not.toContain("--view backlinks");
+        }
+        if (count === 0) expect(result.text).toContain("Referenced by:\n- none\nLinks:");
       }
-    );
+    });
+
+    test("backlink pages reconstruct the bounded summary's ordered rows, keeping reciprocal links in References", async () => {
+      const keys = backlinkIssueKeys.slice(0, 8);
+      const incomingRows = firstHop(keys).linked_from ?? [];
+      const first = row(issueOf("DSP-101"), "Issue DSP-101", ["mentions"], {
+        kind: "issue",
+        id: "DSP-42",
+      });
+      const reciprocal = row(nodes.c, "c.md", ["mentions"], { kind: "issue", id: "DSP-42" });
+      const additionalKind = { ...first, kinds: ["serves"] };
+      const anotherBlock = { ...first, via: { kind: "block", id: "b-acceptance" } };
+      const read = () =>
+        response({
+          ...firstHop(keys),
+          links,
+          linked_from: [
+            reciprocal,
+            first,
+            first,
+            additionalKind,
+            anotherBlock,
+            ...incomingRows.slice(1),
+          ],
+        });
+      const ordered = [
+        "- mentions from issue dispatch://DSP-101 · to issue DSP-42",
+        "- serves from issue dispatch://DSP-101 · to issue DSP-42",
+        "- mentions from issue dispatch://DSP-101 · to block b-acceptance",
+        ...backlinkLines(keys.slice(1)),
+        ...structuralInLines,
+      ];
+      const summary = await readIssue(read, [...structuralIn, ...structuralIn]);
+      expect(summary.result.text).toContain(
+        `- mentions artifact dispatch://CORE/artifact/c-md · via comment ${ownComment} · also references this issue`
+      );
+      expect(summary.result.text).toContain(linksSection.join("\n"));
+      expect(shownBacklinks(summary.result.text)).toEqual(ordered.slice(0, 10));
+      expect(summary.result.text).toContain("2 backlinks omitted");
+      const rows: string[] = [];
+      for (const offset of [undefined, 5, 10, 15]) {
+        const { result, requests } = await readIssue(read, [...structuralIn, ...structuralIn], {
+          issue: "DSP-42",
+          view: "backlinks",
+          limit: 5,
+          ...(offset === undefined ? {} : { offset }),
+        });
+        rows.push(...shownBacklinks(result.text));
+        expect(result.details).toMatchObject({
+          issue: "DSP-42",
+          view: "backlinks",
+          total: 12,
+          limit: 5,
+          offset: offset ?? 0,
+        });
+        expect(result.text).not.toMatch(/^(Title|Events|Open asks|References|Links):/m);
+        expect(requests).not.toContain("/api/v1/issues/DSP-42/events");
+        if (offset === undefined) {
+          expect(result.text).toContain(
+            "dispatch read --issue DSP-42 --view backlinks --limit 5 --offset 5"
+          );
+        } else if (offset >= 10) {
+          expect(result.text).not.toContain("--view backlinks");
+        }
+      }
+      expect(rows).toEqual(ordered);
+    });
+
+    test("an offset copied from the scoped graph refuses on an older server", async () => {
+      const citationKeys = backlinkIssueKeys.slice(0, 9);
+      const read = () => response(firstHop(citationKeys));
+      const options = {
+        graph: 403,
+        legacy: {
+          children: ["DSP-43"],
+          blocks: ["DSP-45"],
+          source: (key: string) => ({
+            status: 200,
+            body: { key, title: key === "DSP-43" ? "Child work" : "Waiting work" },
+          }),
+        },
+      };
+      const args = { issue: "DSP-42" };
+      const canonicalEdges = [...structuralIn].reverse();
+      const modern = await readIssue(read, canonicalEdges, args);
+      expect(shownBacklinks(modern.result.text)).toEqual([
+        ...backlinkLines(citationKeys),
+        "- blocks issue dispatch://DSP-45 (Waiting work · 2026-09-12T10:00:00Z)",
+      ]);
+      const offset = Number(
+        /--view backlinks --limit 10 --offset (\d+)/.exec(modern.result.text)?.[1]
+      );
+      expect(offset).toBe(10);
+      const pageArgs = { ...args, view: "backlinks", limit: 10, offset };
+      const modernPage = await readIssue(read, canonicalEdges, pageArgs);
+      expect(shownBacklinks(modernPage.result.text)).toEqual([
+        "- parent of issue dispatch://DSP-43 (Child work · 2026-09-10T10:00:00Z)",
+      ]);
+
+      const requests: string[] = [];
+      await expect(
+        readIssue(read, canonicalEdges, pageArgs, { ...options, requests })
+      ).rejects.toThrow("After the upgrade, start again at offset zero.");
+      expect(requests).toEqual(["/api/v1/issues/DSP-42/references"]);
+
+      const old = await readIssue(read, canonicalEdges, args, options);
+      expect(old.result.details).toEqual({ issue: "DSP-42" });
+      expect(old.result.text).toContain("Title: Ship the parser");
+      expect(old.result.text).toContain("Which chart do we keep?");
+      expect(old.result.text).toContain("Events:\n- none");
+      expect(shownBacklinks(old.result.text)).toEqual([
+        expect.stringContaining("Upgrade the server to read backlinks"),
+      ]);
+      expect(old.result.text).toContain("Links:\n- unavailable:");
+      expect(old.result.text).not.toMatch(/backlinks? omitted|--offset|Raw candidate/);
+      expect(old.result.text).not.toContain("dispatch://DSP-43");
+      expect(old.requests).not.toContain("/api/v2/reference-reads");
+      expect(old.requests).not.toContain("/api/v1/references");
+
+      const modernAgain = await readIssue(read, canonicalEdges, pageArgs);
+      expect(modernAgain.result).toEqual(modernPage.result);
+    });
+
+    test("each page reads with current visibility and rechecks access to the issue", async () => {
+      const args = { issue: "DSP-42", view: "backlinks", limit: 1 };
+      let mayReadFirstSource = true;
+      const scoped = (authorization: string | null) =>
+        response(
+          firstHop(
+            authorization === "Bearer secret" && mayReadFirstSource
+              ? ["DSP-101", "DSP-102", "DSP-103"]
+              : ["DSP-102", "DSP-103"]
+          )
+        );
+      const firstPage = await readIssue(scoped, [], args);
+      expect(shownBacklinks(firstPage.result.text)).toEqual(backlinkLines(["DSP-101"]));
+      expect(firstPage.result.details).toMatchObject({ total: 3 });
+      expect(firstPage.requests).toEqual(["/api/v1/issues/DSP-42/references"]);
+
+      mayReadFirstSource = false;
+      const laterPage = await readIssue(scoped, [], { ...args, offset: 1 });
+      expect(shownBacklinks(laterPage.result.text)).toEqual(backlinkLines(["DSP-103"]));
+      expect(laterPage.result.details).toMatchObject({ total: 2 });
+      await expect(readIssue(scoped, [], { ...args, offset: 1 }, { issue: 404 })).rejects.toThrow(
+        "Issue not visible"
+      );
+    });
+
+    test("the issue-scoped graph excludes backlinks and metadata exposed by the raw graph", async () => {
+      const hiddenTitle = "Private child title";
+      const hidden = edgeIn(
+        "child_of",
+        { kind: "issue", id: "PRIV-21", ref: "dispatch://PRIV-21", project: "PRIV" },
+        { text: hiddenTitle },
+        issueNode.made_at
+      );
+      const read = () =>
+        response({
+          ...firstHop(["DSP-101"]),
+          graph: { node: issueNode, incoming: structuralIn, outgoing: [] },
+        });
+      const rows = [...backlinkLines(["DSP-101"]), ...structuralInLines];
+      for (const args of [{ issue: "DSP-42" }, { issue: "DSP-42", view: "backlinks" }]) {
+        const { result } = await readIssue(read, [hidden, ...structuralIn], args);
+        expect(shownBacklinks(result.text)).toEqual(rows);
+        expect(result.text).not.toContain("PRIV-21");
+        expect(result.text).not.toContain(hiddenTitle);
+      }
+    });
+
+    test("a restricted member can page the issue's authorized citations and structural backlinks", async () => {
+      const read = () =>
+        response({
+          ...firstHop(["DSP-101"]),
+          graph: { node: issueNode, incoming: structuralIn, outgoing: [] },
+        });
+      const { result, requests } = await readIssue(
+        read,
+        [],
+        { issue: "DSP-42", view: "backlinks" },
+        { graph: 403 }
+      );
+      expect(shownBacklinks(result.text)).toEqual([
+        ...backlinkLines(["DSP-101"]),
+        ...structuralInLines,
+      ]);
+      expect(result.details).toMatchObject({ total: 3 });
+      expect(requests).not.toContain("/api/v1/references");
+    });
+
+    test("a not-found references response refuses the page without asking for graph edges", async () => {
+      const requests: string[] = [];
+      const hidden = () => response({ code: "NOT_FOUND", error: "References not visible" }, 404);
+      await expect(
+        readIssue(hidden, edgesIn, { issue: "DSP-42", view: "backlinks" }, { requests })
+      ).rejects.toThrow("References not visible");
+      expect(requests).toEqual(["/api/v1/issues/DSP-42/references"]);
+    });
+
+    test("an older server's citations do not produce a partial backlink list or continuation", async () => {
+      const read = () =>
+        response({ ...firstHop(backlinkIssueKeys), links: links.slice(0, 1), graph: null });
+      const { result, requests } = await readIssue(read, []);
+      expect(result.text).toContain(
+        `References:\n- mentions artifact dispatch://CORE/artifact/a-md · via comment ${ownComment}`
+      );
+      expect(shownBacklinks(result.text)).toEqual([
+        expect.stringContaining("Upgrade the server to read backlinks"),
+      ]);
+      expect(result.text).not.toMatch(
+        /backlinks? omitted|Backlinks: incomplete|--offset|Retry with/
+      );
+      expect(requests).not.toContain("/api/v2/reference-reads");
+      expect(requests).not.toContain("/api/v1/references");
+    });
+
+    test("a timed-out reference read displays the error without reading raw backlinks", async () => {
+      const timedOut = () => response({ code: "REFERENCES_TIMEOUT", error: refusal }, 503);
+      const direct = backlinkIssueKeys.map((key) =>
+        edgeIn("mentions", issueOf(key), { text: `Issue ${key}` }, issueNode.made_at)
+      );
+      const { result, requests } = await readIssue(timedOut, direct);
+      expect(result.text).toContain("REFERENCES_TIMEOUT");
+      expect(result.text).not.toContain("backlink omitted");
+      expect(shownBacklinks(result.text)).toEqual(["- unavailable"]);
+      expect(requests).not.toContain("/api/v1/references");
+      await expect(
+        readIssue(timedOut, direct, { issue: "DSP-42", view: "backlinks" })
+      ).rejects.toMatchObject({ code: "REFERENCES_TIMEOUT", message: refusal });
+    });
+
+    test("an empty backlink page reports a successful zero", async () => {
+      const { result } = await readIssue(() => response(firstHop([])), [], {
+        issue: "DSP-42",
+        view: "backlinks",
+        limit: 100,
+      });
+      expect(result.text).toContain("Referenced by:\n- none");
+      expect(result.text).not.toContain("--view backlinks");
+      expect(result.details).toMatchObject({ total: 0, limit: 100, offset: 0 });
+    });
   });
 
   test.each([
@@ -19699,7 +20022,7 @@ describe("executeDispatchTool", () => {
         });
       }
       if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
-      if (pathname === "/api/v1/issues/DSP-42/references" || pathname === "/api/v1/references") {
+      if (pathname === "/api/v1/issues/DSP-42/references") {
         return gatewayPage(404, "Not Found");
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -19717,12 +20040,10 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toContain(
-      "References:\n- unavailable: HTTP_404: GET http://dispatch.test/api/v1/issues/DSP-42/references?versions=latest " +
+      "References:\n- unavailable: HTTP_404: GET http://dispatch.test/api/v1/issues/DSP-42/references?versions=latest&graph=true " +
         "answered 404 Not Found with a body that is not Dispatch's error JSON"
     );
-    expect(result.text).toContain(
-      "Referenced by:\n- unavailable: HTTP_404: GET http://dispatch.test/api/v1/references?to="
-    );
+    expect(result.text).toContain("Referenced by:\n- unavailable\nLinks:\n- unavailable");
   });
 
   test("keeps a fatal issue-read error when a 404 reference response arrives first", async () => {
