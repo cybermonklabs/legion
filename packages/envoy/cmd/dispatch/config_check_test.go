@@ -1000,12 +1000,37 @@ func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) 
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
-	requireReleaseCommandRefusal(t, map[string]string{
-		"DATABASE_URL":            "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-		"DISPATCH_CLICKHOUSE_URL": peer.URL,
-	}, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+	for _, row := range []struct {
+		name, roles string
+		required    bool
+	}{
+		{"api", "api", false},
+		{"rooms", "rooms", false},
+		{"worker", "worker", true},
+		{"all", "all", true},
+		{"unset", "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{
+				"DATABASE_URL":            "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_CLICKHOUSE_URL": peer.URL,
+			}
+			if row.roles != "" {
+				env["DISPATCH_ROLES"] = row.roles
+			}
+			if row.required {
+				requireReleaseCommandRefusal(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+				env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
+				requireReleaseCommandRefusal(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_USER: required\n")
+			} else {
+				requireConfigCheck(t, env, 0, "OK")
+				env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
+				requireConfigCheck(t, env, 0, "OK")
+			}
+		})
+	}
 	if n := calls.Load(); n != 0 {
-		t.Errorf("commands refusing a missing ClickHouse schema user made %d connections, want none", n)
+		t.Errorf("ClickHouse configuration checks made %d connections, want none", n)
 	}
 }
 

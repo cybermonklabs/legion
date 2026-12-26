@@ -89,18 +89,25 @@ func dispatchEventStoreSecretData(store *DispatchEventStoreArgs, dispatch string
 	return data
 }
 
-func dispatchEventStoreEnv(store *DispatchEventStoreArgs, dispatch, secretName string) corev1.EnvVarArray {
+func dispatchEventStoreEnv(store *DispatchEventStoreArgs, dispatch, secretName string, runsAPI, runsWorker bool) corev1.EnvVarArray {
+	reads := (runsAPI || runsWorker) && store.ReadUser != nil
+	if !runsWorker && !reads {
+		return nil
+	}
 	env := corev1.EnvVarArray{
 		corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CLICKHOUSE_URL"), Value: dispatchEventStoreURL(store.Url, dispatch)},
-		corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CLICKHOUSE_SCHEMA_USER"), Value: dispatchEventStoreUser(store.SchemaUser, dispatch, "eventStore.schemaUser",
-			"Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank beside DISPATCH_CLICKHOUSE_URL, since the event schema's migrations run as that user")},
-		secretEnv(dispatchEventStoreSchemaPasswordKey, secretName, dispatchEventStoreSchemaPasswordKey),
 	}
-	if store.ReadUser == nil {
-		return env
+	if runsWorker {
+		env = append(env,
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CLICKHOUSE_SCHEMA_USER"), Value: dispatchEventStoreUser(store.SchemaUser, dispatch, "eventStore.schemaUser",
+				"Dispatch requires DISPATCH_CLICKHOUSE_SCHEMA_USER beside DISPATCH_CLICKHOUSE_URL when its roles include worker, since the event schema's migrations run as that user")},
+			secretEnv(dispatchEventStoreSchemaPasswordKey, secretName, dispatchEventStoreSchemaPasswordKey))
 	}
-	return append(env,
-		corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CLICKHOUSE_READ_USER"), Value: dispatchEventStoreUser(store.ReadUser, dispatch, "eventStore.readUser",
-			"Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its Legion board says telemetry not configured")},
-		secretEnv(dispatchEventStoreReadPasswordKey, secretName, dispatchEventStoreReadPasswordKey))
+	if reads {
+		env = append(env,
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CLICKHOUSE_READ_USER"), Value: dispatchEventStoreUser(store.ReadUser, dispatch, "eventStore.readUser",
+				"Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its board, Delivery and Pipeline say telemetry not configured")},
+			secretEnv(dispatchEventStoreReadPasswordKey, secretName, dispatchEventStoreReadPasswordKey))
+	}
+	return env
 }

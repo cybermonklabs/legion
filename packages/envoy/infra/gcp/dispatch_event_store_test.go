@@ -80,33 +80,95 @@ func TestDispatchEventStoreRendersItsFiveSettings(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
 }
 
-func TestOnlyARolesEntryThatRunsWorkerReadsTheEventStore(t *testing.T) {
+func TestDispatchEventStoreSettingsFollowEachRoleEntry(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		entries []gcp.DispatchRoleArgs
-		readers []string
+		name     string
+		entries  []gcp.DispatchRoleArgs
+		without  map[string][]string
+		withRead map[string][]string
 	}{
-		{"api and worker apart", dispatchRoleArgs().Roles, []string{roleDispatchWorker}},
-		{"one entry runs all three", []gcp.DispatchRoleArgs{{Name: roleDispatchName, Roles: []string{"api", "rooms", "worker"}, Replicas: pulumi.IntRef(2)}}, []string{roleDispatchName}},
+		{"split", dispatchRoleArgs().Roles,
+			map[string][]string{
+				roleDispatchName:   {},
+				roleDispatchWorker: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName:   {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+				roleDispatchWorker: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
+		{"combined", []gcp.DispatchRoleArgs{{Name: roleDispatchName, Roles: []string{"api", "rooms", "worker"}, Replicas: pulumi.IntRef(2)}},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
+		{"all", []gcp.DispatchRoleArgs{{Name: roleDispatchName, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
+		{"unset", nil,
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+			},
+			map[string][]string{
+				roleDispatchName: {"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			args := dispatchRoleArgs()
-			args.Roles = row.entries
-			setEventStore(args)
-			m := renderDispatchRoles(t, args)
-			for _, entry := range row.entries {
-				env := dispatchRoleEnv(t, m, entry.Name)
-				if slices.Contains(row.readers, entry.Name) {
-					require.Equal(t, eventStoreURL, env["DISPATCH_CLICKHOUSE_URL"], entry.Name)
-					require.Equal(t, eventStoreUser, env["DISPATCH_CLICKHOUSE_SCHEMA_USER"], entry.Name)
-					require.Equal(t, map[string]any{"name": roleDispatchName + "-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"}, env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"], entry.Name)
-					continue
+			for _, readLogin := range []bool{false, true} {
+				name := "without read login"
+				if readLogin {
+					name = "with read login"
 				}
-				for name := range env {
-					require.NotContains(t, name, "CLICKHOUSE", "%s (roles %v) reads a setting of the store", entry.Name, entry.Roles)
-				}
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					args := dispatchRoleArgs()
+					args.Roles = row.entries
+					args.MigrateStep = true
+					setEventStore(args)
+					if !readLogin {
+						args.EventStore.ReadUser, args.EventStore.ReadPassword = nil, nil
+					}
+					m := renderDispatchRoles(t, args)
+					values := map[string]any{
+						"DISPATCH_CLICKHOUSE_URL":             eventStoreURL,
+						"DISPATCH_CLICKHOUSE_SCHEMA_USER":     eventStoreUser,
+						"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": map[string]any{"name": roleDispatchName + "-dispatch", "key": "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"},
+						"DISPATCH_CLICKHOUSE_READ_USER":       eventStoreReadUser,
+						"DISPATCH_CLICKHOUSE_READ_PASSWORD":   map[string]any{"name": roleDispatchName + "-dispatch", "key": "DISPATCH_CLICKHOUSE_READ_PASSWORD"},
+					}
+					settingsByEntry := row.without
+					if readLogin {
+						settingsByEntry = row.withRead
+					}
+					for entry, settings := range settingsByEntry {
+						want := map[string]any{}
+						for _, setting := range settings {
+							want[setting] = values[setting]
+						}
+						container := podContainer(t, deploymentPodTemplate(t, m, entry), "envoy-dispatch")
+						env := containerEnv(t, container)
+						got := map[string]any{}
+						var names []string
+						for _, value := range container["env"].([]any) {
+							name := value.(map[string]any)["name"].(string)
+							if strings.HasPrefix(name, "DISPATCH_CLICKHOUSE_") {
+								names = append(names, name)
+								got[name] = env[name]
+							}
+						}
+						require.Equal(t, want, got, entry)
+						require.True(t, slices.Equal(settings, names), "%s gets each setting once, in order: got %v, want %v", entry, names, settings)
+					}
+					job := podContainer(t, renderedPodTemplate(m.One(t, dispatchMigrateJobType)), "envoy-dispatch")
+					api := podContainer(t, deploymentPodTemplate(t, m, roleDispatchName), "envoy-dispatch")
+					require.Equal(t, api["env"], job["env"], "migrate keeps the API entry's settings")
+				})
 			}
 		})
 	}
@@ -209,8 +271,8 @@ func TestDispatchRefusesAnEventStoreValueDispatchWouldRefuse(t *testing.T) {
 	const (
 		notURL  = "eventStore.url must be an absolute http(s) URL, such as http://<name>.<namespace>.svc.cluster.local:8123, as Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)"
 		credURL = "eventStore.url must carry no user, password, query or fragment: Dispatch refuses DISPATCH_CLICKHOUSE_URL holding one, and it renders as a plain environment variable (not echoed)"
-		noUser  = "eventStore.schemaUser is blank: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank beside DISPATCH_CLICKHOUSE_URL, since the event schema's migrations run as that user"
-		noRead  = "eventStore.readUser is blank: Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its Legion board says telemetry not configured"
+		noUser  = "eventStore.schemaUser is blank: Dispatch requires DISPATCH_CLICKHOUSE_SCHEMA_USER beside DISPATCH_CLICKHOUSE_URL when its roles include worker, since the event schema's migrations run as that user"
+		noRead  = "eventStore.readUser is blank: Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its board, Delivery and Pipeline say telemetry not configured"
 	)
 	for _, row := range []struct {
 		name, input string

@@ -868,13 +868,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.pprofPort != 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
 	}
-	var eventStoreEnv corev1.EnvVarArray
 	eventStoreAt := len(appEnv)
-	if s.eventStore {
-		eventStoreEnv = dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName)
-	}
-	withEventStore := func(base corev1.EnvVarArray, runsWorker bool) corev1.EnvVarArray {
-		if len(eventStoreEnv) == 0 || !runsWorker {
+	withEventStore := func(base corev1.EnvVarArray, runsAPI, runsWorker bool) corev1.EnvVarArray {
+		if !s.eventStore {
+			return base
+		}
+		eventStoreEnv := dispatchEventStoreEnv(args.EventStore, dispatch, dispatchSecretName, runsAPI, runsWorker)
+		if len(eventStoreEnv) == 0 {
 			return base
 		}
 		return slices.Insert(slices.Clone(base), eventStoreAt, eventStoreEnv...)
@@ -904,11 +904,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	containers := make([]corev1.ContainerArgs, 0, max(1, len(ordered)))
 	if len(ordered) == 0 {
-		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true))
+		env := s.connectionBudgets[s.hostname].appendEnv(withEventStore(appEnv, true, true))
 		containers = append(containers, appContainer(s.appResources.appCPU, s.appResources.appMemory, env))
 	}
 	for _, entry := range ordered {
-		env := dispatchRoleEnv(withEventStore(appEnv, entry.runsWorker()), entry, s.connectionBudgets[entry.name])
+		env := dispatchRoleEnv(withEventStore(appEnv, entry.hasAPI(), entry.runsWorker()), entry, s.connectionBudgets[entry.name])
 		containers = append(containers, appContainer(entry.cpu, entry.memory, env))
 	}
 	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}
