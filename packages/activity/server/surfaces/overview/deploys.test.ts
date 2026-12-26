@@ -6,16 +6,18 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import type { StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
-import { mirrorPath, systemGit } from "../change-effect/mirror";
+import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
 import {
+  containedIn,
   currentDeploysSql,
   deploysMigrations,
   deploysStep,
+  inFolder,
   mergeCommitsSql,
-  notKnownReasons,
   type RepositoryReader,
   readProduction,
 } from "./deploys";
+import { githubRepository, nextPage } from "./deploys-github";
 
 // Each row builds a small repository and runs a few git processes over it.
 const temp = temporaryDirectories("activity-overview-deploys", {
@@ -209,10 +211,12 @@ test("says which of the programs a merge affects run it, and leaves shared chang
   expect(production?.rows.get(`${widgets}#5`)).toEqual({
     deployed: null,
     affected: null,
-    reason: notKnownReasons.outside,
+    reason: "a changed path lies outside every program folder",
   });
   expect(production?.counts).toEqual({ inProduction: 2, partly: 1, waiting: 1, notKnown: 1 });
-  expect(production?.reasons).toEqual([{ reason: notKnownReasons.outside, merges: 1 }]);
+  expect(production?.reasons).toEqual([
+    { reason: "a changed path lies outside every program folder", merges: 1 },
+  ]);
   expect(production?.repositories).toEqual([
     { repository: widgets, programs: 2, newestDeployAt: at("10:00:00") },
   ]);
@@ -245,7 +249,9 @@ test("leaves a merge whose commit the mirror does not hold not known", async () 
     { repository: widgets, number: 7 },
     { repository: widgets, number: 8 },
   ]);
-  expect(production?.rows.get(`${widgets}#7`)?.reason).toBe(notKnownReasons.mirrorLacksMerge);
+  expect(production?.rows.get(`${widgets}#7`)?.reason).toBe(
+    "the mirror does not hold the merge commit"
+  );
   expect(production?.rows.get(`${widgets}#8`)).toEqual({
     deployed: 1,
     affected: 1,
@@ -315,7 +321,7 @@ test("leaves the merges of a repository with no deploy records not known", async
   expect(production?.rows.get("example/no-deploys#4")).toEqual({
     deployed: null,
     affected: null,
-    reason: notKnownReasons.noDeploys,
+    reason: "the repository has no deploy records",
   });
   // An unknown merge never counts as waiting for a deploy.
   expect(production?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 1 });
@@ -356,7 +362,9 @@ test("keeps each merge's changed paths by commit and reads no commit's paths twi
     { repository: widgets, number: 1 },
     { repository: widgets, number: 2 },
   ]);
-  expect(first?.rows.get(`${widgets}#2`)?.reason).toBe(notKnownReasons.pathsUnread);
+  expect(first?.rows.get(`${widgets}#2`)?.reason).toBe(
+    "the changed paths of the merge are not read yet"
+  );
   await refresh(db, { mirrors, deploys, merges, repository, pathReads: 1 });
   // The kept paths of the first merge are not read again, so the budget reads the second merge's.
   expect(counts.paths).toBe(2);
@@ -403,7 +411,9 @@ test("reads only the merges a check-in credits, and never a merge no selection s
   ]);
   expect(production?.rows.get(`${widgets}#1`)?.affected).toBe(1);
   // A merge the step never read, though its repository has deploys, reads as not known, not waiting.
-  expect(production?.rows.get(`${widgets}#9`)?.reason).toBe(notKnownReasons.uncovered);
+  expect(production?.rows.get(`${widgets}#9`)?.reason).toBe(
+    "the production data does not cover this merge"
+  );
   expect(production?.counts.waiting).toBe(0);
   db.close();
 });
@@ -411,4 +421,98 @@ test("has no production state before a refresh prepares one", () => {
   const db = model();
   expect(readProduction(db, [{ repository: widgets, number: 1 }])).toBeNull();
   db.close();
+});
+
+test("inFolder counts a path only inside the folder, never a sibling that shares its prefix", () => {
+  expect(inFolder("app", "app")).toBe(true);
+  expect(inFolder("app/main.go", "app")).toBe(true);
+  expect(inFolder("app/sub/x", "app")).toBe(true);
+  // A sibling folder whose name starts with the program's name is not inside it.
+  expect(inFolder("app-extra", "app")).toBe(false);
+  expect(inFolder("application", "app")).toBe(false);
+  expect(inFolder("other/app", "app")).toBe(false);
+});
+
+test("the ancestry walk never limits the walk by commit date (no --since)", async () => {
+  const seen: string[][] = [];
+  const git: Git = async (args) => {
+    seen.push([...args]);
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  await containedIn(git, "/mirror", "a".repeat(40), signal);
+  const revList = seen.find((args) => args.includes("rev-list"));
+  expect(revList).toBeDefined();
+  expect(revList?.some((arg) => arg.startsWith("--since"))).toBe(false);
+});
+
+test("the whole figure is unknown, not a shown zero, when no merge can be placed", async () => {
+  const root = await temp();
+  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const db = model();
+  await refresh(db, {
+    mirrors,
+    deploys: [
+      { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
+      {
+        repo: widgets,
+        program: "nested-beta",
+        commit: commits.both ?? "",
+        deployedAt: at("09:00:00"),
+      },
+    ],
+    merges: [merge(widgets, 1, commits.alphaOnly ?? "")],
+    repository: reader(["alpha", "nested/beta"], { [commits.alphaOnly ?? ""]: ["alpha/main.go"] }),
+  });
+  // Every merge of this selection is in a repository with no deploy records.
+  const none = readProduction(db, [
+    { repository: "example/no-deploys", number: 4 },
+    { repository: "example/no-deploys", number: 5 },
+  ]);
+  expect(none?.unknownReason).toBe("the repository has no deploy records");
+  expect(none?.counts).toEqual({ inProduction: 0, partly: 0, waiting: 0, notKnown: 2 });
+  // When one merge is placed, the figure is not blanked: the counts stand over the placed set.
+  const some = readProduction(db, [
+    { repository: widgets, number: 1 },
+    { repository: "example/no-deploys", number: 4 },
+  ]);
+  expect(some?.unknownReason).toBeNull();
+  expect(some?.counts).toEqual({ inProduction: 1, partly: 0, waiting: 0, notKnown: 1 });
+});
+
+test("the changed-path reader follows the Link header and leaves a 300-file merge not known", async () => {
+  const original = globalThis.fetch;
+  const page = (files: number, link: string | null) =>
+    new Response(
+      JSON.stringify({ files: Array.from({ length: files }, (_, i) => ({ filename: `f${i}` })) }),
+      {
+        status: 200,
+        headers: link ? { Link: link } : {},
+      }
+    );
+  try {
+    // A full 300-file page with no next page may be the endpoint's cap, so the read is not known.
+    globalThis.fetch = (async () => page(300, null)) as unknown as typeof fetch;
+    const reader = githubRepository(async () => "t");
+    expect(await reader.changedPaths("x/y", "a".repeat(40), signal)).toBeNull();
+    // A short page is complete.
+    globalThis.fetch = (async () => page(5, null)) as unknown as typeof fetch;
+    expect((await reader.changedPaths("x/y", "a".repeat(40), signal))?.length).toBe(5);
+    // A Link to a next page is followed to its end.
+    let call = 0;
+    globalThis.fetch = (async () => {
+      call++;
+      return call === 1 ? page(300, '<https://api.github.com/next>; rel="next"') : page(2, null);
+    }) as unknown as typeof fetch;
+    expect((await reader.changedPaths("x/y", "a".repeat(40), signal))?.length).toBe(302);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("nextPage reads the rel=next URL from a GitHub Link header", () => {
+  expect(
+    nextPage('<https://api.github.com/p2>; rel="next", <https://api.github.com/p9>; rel="last"')
+  ).toBe("https://api.github.com/p2");
+  expect(nextPage('<https://api.github.com/p9>; rel="last"')).toBeNull();
+  expect(nextPage(null)).toBeNull();
 });

@@ -16,17 +16,29 @@ const commitAnswer = z.object({
 
 /** The file every Pulumi program's folder holds. */
 const programFile = "Pulumi.yaml";
-/** The files one commit answer carries; a merge with more needs its next page. */
+/**
+ * The single-commit endpoint returns at most this many files, and gives no `Link` to more: a
+ * commit that changed more than this is truncated, so a full page with no next is not trusted.
+ */
 const filesPerPage = 300;
-/** The pages one merge's changed paths are read from; more than this leaves them not known. */
-const pagesPerCommit = 4;
+/** The pages one merge's changed paths are read from; a merge with more is left not known. */
+const pagesPerCommit = 20;
+
+/** The `rel="next"` URL of a GitHub `Link` header, or null when the page is the last. */
+export function nextPage(link: string | null): string | null {
+  for (const part of link?.split(",") ?? []) {
+    const match = /^\s*<([^>]+)>\s*;\s*rel="next"\s*$/.exec(part);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
 
 async function call<T>(
   url: string,
   token: () => Promise<string>,
   schema: z.ZodType<T>,
   signal: AbortSignal
-): Promise<T> {
+): Promise<{ value: T; next: string | null }> {
   signal.throwIfAborted();
   const response = await fetch(url, {
     headers: {
@@ -41,7 +53,10 @@ async function call<T>(
     await response.body?.cancel();
     throw new Error(`GitHub answered ${response.status} for ${new URL(url).pathname}.`);
   }
-  return schema.parse(await response.json());
+  return {
+    value: schema.parse(await response.json()),
+    next: nextPage(response.headers.get("Link")),
+  };
 }
 
 /**
@@ -60,9 +75,9 @@ export function githubRepository(
         treeAnswer,
         signal
       );
-      if (answer.truncated)
+      if (answer.value.truncated)
         throw new Error(`The tree of ${repository} at ${commit.slice(0, 12)} is truncated.`);
-      return answer.tree
+      return answer.value.tree
         .filter(
           (entry) =>
             entry.type === "blob" &&
@@ -73,22 +88,29 @@ export function githubRepository(
         )
         .filter((folder) => folder !== "");
     },
+    /**
+     * Every path the merge changed. GitHub's single-commit endpoint caps its `files` at 300 and
+     * offers no `Link` beyond that, so a full page with no next page may be truncated: the read
+     * then returns null and the merge stays not known, rather than caching a short answer for ever.
+     * When a `Link` header does offer more pages, they are followed to the last.
+     */
     async changedPaths(repository, commit, signal) {
       const paths: string[] = [];
+      let url = `${api}/repos/${repository}/commits/${commit}?per_page=${filesPerPage}`;
       for (let page = 1; page <= pagesPerCommit; page++) {
-        const answer = await call(
-          `${api}/repos/${repository}/commits/${commit}?per_page=${filesPerPage}&page=${page}`,
-          token,
-          commitAnswer,
-          signal
-        );
-        for (const file of answer.files) {
+        const answer = await call(url, token, commitAnswer, signal);
+        for (const file of answer.value.files) {
           paths.push(file.filename);
           if (file.previous_filename) paths.push(file.previous_filename);
         }
-        if (answer.files.length < filesPerPage) return paths;
+        if (answer.next !== null) {
+          url = answer.next;
+          continue;
+        }
+        // A full last page with no next may be the endpoint's 300-file cap hiding the rest.
+        return answer.value.files.length >= filesPerPage ? null : paths;
       }
-      // A merge with more files than these pages hold would give an incomplete set of programs.
+      // More pages than the bound: the set would be incomplete.
       return null;
     },
   };

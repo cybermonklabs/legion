@@ -31,7 +31,7 @@ export const deploysMigrations: readonly Migration[] = [
       ) STRICT;
       CREATE TABLE overview_deploy_change (
         repo TEXT NOT NULL, commit_sha TEXT NOT NULL, dirs TEXT NOT NULL,
-        PRIMARY KEY (repo, commit_sha)
+        reader INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (repo, commit_sha)
       ) STRICT;
       CREATE TABLE overview_deploy_folder (
         repo TEXT NOT NULL, commit_sha TEXT NOT NULL, folders TEXT NOT NULL,
@@ -43,6 +43,13 @@ export const deploysMigrations: readonly Migration[] = [
     `,
   },
 ];
+
+/**
+ * The version of the reader whose answers the permanent caches hold. A reader that could store a
+ * short answer — the one before it followed GitHub's `Link` header to the last page of a merge's
+ * files — leaves rows a later refresh must not trust, so raising this drops them and reads again.
+ */
+export const pathReaderVersion = 1;
 
 /** Why one merge cannot be placed in the running builds. The reader shows these words. */
 export const notKnownReasons = {
@@ -368,17 +375,12 @@ export function deploysStep({
       const preparedAt = now();
       return (db, generation) => {
         db.run("DELETE FROM overview_deploy_repo");
-        db.run("DELETE FROM overview_deploy_program");
         db.run("DELETE FROM overview_deploy_merge");
         db.run("DELETE FROM overview_deploy_publication");
         const writeRepo = db.query(
           "INSERT INTO overview_deploy_repo (repo, programs, newest_deploy, folders, reason) VALUES (?,?,?,?,?)"
         );
-        const writeProgram = db.query(
-          `INSERT INTO overview_deploy_program (repo, program, commit_sha, deployed_at, folder)
-           VALUES (?,?,?,?,?)`
-        );
-        for (const state of states.values()) {
+        for (const state of states.values())
           writeRepo.run(
             state.repo,
             state.programs.length,
@@ -386,15 +388,6 @@ export function deploysStep({
             Number(state.folders),
             state.reason
           );
-          for (const program of state.programs)
-            writeProgram.run(
-              state.repo,
-              program.program,
-              program.commit,
-              program.deployedAt,
-              program.folder
-            );
-        }
         const writeMerge = db.query(
           `INSERT INTO overview_deploy_merge
              (repo, number, commit_sha, merged_at, affected, deployed, reason)
@@ -411,12 +404,12 @@ export function deploysStep({
             row.reason
           );
         const writeChange = db.query(
-          `INSERT INTO overview_deploy_change (repo, commit_sha, dirs) VALUES (?,?,?)
-           ON CONFLICT(repo, commit_sha) DO NOTHING`
+          `INSERT INTO overview_deploy_change (repo, commit_sha, dirs, reader) VALUES (?,?,?,?)
+           ON CONFLICT(repo, commit_sha) DO UPDATE SET dirs = excluded.dirs, reader = excluded.reader`
         );
         for (const row of results) {
           const dirs = fresh.get(row.commit);
-          if (dirs) writeChange.run(row.repo, row.commit, JSON.stringify(dirs));
+          if (dirs) writeChange.run(row.repo, row.commit, JSON.stringify(dirs), pathReaderVersion);
         }
         // The changed paths of a commit never change, so the cache is permanent: a row is never
         // deleted, and a later reader of the same tree pays nothing.
@@ -529,10 +522,10 @@ function keptPaths(db: Database, repositories: readonly string[]) {
   const kept = new Map<string, string[]>();
   if (repositories.length === 0) return kept;
   const rows = db
-    .query<{ repo: string; commit_sha: string; dirs: string }, [string]>(
-      "SELECT repo, commit_sha, dirs FROM overview_deploy_change WHERE repo IN (SELECT value FROM json_each(?))"
+    .query<{ repo: string; commit_sha: string; dirs: string }, [number, string]>(
+      "SELECT repo, commit_sha, dirs FROM overview_deploy_change WHERE reader = ? AND repo IN (SELECT value FROM json_each(?))"
     )
-    .all(JSON.stringify(repositories));
+    .all(pathReaderVersion, JSON.stringify(repositories));
   for (const row of rows) kept.set(`${row.repo}\n${row.commit_sha}`, JSON.parse(row.dirs));
   return kept;
 }
@@ -571,6 +564,9 @@ export type Production = {
   repositories: { repository: string; programs: number; newestDeployAt: number }[];
   /** The newest deploy among those repositories' programs; null when none has one. */
   newestDeployAt: number | null;
+  /** When every merge of the selection is in a repository with no current deploy, the reason the
+   * whole figure is unknown rather than a shown zero; null when at least one merge could be read. */
+  unknownReason: string | null;
   /** When the step read the deploys, and the window start its merges cover. */
   readThrough: number;
   coversFrom: number;
@@ -659,6 +655,12 @@ export function readProduction(
       programs: row.programs,
       newestDeployAt: row.newest_deploy,
     })),
+    unknownReason:
+      merges.length > 0 && counts.inProduction + counts.partly + counts.waiting === 0
+        ? [...rows.values()].every(({ reason }) => reason === notKnownReasons.noDeploys)
+          ? notKnownReasons.noDeploys
+          : "none of this selection's merges could be placed in a running build"
+        : null,
     newestDeployAt:
       shown.length > 0 ? Math.max(...shown.map(({ newest_deploy }) => newest_deploy)) : null,
     readThrough: publication.observed,
