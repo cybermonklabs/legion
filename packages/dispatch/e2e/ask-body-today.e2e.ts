@@ -1191,8 +1191,14 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
-      const reads = getPaths(traffic);
       expectReads(traffic, data, where);
+      if (where === "spec") {
+        const change = button(card, "Change");
+        await change.focus();
+        await expectNothingLater(page, traffic, () => expect(change).toBeFocused());
+        expectReads(traffic, data, where, { reachedMargin: true });
+      }
+      const reads = getPaths(traffic);
       const text = `/api/v1/artifacts/${data.decisionsDocumentId}/text`;
       if (where !== "spec") expect(reads).not.toContain(text);
       await button(card, "Change").click();
@@ -1254,7 +1260,12 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
   }
 });
 
-function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string): void {
+function expectReads(
+  traffic: ApiRequests,
+  data: AskTodaySeed,
+  surface: string,
+  options?: { reachedMargin?: boolean }
+): void {
   const paths = getPaths(traffic);
   const issue = `/api/v1/issues/${data.key}`;
   const issueRead = `${issue}?artifacts=documents&versions=latest`;
@@ -1278,8 +1289,8 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const project = data.key.split("-")[0];
   const issuePage = new Set([
     issueRead,
-    `${issue}/asks?state=all`,
-    `${issue}/comments`,
+    `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
+    `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
@@ -1308,6 +1319,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specSurface =
     surface === "document ask block" || surface === "comments margin" || surface === "spec";
   const decisionsTab = surface === "decisions";
+  const reachedMargin = surface === "spec" && options?.reachedMargin === true;
   const citedByPersonAnswer = (sent: URL, path: string) =>
     path === askRead(data.asks.answered) ||
     (sent.pathname === `${api}/references` &&
@@ -1348,6 +1360,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       );
     }
     if (issuePage.has(path) || (data.holds.treeRead && path === `${issue}/tree`)) return true;
+    if (reachedMargin && path === `${issue}/asks?state=all`) return true;
     if (askReads.has(path)) return true;
     if (specSurface && document.has(path)) return true;
     if (specSurface && path === askRead(data.decisions.person)) return true;
