@@ -18,6 +18,7 @@ See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/
 It is an explicit manual target, not the pinned-release `dispatch_basebuild_test`.
 Its build action compiles both executables with the declared Go SDK and offline module proxy before the 60-second runtime proof starts.
 The runtime proof retains the mounted-route, restore, socket and source-identity assertions.
+The public wrapper declares both executables' runtime inputs; the fixture executable does not inherit the ordinary API test suite's data.
 Handler-drift and role-only negative controls remain separate required runs; the command below does not replace them.
 
 Run from a committed candidate checkout whose commit is reachable by the remote runner.
