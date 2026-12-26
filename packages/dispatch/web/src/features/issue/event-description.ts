@@ -390,7 +390,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `${kept} and Envoy no longer held it to keep again`;
     }
     case "workflow.report.accepted":
-      return `Report accepted for task attempt ${event.payload.run}`;
+      return "Run report accepted";
     case "workflow.task.changed":
       return `Workflow state changed for task ${event.payload.task}.`;
     case "workflow.wait.acknowledged":

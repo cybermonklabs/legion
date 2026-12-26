@@ -366,7 +366,7 @@ function describe(
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
     case "workflow.report.accepted":
-      return `reported on task attempt ${event.payload.run}`;
+      return "submitted a run report";
     case "workflow.task.changed":
       return `updated task ${event.payload.task}`;
     case "workflow.wait.acknowledged":

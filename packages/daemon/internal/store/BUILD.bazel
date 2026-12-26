@@ -78,6 +78,7 @@ go_library(
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/pgdsn",

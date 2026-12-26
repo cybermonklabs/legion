@@ -2201,6 +2201,12 @@ test("a controller feed copy refreshes no reads and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
+test("a live accepted run report refreshes its issue without a reload", () => {
+  const incoming = eventsByType["workflow.report.accepted"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
   "a %s refreshes the issue’s workflow and project plans and requests no reload",
   (type) => {
@@ -2513,8 +2519,8 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     { issue_key: null }
   ),
   "workflow.report.accepted": event("workflow.report.accepted", {
-    run: "original-attempt",
-    receipt: "worker-report",
+    run: "run-1",
+    receipt: "receipt-1",
   }),
   "workflow.task.changed": event("workflow.task.changed", { task: "review" }),
   "workflow.wait.acknowledged": event("workflow.wait.acknowledged", {
