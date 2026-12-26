@@ -999,16 +999,20 @@ test("artifact routes outside the transport and resolver must have an exact allo
   expect(censusIssues(censusSources())).toEqual([]);
 });
 
-test("the census sees requests sent by the kind-at-cut capture script", () => {
-  const sites = routeOccurrences(
-    censusSources(censusFiles().filter((file) => file === capture))
-  ).map(({ site }) => site);
-  expect(sites).toContain(
-    'request(`${name}-before-conversion`, "GET", `/api/v1/artifacts/${scenario.artifact}`)'
-  );
-  expect(sites).toContain(
-    'request(`${name}-conversion-visible`, "GET", `/api/v1/artifacts/${scenario.artifact}`)'
-  );
+test("the census refuses an added artifact read in the kind-at-cut capture script", () => {
+  const [source] = censusSources(censusFiles().filter((file) => file === capture));
+  const allowed = allowances[capture];
+  if (source === undefined || allowed === undefined) {
+    throw new Error("Missing capture script or allowlist");
+  }
+  const scoped = { [capture]: allowed };
+  expect(unappliedRoutes([source], scoped)).toEqual([]);
+
+  const addedPath = "/api/v2/artifacts/CENSUS-CONTROL/text";
+  const withExtraRead = { ...source, text: `${source.text}\nvoid fetch("${addedPath}");\n` };
+  const issues = unappliedRoutes([withExtraRead], scoped);
+  expect(issues).toHaveLength(1);
+  expect(issues[0]).toContain(addedPath);
 });
 
 test("test roots census actual sends but not expected paths or mutation source strings", () => {

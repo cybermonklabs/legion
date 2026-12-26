@@ -232,23 +232,26 @@ test.each([
     const id = "expired-session-notes";
     const text = `${deletePath(id)}/text`;
     const refresh = Promise.withResolvers<Response>();
+    const unauthorized = Promise.withResolvers<Response>();
+    const unauthorizedStarted = Promise.withResolvers<void>();
+    const refuse = () => {
+      unauthorizedStarted.resolve();
+      return unauthorized.promise;
+    };
     let who: () => Response | Promise<Response> = () => identityAnswer("alice");
     let seedEarlier = earlier;
     const http = observeDeleteFetch(({ method, path }) => {
       if (path === "/auth/whoami") return who();
       if (method === "GET" && path === text) {
-        return !seedEarlier && failedMethod === "GET" ? identityAnswer(null) : deleteMode();
+        return !seedEarlier && failedMethod === "GET" ? refuse() : deleteMode();
       }
       if (method === "DELETE") {
-        return seedEarlier ? earlierDeleteUncertain() : identityAnswer(null);
+        return seedEarlier ? earlierDeleteUncertain() : refuse();
       }
     });
     const app = renderApp();
     try {
       await screen.findByRole("link", { name: /^alice$/u });
-      let first = http.requests.length;
-      const refreshedIdentity = () => refresh.promise.then((answer) => answer.clone());
-      if (!earlier) who = refreshedIdentity;
       const pressed = confirmDelete(app.queryClient, id, "Delete expired-session notes");
       const writes = writesOf(app.queryClient);
       if (earlier) {
@@ -263,13 +266,23 @@ test.each([
         });
         assertSingleDelete(http.documentTraffic(), pressed.key, id);
         act(() => writes.unclaim(pressed.id));
-        first = http.requests.length;
-        who = refreshedIdentity;
         seedEarlier = false;
         const row = pendingDeleteRow(pressed.id);
         if (row === null) throw new Error("No earlier Delete notice to Retry.");
         await userEvent.setup().click(within(row).getByRole("button", { name: "Retry" }));
       }
+      await unauthorizedStarted.promise;
+      if (earlier && failedMethod === "GET") {
+        // An independent identity read may run while the comparison is still in flight.
+        const before = http.requests.length;
+        await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+        expect(http.requests.slice(before).map(({ path }) => path)).toContain("/auth/whoami");
+      }
+      const first = http.requests.length;
+      who = () => refresh.promise.then((answer) => answer.clone());
+      await act(async () => {
+        unauthorized.resolve(identityAnswer(null));
+      });
       const checks = () => http.requests.slice(first).filter(({ path }) => path === "/auth/whoami");
       await waitFor(() => expect(checks().length).toBeGreaterThan(0));
       const check = checks()[0];
@@ -318,6 +331,7 @@ test.each([
       expect(http.documentTraffic()).toEqual(traffic);
     } finally {
       app.teardown();
+      unauthorized.resolve(identityAnswer(null));
       refresh.resolve(identityAnswer("alice"));
       http.restore();
     }
