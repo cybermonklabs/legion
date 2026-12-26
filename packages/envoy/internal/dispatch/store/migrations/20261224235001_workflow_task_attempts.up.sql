@@ -1,12 +1,14 @@
 -- replaces: 20261224235001_workflow_task_attempts.up.sql sha256:fe9f52650a0d5b124e1632a8096097493bc535a2215de85846317ac89d0ed083
+-- replaces: 20261224235001_workflow_task_attempts.up.sql sha256:2b4ac8ce83e5f1de254e93b35291c05a429b0c10901e2ec014dcf04a9fa4a0c5
 -- Keep task custody, immutable attempt inputs and release proofs under the workflow's issue lock.
 --
 --   merges  whether the task merges its own work separately, as the plan's own rule decides it
 --           (workflowstore.Plan.SeparatelyMerges), written by the writer of the slot
 --           (workflowstore.SyncTaskPlan) at every plan write, so the rule keeps one owner.
---           issue_unmet_blockers reads it to count a blocker's planned merges that have not
---           landed (store.IssueBlockerFact): a plan task that merges nothing owes no delivery,
---           and one that merges owes it until a merge of the issue reaches its protected base.
+--           issue_unmet_blockers reads it to count a blocker's planned merges
+--           (store.IssueBlockerDeliveryJoin): a plan task that merges nothing owes no delivery,
+--           and one that merges owes it until a pull request bound to its slot is finalized as
+--           a protected merge.
 --           The column is born with the table and the next plan write of each issue stamps its
 --           slots, so no release carries the text this one replaces and nothing is backfilled.
 create table workflow_task_slots (
