@@ -292,6 +292,7 @@ A fact passes through one pipeline:
 
 - A person's decision on a root in `backlog` or `icebox` does not change its status or notify the controller.
   Dispatch retains the answer for the next architect to read.
+  A root parked while verifying resumes its workflow only when a person moves the root to `todo`.
 
 - The reconciliation tick does not wake the controller.
 
