@@ -1001,8 +1001,14 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   );
 }
 
+export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
+
 function storedNothing(status: number, code: string | undefined): boolean {
-  return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
+  return (
+    isStoredKeyAnswer(status, code) ||
+    (status === 503 &&
+      (code === TRANSACTION_TIMEOUT || code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+  );
 }
 
 function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent {
@@ -2637,7 +2643,12 @@ export class DispatchClient {
         signal
       );
     } catch (error) {
-      if (error instanceof DispatchServiceError && error.fromDispatch && error.status < 500) {
+      if (
+        error instanceof DispatchServiceError &&
+        error.fromDispatch &&
+        (error.status < 500 ||
+          (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE))
+      ) {
         throw scrubError(
           new DispatchServiceError(redact(error.code), error.status, redact(messageFor(error)))
         );

@@ -73,7 +73,15 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
 		return
 	}
-	scoped, err := store.StageLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, req.reportFacts())
+	facts := req.reportFacts()
+	var scoped bool
+	if grant.Role == claim.RoleReviewer && worker.Abandoned.Session != "" {
+		prior := store.LegacyReviewReplay{Session: worker.Abandoned.Session,
+			Generation: worker.ServingRun(), Entry: worker.ServingEntry(claim.RoleReviewer)}
+		scoped, err = store.StageResumedLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, prior, facts)
+	} else {
+		scoped, err = store.StageLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, facts)
+	}
 	var invalid *store.InvalidLegacyTaskReport
 	switch {
 	case errors.As(err, &invalid):

@@ -1,8 +1,8 @@
 kind: Removed
 body: >-
-  `LegionReviewSubmitRequest` and `LegionReviewAssignRequest` are gone, with
-  `legionReviewBodyMissing`: the daemon answers both routes 410 ROUTE_REMOVED (entry
-  20261225072159). `LegionReviewSubmitResponse` stays, as the answer an older daemon gave.
+  The current plugins no longer use `LegionReviewSubmitRequest`, `LegionReviewAssignRequest`
+  or `legionReviewBodyMissing`. The daemon still accepts assignment and submission requests
+  from released plugins. `LegionReviewSubmitResponse` describes the submission reply.
 time: 2026-12-25T14:31:16Z
 custom:
     Issue: INFRA-3570

@@ -281,7 +281,7 @@ test("a reused session reports local and outside runs to their original issues w
 test("a bound producer submits the pull request it opened as a report fact", async () => {
   const run = "00000000-0000-4000-8000-000000000111";
   const binding = "00000000-0000-4000-8000-000000000112";
-  const pull = { repository: "acme/widgets", number: 91 };
+  const pull = { repository: "acme/widgets", number: 91, repository_id: 282, pull_id: 723 };
   const body = JSON.stringify({ head: REPORT.commit, pull_request: pull, note: "Implemented." });
   const receipt = {
     id: "00000000-0000-4000-8000-000000000113",
@@ -291,6 +291,7 @@ test("a bound producer submits the pull request it opened as a report fact", asy
     session: implementer.sessionID,
     summary: "Implemented.",
     body,
+    pull_request: pull,
     status: "accepted",
   };
   const { ops, routes } = runtime(implementer, undefined, {
@@ -421,6 +422,93 @@ test("replay keeps each offline launch until Dispatch answers for that session a
   expect(received.slice(2)).toEqual([first]);
   expect(routes).toEqual([]);
 });
+
+test.each([false, true])(
+  "a pending pull report reuses the original work and stops when cancelled (%s)",
+  async (stop) => {
+    const pull = { repository: "acme/widgets", number: 91, repository_id: 282, pull_id: 723 };
+    const body = JSON.stringify({ head: REPORT.commit, pull_request: pull, note: "Implemented." });
+    const { ops } = runtime(implementer, undefined, {
+      report: { commit: REPORT.commit, report: body },
+    });
+    const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
+    const restart = new AbortController();
+    const run = "00000000-0000-4000-8000-000000000131";
+    const binding = "00000000-0000-4000-8000-000000000132";
+    const { promise: firstSent, resolve: markSent } = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    let available = false;
+    let handoffs = 0;
+    const fetchReceipt = (async (_input, init) => {
+      init?.signal?.throwIfAborted();
+      sent.push(String(init?.body));
+      markSent();
+      if (!available) {
+        return Response.json(
+          { code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: "Still pending" },
+          { status: 503 }
+        );
+      }
+      return Response.json({
+        id: "00000000-0000-4000-8000-000000000133",
+        issue: "LEGION-208",
+        run,
+        launch: 1,
+        session: ops.claim.sessionID,
+        summary: "Implemented.",
+        body,
+        pull_request: pull,
+        status: "accepted",
+      });
+    }) as typeof fetch;
+    const dispatch = async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReceipt, {
+        deadlineMs: 500,
+      });
+    const result = executePhaseOp(
+      {
+        ...ops,
+        env,
+        dispatch,
+        restart: { signal: restart.signal },
+        handoffReport: async (...args) => {
+          handoffs++;
+          return ops.handoffReport(...args);
+        },
+      },
+      {
+        op: "handoff_complete",
+        summary: "Implemented.",
+        report: body,
+        task_report: { run, launch: 1, binding_id: binding, phase: "implementing" },
+      }
+    ).then(
+      (receipt) => receipt.status,
+      (error: unknown) => {
+        if (!stop) throw error;
+        return "interrupted";
+      }
+    );
+    await firstSent;
+    if (stop) restart.abort();
+    else available = true;
+    expect(await result).toBe(stop ? "interrupted" : "accepted");
+    expect(sent).toHaveLength(stop ? 1 : 2);
+    if (stop) {
+      available = true;
+      await replayPendingTaskReports({
+        env,
+        session: ops.claim.sessionID,
+        dispatch,
+        warn: () => {},
+      });
+    }
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0]!)).toMatchObject({ body, pull_request: pull });
+    expect(sent[1]).toBe(sent[0]);
+    expect(handoffs).toBe(1);
+  }
+);
 
 test("a bound report can be corrected after Dispatch rejects its input", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });

@@ -155,3 +155,56 @@ func TestTaskReviewerReportReplaysImportedReceiptWithoutCommit(t *testing.T) {
 		t.Fatalf("retry = %+v, attempts = %+v, want original applied receipt %s without a commit", replayed, workflow.Attempts, old.ID)
 	}
 }
+
+func TestImportedSideReviewFinishesWithoutDecidingEitherPull(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	const repo, sideHead = "acme/widgets", "2222222222222222222222222222222222222222"
+	worker, sideWorker := rig.worker(t, "session-retained-reviewer"), rig.worker(t, "session-side-reviewer")
+	importID, planID, attempt, binding, sideAttempt := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	placement := func(pull int, head string) report.Placement {
+		return report.Placement{Workspace: "issue", PlaceKey: "default/review", Repository: repo, PullRequest: pull, Revision: head}
+	}
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "review", "role": "reviewer"}, {"id": "side", "role": "reviewer"},
+		}},
+		"attempts": []map[string]any{
+			{"id": attempt, "task": "review", "team_run": uuid.NewString(), "current": true, "legacy_task": "default", "legacy_place": 4,
+				"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding, "placement": placement(42, taskWorkflowHead)}}},
+			{"id": sideAttempt, "task": "side", "team_run": uuid.NewString(), "current": true,
+				"launches": []map[string]any{{"number": 1, "session": sideWorker.Token, "binding_id": uuid.NewString(), "placement": placement(77, sideHead)}}},
+		},
+	}
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 1)
+	facts := report.Facts{Summary: "Reviewed the assigned pull.", Verdict: "pass", Commit: sideHead,
+		Body:        `{"head":"2222222222222222222222222222222222222222","review":"Reviewed #77."}`,
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: 77}}
+	wantStatus(t, "a worker cannot attach a side review to the original launch", rig.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
+	submit := func() *report.Receipt {
+		response := rig.call(t, http.MethodPut, "/runs/"+attempt+"/report", rig.daemon,
+			report.Submission{Launch: 1, BindingID: binding, Session: worker.Token, Facts: facts})
+		receipt := decodeBody[report.Receipt](t, wantStatus(t, "retain the original review at its assigned pull", response, http.StatusOK))
+		if !receipt.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) || receipt.Status != report.Historical || !receipt.Facts.SameAs(facts) {
+			t.Fatalf("side review receipt = %+v, want the original launch and historical work on #77", receipt)
+		}
+		return &receipt
+	}
+	first, replay := submit(), submit()
+	if first.ID != replay.ID {
+		t.Fatalf("review report ids = %s and %s, want one original receipt", first.ID, replay.ID)
+	}
+	var retired bool
+	var reports int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select retired,
+		(select count(*) from workflow_run_reports where issue_key=$1 and run_id=$2::uuid)
+		from workflow_run_launches where issue_key=$1 and run_id=$2::uuid and launch=1`,
+		rig.issue.Key, attempt).Scan(&retired, &reports); err != nil || !retired || reports != 1 {
+		t.Fatalf("original reviewer launch retired=%t, reports=%d, error=%v", retired, reports, err)
+	}
+	for _, row := range rig.snapshot(t).Attempts {
+		if (row.ID == attempt || row.ID == sideAttempt) && (row.Decision != "" || row.Report != nil) {
+			t.Fatalf("the side report changed workflow decision for attempt %s: %+v", row.ID, row)
+		}
+	}
+}
