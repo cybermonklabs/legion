@@ -861,6 +861,176 @@ func TestTheCopySavesItsOwedQueuesOnce(t *testing.T) {
 	}
 }
 
+func TestTheCopyKeepsSearchUpkeepWorkAtTheMultiple(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "UPKEEP", 1)
+	writeSmallCopySource(t, database, "UPPRIV", 1)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	number := func(query string, args ...any) int64 {
+		t.Helper()
+		var n int64
+		if err := database.Pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return n
+	}
+	const privateText = "UpkeepPrivateSentinel7159"
+	exec(`update projects set visibility = 'private' where key = 'UPPRIV'`)
+	exec(`update issues set title = $1 where key = 'UPPRIV-1'`, privateText)
+	exec(`update search_upkeep_state set marking=false where id`)
+	exec(`delete from embedding_queue`)
+	exec(`delete from search_upkeep_mark_texts`)
+	exec(`delete from search_upkeep_marks`)
+	exec(`insert into embedding_queue
+		(kind,id,text_snapshot,content_hash,project_key,attempt_count,confirmed_failures,next_attempt_at,pending_since)
+		select 'issue',i.key,b.text,encode(sha256(convert_to(b.text,'UTF8')),'hex'),i.project_key,
+			4,2,'2025-02-03','2025-01-02'
+		from issues i cross join lateral (
+			select issue_embedding_text(i.title,issue_embedding_spec(i.key)) as text) b
+		where i.key = 'UPPRIV-1'`)
+	var window string
+	if err := database.Pool.QueryRow(ctx, `select id::text || '#waiting' from artifacts
+		where issue_key = 'UPPRIV-1' and is_primary`).Scan(&window); err != nil {
+		t.Fatal(err)
+	}
+	exec(`insert into embedding_queue
+		(kind,id,text_snapshot,content_hash,covers,project_key,attempt_count,confirmed_failures,
+			next_attempt_at,dead,dead_model,pending_since)
+		values ('document_block',$1,$2,encode(sha256(convert_to($2,'UTF8')),'hex'),
+			array['waiting'],'UPPRIV',7,6,'2025-04-05',true,'test-model','2025-03-04')`,
+		window, privateText+" queue-only text")
+	exec(`insert into search_upkeep_marks
+		(source,kind,key,title,version_id,spec_version,written_at)
+		select 'issue_text','issue',i.key,i.title,v.id,v.number,'2025-01-02'
+		from issues i join artifacts a on a.issue_key=i.key and a.is_primary
+		join artifact_versions v on v.artifact_id=a.id where i.key='UPPRIV-1'`)
+	exec(`insert into search_upkeep_marks (source,kind,key,title,written_at)
+		values ('issue_text','issue','UPPRIV-1',$1,'2024-12-01')`, privateText+" historical title")
+	exec(`insert into search_upkeep_mark_texts (mark_id,markdown)
+		select id,$1 from search_upkeep_marks where version_id is null`, privateText+" removed markdown")
+	exec(`insert into search_upkeep_enqueues (write_xid,written_at,kind,id,content_hash,outcome)
+		select pg_current_xact_id(),'2025-01-02',kind,id,content_hash,'queued'
+		from embedding_queue where kind='issue'`)
+	exec(`insert into search_upkeep_marks (source,kind,items)
+		values ('count','document_version',1),('count','component',1)`)
+	exec(`update search_upkeep_state set marking=true,activated_at='2025-01-01',
+		older_seen_at='2025-01-01',holder=gen_random_uuid(),ages_filled_at='2025-01-01',
+		ages_cursor=null where id`)
+	exec(`insert into duty_lease_generations (name,generation) values ('copy-upkeep-test',19)`)
+	queueCount := number(`select count(*) from embedding_queue`)
+	markCount := number(`select count(*) from search_upkeep_marks`)
+	if queueCount != 2 || markCount != 4 {
+		t.Fatalf("the source holds %d queue rows and %d marks, want 2 and 4", queueCount, markCount)
+	}
+
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 3, SkipMigrate: true, RecoveryPoint: time.Now().UTC().Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if len(rec.PrivateProjects) != 1 {
+		t.Fatalf("the copy names private projects %v, want one", rec.PrivateProjects)
+	}
+	if got := number(`select count(*) from embedding_queue`); got != 6 {
+		t.Errorf("the copy holds %d queued items, want the source's 2 at multiple 3", got)
+	}
+	if got := number(`select count(*) from search_upkeep_marks`); got != 10 {
+		t.Errorf("the copy holds %d marks, want three copies of each of the 3 replicated marks and one component mark", got)
+	}
+	if got := number(`select count(*) from search_upkeep_mark_texts t
+		join search_upkeep_marks m on m.id=t.mark_id
+		where m.source='issue_text' and m.version_id is null`); got != 3 {
+		t.Errorf("the copy holds %d joined historical markdown rows, want 3", got)
+	}
+	if got := number(`select count(*) from search_upkeep_marks m join issues i on i.key=m.key
+		join artifact_versions v on v.id=m.version_id join artifacts a on a.id=v.artifact_id
+		where m.source='issue_text' and m.title=i.title and a.issue_key=i.key`); got != 3 {
+		t.Errorf("the copy holds %d current text marks joined to their own title and version, want 3", got)
+	}
+	if got := number(`select count(*) from embedding_queue q join issues i on i.key=q.id
+		where q.kind='issue' and q.text_snapshot=issue_embedding_text(i.title,issue_embedding_spec(i.key))
+		and q.content_hash=encode(sha256(convert_to(q.text_snapshot,'UTF8')),'hex')
+		and q.attempt_count=4 and q.confirmed_failures=2 and not q.dead
+		and q.next_attempt_at-q.pending_since=interval '32 days'`); got != 3 {
+		t.Errorf("the copy holds %d joined issue queue rows with their text, hash and retry age intact, want 3", got)
+	}
+	if got := number(`select count(*) from embedding_queue q join artifacts a on a.id::text=split_part(q.id,'#',1)
+		where q.kind='document_block' and q.dead and q.dead_model='test-model'
+		and q.attempt_count=7 and q.confirmed_failures=6 and q.covers=array['waiting']
+		and q.next_attempt_at-q.pending_since=interval '32 days'
+		and q.content_hash=encode(sha256(convert_to(q.text_snapshot,'UTF8')),'hex')
+		and not exists(select from embeddings e where (e.kind,e.id)=(q.kind,q.id))`); got != 3 {
+		t.Errorf("the copy holds %d queue-only dead windows with their owner, hash, retry and age intact, want 3", got)
+	}
+	if got := number(`select count(*) from embeddings e join issues i on e.kind='issue' and e.id=i.key
+		where i.project_key=$1 and (e.embedding is null or e.embedded_hash is distinct from e.content_hash)`,
+		rec.PrivateProjects[0]); got != 3 {
+		t.Errorf("the copy holds %d still-pending issue vectors, want 3", got)
+	}
+	if got := number(`select count(*) from search_upkeep_window_ages a join embedding_queue q using(kind,id)`); got != 0 {
+		t.Errorf("the copy indexes %d queued windows as stored-window ages", got)
+	}
+	if got := number(`select count(*) from search_upkeep_enqueues e join embedding_queue q
+		on (q.kind,q.id,q.content_hash)=(e.kind,e.id,e.content_hash)
+		where e.written_at=q.pending_since`); got != 3 {
+		t.Errorf("the copy holds %d enqueue records joined to their queued text and age, want 3", got)
+	}
+	if got := number(`select count(*) from search_upkeep_state where id and marking
+		and activated_at is not null and ages_filled_at is not null
+		and holder is null and older_seen_at is null`); got != 1 {
+		t.Errorf("the copy holds %d active process-independent upkeep states, want 1", got)
+	}
+	if got := number(`select count(*) from search_upkeep_window_slots where slot between 0 and 65535`); got != 65536 {
+		t.Errorf("the copy holds %d lock slots, want 65536", got)
+	}
+	exec(`select search_upkeep_touch_slots(array[search_upkeep_slot('issue',$1)])`, rec.PrivateProjects[0]+"-1")
+	if got := number(`select count(*) from search_upkeep_window_slots
+		where slot=search_upkeep_slot('issue',$1) and touched>0`, rec.PrivateProjects[0]+"-1"); got != 1 {
+		t.Error("the copy's issue writer cannot touch its lock slot")
+	}
+	if got := number(`select generation from duty_lease_generations where name='copy-upkeep-test'`); got != 19 {
+		t.Errorf("the copy's fence generation is %d, want 19", got)
+	}
+	if got := number(`select (select count(*) from server_processes)
+		+(select count(*) from server_process_search_upkeep)`); got != 0 {
+		t.Errorf("the copy retained %d live process or process capability rows", got)
+	}
+	if got := number(`select count(*) from (
+		select text_snapshot as body from embedding_queue union all
+		select title from search_upkeep_marks union all
+		select markdown from search_upkeep_mark_texts
+		) t where body like '%' || $1 || '%'`, privateText); got != 0 {
+		t.Errorf("the copy retained private prose in %d upkeep rows", got)
+	}
+	if got := number(`select coalesce(sum(items),0)::bigint from (
+		select items from search_upkeep_counts where kind='document_version'
+		union all select items from search_upkeep_marks where source='count' and kind='document_version'
+		) t`); got != number(`select count(*) from artifact_versions`) {
+		t.Errorf("the upkeep base plus pending document count is %d, want the copied versions", got)
+	}
+	if got := number(`select coalesce(sum(items),0)::bigint from (
+		select items from search_upkeep_counts where kind='component'
+		union all select items from search_upkeep_marks where source='count' and kind='component'
+		) t`); got != number(`select count(*) from components`) {
+		t.Errorf("the upkeep base plus pending component count is %d, want the unmultiplied components", got)
+	}
+	exec(`insert into server_processes
+		(instance,signing_keys,schema_version,schema_creatable,embedder_identity,file_store,owner_lock_protocol)
+		values (gen_random_uuid(),'{copy-upkeep}',1,1,'test-model',false,1)`)
+	if got := number(`select count(*) from search_upkeep_state where not marking
+		and activated_at is null and older_seen_at is not null`); got != 1 {
+		t.Error("an older process's registration did not gate the copied upkeep state off")
+	}
+}
+
 func searchItemsByKind(t *testing.T, ctx context.Context, pool *store.Pool) map[string]int64 {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select kind, count(*) from search_items group by kind`)

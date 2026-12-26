@@ -418,6 +418,20 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		keyRenames[i] = copyRename{old: key, new: x.keys[key]}
 	}
 
+	var savedUpkeep bool
+	if err := tx.QueryRow(ctx, `select to_regclass($1) is not null`,
+		copyOwedSchema+".search_upkeep_items").Scan(&savedUpkeep); err != nil {
+		return nil, err
+	}
+	if savedUpkeep {
+		for _, rename := range keyRenames {
+			if _, err := tx.Exec(ctx, `update `+copyOwedSchema+`.search_upkeep_items
+				set id=regexp_replace(id,$1,$2,'g')`,
+				`(^|[^A-Za-z0-9])`+regexp.QuoteMeta(rename.old)+`(?=$|[^A-Za-z0-9])`, `\1`+rename.new); err != nil {
+				return nil, fmt.Errorf("rename saved search upkeep keys: %w", err)
+			}
+		}
+	}
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
@@ -453,6 +467,9 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects)); err != nil {
 		return nil, err
 	}
+	if err := x.rewriteSearchUpkeepIDs(ctx, tx); err != nil {
+		return nil, err
+	}
 	renamed := make([]string, len(keyRenames))
 	for i, r := range keyRenames {
 		renamed[i] = r.new
@@ -464,6 +481,53 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 	return x, finishRenamedPrivateIDs(ctx, database, renamed, reseed)
+}
+
+func (x *copyPrivateIDs) rewriteSearchUpkeepIDs(ctx context.Context, tx pgx.Tx) error {
+	var saved bool
+	if err := tx.QueryRow(ctx, `select to_regclass($1) is not null`,
+		copyOwedSchema+".search_upkeep_items").Scan(&saved); err != nil || !saved {
+		return err
+	}
+	if len(x.words) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `create temp table loadtest_upkeep_words (word text primary key) on commit drop`); err != nil {
+		return err
+	}
+	words := slices.Sorted(maps.Keys(x.words))
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_upkeep_words"}, []string{"word"},
+		pgx.CopyFromSlice(len(words), func(i int) ([]any, error) {
+			return []any{words[i]}, nil
+		})); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `select s.kind,s.id from `+copyOwedSchema+`.search_upkeep_items s
+		where exists(select from regexp_split_to_table(s.kind||' '||s.id,'[^[:alnum:]]+') t(word)
+			join pg_temp.loadtest_upkeep_words w using(word)) order by s.kind,s.id`)
+	if err != nil {
+		return err
+	}
+	type item struct{ kind, id string }
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (item, error) {
+		var i item
+		err := row.Scan(&i.kind, &i.id)
+		return i, err
+	})
+	if err != nil {
+		return err
+	}
+	for _, i := range items {
+		kind, id := x.text(i.kind), x.text(i.id)
+		if kind == i.kind && id == i.id {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `update `+copyOwedSchema+`.search_upkeep_items
+			set kind=$3,id=$4 where kind=$1 and id=$2`, i.kind, i.id, kind, id); err != nil {
+			return fmt.Errorf("rename saved search upkeep item: %w", err)
+		}
+	}
+	return nil
 }
 
 func finishRenamedPrivateIDs(ctx context.Context, database *store.Store, renamed, reseed []string) error {

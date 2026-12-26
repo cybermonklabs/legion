@@ -1,5 +1,7 @@
 package main
 
+const backfillSpacingSetting = "DISPATCH_TEST_CI_BACKFILL_SPACING"
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 121,
 	Settings: []setting{
