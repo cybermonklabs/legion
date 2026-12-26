@@ -171,7 +171,7 @@ func TestCIGapEpisodesCloseOnlyAtQuietChecks(t *testing.T) {
 		reading.now, reading.quiet = at, quiet
 		_, fresh, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, at)
+		}, at, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,7 +230,7 @@ func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 		reading.now = at
 		_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, at)
+		}, at, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -100,7 +100,7 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	epoch := r.streamEpoch()
 	if _, _, err := watchCIPosition(ctx, r.pool, bus.DispatchCIDurable, func(context.Context) (ciStreamReading, error) {
 		return ciStreamReading{epoch: epoch, consumerCreated: epoch, lastSeq: 35, delivered: 35}, nil
-	}, time.Now()); err != nil {
+	}, time.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := readCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
@@ -170,7 +170,7 @@ func TestAnUnchangedExpiredCopyPrefixDoesNotExtendTheGapTime(t *testing.T) {
 		t.Helper()
 		if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
 			return reading, nil
-		}, reading.now); err != nil {
+		}, reading.now, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -203,7 +203,7 @@ func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 			for _, epoch := range []int64{101, 202} {
 				_, _, err := watchCIPosition(ctx, pool, lane.durable, func(context.Context) (ciStreamReading, error) {
 					return ciStreamReading{epoch: epoch, consumerCreated: epoch, metadataOnly: true, lastSeq: 10}, nil
-				}, time.Now())
+				}, time.Now(), nil)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -832,7 +832,7 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 		}
 		return checked, err
 	}
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, read, time.Now())
+	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, read, time.Now(), c.tuning.observeWatch)
 	if errors.Is(err, errCIDurableGone) {
 		c.gone.Store(true)
 		return err

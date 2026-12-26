@@ -144,7 +144,7 @@ func ciPositionStart(reading ciStreamReading) uint64 {
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
-	now time.Time) (ciGapFinding, []ciGap, error) {
+	now time.Time, observe func(ciPosition, ciStreamReading, []ciGap)) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -239,7 +239,11 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	return finding, counted, tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	if err == nil && observe != nil {
+		observe(stored, reading, finding.gaps)
+	}
+	return finding, counted, err
 }
 
 const ciGapRecordedOutside = "recorded_outside_the_intake"
