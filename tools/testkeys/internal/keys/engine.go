@@ -22,11 +22,13 @@
 // stand in any source of the binary. What the dependencies link to is stored under their modules
 // and the names of the files that the build tags and the cgo mode chose.
 //
-// The key also holds the order in which the binary's packages initialize. Go's linker takes, at
-// each step, of the packages whose imports are all initialized, the one whose symbol name sorts
-// first (cmd/link/internal/ld/inittask.go), and a symbol name escapes some bytes of the path
-// (cmd/internal/objabi.PathToPrefix). A package of the repository in which nothing runs is left
-// out of that order.
+// The key also holds what fixes when each package's initialization code runs: every package of the
+// binary with the packages it imports, and for each of the repository's own packages whether the
+// compiler gives it an initialization task and which of its declarations that task runs, in order.
+// It records these inputs rather than the order Go's linker derives from them
+// (cmd/link/internal/ld/inittask.go), because whether a standard-library or dependency package has
+// a task is fixed by the Go version and the modules' checksums that every key already holds, and a
+// guess about code testkeys does not read could hide a change as easily as add one.
 //
 // The shape of a package is its source without the bodies of its functions, with the shapes of
 // what it imports, and is all that the summaries of its importers depend on. So an edit to a body

@@ -43,11 +43,14 @@ The rule has no case for a conversion, an embedded field, an alias, a type argum
 So a renamed local variable changes the key, and a new line break does not.
 A constant is hashed by its value.
 A variable with a `//go:embed` before it is hashed with every file its package embeds, whatever the patterns say.
+A `//line` or `/*line*/` directive is hashed into every later declaration in its file as well, because it shifts the source positions that the code after it reports through `runtime.Caller`.
 
 **Initializers.**
-A package-level variable is followed by its name alone only when its initializer is one of these forms, which run no code: a constant, `nil`, a function's name or literal, a composite literal of these with constant keys, the address of one, a constant or `nil` converted to a type, `new` of a type, or `make` of a type without a size.
+A package-level variable is followed by its name alone, its content in no key but those of the tests that read it, only when its initializer runs no code: a constant, `nil`, a function's name or literal, a composite literal of these with constant keys, the address of one, a constant or `nil` converted to a type, `new` of a type, or `make` of a type without a size.
 Any other initializer runs before every test, so it is in every key of the binary, with all that it mentions.
-The order in which packages and their initializers run is in the key too.
+A package initializes before every test, in an order Go derives from which packages import which and which have initialization code to run.
+The key records those inputs — each package's imports, and for the repository's own packages which declarations run or allocate at initialization, in order — not the order itself, which turns on code in the standard library and in dependencies that `testkeys` does not read.
+A map literal, `new` and `make` allocate, so each makes its package's initialization task although it runs no Go code.
 
 **Everything else is in every key of the binary:**
 
@@ -107,8 +110,9 @@ When an edit makes test A leave other state, A's key changes; the key of test B,
 Known limit: the full run of main after a merge runs all tests together, so a changed test that breaks an unchanged one through leftover state shows there, not on the pull request.
 The comparison that `ci` makes while nothing is skipped shows it as well: a test that fails although a stored pass covers its key is listed in the table by name.
 
-`ci` reports, for each target and with no effect on any key, the top-level tests that share state: two tests share state when both reach a package-level variable of the repository's own modules that the code of some top-level test writes directly.
-A use writes a variable directly when it, or a field, element or pointee reached from it, is assigned or incremented, has its address taken, receives or sends on a channel, is the first argument of `delete`, `clear`, `close`, `copy` or `append`, or is the receiver of a method whose pointer receiver takes its address.
+`ci` reports, for each target and with no effect on any key, the top-level tests that share state: two tests share state when both reach a package-level variable of the repository's own modules that the code of some top-level test writes.
+A use writes a variable when it, or a field, element or pointee reached from it, is assigned or incremented, has its address taken, receives or sends on a channel, or is the first argument of `delete`, `clear`, `close`, `copy` or `append`.
+A method call writes the variable it is called on when the method writes through its own receiver, or calls another method on it that does; a method of code the report cannot read writes it unless the method only locks a `sync.Mutex` or `sync.RWMutex` or reads a `sync/atomic` value with `Load`.
 The code a test runs is what the walk reaches from the test's own function, without what only a variable's initializer runs.
 The table gives the number of such groups, the tests in them and the largest, and lists the variables that join the most tests.
 
