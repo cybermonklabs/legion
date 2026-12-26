@@ -1,2 +1,2 @@
--- Run by hand outside a transaction. Reads can fall back to the narrower unread index.
+-- Run by hand outside a transaction after restoring the narrow indexes as described in the store README.
 drop index concurrently if exists user_threads_unread_covering;
