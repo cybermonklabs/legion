@@ -1,0 +1,7 @@
+kind: Changed
+body: |
+  Daemon contract entry `20261226112346_pod-update-admission-conflict` records scoped Codex selection and retained disk refusals for `POST /legion/v1/issues/pod-update`.
+  It also records the operator's claim spawn refusal when the selected issue conflicts with its admission.
+time: 2026-12-26T14:15:28Z
+custom:
+  Issue: VLX-6475

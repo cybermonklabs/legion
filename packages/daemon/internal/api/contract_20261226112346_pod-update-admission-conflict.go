@@ -10,6 +10,10 @@ package api
 // before admission. If the claims run no worker the round can ask and hold no round to return, it
 // answers `404 NO_POD`. A failed claim or admission read answers `500 POD_UPDATE_FAILED`.
 // These refusals carry the existing failure shape.
+//
+// `POST /legion/v1/operator/claims` answers 409 in its existing claim refusal shape
+// if scoped Codex admission disagrees with the selected issue when opening the
+// tree or admitting the claim. A failed admission read still answers 500.
 const podUpdateAdmissionConflictContract = 20261226112346
 
 func init() {

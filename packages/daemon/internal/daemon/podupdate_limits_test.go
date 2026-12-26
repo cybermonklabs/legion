@@ -236,6 +236,7 @@ func TestPodUpdateCancelsARestoredRoundWhenScopedSelectionIsRemoved(t *testing.T
 
 	next := rig.restart()
 	setPodUpdateCodexIssues(t, next.s)
+	next.rt.ScriptIssuePod(selected, next.pods[selected])
 	next.drifts(selected, limitDrift)
 	next.drifts(waiting, limitDrift)
 	if c := next.claimOf(selected, role); c.UpdateRound != next.round(selected) || c.UpdateSignalledAt == nil || podOf(c.Locator) != next.pods[selected] {

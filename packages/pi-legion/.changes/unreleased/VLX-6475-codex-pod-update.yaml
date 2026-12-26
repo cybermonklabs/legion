@@ -1,0 +1,6 @@
+kind: Changed
+body: |
+  The controller's pod replacement tool explains how to resolve a scoped Codex selection conflict or incompatible retained disk.
+time: 2026-12-26T14:15:28Z
+custom:
+  Issue: VLX-6475

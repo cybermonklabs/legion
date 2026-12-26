@@ -162,6 +162,16 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
+// IssuePodProcessState describes the Pod with a requested UID.
+type IssuePodProcessState uint8
+
+const (
+	IssuePodProcessUnread IssuePodProcessState = iota
+	IssuePodProcessAvailable
+	IssuePodProcessUnavailable
+	IssuePodProcessAbsent
+)
+
 type MemoryKillReportWaiter interface {
 	WaitMemoryKillReports()
 }
