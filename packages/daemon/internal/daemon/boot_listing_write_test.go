@@ -812,6 +812,26 @@ func TestBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T) {
 	}
 }
 
+func TestNativeBootProjectsARecordedFoldWithoutAnotherCloseReceipt(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{commentEvent(2), committedFoldEvent(), editEvent(4, "person", record.DoneStatus)}
+	w, client, _ := writeBoard(t, record.DoneStatus, 4, events, nil)
+	client.issues = make(map[string]dispatch.Issue, len(client.listed))
+	for _, summary := range client.listed {
+		client.issues[summary.Key] = summary.Issue()
+	}
+	check, task, defect := seedChildAwaitingFold(t, w, record.DoneStatus)
+	for range 2 {
+		if err := w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+			t.Fatalf("native admission after the committed fold: %v", err)
+		}
+	}
+	if client.logReads[writeChild] != 1 {
+		t.Fatalf("two native boot reconciliations read %d child event logs, want exactly one", client.logReads[writeChild])
+	}
+	requireFoldedChild(t, w, 4, check, task, defect)
+}
+
 func TestLiveProjectsARecordedFoldAfterTheActorLeaves(t *testing.T) {
 	t.Parallel()
 	w, _, _ := writeBoard(t, record.DoneStatus, 4, nil, nil)

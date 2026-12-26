@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -56,7 +58,8 @@ func (c *heldMergeChild) verification() string {
 
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its subtests watch liveSettle's 3 s for what must not happen.
 func TestHeldMergeCloseLive(t *testing.T) {
-	r := newHeldMergeCloseLive(t)
+	r := newHeldMergeCloseLive(t, false)
+	r.awaitBootFact()
 	r.run("a-the-done-stands-the-held-merged-child-in-verifying", r.doneStandsItInVerifying)
 	r.run("b-a-child-whose-check-passes-closes-on-its-checks", r.passingCheckClosesIt)
 	r.run("c-a-check-with-no-pass-keeps-it-in-verifying-and-close-wait-md-names-it", r.checkWithNoPassKeepsItWaiting)
@@ -68,11 +71,11 @@ func TestHeldMergeCloseLive(t *testing.T) {
 
 //nolint:paralleltest // The live proof owns the fixture's NATS stream and daemon log.
 func TestCommittedFoldLeavesTheChecksAndTheParentLive(t *testing.T) {
-	r := newHeldMergeCloseLive(t)
+	r := newHeldMergeCloseLive(t, true)
 	r.run("g-the-committed-fold-leaves-the-checks-and-the-parents-session-in-place", r.foldLeavesTheChecksAndParent)
 }
 
-func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
+func newHeldMergeCloseLive(t *testing.T, nativeFold bool) *heldMergeCloseLive {
 	t.Helper()
 	r := &heldMergeCloseLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/held-merge-close.sh", heldMergeCloseBase,
 		"the root whose children merge before their architect's done")}
@@ -88,13 +91,45 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	r.cfg.Projects[r.cfg.Project] = project
 	r.serveGitHub(&liveGitHub{sha: heldMergeCloseHead})
 	r.seed()
+	if nativeFold {
+		r.board.feed(r.folded.key, r.folded.seq)
+		r.serveFoldWorkflows()
+	}
 	r.boot(nil)
 	r.architect = r.register(claim.RoleArchitect, heldMergeCloseArchitect)
 	r.architect.ready()
 	r.note("the root's architect is registered and ready as session %s on the launch this boot made for the claim the fixture left mid-launch",
 		r.architect.session)
-	r.awaitBootFact()
 	return r
+}
+
+func (r *heldMergeCloseLive) serveFoldWorkflows() {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		key := issueOfDispatchPath(req.URL.Path)
+		if req.Method != http.MethodGet || key == "" || req.URL.Path != "/api/v2/issues/"+key+"/workflow" {
+			r.board.ServeHTTP(w, req)
+			return
+		}
+		r.board.mu.Lock()
+		issue, present := r.board.issues[key]
+		revision := r.board.lastSeq(key)
+		r.board.mu.Unlock()
+		if !present {
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		err := json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{
+			Issue: key, Project: r.cfg.Project, Revision: revision, Status: issue.status,
+			Open: issue.status != record.DoneStatus, Labeled: issue.handed,
+			Plan: &dispatch.WorkflowPlan{ID: "plan-" + key, Generation: 1, Source: "owner"},
+		})
+		if err != nil && !clientGone(req, err) {
+			r.t.Errorf("write the workflow snapshot of %s: %v", key, err)
+		}
+	}))
+	r.t.Cleanup(server.Close)
+	r.cfg.DispatchURL = server.URL
 }
 
 func (r *heldMergeCloseLive) seed() {
@@ -440,8 +475,6 @@ func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
 
 func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 	c := r.folded
-	r.opensAndMerges(c)
-	r.stillHeld("g-held-before-fold", c)
 	ctx := r.t.Context()
 	checks := []record.WaitCheck{
 		{ID: "ci-build", When: "after_merge", Answer: "no", Reason: "no_result"},
@@ -449,6 +482,12 @@ func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 	}
 	var defect int64
 	r.write("the child's independent unfinished checks and open defect", func(tx pgx.Tx) error {
+		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: c.key, Repo: liveRepo, Number: c.number, Branch: claim.IssueBranch(c.key),
+			HeadSHA: c.head, MergeSHA: c.merge, Base: r.base, State: record.PullRequestMerged,
+		}); err != nil {
+			return err
+		}
 		issue, err := r.records.Issue(ctx, tx, c.key)
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the child before folding: %v", err)
@@ -481,9 +520,10 @@ func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 		"disposition": "cancelled", "folded_into": r.key, "reason": "The parent carries the remaining checks.",
 		"actor": actor, "request_id": nil,
 	})
-	if got := r.issue(c.key); got.Phase != phase.Done || got.Status != record.DoneStatus || got.Slot != nil || got.Generation != 1 {
-		r.fails("g-committed-fold-leaves-child", "%s with slot %v, want done without a slot in generation 1", describeChild(c, got), got.Slot)
-	}
+	testwait.Eventually(r.t, "the native issue receiver applies the committed fold", func() bool {
+		got := r.issue(c.key)
+		return got.Phase == phase.Done && got.Status == record.DoneStatus && got.Slot == nil && got.Generation == 1
+	}, testwait.Span(heldMergeCloseWait))
 	r.statusRowsRan(c)
 	if written := r.board.statusWritesOf(c.key); len(written) != 0 {
 		r.fails("g-no-corrective-status", "the board took writes %v, want none", written)
@@ -606,12 +646,15 @@ func (r *heldMergeCloseLive) publishIssue(c *heldMergeChild, status string, acto
 	}
 	if closeMark != nil {
 		payload["close"] = closeMark
+		r.board.sequence(c.key, heldMergeCloseRank, c.seq)
 	}
 	eventID := r.publishDispatch("notifications.dispatch.issue."+c.key+"."+kind, map[string]any{
 		"issue_key": c.key, "project": r.cfg.Project, "seq": c.seq, "type": kind,
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
 	})
-	r.processed("dispatch", eventID, fmt.Sprintf("Dispatch's %s event of %s at %s", kind, c.key, status))
+	if closeMark == nil {
+		r.processed("dispatch", eventID, fmt.Sprintf("Dispatch's %s event of %s at %s", kind, c.key, status))
+	}
 	r.note("drove Dispatch's %s envelope of %s: %s under %s, actor %s %s, sequence %d", kind, c.key, status, r.key, actor["kind"], actor["id"], c.seq)
 }
 

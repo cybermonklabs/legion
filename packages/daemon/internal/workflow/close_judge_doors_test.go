@@ -270,6 +270,7 @@ var closeDoorSites = map[string]string{
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
 	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",
+	"leaveFoldedChild: endTaskWithLeave":                        "b: project a committed cancellation and leave its unfinished tasks",
 	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
