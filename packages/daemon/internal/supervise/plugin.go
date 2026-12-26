@@ -57,6 +57,16 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
 	if m.held == nil {
+		if task, err := m.taskProcessHeld(ctx); task || err != nil {
+			if err != nil {
+				return err
+			}
+			if err := m.endTaskProcessForRecovery(ctx, endStalePlugin); err != nil {
+				return err
+			}
+			m.claim.PluginRelaunchFor = m.deps.PluginContract
+			return m.suspendEndedTaskProcess(ctx)
+		}
 		if err := m.checkLaunch(ctx); err != nil {
 			return err
 		}
@@ -222,14 +232,17 @@ func (m *Machine) gatePluginTask(p Delivery) bool {
 	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
 		return false
 	}
-	if m.floorHeld == p.ID || m.claim.UpdateRound != "" {
+	if m.floorHeld == p.ID {
 		return true
 	}
 	m.floorHeld = p.ID
 	if why := m.floorHoldReason(p.MinPluginContract); why != "" {
 		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
 			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "why", why)
+		return true
 	}
+	m.log.Info("supervise: a plugin floor holds the pending task back from this session's older plugin; it goes with the relaunch that brings a plugin at the floor",
+		"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract)
 	return true
 }
 

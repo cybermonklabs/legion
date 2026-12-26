@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -75,6 +76,7 @@ type rigOptions struct {
 	dispatchBinary      string
 	dispatchGitHub      string
 	dispatchEnv         []string
+	withoutDesignGate   bool
 }
 
 type rig struct {
@@ -143,6 +145,9 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 
 	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
 	cfg := workflowConfig(t, r.nats.url)
+	if opts.withoutDesignGate {
+		cfg.Gates.Design = config.DesignGateOff.Steps()
+	}
 	if opts.project != "" {
 		settings := cfg.Projects[cfg.Project]
 		delete(cfg.Projects, cfg.Project)

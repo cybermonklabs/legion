@@ -375,6 +375,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.StalledTreeNotice = v }),
 		},
 		{
+			Name: "goal_check_interval_minutes", Default: "`60`", RequiredBy: "no",
+			Description: "How many minutes apart the daemon wakes a root's architect for its goal check while the root's goal is open; decimals allowed.",
+			Read:        reads(readMinutes, func(f *fileConfig, v *time.Duration) { f.GoalCheckInterval = v }),
+		},
+		{
 			Name: "pod_update_max_open_rounds", Default: "no limit at all: the daemon opens a round for any number of issues at once", RequiredBy: "no",
 			Description: "How many issues may hold an open pod-update round at once, a round being the ask, to each role of its issue that it waits for, to push its work, let its subagents and background jobs finish or stop them, push what they made and wait.",
 			Read:        reads(roundCap, func(f *fileConfig, v *int) { f.PodUpdateMaxOpenRounds = v }),
@@ -406,12 +411,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "prompt_failure_limit", RequiredBy: "no",
-			Description: "How many prompts a worker may acknowledge without taking a turn before the daemon fails its claim.",
+			Description: "How many prompts in a row a worker may acknowledge without taking a turn or answering before the daemon retires its process; a prompt the worker answered is not counted and ends the run. It is also how many sends of one task may fail with an answer other than a busy answer before the issue's architect is told, once for the task, with a worker-stalled notice.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.PromptFailureLimit }},
 		},
 		{
 			Name: "prompt_retire_limit", RequiredBy: "no",
-			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn before the daemon fails its claim.",
+			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn or answering before the daemon fails its claim; an answer leaves the count as it is, and it goes back to zero only when a turn starts, when the pending task is delivered (a turn took it), or when a production check look's report is recorded.",
 			Positive:    &positiveKey{Value: 2, Count: func(c *Config) *int { return &c.PromptRetireLimit }},
 		},
 		{
@@ -579,7 +584,7 @@ var nestedKeys = []memberGroup{
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
 			Description: "Who works the production check a merge closing one of this project's issues opens: `tester`, who takes its first look in the live session while the issue's other claims retire, or `off`, which opens none."},
 		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
-			Description: "The review this project's reviewer submits on GitHub: `approve`, whose APPROVE or REQUEST_CHANGES decides its review round, or `comment`, a COMMENT that decides nothing, under which the reviewer's completion carries its verdict, the merger asks the reviewer for no approval and no review of the review App decides a round. This release refuses `comment`: its reviewer cannot yet send a verdict at its completion, so no review would decide a round."},
+			Description: "The review this project's reviewer submits on GitHub. `approve` submits an approval or a request for changes. `comment` submits a COMMENT. In both modes the reviewer reports a pass or fail for the reviewed revision to Dispatch."},
 		{Name: "slack_channels", Default: "no channel's mentions reach the project", RequiredBy: "no",
 			Description: "The Slack channels whose mentions of the Legion app reach this project's controller, which answers in the thread; it needs `controller: daemon` and the secrets broker, and a channel belongs to one project."},
 		{Name: "watched_workflows", Default: "", RequiredBy: "no",

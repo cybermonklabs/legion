@@ -11,11 +11,10 @@
         "superseded"
       ],
       "type": "string"
+    },
+    "task_wait": {
+      "$ref": "#/components/schemas/TaskWaitProof"
     }
   },
-  "required": [
-    "answer_event_id",
-    "disposition"
-  ],
   "type": "object"
 }

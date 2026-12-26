@@ -14,6 +14,7 @@ func TestAMergeOwedAfterAnotherCarriedEffectOfItsStepStartsItsMerger(t *testing.
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"test-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+	ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", "test-b")
 	mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 	pullA := f.pulls["a"]
 	pullA.State, pullA.MergeSHA, pullA.Base, pullA.MergedAt = record.PullRequestMerged, "merge-a", "main", stepClock.Add(time.Hour)

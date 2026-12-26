@@ -26,6 +26,12 @@ type Store interface {
 
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	GoalCheckOf(ctx context.Context, tx pgx.Tx, issue string) (*GoalCheck, error)
+	GoalChecks(ctx context.Context, tx pgx.Tx, project string) (map[string]GoalCheck, error)
+	PutGoalCheck(ctx context.Context, tx pgx.Tx, goal GoalCheck) error
+	EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedGoalNotice, error)
+	EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) ([]DroppedGoalNotice, error)
+	GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string, except int64) (bool, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
@@ -56,7 +62,7 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
 	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
-	ResumeStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
+	ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error)
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
@@ -114,6 +120,8 @@ type Store interface {
 	PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error)
 
 	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
+
+	HeldCheckStateSeqs(ctx context.Context, tx pgx.Tx, issue string) (HeldCheckStateSeqs, error)
 
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error
 
@@ -224,6 +232,7 @@ type Store interface {
 	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
 
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 
 	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
@@ -349,6 +358,7 @@ type Store interface {
 
 	RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error)
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
+	WaitEndCauses(ctx context.Context, tx pgx.Tx, project string, runs []Run) (map[StepRef]string, error)
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
 
 	LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error)
@@ -411,11 +421,14 @@ type Store interface {
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
+	PutTaskSteps(ctx context.Context, tx pgx.Tx, task TaskID, steps []PlanStep) error
+	TaskRan(ctx context.Context, tx pgx.Tx, task TaskID) (bool, error)
 
 	PutPlanRoles(ctx context.Context, tx pgx.Tx, issue string, generation uint64, version int, roles []PlanRole) error
 
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
 	HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
+	PlanVersionsInUse(ctx context.Context, tx pgx.Tx, keys []string) (map[string]PlanVersion, error)
 
 	PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error)
 
@@ -437,6 +450,8 @@ type Store interface {
 	EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
+	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
+	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 
 	DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
@@ -548,7 +563,8 @@ type Store interface {
 
 	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
 
-	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
+	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error
+	RaiseCheckStatesSerial(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error
 
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
 
@@ -671,17 +687,6 @@ type Store interface {
 
 	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 
-	PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error)
-	StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (*StatusWriteID, error)
-	StatusWriteByID(ctx context.Context, tx pgx.Tx, writeID string) (*StatusWriteID, error)
-
-	MatchStatusWrite(ctx context.Context, tx pgx.Tx, writeID string, seq int64) error
-
-	BumpStatusWriteKey(ctx context.Context, tx pgx.Tx, row int64, leaseToken string) (bool, error)
-
-	OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string, seq int64) (bool, error)
-
-	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
 	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
 	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
@@ -695,8 +700,6 @@ type Store interface {
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
 
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error
-
-	DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error
 
 	DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error)
 

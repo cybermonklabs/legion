@@ -136,6 +136,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		if strip < entryNumber(stepRunWaitsContract) {
 			owed.Wait = nil
 		}
+		if strip < entryNumber(owedWorkIdContract) {
+			owed.WorkID = ""
+		}
 		return owed, took
 	case AnswerState:
 		state, isState := body.(State)
@@ -194,6 +197,16 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(runningStepContract) {
 			taken = withoutRunningSteps(taken)
+		}
+		if strip < entryNumber(planRegisterAttemptsContract) {
+			taken.Plan.Attempts = nil
+		}
+		if strip < entryNumber(taskPlanRegistrationContract) {
+			taken.Plan.Tasks = slices.Clone(taken.Plan.Tasks)
+			for i := range taken.Plan.Tasks {
+				task := &taken.Plan.Tasks[i]
+				task.Role, task.Agent, task.Model = "", "", ""
+			}
 		}
 		return taken, took
 	case AnswerRegister:

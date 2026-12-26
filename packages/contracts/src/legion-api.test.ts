@@ -89,6 +89,7 @@ import {
   LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
+  LegionTaskTakeResponse,
   LegionTurnOutcomeResponse,
   LegionWaitNewsResponse,
   LegionWaitResponse,
@@ -165,6 +166,40 @@ test("a completion carries its handoff report as the text of one JSON object wit
 });
 
 test("a review submission answer names the review and its head", () => {
+test("a review submission names its event, a body for every event but approve, its inline comments and the pull request it is of", () => {
+  const approve = { grantId: "grant", event: "approve", body: "" } as const;
+  expect(LegionReviewSubmitRequest.parse(approve)).toEqual(approve);
+  const changes = {
+    grantId: "grant",
+    event: "request_changes" as const,
+    body: "The test misses the empty case.",
+    head: "b".repeat(40),
+    comments: [
+      { path: "src/a.ts", line: 3, side: "RIGHT" as const, body: "This branch never runs." },
+      { path: "src/b.ts", line: 1, body: "Name the case." },
+    ],
+    pullRequest: { repo: "acme/widgets", number: 1247 },
+  };
+  expect(LegionReviewSubmitRequest.parse(changes)).toEqual(changes);
+  const sha256 = { ...changes, head: "b".repeat(64) };
+  expect(LegionReviewSubmitRequest.parse(sha256)).toEqual(sha256);
+  const refused = [
+    { ...approve, event: "dismiss" },
+    { ...changes, body: " \t\n" },
+    { ...changes, event: "comment", body: "" },
+    { ...changes, comments: [{ path: "src/a.ts", line: 0, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, side: "MIDDLE", body: "x" }] },
+    { ...changes, comments: [{ line: 3, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, body: "x", position: 4 }] },
+    { ...changes, pullRequest: { repo: "acme/widgets" } },
+    { ...changes, pullRequest: { repo: "acme/widgets", number: 0 } },
+    { ...changes, head: "b".repeat(63) },
+    { ...changes, head: "B".repeat(64) },
+    { ...approve, footer: "<!-- legion: {} -->" },
+  ];
+  for (const body of refused) {
+    expect(LegionReviewSubmitRequest.safeParse(body).success, JSON.stringify(body)).toBeFalse();
+  }
   const answer = { reviewId: 3021984, head: "b".repeat(40) };
   expect(LegionReviewSubmitResponse.parse(answer)).toEqual(answer);
 });
@@ -256,6 +291,7 @@ const schemas: Record<string, z.ZodType> = {
   "turn-outcome.json": LegionTurnOutcomeResponse,
   "release-records.json": LegionReleaseRecordsResponse,
   "owed.json": LegionOwedResponse,
+  "owed-work-id.json": LegionOwedResponse,
   "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
@@ -288,6 +324,7 @@ const schemas: Record<string, z.ZodType> = {
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
   "plan-register.json": LegionPlanRegisterResponse,
+  "plan-register-cancellations-request.json": legionApi.LegionPlanRegisterRequest,
   "task-stop.json": LegionEmptyResponse,
   "project-pause.json": LegionProjectPauseResponse,
   "project-resume.json": LegionProjectResumeResponse,
@@ -566,6 +603,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
   "claim-task": [LegionClaimTaskResponse],
+  "task-take": [LegionTaskTakeResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
@@ -1254,6 +1292,18 @@ test("a failed step's completion names the step its task returns to", () => {
   }
 });
 
+test("register_plan keeps exact cancellation names and reasons and permits legacy requests", () => {
+  const request = fixtureBody("plan-register-cancellations-request.json");
+  const { cancellations, ...legacy } = request;
+  expect(legionApi.LegionPlanRegisterRequest.parse(request).cancellations).toEqual(cancellations);
+  expect(legionApi.LegionPlanRegisterRequest.parse(legacy)).toEqual(legacy);
+  for (const invalid of [{ task: "drop" }, { reason: "duplicate" }, { task: "drop", reason: "" }]) {
+    expect(
+      legionApi.LegionPlanRegisterRequest.safeParse({ ...legacy, cancellations: [invalid] }).success
+    ).toBeFalse();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("register_plan answers what its version added and each task with its steps, its needs and the act it runs", () => {
   expect(LegionPlanRegisterResponse.parse(fixture("plan-register.json"))).toEqual({
@@ -1272,6 +1322,13 @@ test("register_plan answers what its version added and each task with its steps,
   });
   const none = { plan: { version: 1, tasks: [{ id: "a", steps: [] }] } };
   expect(LegionPlanRegisterResponse.parse(none)).toEqual(none);
+  const typedTask = {
+    plan: {
+      version: 1,
+      tasks: [{ id: "a", role: "implementer", agent: "deep", model: "opus", steps: [], needs: [] }],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(typedTask)).toEqual(typedTask);
   const several = {
     plan: {
       version: 2,
@@ -1320,6 +1377,32 @@ test("register_plan answers what its version added and each task with its steps,
   }
   expect(
     LegionPlanRegisterResponse.safeParse({ plan: { version: 0, tasks: none.plan.tasks } }).success
+  ).toBeFalse();
+});
+
+test("claim task authorizes one exact launch with its boot and delivery proof", () => {
+  const proof = {
+    bootToken: "worker-boot",
+    generation: 2,
+    deliveryId: "exact-delivery",
+    taskLaunch: {
+      issue: "LEGION-208",
+      task: "work",
+      attempt: "a588558f-d05e-494c-8a94-4e2af0de0cf7",
+      launch: 3,
+    },
+  };
+  expect(LegionClaimTaskRequest.parse(proof)).toEqual(proof);
+  expect(LegionClaimTaskResponse.parse({ task: "", deliveryId: proof.deliveryId })).toEqual({
+    task: "",
+    deliveryId: proof.deliveryId,
+  });
+  expect(LegionClaimTaskRequest.safeParse({ ...proof, sessionId: "ses_208" }).success).toBeFalse();
+  expect(LegionClaimTaskRequest.safeParse({ ...proof, generation: 0 }).success).toBeFalse();
+  expect(LegionClaimTaskRequest.safeParse({ ...proof, taskLaunch: undefined }).success).toBeFalse();
+  expect(
+    LegionClaimTaskRequest.safeParse({ ...proof, taskLaunch: { ...proof.taskLaunch, launch: 0 } })
+      .success
   ).toBeFalse();
 });
 
@@ -1641,6 +1724,34 @@ test("every request the plugin sends parses and names its required fields", () =
   }
 });
 
+test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pullRequest: 42,
+    head: "51de000000000000000000000000000000000042",
+  };
+  expect(LegionReviewAssignRequest.safeParse(request).success).toBeTrue();
+  for (const field of ["grantId", "issue", "repo", "head"] as const) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+  const sha256Head = `51de${"0".repeat(58)}46`;
+  expect(LegionReviewAssignRequest.safeParse({ ...request, head: sha256Head }).success).toBeTrue();
+  for (const head of [
+    "51de0000",
+    "51DE000000000000000000000000000000000042",
+    sha256Head.slice(0, 63),
+    sha256Head.toUpperCase(),
+  ]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, head }).success).toBeFalse();
+  }
+  for (const pullRequest of [0, -1, 4.2]) {
+    expect(LegionReviewAssignRequest.safeParse({ ...request, pullRequest }).success).toBeFalse();
+  }
+  expect(LegionReviewAssignRequest.safeParse({ ...request, reason: "why" }).success).toBeFalse();
+});
+
 test("a defect answer is read with every field optional and its state as a word", () => {
   const recorded = { defect: "41", state: "recorded", nextChange: 4 };
   for (const state of ["recorded", "same", "joined", "a_later_word"]) {
@@ -1865,6 +1976,27 @@ test("what a claim owes names its work exactly when it owes some", () => {
   ).toBeFalse();
   expect(LegionOwedResponse.safeParse({ owes: false }).success).toBeFalse();
   expect(LegionOwedResponse.safeParse({ work: "" }).success).toBeFalse();
+});
+
+test("what a claim owes may name its work by a workId, and only owed work carries one", () => {
+  const older = { owes: true, work: "the testing phase of LEGION-208" };
+  const olderParsed = LegionOwedResponse.safeParse(older);
+  expect(olderParsed.error?.issues ?? []).toEqual([]);
+  expect(olderParsed.data).toEqual(older);
+  expect(olderParsed.data?.workId).toBeUndefined();
+  expect(LegionOwedResponse.safeParse({ owes: false, work: "" }).success).toBeTrue();
+
+  const identified = { ...older, workId: "work-7c2e" };
+  const parsed = LegionOwedResponse.safeParse(identified);
+  expect(parsed.error?.issues ?? []).toEqual([]);
+  expect(parsed.data).toEqual(identified);
+  expect(parsed.data?.workId).toBe("work-7c2e");
+
+  const unowed = LegionOwedResponse.safeParse({ owes: false, work: "", workId: "work-7c2e" });
+  expect(unowed.success).toBeFalse();
+  expect(unowed.error?.issues.map((issue) => issue.path.join("."))).toEqual(["workId"]);
+  expect(LegionOwedResponse.safeParse({ ...older, workId: "" }).success).toBeFalse();
+  expect(LegionOwedResponse.safeParse({ ...older, workId: 7 }).success).toBeFalse();
 });
 
 // If this test fails because it is brittle, delete it.

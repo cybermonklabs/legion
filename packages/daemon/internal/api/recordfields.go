@@ -38,6 +38,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "a path on the pod's own disk, which the operator's tools open and no agent reads of another seat"},
 	{Field: "AnsweredModel", Column: ColumnWithheld,
 		Reason: "the model a retired claim's machine named last, kept for the daemon's own record of a step that ends after the machine is evicted; no claim view carries it"},
+	{Field: "TaskModelAnswer", Column: ColumnWithheld, Reason: "the supervisor carries the exact authenticated model observation to its launch row; claim views do not carry that write"},
 	{Field: "CompletedPhase", Column: ColumnWithheld,
 		Reason: "the supervisor's durable evidence for deciding whether a phase resume is owed; no claim view carries this internal fence"},
 	{Field: "WorkRevision", Column: ColumnWithheld, Reason: BookkeepingReason},

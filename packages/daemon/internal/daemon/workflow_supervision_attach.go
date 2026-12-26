@@ -55,8 +55,10 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	if w.taskIssues != nil {
 		runner.readAffectedIssue = w.readAffectedTaskIssue
+		runner.releaseOutsideForTeam = w.releaseExecutingTeamTasks
 	}
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
+	runner.requestClose = w.requestClose
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}

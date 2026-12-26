@@ -159,17 +159,20 @@ var (
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
 	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
-	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI     = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended      = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput      = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound     = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput     = both("COMPONENTS_INPUT", http.StatusBadRequest)
-	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DecisionBlockInBody = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
-	DecisionChanged     = both("DECISION_CHANGED", http.StatusConflict)
+	BrokerUnavailable           = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous              = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended              = both("CHECK_CONTENDED", http.StatusConflict)
+	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict)
+	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict)
+	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict)
+	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended              = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput              = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound             = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput             = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	DatabaseUnavailable         = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DecisionBlockInBody         = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
+	DecisionChanged             = both("DECISION_CHANGED", http.StatusConflict)
 	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
 	// write of new text to an issue's decisions document once it is retired (api's
 	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
@@ -181,6 +184,7 @@ var (
 	DeployCommitUnknown    = both("DEPLOY_COMMIT_UNKNOWN", http.StatusBadRequest)
 	DeployInput            = both("DEPLOY_INPUT", http.StatusBadRequest)
 	DeployNotNewest        = both("DEPLOY_NOT_NEWEST", http.StatusConflict)
+	DeploysOnlyToken       = both("DEPLOYS_ONLY_TOKEN", http.StatusForbidden)
 	// DocNewerContent means the stored tree holds something this build does not know: a node,
 	// mark or typed block that the schema does not name, an undeclared typed-block attribute
 	// or a value its enum does not list. A newer build may have written it during a release.
@@ -403,6 +407,14 @@ var (
 	IssueChanged   = both("ISSUE_CHANGED", http.StatusConflict)
 	IssueClaimed   = both("ISSUE_CLAIMED", http.StatusConflict)
 	IssueClosed    = both("ISSUE_CLOSED", http.StatusConflict)
+	// IssueChecksNotPassing refuses a close while a merged issue has a check that does not pass.
+	IssueChecksNotPassing = both("ISSUE_CHECKS_NOT_PASSING", http.StatusConflict)
+	// IssueChecksUnreadable asks the client to retry when failed reads are the only reason to refuse the close.
+	IssueChecksUnreadable = both("ISSUE_CHECKS_UNREADABLE", http.StatusServiceUnavailable)
+	// IssueChecksChanged asks for a retry when the stored inputs to the close keep changing.
+	IssueChecksChanged = both("ISSUE_CHECKS_CHANGED", http.StatusServiceUnavailable)
+	// IssueCloseBasisChanged asks the caller to save a change of comparison basis separately.
+	IssueCloseBasisChanged = both("ISSUE_CLOSE_BASIS_CHANGED", http.StatusConflict)
 	// IssueNotFound also answers a caller that cannot see an issue, as AskNotFound (NotFound under
 	// /api/v1) and ThreadNotFound answer one that cannot see an ask: the status, body and headers
 	// of a row that does not exist, with nothing written (withinSeenTarget in api's
@@ -1025,11 +1037,25 @@ var (
 	RunReportConflict   = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 	WorkflowWaitMissing = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound)
 
+	CloseInput           = v2Only("CLOSE_INPUT", http.StatusBadRequest)
+	CloseCallerForbidden = v2Only("CLOSE_CALLER_FORBIDDEN", http.StatusForbidden)
+	CloseRevisionStale   = v2Only("CLOSE_REVISION_STALE", http.StatusConflict)
+	CloseChildOpen       = v2Only("CLOSE_CHILD_OPEN", http.StatusConflict)
+	ClosePullRequestOpen = v2Only("CLOSE_PULL_REQUEST_OPEN", http.StatusConflict)
+	CloseDeliveryMissing = v2Only("CLOSE_DELIVERY_MISSING", http.StatusConflict)
+	CloseCheckFailed     = v2Only("CLOSE_CHECK_FAILED", http.StatusConflict)
+	CloseCheckPending    = v2Only("CLOSE_CHECK_PENDING", http.StatusConflict)
+	CloseDefectOpen      = v2Only("CLOSE_DEFECT_OPEN", http.StatusConflict)
+	CloseAskOpen         = v2Only("CLOSE_ASK_OPEN", http.StatusConflict)
+	CloseRequestReused   = v2Only("CLOSE_REQUEST_REUSED", http.StatusConflict)
+
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
 	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
 	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
 	GoingPlanNotFound        = v2Only("GOING_PLAN_NOT_FOUND", http.StatusNotFound)
+	GoingPlanChanged         = v2Only("GOING_PLAN_CHANGED", http.StatusConflict)
+	GoingPlanReviewInput     = v2Only("GOING_PLAN_REVIEW_INPUT", http.StatusBadRequest)
 	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
 	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
 	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)

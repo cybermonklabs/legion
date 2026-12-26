@@ -3,18 +3,21 @@ package workflowstore
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func taskPlan(tasks []PlanTask) bool {
 	return slices.ContainsFunc(tasks, func(task PlanTask) bool {
 		return task.Role != "" || task.Type != "" || task.Agent != "" || task.Model != "" ||
-			task.Attests != nil || task.Workspace != nil || task.Merges != nil || task.Repository != "" || task.PullRequest != 0
+			task.Attests != nil || task.Workspace != nil || task.Merges != nil || task.Repository != "" || task.PullRequest != 0 ||
+			task.ChildIssue != "" || len(task.QualifiedNeeds) != 0
 	})
 }
 
@@ -23,10 +26,51 @@ func (p *Plan) TaskForm() bool {
 }
 
 func (task PlanTask) TaskKey() string {
+	if task.slotKey != "" {
+		return task.slotKey
+	}
 	if task.BlockID != "" {
 		return task.BlockID
 	}
 	return "default/" + task.ID
+}
+
+// CarryTaskSlotKeys preserves the slot of an authored block and the equivalent default
+// work an architect is putting into the same issue run's plan.
+func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int64, tasks []PlanTask) {
+	for i := range tasks {
+		tasks[i].slotKey = ""
+	}
+	if !p.TaskForm() || source == nil || *source != PlanSourceOwner {
+		return
+	}
+	continuesDefault := p.Source == PlanSourceDefault && generation != nil &&
+		planID == p.ID && *generation == p.Generation
+	for i := range tasks {
+		task := &tasks[i]
+		if task.BlockID == "" {
+			continue
+		}
+		prior := p.taskByID(task.ID)
+		if prior == nil {
+			continue
+		}
+		if prior.BlockID == task.BlockID {
+			task.slotKey = prior.slotKey
+			continue
+		}
+		if continuesDefault && prior.BlockID == "" &&
+			reflect.DeepEqual(taskExecutionDefinition(*prior), taskExecutionDefinition(*task)) {
+			task.slotKey = prior.TaskKey()
+		}
+	}
+}
+
+func taskExecutionDefinition(task PlanTask) PlanTask {
+	task.BlockID, task.slotKey, task.Text = "", "", ""
+	task.Guidance, task.RolePrompt = model.PlanTaskGuidance{}, nil
+	task.QualifiedNeeds, task.DependencyInputs = nil, nil
+	return task
 }
 
 func taskNeeds(task PlanTask) []string {
@@ -41,7 +85,7 @@ func validateTaskPlan(tasks []PlanTask) error {
 	keys := make(map[string]bool, len(tasks))
 	pulls := make(map[StepPullRequest]bool)
 	for _, task := range tasks {
-		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] {
+		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] || task.TaskKey() == PlanningTaskKey {
 			return refusal(ErrPlanInput, "task %q needs a valid, unique id and block identity", task.ID)
 		}
 		if !roleForm.MatchString(task.Role) || task.Steps != nil || task.Attesters != nil {
@@ -54,6 +98,9 @@ func validateTaskPlan(tasks []PlanTask) error {
 		}
 		if task.Workspace != nil && *task.Workspace != "issue" && *task.Workspace != "worktree" && *task.Workspace != "pod" {
 			return refusal(ErrPlanInput, "task %s workspace must be issue, worktree or pod", task.ID)
+		}
+		if task.ChildIssue != "" && (task.PullRequest != 0 || task.Merges != nil && *task.Merges) {
+			return refusal(ErrPlanInput, "task %s delegates to %s and cannot bind a pull request or a separate merge", task.ID, task.ChildIssue)
 		}
 		if task.PullRequest != 0 {
 			pull := StepPullRequest{Repo: strings.ToLower(task.Repository), Number: task.PullRequest}
@@ -75,14 +122,20 @@ func validateTaskPlan(tasks []PlanTask) error {
 			return nil
 		}
 		visiting[task.ID] = true
-		for _, refs := range [][]string{taskNeeds(task), task.Attests} {
+		for kind, refs := range [][]string{taskNeeds(task), task.Attests} {
 			seen := make(map[string]bool, len(refs))
 			for _, name := range refs {
-				other, ok := byID[name]
-				if !ok || seen[name] {
+				other, local := byID[name]
+				qualified := kind == 0 && slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool {
+					return need.Reference == name
+				})
+				if (!local && !qualified) || seen[name] {
 					return refusal(ErrPlanInput, "task %s names a missing or duplicate input %q", task.ID, name)
 				}
 				seen[name] = true
+				if !local {
+					continue
+				}
 				if err := visit(other); err != nil {
 					return err
 				}
@@ -172,12 +225,13 @@ func taskWaitName(wait taskWait) string {
 	return wait.id + " (ready)"
 }
 
-func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan) error {
+func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil
 	}
 	keys := make([]string, 0, len(selected.Tasks))
 	slugs := make([]string, 0, len(selected.Tasks))
+	defects := make([]string, 0, len(selected.Tasks))
 	changed := make([]string, 0, len(selected.Tasks))
 	old := make(map[string]string)
 	if previous.TaskForm() {
@@ -191,7 +245,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	}
 	for _, task := range selected.Tasks {
 		key := task.TaskKey()
-		keys, slugs = append(keys, key), append(slugs, task.ID)
+		keys, slugs, defects = append(keys, key), append(slugs, task.ID), append(defects, task.FixesDefect)
 		body, err := json.Marshal(task)
 		if err != nil {
 			return err
@@ -203,14 +257,16 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	}
 	for _, task := range selected.generatedTasks() {
 		key := task.key()
-		keys, slugs = append(keys, key), append(slugs, key)
+		keys, slugs, defects = append(keys, key), append(slugs, key), append(defects, "")
 	}
 	_, err := tx.Exec(ctx, `
-		insert into workflow_task_slots (issue_key, task_key, task_id)
-		select $1, t.key, t.slug from unnest($2::text[], $3::text[]) t(key, slug)
-		on conflict (issue_key, task_key) do update set task_id = excluded.task_id
-		where workflow_task_slots.task_id <> excluded.task_id
-	`, issue, keys, slugs)
+		insert into workflow_task_slots (issue_key, task_key, task_id, fixes_defect)
+		select $1, t.key, t.slug, nullif(t.defect, '')::uuid from unnest($2::text[], $3::text[], $4::text[]) t(key, slug, defect)
+		on conflict (issue_key, task_key) do update set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect,
+			cancelled = false, cancel_reason = null
+		where workflow_task_slots.task_id <> excluded.task_id or workflow_task_slots.fixes_defect is distinct from excluded.fixes_defect
+			or workflow_task_slots.cancelled or workflow_task_slots.cancel_reason is not null
+	`, issue, keys, slugs, defects)
 	if err != nil {
 		return err
 	}
@@ -219,10 +275,15 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		for key := range old {
 			removed = append(removed, key)
 		}
+		given, err := json.Marshal(reasons)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `
-			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1
+			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
+				cancel_reason = $3::jsonb->>task_id
 			where issue_key = $1 and not cancelled and task_key = any($2::text[])
-		`, issue, removed)
+		`, issue, removed, given)
 		if err != nil {
 			return err
 		}
@@ -245,11 +306,18 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 	for _, task := range changed {
 		affected[task] = true
 	}
+	taskID := make(map[string]string, len(plan.Tasks))
+	for _, task := range plan.Tasks {
+		taskID[task.TaskKey()] = task.ID
+	}
 	for again := true; again; {
 		again = false
 		for _, task := range plan.Tasks {
 			if !affected[task.ID] && (slices.ContainsFunc(taskNeeds(task), func(in string) bool { return affected[in] }) ||
-				slices.ContainsFunc(task.Attests, func(in string) bool { return affected[in] })) {
+				slices.ContainsFunc(task.Attests, func(in string) bool { return affected[in] }) ||
+				slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool {
+					return need.Issue == plan.Issue && affected[taskID[need.TaskKey]]
+				})) {
 				affected[task.ID], again = true, true
 			}
 		}

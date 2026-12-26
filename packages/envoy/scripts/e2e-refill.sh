@@ -402,7 +402,7 @@ wait_polls() {
   sleep_until_ms $((after / 1000000))
   deadline=$(($(date +%s%N) + 60000000000))
   for file in "$@"; do
-    until have="$(jq -R --argjson after "$after" 'fromjson? | select(.start > $after) | .start' "$file" 2>/dev/null | wc -l)" &&
+    until have="$(jq -R --argjson after "$after" 'fromjson? | objects | select(.start > $after) | .start' "$file" 2>/dev/null | wc -l)" &&
       ((have >= count)); do
       if (($(date +%s%N) >= deadline)); then
         say "ERR: ${file} holds ${have:-0} answers begun after ${after}, not ${count}, within 60 seconds"
@@ -524,7 +524,7 @@ arm_readhold() {
   printf '{"phase":"%s","bucket":"%s"}\n' "$name" "$kind" >"$arm"
   mv -f -- "$arm" "${readhold_dir}/arm"
   until tail -c "+$((offset + 1))" -- "$readhold_log" |
-    jq -e -R --arg phase "$name" 'fromjson? | select(.event == "armed" and .phase == $phase)' >/dev/null 2>&1; do
+    jq -e -R --arg phase "$name" 'fromjson? | objects | select(.event == "armed" and .phase == $phase)' >/dev/null 2>&1; do
     if ((SECONDS >= deadline)); then
       say "ERR: the relay logged no armed line for ${name} within 10 seconds"
       return 1

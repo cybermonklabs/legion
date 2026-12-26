@@ -496,7 +496,7 @@ func Settled(pr record.PullRequest) bool {
 }
 
 func ChecksConcludedOnHead(pr record.PullRequest) bool {
-	return len(HeadRuns(pr)) > 0
+	return len(HeadRuns(pr)) > 0 || EvidenceStands(pr) && pr.HeadChecks == record.HeadChecksConcluded
 }
 
 func HeadRuns(pr record.PullRequest) []record.AttemptRun {

@@ -58,6 +58,16 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
+	problem, err := s.legacyAttestation(r.Context(), grant, worker, req)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read whether a legacy attestation already stands", "issue", grant.Issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+		return
+	}
+	if problem != nil {
+		s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
+		return
+	}
 	scoped, err := store.StageLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, req.reportFacts())
 	var invalid *store.InvalidLegacyTaskReport
 	switch {
@@ -197,7 +207,7 @@ func (s *server) answerUnboundCompletion(w http.ResponseWriter, r *http.Request,
 			grant.Issue, intake.LookIDRule))
 		return
 	}
-	if req.WakeAt == nil && req.PlanRating == nil && req.PlanReason == nil && worker.ServingRetro() == 0 {
+	if req.WakeAt == nil && req.PlanRating == nil && req.PlanReason == nil && worker.ServingRetro() == 0 && worker.ServingCheck().Look == 0 {
 		s.stageLegacyCompletion(w, r, grant, worker, req)
 		return
 	}
@@ -273,6 +283,22 @@ func ownClaim(issue record.Issue, role claim.Role, token claim.Token) bool {
 	}
 	own, err := claim.NewToken(project, issue.Key, role)
 	return err == nil && own == token
+}
+
+func phaseHandoffKey(position completionPosition, grant credential.Grant, of phase.Phase, serving uint64, entry int64, pass int, req HandoffCompleteRequest) string {
+	counted := fmt.Sprint(pass)
+	if position.task != "" {
+		counted = position.task + ":" + counted
+	}
+	key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, position.treeGeneration,
+		position.issue.Generation, serving, completionWho(grant), of, counted, entry, req.Commit, req.Verdict)
+	if req.ReturnTo != nil {
+		key += fmt.Sprintf(":%d", *req.ReturnTo)
+	}
+	if len(req.FailedTasks) > 0 {
+		key += failedTasksKey(req.FailedTasks)
+	}
+	return key
 }
 
 func completionWho(grant credential.Grant) string {

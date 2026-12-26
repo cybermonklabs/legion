@@ -336,6 +336,16 @@ func (s *Store) EndProjectReleasesAtBoot(ctx context.Context, project string, at
 	return ended, nil
 }
 
+func (s *Store) EndedProjectReleaseIDs(ctx context.Context, project string) ([]int64, error) {
+	return ReadOnly(ctx, s.pool, "read project releases ended by boot", func(ctx context.Context, tx pgx.Tx) ([]int64, error) {
+		rows, err := tx.Query(ctx, `select id from project_releases where project = $1 and ended_by = $2 order by id desc`, project, ProjectReleaseEndedByBoot)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[int64])
+	})
+}
+
 func (s *Store) ReadProjectRelease(ctx context.Context, project string) (ProjectRelease, bool, error) {
 	var (
 		release ProjectRelease

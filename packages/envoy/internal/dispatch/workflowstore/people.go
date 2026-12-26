@@ -19,8 +19,9 @@ type WorkflowPeople struct {
 	Notices   []WorkflowNotice   `json:"notices" nullable:"false"`
 }
 
-// WorkflowPeopleOf reads the records of one issue using the caller's database snapshot.
-func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string) (WorkflowPeople, error) {
+// WorkflowPeopleOf assembles one issue's people records.
+// readAsks reads through the same database snapshot as q.
+func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string, readAsks func() ([]WorkflowAsk, error)) (WorkflowPeople, error) {
 	var people WorkflowPeople
 	var err error
 	if people.Status, err = workflowStatusOf(ctx, q, issue); err != nil {
@@ -29,7 +30,7 @@ func WorkflowPeopleOf(ctx context.Context, q store.Queryer, issue string) (Workf
 	if people.Approvals, err = workflowApprovalsOf(ctx, q, issue); err != nil {
 		return WorkflowPeople{}, err
 	}
-	if people.Asks, err = workflowAsksOf(ctx, q, issue, nil); err != nil {
+	if people.Asks, err = readAsks(); err != nil {
 		return WorkflowPeople{}, err
 	}
 	if people.Waits, err = workflowWaitsOf(ctx, q, issue, nil); err != nil {
@@ -86,7 +87,8 @@ type WorkflowPublishedGate struct {
 	PublishedAt *time.Time `json:"published_at"`
 }
 
-func workflowPublicActor(actor model.Actor) model.Actor {
+// WorkflowPublicActor returns the actor fields exposed in a workflow snapshot.
+func WorkflowPublicActor(actor model.Actor) model.Actor {
 	public := model.Actor{Kind: actor.Kind, ID: actor.ID, Proven: actor.Proven}
 	if actor.Act != nil && (actor.Act.Session != "" || actor.Act.Agent != "" || actor.Act.Run != "") {
 		public.Act = &model.ActorAct{
@@ -97,11 +99,12 @@ func workflowPublicActor(actor model.Actor) model.Actor {
 	return public
 }
 
-func workflowSource(id *int64, seq *int, at *time.Time, actor *model.Actor) *WorkflowPeopleSource {
+// NewWorkflowPeopleSource projects a complete event and its public actor.
+func NewWorkflowPeopleSource(id *int64, seq *int, at *time.Time, actor *model.Actor) *WorkflowPeopleSource {
 	if id == nil || seq == nil || at == nil || actor == nil {
 		return nil
 	}
-	return &WorkflowPeopleSource{ID: *id, Seq: *seq, At: at.UTC(), Actor: workflowPublicActor(*actor)}
+	return &WorkflowPeopleSource{ID: *id, Seq: *seq, At: at.UTC(), Actor: WorkflowPublicActor(*actor)}
 }
 
 func workflowStatusOf(ctx context.Context, q store.Queryer, issue string) (WorkflowStatus, error) {
@@ -126,7 +129,7 @@ func workflowStatusOf(ctx context.Context, q store.Queryer, issue string) (Workf
 	if err != nil {
 		return WorkflowStatus{}, fmt.Errorf("read standing status of %s: %w", issue, err)
 	}
-	status.Changed = workflowSource(id, seq, at, writer)
+	status.Changed = NewWorkflowPeopleSource(id, seq, at, writer)
 	return status, nil
 }
 
@@ -164,7 +167,7 @@ func workflowApprovalsOf(ctx context.Context, q store.Queryer, issue string) ([]
 			return nil, fmt.Errorf("read approval basis of %s: %w", issue, err)
 		}
 		if approval.Review != nil {
-			approval.Review.Actor = workflowPublicActor(approval.Review.Actor)
+			approval.Review.Actor = WorkflowPublicActor(approval.Review.Actor)
 		}
 		approvals = append(approvals, approval)
 	}

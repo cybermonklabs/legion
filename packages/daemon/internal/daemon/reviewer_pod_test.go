@@ -197,7 +197,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	retired := liveClaim(1, token, sup.deps.PluginContract)
 	retired.Token, retired.Project, retired.Tree, retired.Issue, retired.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
 	retired.State = supervise.StateRetired
-	if _, _, err := createPinnedForTest(t, sup, t.Context(), retired, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), retired); err != nil {
 		t.Fatal(err)
 	}
 	message := record.RoleMessage{Role: string(token), Body: "Review the current head sha-2."}

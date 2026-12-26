@@ -291,7 +291,7 @@ func childNotices(rows []effect) []record.Notice {
 	var notices []record.Notice
 	for _, notice := range payloadsOf[record.Notice](rows) {
 		switch notice.Kind {
-		case "child-closed", "child-status", "status-reasserted":
+		case "child-closed", "child-status":
 			notices = append(notices, notice)
 		}
 	}
@@ -332,7 +332,7 @@ func (r *ownerRig) assertLeft(key, status string) {
 	}
 }
 
-func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake.DispatchIssue) {
+func (r *ownerRig) assertKept(before record.Issue, status string, fact intake.DispatchIssue) {
 	r.t.Helper()
 	key := before.Key
 	got := issue(r.t, r.pool, key)
@@ -341,8 +341,8 @@ func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake
 			key, status, got.Phase, got.Status, got.Generation, got.LingerUntil, got.LastDispatchSeq, before.Phase, before.Status, before.Generation, fact.Seq)
 	}
 	rows := effects(r.t, r.pool)
-	if writes, want := payloadsOf[record.StatusWrite](rowsFor(rows, key)), []record.StatusWrite{record.ReassertStatusWrite(before.Status, status, fact.Seq)}; !reflect.DeepEqual(writes, want) {
-		r.t.Fatalf("status writes queued for %s after the write of %s = %+v, want the set-back alone, %+v", key, status, writes, want)
+	if writes := payloadsOf[record.StatusWrite](rowsFor(rows, key)); len(writes) != 0 {
+		r.t.Fatalf("status writes queued for %s after the write of %s = %+v, want none: Dispatch's status stands", key, status, writes)
 	}
 	for _, op := range []record.SuperviseOp{"suspend", "issue_close", "tree_close"} {
 		if roles := rolesOf(rows, op); len(roles) != 0 {
@@ -409,7 +409,7 @@ func TestTheRootArchitectsDoneOnAGrandchildUnderARunningSubArchitectStands(t *te
 	rig.assertLeft(ownerGrandchild, record.DoneStatus)
 }
 
-func TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect(t *testing.T) {
+func TestAStatusThatMovesTheWorkflowOrTodoFromTheOwningArchitectKeepsTheRun(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"in_progress", "testing", "needs_review", "retro", "todo"} {
 		t.Run(status, func(t *testing.T) {
@@ -421,12 +421,28 @@ func TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect(t *tes
 			})
 			before := issue(t, rig.pool, ownerChild)
 			fact := rig.write(ownerChild, status, rootArchitect)
-			rig.assertSetBack(before, status, fact)
+			rig.assertKept(before, status, fact)
 		})
 	}
 }
 
-func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
+func assertAPersonsMove(t *testing.T, key, status, session string) {
+	t.Helper()
+	move := func(by string) moveOutcome {
+		rig := seedOwnerTree(t, nil)
+		rig.write(key, status, by)
+		return rig.outcome()
+	}
+	person := move("")
+	if got := person.issues[key]; got.Phase != phase.Done || got.Status != status {
+		t.Fatalf("%s after a person's %s = phase %s, status %s, want it out of the workflow: the comparison would be of two writes that did nothing", key, status, got.Phase, got.Status)
+	}
+	if written := move(session); !reflect.DeepEqual(written, person) {
+		t.Fatalf("session %s's %s on %s left %+v, want what a person's left, %+v", session, status, key, written, person)
+	}
+}
+
+func TestAWorkersDoneOrBacklogOnAChildIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct{ name, session string }{
 		{"the child's own implementer", childImplementer},
@@ -435,28 +451,22 @@ func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 	} {
 		for _, status := range []string{record.DoneStatus, "backlog"} {
 			t.Run(writer.name+" writes "+status, func(t *testing.T) {
-				rig := seedOwnerTree(t, nil)
-				before := issue(t, rig.pool, ownerChild)
-				fact := rig.write(ownerChild, status, writer.session)
-				rig.assertSetBack(before, status, fact)
+				assertAPersonsMove(t, ownerChild, status, writer.session)
 			})
 		}
 	}
 }
 
-func TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack(t *testing.T) {
+func TestAChildsOwnArchitectsDoneOrBacklogOnItsOwnIssueIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
-			rig := seedOwnerTree(t, nil)
-			before := issue(t, rig.pool, ownerChild)
-			fact := rig.write(ownerChild, status, childArchitect)
-			rig.assertSetBack(before, status, fact)
+			assertAPersonsMove(t, ownerChild, status, childArchitect)
 		})
 	}
 }
 
-func TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack(t *testing.T) {
+func TestAnArchitectsDoneOnAnIssueItDoesNotOwnIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	for _, target := range []struct{ name, key string }{
 		{"its sibling", ownerSibling},
@@ -464,10 +474,7 @@ func TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack(t *testing.T) {
 		{"an issue under its sibling", ownerNephew},
 	} {
 		t.Run(target.name, func(t *testing.T) {
-			rig := seedOwnerTree(t, nil)
-			before := issue(t, rig.pool, target.key)
-			fact := rig.write(target.key, record.DoneStatus, childArchitect)
-			rig.assertSetBack(before, record.DoneStatus, fact)
+			assertAPersonsMove(t, target.key, record.DoneStatus, childArchitect)
 		})
 	}
 }

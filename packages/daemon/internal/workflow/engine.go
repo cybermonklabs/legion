@@ -35,6 +35,7 @@ type Config struct {
 	Steps                []record.DesignStep
 	Linger               time.Duration
 	WorkerSilence        time.Duration
+	GoalCheckInterval    time.Duration
 	TaskPluginFloor      int
 	LaunchFailureLimit   int
 	ProductionCheckBound time.Duration
@@ -49,6 +50,8 @@ type Config struct {
 	NoteUnread           func(key, resolved string)
 	HearRepository       func(ctx context.Context, repo string)
 	FollowIssue          func(key string)
+	HeadContains         func(ctx context.Context, repo, head string, inputs map[string]string) (bool, error)
+	OpenPullRequestOn    func(ctx context.Context, repo, branch string) (*record.PullRequest, error)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
@@ -58,6 +61,7 @@ type Config struct {
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
 	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
+	FinalWriteStarted    func(record.LaunchKey) bool
 	WorkspaceDir         WorkspaceDir
 }
 
@@ -68,6 +72,7 @@ type Engine struct {
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 	unprovedStarts        atomic.Int64
+	taskSynchronize       bool
 	coreEvents            CoreEvents
 }
 
@@ -77,6 +82,10 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
+	if cfg.GoalCheckInterval <= 0 {
+		cfg.GoalCheckInterval = config.DefaultGoalCheckInterval
+	}
+	cfg.GoalCheckInterval = max(cfg.GoalCheckInterval, time.Microsecond)
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
@@ -96,6 +105,10 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	e := &Engine{store: store, cfg: cfg, log: log}
 	e.coreEvents = core(store, e)
 	return e
+}
+
+func (e *Engine) UseTaskSynchronize() {
+	e.taskSynchronize = true
 }
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
@@ -219,6 +232,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
+	case intake.GoalCheckDue:
+		return e.goalCheckDue(ctx, tx, fact)
 	case intake.PodBackstopDue:
 		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:

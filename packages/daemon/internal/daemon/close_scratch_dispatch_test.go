@@ -73,10 +73,6 @@ func (d *failingStatus) IssueEvent(ctx context.Context, key string, id int64) (j
 	return d.Client.IssueEvent(ctx, key, id)
 }
 
-func (d *failingStatus) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
-}
-
 func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	reopened := recordOf(t, pool, records, issue)

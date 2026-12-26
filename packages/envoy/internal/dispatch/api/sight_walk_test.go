@@ -402,7 +402,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	awaitBackgroundWrites(t, f.rig.served)
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
-	walked, hooks, blind := 0, 0, 0
+	walked, hooks, blind, reportReads := 0, 0, 0, 0
 	unheld := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
@@ -496,6 +496,12 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 			}
 		}
+		if matched, witnessed := f.witnessRunReportRead(t, tour, route); matched {
+			seen = witnessed
+			if witnessed {
+				reportReads++
+			}
+		}
 		_, exempt := sightBlindExempt[name]
 		if !seen && !exempt && slices.Contains([]sightClass{sightPath, sightFiltered, sightOpenOnly}, route.Sight) {
 			blind++
@@ -516,6 +522,10 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
 	}
+	if reportReads != 3 {
+		t.Errorf("witnessed %d run report GET rows, want the launch, standing report and exact receipt", reportReads)
+	}
+	t.Logf("witnessed %d run report GET rows with a proven worker at HIDDEN and EMPTY and a proven outsider at HIDDEN and a missing issue", reportReads)
 	t.Logf("walked %d rows, left out %d test hooks; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
 		walked, hooks, blind, len(unheld))
 }

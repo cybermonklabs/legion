@@ -12,9 +12,7 @@ body: |-
     does not, the dispatch is sent again at once without the key. Where the answer to that send is
     lost or a 5xx, the call fails with a message that the outcome is unknown and a run may have
     started, to check `gh run list --workflow <w> --event workflow_dispatch`, and GitHub's 422
-    message; nothing holds the next identical dispatch. The Listener test build
-    `image-candidate-build.yaml` carries `request_id`; its publisher identifies the
-    completed build by workflow path.
+    message; nothing holds the next identical dispatch. `release.yaml` carries `request_id`.
 time: 2026-12-15T04:08:26Z
 custom:
     Issue: INFRA-4192

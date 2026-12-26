@@ -262,13 +262,7 @@ func TestAMoveBackIntoPlanningWritesInProgress(t *testing.T) {
 	if gotPhase != string(phase.Planning) || gotStatus != "in_progress" {
 		t.Fatalf("phase/status = %q/%q, want planning/in_progress", gotPhase, gotStatus)
 	}
-	var status, observed string
-	if err := pool.QueryRow(t.Context(), "select payload->>'status', payload->>'observedStatus' from outbox where kind = $1", string(record.OutboxKindDispatchStatus)).Scan(&status, &observed); err != nil {
-		t.Fatalf("read the status write the move queued: %v", err)
-	}
-	if status != "in_progress" || observed != "needs_review" {
-		t.Fatalf("the queued write sets %q over %q, want in_progress over needs_review", status, observed)
-	}
+	assertOutboxCount(t, pool, string(record.OutboxKindDispatchStatus), 0)
 }
 
 func TestABackwardMoveNoRowServesIsRefused(t *testing.T) {

@@ -188,7 +188,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskWaiting},
 		keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)
 
@@ -223,7 +223,7 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "z", stepPlace(1), record.StepWaitNone)
-	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), "z")
+	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "z")
 }
 
 func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
@@ -833,6 +833,15 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		}
 		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
 	})
+}
+
+func seedOutboxRow(t *testing.T, pool *pgxpool.Pool, issue string, payload record.OutboxPayload) {
+	t.Helper()
+	row, err := record.NewOutboxRow(issue, payload, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("build the queued %s row of %s: %v", payload.OutboxKind(), issue, err)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().Enqueue(t.Context(), tx, row) })
 }
 
 func seedOutboxRow(t *testing.T, pool *pgxpool.Pool, issue string, payload record.OutboxPayload) {

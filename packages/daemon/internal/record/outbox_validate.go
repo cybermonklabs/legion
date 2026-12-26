@@ -60,6 +60,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.ID == "" {
 			return fmt.Errorf("a wait's time names no declaration: a wait_due row requires the id of the wait it ends")
 		}
+	case GoalCheckDue:
+		if value.Opening == "" || value.DueAt.IsZero() {
+			return fmt.Errorf("a goal check timer requires its opening and due time")
+		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {
 			return fmt.Errorf("a pending-basis seed names the root's step and document, the ancestor's document and the version its request asks approval of, the request, the generation that registered the step and when it registered")
@@ -162,12 +166,21 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
+		if (value.GoalCheck != nil) != (value.Kind == GoalCheckNotice) {
+			return fmt.Errorf("a %s notice carries a goal opening only when it is a goal-check", value.Kind)
+		}
+		if goal := value.GoalCheck; goal != nil && (goal.Opening == "" || value.Role != claim.RoleArchitect) {
+			return fmt.Errorf("a goal-check notice requires its opening and the architect role")
+		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
+		}
+		if value.GoalCheck != nil {
+			return fmt.Errorf("a controller notice does not carry a goal opening")
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -425,6 +438,17 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case WorkerEvent:
 		if err := value.validate(); err != nil {
 			return err
+		}
+	case TaskLaunchExecution:
+		e := value.Execution
+		if !claim.IsIssueKey(value.SourceIssue) || value.Launch == 0 || uuid.Validate(value.Attempt) != nil ||
+			uuid.Validate(e.TeamRun) != nil || uuid.Validate(e.BindingID) != nil {
+			return fmt.Errorf("launch execution requires the source issue and exact attempt, launch, team and binding")
+		}
+		if e.ExecutionModel == nil && e.EndedAt == nil ||
+			e.ExecutionModel != nil && !steprecord.AgentTextHolds(*e.ExecutionModel) ||
+			e.EndedAt != nil && e.EndedAt.IsZero() {
+			return fmt.Errorf("launch execution requires an observed model or a nonzero process end")
 		}
 	case CheckWakeDue:
 		if value.Look <= 0 {

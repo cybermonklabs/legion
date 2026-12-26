@@ -304,6 +304,16 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			"act", "task_released", "needs", s.walk.Needs, "reason", reason)
 		return nil
 	}
+	added, err := e.addImplementer(ctx, tx, s.issue, s.plan, s.walk.Task)
+	if err != nil {
+		return err
+	}
+	if added {
+		if s, err = e.scopeOf(ctx, tx, s.issue, s.walk.Task); err != nil {
+			return err
+		}
+		steps = s.walk.steps()
+	}
 	if err := e.startTaskCopy(ctx, tx, &s); err != nil {
 		return err
 	}
@@ -321,10 +331,8 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		to = phase.AwaitingChildren
 	}
 	status := PhaseStatus(to)
-	if status != issue.DispatchStatus {
-		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, "")); err != nil {
-			return err
-		}
+	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+		return err
 	}
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err

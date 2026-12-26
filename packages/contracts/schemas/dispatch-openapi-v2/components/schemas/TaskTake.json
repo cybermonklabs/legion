@@ -1,11 +1,23 @@
 {
   "properties": {
+    "capability": {
+      "$ref": "#/components/schemas/TaskCapability"
+    },
+    "dependency_inputs": {
+      "items": {
+        "$ref": "#/components/schemas/TaskDependencyResult"
+      },
+      "type": "array"
+    },
     "readiness_revision": {
       "format": "int64",
       "minimum": 1,
       "type": "integer"
     },
     "request_id": {
+      "type": "string"
+    },
+    "team_issue": {
       "type": "string"
     },
     "team_run": {

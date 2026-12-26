@@ -187,8 +187,7 @@ func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs,
-		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
+		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs, Acceptance: engine,
 		Tokens: handoffTokens{}, GitHubAPI: proxy.URL, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
 	implementsWithPullRequest(t, h)

@@ -2,30 +2,102 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"time"
+	"slices"
+	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var defaultStepsAtTesting = leftIssue{source: record.PlanSourceDefault, task: stepplan.DefaultTask,
 	steps: []string{"implementer", "tester", "reviewer"}, place: 2}
 
-func (r *leftIssueRig) composedTask(role claim.Role, place int) string {
-	r.t.Helper()
-	var task string
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
-		err := r.st.Pool().QueryRow(context.Background(), `select entry_task from step_starts where issue = $1
-			and generation = (select generation from issues where key = $1) and task = $2 and kind = $3 and place = $4
-			and role = $5 order by starts desc limit 1`, r.key, r.left.task, record.PlaceStep, place, string(role)).Scan(&task)
-		return err == nil && task != ""
-	}) {
-		r.t.Fatalf("within %s the store held no task of the %s's step %d of task %s of %s", stepRecordsWait, role, place, r.left.task, r.key)
+func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
+	t.Parallel()
+	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), defaultStepsAtTesting)
+	want := r.issuesCopy()
+	stage, err := store.ReadTaskWorkflowImport(t.Context(), r.st.Pool(), r.key)
+	if err != nil || stage.ID == "" || stage.Imported {
+		t.Fatalf("read the staged release import: %+v, %v", stage, err)
 	}
-	return task
+	type retainedPhase struct {
+		Role claim.Role `json:"role"`
+		Task string     `json:"entry_task"`
+	}
+	var source struct {
+		Phases []retainedPhase `json:"phases"`
+	}
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(source.Phases, func(row retainedPhase) bool {
+		step, ok := taskStepOf(shimwire.Prompt{Message: row.Task})
+		return ok && row.Role == claim.RoleTester && step.phase == string(phase.Testing) && step.place == 2 && step.copy() == want
+	}) {
+		t.Fatalf("the import did not retain the predecessor tester's exact entry on %+v: %+v", want, source.Phases)
+	}
+
+	client := typedPlanDispatchClient(t, r.cfg)
+	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, outbox: &outbox{}, engine: new(workflow.Engine),
+		dispatchProject: r.cfg.Project, log: quietLogger()}
+	if err := w.prepareTaskWorkflow(t.Context(), r.key); err != nil {
+		t.Fatalf("import the released workflow: %v", err)
+	}
+	view := readTypedPlan(t, client, r.key)
+	if view.Plan == nil || len(view.Plan.Tasks) != 3 {
+		t.Fatalf("the older implementation, test and review did not become three selected tasks: %+v", view.Plan)
+	}
+	implementation, tester, reviewer := view.Plan.Tasks[0], view.Plan.Tasks[1], view.Plan.Tasks[2]
+	if implementation.Role != "implementer" || tester.Role != "tester" || reviewer.Role != "reviewer" ||
+		!slices.Equal(tester.Needs, []string{implementation.ID}) || !slices.Equal(reviewer.Needs, []string{tester.ID}) ||
+		!slices.Equal(reviewer.Attests, []string{implementation.ID}) {
+		t.Fatalf("the imported graph lost the predecessor's ordered implementation, test and review: %+v", view.Plan.Tasks)
+	}
+	if head := r.repo.Head(t, want.branch); head == "" || r.openPullOf(want.branch) != r.number {
+		t.Fatalf("the released working copy %s did not keep a head and open pull request %d", want.branch, r.number)
+	}
+
+	if given, want := r.branchesGiven(), []string{claim.IssueBranch(r.key) + " one task"}; !slices.Equal(given, want) {
+		t.Fatalf("plan_branches holds %v for %s, want %v alone, the issue's branch the upgrade gave as to a plan of one task: no name is given", given, r.key, want)
+	}
+	if queued := r.queued(); slices.Contains(queued, "task_branch") {
+		t.Fatalf("the outbox queued the rows %v for %s after the upgrade, want no task_branch row", queued, r.key)
+	}
+	if complete, err := store.ReadTaskWorkflowImport(t.Context(), r.st.Pool(), r.key); err != nil ||
+		!complete.Imported || complete.ID != stage.ID {
+		t.Fatalf("import receipt did not settle the staged release %s: %+v, %v", stage.ID, complete, err)
+	}
+}
+
+func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
+	t.Parallel()
+	ofTwoSteps := []string{"implementer", "reviewer"}
+	for _, tc := range []struct {
+		name string
+		left leftIssue
+	}{
+		{"left at its step 1 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 1}},
+		{"left at its step 2 of implementer reviewer", leftIssue{source: record.PlanSourceOwner, task: "a", steps: ofTwoSteps, place: 2}},
+		{"held at testing", leftIssue{source: defaultStepsAtTesting.source, task: defaultStepsAtTesting.task, steps: defaultStepsAtTesting.steps,
+			place: defaultStepsAtTesting.place, held: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLeftIssueRig(t, tc.left)
+			r.meet(claim.RoleArchitect)
+			r.resumedInItsSession(claim.RoleArchitect)
+			r.meet(tc.left.role())
+			r.resumedInItsSession(tc.left.role())
+			r.walkOn(nil)
+			r.wentOnFromItsStep()
+		})
+	}
 }
 
 func (r *leftIssueRig) branchesGiven() []string {

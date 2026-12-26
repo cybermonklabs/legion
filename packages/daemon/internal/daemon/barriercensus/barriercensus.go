@@ -43,7 +43,6 @@ var plainTransactions = map[string]bool{
 }
 
 var lifecycleTakes = map[string]bool{
-	"treelifecycle.Open": true, "treelifecycle.BindWork": true, "treelifecycle.CheckWork": true,
 	"treelifecycle.ReserveCleanup": true, "treelifecycle.CheckReservation": true, "treelifecycle.ConfirmCleanup": true,
 }
 
@@ -63,6 +62,7 @@ var census = []string{
 	"internal/daemon/outbox.go outbox.cancelRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/owed_pass.go workflowRuntime.applyOwedAdmissionPass store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())",
@@ -77,6 +77,7 @@ var census = []string{
 	"internal/intake/facts.go applyFactAttempt store.TransactScoped(treelock.Exclusive())",
 	"internal/intake/facts.go recordDuplicate store.TransactScoped(treelock.Exclusive())",
 	"internal/pause/pause.go Service.Pause store.TransactScoped(treelock.Exclusive())",
+	"internal/pause/pause.go Service.Resume store.TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.declinePodDelete TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go releaseIdleIssueTx treelock.Ensure(treelock.Ensure)",
@@ -99,10 +100,8 @@ var census = []string{
 	"internal/store/workspace_release.go Store.ConfirmPodRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/workspace_release.go Store.PodReleaseConfirmationNow ReadScoped(treelock.Exclusive())",
 	"internal/store/workspace_release.go Store.UsePodReleaseConfirmation TransactScoped(treelock.Exclusive())",
-	"internal/treelifecycle/lifecycle.go BindWork treelock.RequireTrees(treelock.RequireTrees)",
 	"internal/treelifecycle/lifecycle.go CheckReservation treelock.RequireTrees(treelock.RequireTrees)",
 	"internal/treelifecycle/lifecycle.go ConfirmCleanup treelock.RequireTrees(treelock.RequireTrees)",
-	"internal/treelifecycle/lifecycle.go Open treelock.RequireTrees(treelock.RequireTrees)",
 	"internal/treelifecycle/lifecycle.go ReserveCleanup treelock.RequireTrees(treelock.RequireTrees)",
 }
 

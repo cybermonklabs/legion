@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -31,13 +32,25 @@ import (
 const invalidOperatorToken = "Invalid operator token"
 
 type SpawnRequest struct {
-	Tree     string     `json:"tree"`
-	Issue    string     `json:"issue"`
-	Role     claim.Role `json:"role"`
-	Prompt   string     `json:"prompt,omitempty"`
-	Task     string     `json:"task,omitempty"`
-	PlanTask string     `json:"planTask,omitempty"`
+	Tree  string     `json:"tree"`
+	Issue string     `json:"issue"`
+	Role  claim.Role `json:"role"`
+	// OldPrompt is the `prompt` of a client from before this entry, the role prompt it asked the
+	// claim to launch on. The daemon reads nothing from it: the claim launches on the prompt the
+	// daemon composes, and PromptNotReadHeader says so.
+	OldPrompt string `json:"prompt,omitempty"`
+	Task      string `json:"task,omitempty"`
+	PlanTask  string `json:"planTask,omitempty"`
 }
+
+// PromptNotReadHeader is the response header of a spawn whose body carried `prompt`
+// (SpawnRequest.OldPrompt), holding promptNotRead. It rides a header rather than a key of the
+// body because the client that sends `prompt` decodes the answer strictly and would refuse a key
+// it does not know after its claim launched.
+const PromptNotReadHeader = "Legion-Prompt-Not-Read"
+
+const promptNotRead = "the daemon composes every claim's role prompt, from Legion's role parts, the issue's plan " +
+	"and the repository's .legion/roles, and read nothing from this request's prompt"
 
 type DeliverRequest struct {
 	Task string `json:"task"`
@@ -66,6 +79,49 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 	return subtle.ConstantTimeCompare(presented[:], expected[:]) == 1
 }
 
+type operatorRepositoryRoleKey struct{}
+
+type operatorRepositoryRole struct {
+	issue      string
+	definition plan.PlanRole
+}
+
+func OperatorRepositoryRole(ctx context.Context, issue string, role claim.Role) (plan.PlanRole, bool) {
+	selected, ok := ctx.Value(operatorRepositoryRoleKey{}).(operatorRepositoryRole)
+	return selected.definition, ok && selected.issue == issue && selected.definition.Name == string(role)
+}
+
+func (s *server) readOperatorRepositoryRole(w http.ResponseWriter, r *http.Request, req SpawnRequest) (*http.Request, bool) {
+	if s.repositoryRoles != nil && claim.IsPlanRoleName(req.Role) && !plan.IsLegionName(string(req.Role)) {
+		if !claim.KeyOfProject(s.dispatchProject, req.Issue) || !claim.KeyOfProject(s.dispatchProject, req.Tree) {
+			s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("the issue and tree must belong to project %s", s.dispatchProject))
+			return r, false
+		}
+		definitions, refusals, err := s.repositoryRoles(r.Context(), req.Issue, []string{string(req.Role)})
+		if err != nil {
+			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", "", err)
+			return r, false
+		}
+		if refusal, found := refusals[string(req.Role)]; found {
+			s.refuse(w, r, http.StatusBadRequest, refusal.Reason)
+			return r, false
+		}
+		for _, definition := range definitions {
+			if definition.Name != string(req.Role) {
+				continue
+			}
+			if !s.deployment.Lists(definition.Model) {
+				s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("repository role %q requests model %q, which the deployment does not list", req.Role, definition.Model))
+				return r, false
+			}
+			ctx := context.WithValue(r.Context(), operatorRepositoryRoleKey{}, operatorRepositoryRole{issue: req.Issue, definition: definition})
+			return r.WithContext(ctx), true
+		}
+	}
+	s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
+	return r, false
+}
+
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -80,8 +136,11 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !claim.IsBuiltin(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
-		return
+		var allowed bool
+		r, allowed = s.readOperatorRepositoryRole(w, r, req)
+		if !allowed {
+			return
+		}
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
 	var several *tasksOfRole
@@ -131,7 +190,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m, release, created, err := s.supervisor.Create(ctx, c, req.Prompt)
+	m, release, created, err := s.supervisor.Create(ctx, c)
 	if err != nil {
 		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
 		return
@@ -167,6 +226,10 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	s.operatorDone(r, token)
+	if req.OldPrompt != "" {
+		s.log.Info("api: a spawn's prompt was not read; the claim launches on the composed role prompt", "claim", token)
+		w.Header().Set(PromptNotReadHeader, promptNotRead)
+	}
 	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 

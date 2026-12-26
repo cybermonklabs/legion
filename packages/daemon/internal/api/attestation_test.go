@@ -153,6 +153,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 }
 
 func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		for _, merged := range []bool{true, false} {
 			name := string(role) + ", inputs merged"
@@ -226,6 +227,7 @@ func TestAttestationFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing
 }
 
 func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T) {
+	t.Parallel()
 	const comparedHead = "source-b2"
 	for _, tc := range []struct {
 		name       string
@@ -322,6 +324,7 @@ func assertEndedTesterDefect(t *testing.T, h *harness, facts *factRecorder, req 
 // A failure cannot return inputs when their stored evidence is from a later join.
 // If the reporting task already merged, its own failure stands and the route keeps the report.
 func TestMergedAttesterFallbackRecordsItsOwnFailure(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester)
 	records := record.NewStore()

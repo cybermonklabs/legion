@@ -10,6 +10,12 @@
     "head": {
       "type": "string"
     },
+    "job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "log_url": {
       "type": [
         "null",
@@ -38,7 +44,8 @@
     "head",
     "check",
     "serial",
-    "log_url"
+    "log_url",
+    "job_name"
   ],
   "type": "object"
 }

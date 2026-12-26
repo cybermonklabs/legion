@@ -94,6 +94,10 @@ func aTaskVerifies(tasks []Task) bool {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
 }
 
+func ATaskVerifies(tasks []Task) bool {
+	return aTaskVerifies(tasks)
+}
+
 func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged
 }
@@ -295,10 +299,14 @@ func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
 	}
-	return plannedAttestedInputs(s.Tasks, t, place)
+	return stepAttestationInputs(s.Tasks, t, place, true)
 }
 
 func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
+	return stepAttestationInputs(tasks, t, place, false)
+}
+
+func stepAttestationInputs(tasks []Task, t Task, place int64, skipEndedUnmerged bool) []string {
 	if step, ok := stepAt(t, place); !ok || !step.Attests {
 		return nil
 	}
@@ -308,7 +316,18 @@ func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
 		}
 		return []string{t.ID}
 	}
-	return implementationInputs(tasks, t)
+	inputs := implementationInputs(tasks, t)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		i, ok := taskIndex(tasks, id)
+		return ok && tasks[i].EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
+	}
+	return inputs
 }
 
 func currentAttestationPass(tasks []Task, a Attestation, passedHead string) bool {
@@ -329,13 +348,23 @@ func lastImplementation(t Task) int64 {
 	return 0
 }
 
+func carriedUnmerged(u Task) bool {
+	return u.EndedUnmerged && stepsPassed(u)
+}
+
 func joinInputs(tasks []Task, t Task, attests bool) ([]Input, bool) {
 	return joinInputsForReport(tasks, t, attests, false)
 }
 
 func joinInputsForReport(tasks []Task, t Task, attests, fails bool) ([]Input, bool) {
 	var inputs []Input
-	ready := core.ResolveJoinInputs(t.Needs, implementationInputs(tasks, t), attests && attestsOtherInputs(t),
+	skip := func(id string) bool {
+		need, ok := taskOf(tasks, id)
+		return ok && carriedUnmerged(need)
+	}
+	direct := slices.DeleteFunc(slices.Clone(t.Needs), skip)
+	inherited := slices.DeleteFunc(implementationInputs(tasks, t), skip)
+	ready := core.ResolveJoinInputs(direct, inherited, attests && attestsOtherInputs(t),
 		func(id string) (core.TaskInput, bool) {
 			need, ok := taskOf(tasks, id)
 			if !ok {
@@ -808,7 +837,7 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	if place != input.At {
 		st.mootOwed(func(o Owed) bool { return o.Task == input.ID && o.Place == input.At }, core.NoLongerWanted)
 	}
-	input.At, input.State, input.Wait, input.Pass = place, TaskRunning, "", input.Pass+1
+	input.At, input.State, input.Wait, input.Pass, input.EndedUnmerged = place, TaskRunning, "", input.Pass+1, false
 	st.s.Tasks = putTask(st.s.Tasks, ii, input)
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
@@ -1072,7 +1101,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
-	t.At, t.State, t.Pass, t.JoinAttempt = place, TaskRunning, t.Pass+1, t.JoinAttempt+1
+	t.At, t.State, t.Pass, t.JoinAttempt, t.EndedUnmerged = place, TaskRunning, t.Pass+1, t.JoinAttempt+1, false
 	t = withInputSnapshot(t, inputs)
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)

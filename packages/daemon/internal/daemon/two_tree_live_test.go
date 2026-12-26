@@ -334,12 +334,17 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.Rename(path+".server-next", path); err != nil {
 		h.t.Fatal(err)
 	}
+	daemonPath, daemonDigest := path, server.Digests["legion"]
 	legiond := filepath.Join(bin, "legiond")
-	if _, err := os.Stat(filepath.Join(filepath.Dir(server.Legion), "legiond")); err == nil {
-		h.copyExecutable(filepath.Join(filepath.Dir(server.Legion), "legiond"), legiond+".server-next")
+	sourceDaemon := filepath.Join(filepath.Dir(server.Legion), "legiond")
+	if _, err := os.Stat(sourceDaemon); err == nil {
+		daemonPath, daemonDigest = legiond, twoTreeDigest(h.t, sourceDaemon)
+		h.copyExecutable(sourceDaemon, legiond+".server-next")
 		if err := os.Rename(legiond+".server-next", legiond); err != nil {
 			h.t.Fatal(err)
 		}
+	} else if !os.IsNotExist(err) {
+		h.t.Fatal(err)
 	} else if err := os.Remove(legiond); err != nil && !os.IsNotExist(err) {
 		h.t.Fatal(err)
 	}
@@ -410,7 +415,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
 	}
 	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
-	cmd := exec.Command(path, "start", "--config", cfg)
+	cmd := exec.Command(daemonPath, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
 	h.logs = &syncBuffer{}
@@ -428,18 +433,18 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
-		return err == nil && strings.TrimSuffix(got, " (deleted)") == path
+		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
 	})
 	actual := twoTreeDigest(h.t, proc)
-	if actual != server.Digests["legion"] {
-		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, server.Digests["legion"])
+	if actual != daemonDigest {
+		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
-	fmt.Printf("   daemon pid=%d commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, server.Commit, server.Tree, server.Contract, actual)
+	fmt.Printf("   daemon pid=%d path=%s commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, daemonPath, server.Commit, server.Tree, server.Contract, actual)
 	h.copyExecutable(helpers.Legion, path+".next")
 	if err := os.Rename(path+".next", path); err != nil {
 		h.t.Fatal(err)
 	}
-	if actual := twoTreeDigest(h.t, proc); actual != server.Digests["legion"] {
+	if actual := twoTreeDigest(h.t, proc); actual != daemonDigest {
 		h.t.Fatalf("tree-identities: swapping helpers changed daemon %s", actual)
 	}
 	h.daemon = &daemon{t: h.t, cfg: h.cfg, base: h.cfg.DaemonURL, client: &http.Client{Timeout: 10 * time.Second}}

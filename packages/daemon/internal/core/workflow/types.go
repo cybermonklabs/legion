@@ -160,6 +160,7 @@ type Task struct {
 	AgentHeldByChildren bool
 
 	PassedHeadOnMain bool
+	EndedUnmerged    bool
 	PullRepo         string
 	PullNumber       int64
 }
@@ -492,6 +493,7 @@ type Effect struct {
 	CarriedTask   string `json:",omitempty"`
 	RestartFrom   Phase  `json:",omitempty"`
 	RestartReason string `json:",omitempty"`
+	JoinWaited    bool   `json:"-"`
 }
 
 const (

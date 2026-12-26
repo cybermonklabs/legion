@@ -154,7 +154,7 @@ function runtime(
   return { ops, routes, bytes, posted, lookups, claims };
 }
 
-test("a reused session reports each bound run to Dispatch while its daemon is unavailable", async () => {
+test("a reused session reports local and outside runs to their original issues while its daemon is unavailable", async () => {
   const claim = { ...implementer, role: "tester" as const, sessionID: "ses_reused" };
   const { ops } = runtime(claim);
   const daemonCalls: string[] = [];
@@ -176,7 +176,7 @@ test("a reused session reports each bound run to Dispatch while its daemon is un
     },
     {
       id: "00000000-0000-4000-8000-000000000006",
-      issue: "LEGION-208",
+      issue: "CORE-311",
       run: secondRun,
       launch: 5,
       session: "ses_reused",
@@ -234,7 +234,13 @@ test("a reused session reports each bound run to Dispatch while its daemon is un
       report: IMPLEMENTED,
       return_to: 1,
       failed_tasks: ["input-a"],
-      task_report: { run: secondRun, launch: 5, binding_id: secondBinding, phase: "testing" },
+      task_report: {
+        issue: "CORE-311",
+        run: secondRun,
+        launch: 5,
+        binding_id: secondBinding,
+        phase: "testing",
+      },
     },
   ];
   const results = await Promise.allSettled(inputs.map((input) => executePhaseOp(bound, input)));
@@ -256,7 +262,7 @@ test("a reused session reports each bound run to Dispatch while its daemon is un
     },
     {
       method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${secondRun}/report`,
+      path: `/api/v2/issues/CORE-311/runs/${secondRun}/report`,
       authorization: "Bearer session-token",
       body: {
         launch: 5,
@@ -416,6 +422,112 @@ test("replay keeps each offline launch until Dispatch answers for that session a
   expect(routes).toEqual([]);
 });
 
+test("a bound report can be corrected after Dispatch rejects its input", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000141";
+  const binding = "00000000-0000-4000-8000-000000000142";
+  const input = {
+    op: "handoff_complete",
+    summary: "An input failed.",
+    verdict: "fail",
+    report: IMPLEMENTED,
+    task_report: { run, launch: 2, binding_id: binding, phase: "testing" },
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000143",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: "An input failed.",
+    body: IMPLEMENTED,
+    failed_tasks: ["input-a"],
+    status: "accepted",
+  };
+  const sent: unknown[] = [];
+  const fetchReport = (async (_input, init) => {
+    const submission = JSON.parse(String(init?.body));
+    sent.push(submission);
+    if (submission.failed_tasks?.[0] === "input-a") return Response.json(receipt);
+    return Response.json(
+      { code: "RUN_REPORT_INPUT", error: "the failing task must name the attested tasks it failed" },
+      { status: 400 }
+    );
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
+  );
+  await expect(
+    executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })
+  ).resolves.toEqual(receipt);
+  const original = {
+    launch: 2,
+    binding_id: binding,
+    summary: "An input failed.",
+    verdict: "fail",
+    commit: REPORT.commit,
+    body: IMPLEMENTED,
+  };
+  expect(sent).toEqual([original, { ...original, failed_tasks: ["input-a"] }]);
+  expect(routes).toEqual([]);
+});
+
+test("a generic Dispatch 400 preserves the first bound report bytes", async () => {
+  const { ops } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000151";
+  const binding = "00000000-0000-4000-8000-000000000152";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000153",
+    issue: "LEGION-208",
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: "Tests passed.",
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (_input, init) => {
+    sent.push(String(init?.body));
+    if (sent.length === 1) {
+      return Response.json(
+        { code: "BAD_REQUEST", error: "RUN_REPORT_INPUT is not the code of this refusal" },
+        { status: 400 }
+      );
+    }
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    verdict: "pass",
+    report: IMPLEMENTED,
+    task_report: { run, launch: 3, binding_id: binding, phase: "testing" },
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow("BAD_REQUEST");
+  await expect(
+    executePhaseOp(bound, { ...input, summary: "Changed after the generic refusal." })
+  ).resolves.toEqual(receipt);
+  expect(JSON.parse(sent[0] ?? "null")).toMatchObject({
+    summary: "Tests passed.",
+    binding_id: binding,
+  });
+  expect(sent).toEqual([sent[0], sent[0]]);
+});
+
 test("a bound report can be repeated unchanged after a lost answer without contacting the daemon", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000007";
@@ -478,7 +590,9 @@ test("a bound report can be repeated unchanged after a lost answer without conta
   await expect(executePhaseOp(bound, input)).rejects.toThrow(
     "Dispatch did not confirm the task report."
   );
-  await expect(executePhaseOp(bound, input)).resolves.toEqual({
+  await expect(
+    executePhaseOp(bound, { ...input, summary: "Changed after the loss" })
+  ).resolves.toEqual({
     ...receipt,
     status: "returned",
     reason: "Run [redacted] needs a current test head.",
@@ -510,6 +624,126 @@ test("a bound report can be repeated unchanged after a lost answer without conta
   expect(routes).toEqual([]);
 });
 
+test("a bound retro retries the same rating after Dispatch loses the reply", async () => {
+  const { ops, routes, lookups } = runtime({ ...implementer, role: "retro", sessionID: "ses_retro" });
+  const run = "00000000-0000-4000-8000-000000000081";
+  const binding = "00000000-0000-4000-8000-000000000082";
+  const reason = "The review caught a missing case.";
+  const task = { run, launch: 3, binding_id: binding, phase: "step" };
+  const input = {
+    op: "handoff_complete",
+    summary: "Reviewed the plan.",
+    task_report: task,
+    plan_rating: 4,
+    plan_reason: reason,
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000083",
+    issue: ops.claim.issue,
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: input.summary,
+    body: "",
+    status: "accepted",
+    rating: 4,
+    rating_reason: reason,
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${ops.claim.issue}/runs/${run}/report`
+    );
+    sent.push(String(init?.body));
+    if (sent.length === 1) throw new Error("lost response");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const rated = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  };
+  for (const fields of [{ verdict: "fail" }, { report: IMPLEMENTED }, { failed_tasks: ["a"] }]) {
+    await expect(executePhaseOp(rated, { ...input, ...fields })).rejects.toThrow(
+      "A retro task report carries no verdict, handoff report or failed_tasks."
+    );
+  }
+  expect(sent).toEqual([]);
+  await expect(executePhaseOp(rated, input)).rejects.toThrow("did not confirm the task report");
+  await expect(
+    executePhaseOp(rated, { ...input, plan_rating: 2, plan_reason: "A different reason." })
+  ).resolves.toEqual(receipt);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(JSON.parse(sent[0] ?? "")).toEqual({
+    launch: 3,
+    binding_id: binding,
+    summary: input.summary,
+    rating: 4,
+    rating_reason: reason,
+  });
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([]);
+});
+
+test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", async () => {
+  const { ops, routes, lookups } = runtime({ ...implementer, role: "merger", sessionID: "ses_merger" });
+  const run = "00000000-0000-4000-8000-000000000181";
+  const binding = "00000000-0000-4000-8000-000000000182";
+  const head = "a".repeat(40);
+  const merge = "b".repeat(40);
+  const input = {
+    op: "handoff_complete",
+    summary: "The assigned pull merged.",
+    task_report: { run, launch: 3, binding_id: binding, phase: "step" },
+    merged_pull_request: { repo: "acme/widgets", number: 70, head, merge_commit: merge },
+  };
+  const facts = {
+    summary: input.summary,
+    commit: head,
+    pull_request: { repository: "acme/widgets", number: 70, merge_commit: merge },
+  };
+  const receipt = {
+    ...facts,
+    id: "00000000-0000-4000-8000-000000000183",
+    issue: ops.claim.issue,
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    body: "",
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(`/api/v2/issues/${ops.claim.issue}/runs/${run}/report`);
+    sent.push(String(init?.body));
+    if (sent.length === 1) throw new Error("lost response");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  };
+
+  await expect(
+    executePhaseOp({ ...bound, claim: implementer }, input)
+  ).rejects.toThrow("task_report only reports a regular task");
+  await expect(executePhaseOp(bound, { ...input, verdict: "pass" })).rejects.toThrow(
+    "A merger task report carries only summary, task_report and merged_pull_request."
+  );
+  expect(sent).toEqual([]);
+  await expect(executePhaseOp(bound, input)).rejects.toThrow("did not confirm the task report");
+  await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(JSON.parse(sent[0] ?? "")).toEqual({ launch: 3, binding_id: binding, ...facts });
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([]);
+});
+
 test("a bound report cannot be submitted as a production check, retro or merge", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const task = {
@@ -521,6 +755,7 @@ test("a bound report cannot be submitted as a production check, retro or merge",
     { task_report: { ...task, phase: "testing" }, verdict: "pass", check_opened_at: CHECK_OPENED },
     { task_report: { ...task, phase: "retro" } },
     { task_report: { ...task, phase: "merging" } },
+    { task_report: { ...task, phase: "step" }, plan_rating: 4, plan_reason: "It fit." },
   ]) {
     await expect(
       executePhaseOp(ops, { op: "handoff_complete", summary: "Done", ...fields })

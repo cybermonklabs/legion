@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/tasks/{task}/release/open", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath, Scope: scopeProject, ProjectOf: projectPathIssue,
-		Description: "Open a closed task for a new take after observing the end of every launch named by that release. Send the same release ID with the exact task launch identities.",
+		Description: "Open a task for a fresh take after its launches and their work have ended. Send the standing release ID and exact ended launches. For an untaken selected task, omit the team run and use the source daemon or a person's credential.",
 		Handler:     s.openTask, Resource: "open", Kind: kindSingleton, Key: "{task}",
 		Body:         requestBody{Kind: bodyJSON, Type: taskOpenInput{}},
 		Shape:        routeShape{Status: http.StatusOK, Response: workflowstore.TaskRelease{}},

@@ -91,7 +91,8 @@ type Deps struct {
 	Broker *events.Broker
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
 	// store.Pool.Listener.
-	Listen func(ctx context.Context) (*pgx.Conn, error)
+	Listen             func(ctx context.Context) (*pgx.Conn, error)
+	TaskPlanDependents func(ctx context.Context, q store.Queryer, source string) ([]string, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
@@ -1237,7 +1238,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // names one role on both roads.
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (map[string]roleResolution, error) {
 	var resolvable []*batchEvent
-	var dependencySources []string
+	dependencySources := make(map[string]struct{})
 	want := newWanted()
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
@@ -1256,7 +1257,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		event.item = item
 		resolvable = append(resolvable, event)
 		if taskDependencySource(event.event) {
-			dependencySources = append(dependencySources, *event.event.IssueKey)
+			dependencySources[*event.event.IssueKey] = struct{}{}
 		}
 		_, _ = eventDestinations(ctx, deps, event, want)
 	}
@@ -1272,7 +1273,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 			return err
 		}
 		if len(dependencySources) != 0 {
-			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, dependencySources)
+			dependentIssues, dependencyErr = readTaskDependentIssues(ctx, deps.Store.Pool, slices.Sorted(maps.Keys(dependencySources)), deps.TaskPlanDependents)
 		}
 		return nil
 	}); err != nil {
@@ -1325,7 +1326,22 @@ type taskDependentIssue struct {
 	issue   string
 }
 
-func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []string) (map[string][]taskDependentIssue, error) {
+func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []string,
+	selectedPlanDependents func(context.Context, store.Queryer, string) ([]string, error),
+) (map[string][]taskDependentIssue, error) {
+	var planSources, planIssues []string
+	if selectedPlanDependents != nil {
+		for _, source := range sources {
+			issues, err := selectedPlanDependents(ctx, db, source)
+			if err != nil {
+				return nil, fmt.Errorf("read selected task plan dependents of %s: %w", source, err)
+			}
+			for _, issue := range issues {
+				planSources = append(planSources, source)
+				planIssues = append(planIssues, issue)
+			}
+		}
+	}
 	rows, err := db.Query(ctx, `
 		with recursive ancestry(source, issue_key, parent_key) as (
 			select i.key, i.key, i.parent_key
@@ -1346,6 +1362,8 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []st
 				select issue_key from issue_links where target_key = a.issue_key and kind = 'blocked_by'
 				offset 0
 			) l
+			union
+			select source, issue_key from unnest($2::text[], $3::text[]) as plan(source, issue_key)
 		)
 		select a.source, i.project_key, i.key
 		from affected a cross join lateral (
@@ -1353,7 +1371,7 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources []st
 		) i
 		where a.source <> i.key
 		order by a.source, i.key
-	`, sources)
+	`, sources, planSources, planIssues)
 	if err != nil {
 		return nil, fmt.Errorf("read task dependency wake destinations: %w", err)
 	}
@@ -1611,6 +1629,11 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	if event.Type == model.ControllerFeedEventType {
+		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
+		d.addRole(role, "controller feed", role)
+		return d, nil
+	}
 	var err error
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
@@ -2265,6 +2288,18 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	if event.Type == model.ControllerFeedEventType {
+		return nil
+	}
+	if event.Type == model.RoleUndeliveredEventType {
+		sourceType := payloadString(event.Payload, "event_type")
+		if payload, ok := event.Payload.(model.RoleUndeliveredEventPayload); ok {
+			sourceType = payload.EventType
+		}
+		if sourceType == model.ControllerFeedEventType {
+			return nil
+		}
+	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
@@ -2407,6 +2442,17 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
 
 func payloadSummary(event model.Event, slug string) string {
+	if event.Type == model.ControllerFeedEventType {
+		body := payloadString(event.Payload, "text")
+		if payload, ok := event.Payload.(model.ControllerFeedEventPayload); ok {
+			body = payload.Text
+		}
+		first, _, _ := strings.Cut(body, "\n")
+		if first == "" {
+			return contracts.DispatchPayloadSummary(event.Project, event.Type+":", "")
+		}
+		return contracts.DispatchPayloadSummary(event.Project, event.Type, first)
+	}
 	detail := ""
 	switch {
 	case event.Type == "ask.answered":

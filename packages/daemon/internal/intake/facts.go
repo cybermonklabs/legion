@@ -63,10 +63,6 @@ type DispatchIssue struct {
 
 	PersonActor string
 
-	WriteID string
-
-	WriteSeq int64
-
 	Requester claim.Role
 
 	ResolvedRepo string
@@ -562,6 +558,7 @@ type DispatchCheckState struct {
 	Roles           []string
 	Results         []string
 	CICase          string
+	FailedCIRunIDs  []int64
 	Serial          int64
 }
 
@@ -593,16 +590,6 @@ type IssueStatus struct {
 
 	Labels []string
 	Rank   string
-
-	Source *TodoSource
-}
-
-type TodoSource struct {
-	Reading DispatchIssue
-
-	LinksAfter int64
-
-	Change *StatusChange
 }
 
 type ControllerTick struct {
@@ -880,28 +867,12 @@ type CloseRoot struct {
 	Reason     string
 	By         claim.Token
 	Generation uint64
-	Held       *HeldRead
 }
-
-type HeldRead struct {
-	Branches []BranchRead
-}
-
-type BranchRead struct {
-	Branch           string
-	Ahead            int
-	OpenPullRequests []int
-}
-
-const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 func (f CloseRoot) Message() string {
-	if f.Held != nil {
-		return "Closed by its architect before its work ran: " + f.Reason
-	}
-	return "Closed by its architect before its first phase: " + f.Reason
+	return "Closed at its architect's request: " + f.Reason
 }
 
 type ClaimFailed struct {

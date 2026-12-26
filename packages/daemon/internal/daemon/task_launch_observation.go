@@ -24,7 +24,20 @@ func (w *workflowRuntime) taskClaimObservation(c supervise.Claim, state supervis
 		return true
 	}
 	if exact && (state == supervise.StateFailed || state == supervise.StateReady || state == supervise.StateSuspended || state == supervise.StateIdle) {
-		go w.wakeTaskObservation(ctx, c.Issue)
+		go func() {
+			launches, err := w.bootStore.TaskClaimLaunches(ctx, c.Token)
+			if err != nil {
+				w.log.Warn("read original task launches for an observation", "claim", c.Token, "error", err)
+				return
+			}
+			seen := make(map[string]bool)
+			for _, launch := range launches {
+				if !seen[launch.Issue] {
+					seen[launch.Issue] = true
+					w.wakeTaskObservation(ctx, launch.Issue)
+				}
+			}
+		}()
 	}
 	return exact
 }
@@ -50,7 +63,7 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 			PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
 		},
 	}
-	row, err := record.NewOutboxRow(launch.Issue, notice, w.clockNow())
+	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
 	if err != nil {
 		return err
 	}
@@ -63,6 +76,6 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 	}); err != nil {
 		return err
 	}
-	w.wakeOutbox(launch.Issue, row.Kind)
+	w.wakeOutbox(c.Issue, row.Kind)
 	return nil
 }

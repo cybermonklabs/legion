@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Close custody of the entire task. The reply identifies the release and the launches whose end must be observed before opening it.",
+    "description": "Close held custody as its executing daemon or as a person. A daemon can supply the release ID it will use to retry that close. For an untaken selected task, omit the team run, attempt and release ID and use the source daemon or a person's credential.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseClose",
     "parameters": [
       {
@@ -90,6 +90,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,

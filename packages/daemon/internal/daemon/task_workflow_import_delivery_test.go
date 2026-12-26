@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -62,7 +63,7 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 	t.Cleanup(server.Close)
 	var got []notify.Message
 	now := deadline.Add(-time.Minute)
-	runner := &outbox{pool: pool, records: record.NewStore(), now: func() time.Time { return now }, dispatchProject: "LEGION",
+	runner := &outbox{pool: taskImportGatedOutboxPool(t, pool), records: record.NewStore(), now: func() time.Time { return now }, dispatchProject: "LEGION",
 		dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil), log: quietLogger(),
 		reportSender: func(_ context.Context, msg notify.Message) error {
 			got = append(got, msg)
@@ -107,6 +108,7 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 		got[0].Text != "The time of your wait waiting-for-builder came.\nYou waited on this: The earlier builder result\nContinue the work as it stands. If you must wait more, declare a new wait." {
 		t.Fatalf("the retained deadline delivered %+v, want the original wait, recipient and deduplication identity", got)
 	}
+	t.Logf("issue %s received original wait %s on launch 3 of %s at the retained deadline %s", issue, waitID, attempt, deadline.Format(time.RFC3339Nano))
 	var endCause string
 	if err := pool.QueryRow(ctx, `select declared_wait->>'endCause' from step_starts
 		where issue = $1 and declared_wait->>'id' = $2`, issue, waitID).Scan(&endCause); err != nil || endCause != "its time came" {
@@ -144,8 +146,17 @@ func TestTaskImportKeepsTheOriginalOwedNoticeUntilTheIssueIsImported(t *testing.
 		jsonb_build_object('outbox', jsonb_build_array(to_jsonb(o))) from outbox o where id = $1`, rowID); err != nil {
 		t.Fatal(err)
 	}
-	runner := &outbox{pool: pool, records: records, now: time.Now, dispatchProject: "LEGION", project: "legion", log: quietLogger(),
+	runner := &outbox{pool: taskImportGatedOutboxPool(t, pool), records: records, now: time.Now, dispatchProject: "LEGION", project: "legion", log: quietLogger(),
 		notices: publisher, supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	row.ID = rowID
+	if err := runner.waitRetainedTaskNotice(ctx, row); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the notice gate returned %v, want an ordinary wait for the import receipt", err)
+	}
+	unretained := row
+	unretained.ID++
+	if err := runner.waitRetainedTaskNotice(ctx, unretained); err != nil {
+		t.Fatalf("an ordinary notice inherited the retained notice's hold: %v", err)
+	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +180,21 @@ func TestTaskImportKeepsTheOriginalOwedNoticeUntilTheIssueIsImported(t *testing.
 	if len(delivered) != 1 || delivered[0].topic != architectTopic(t, issue) || delivered[0].key != expectedKey {
 		t.Fatalf("published %+v, want the old notice once on the original architect's topic with key %s", delivered, expectedKey)
 	}
+	t.Logf("issue %s delivered original owed notice row %d to %s after import", issue, rowID, delivered[0].topic)
 	if _, present := outboxRowOf(t, pool, rowID); present {
 		t.Fatal("the accepted original notice remains queued")
 	}
+}
+
+func taskImportGatedOutboxPool(t *testing.T, source *store.Pool) *store.Pool {
+	t.Helper()
+	gated, err := store.OpenGated(t.Context(), source.Config().ConnString(), pg.Gate{Project: "LEGION"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	if _, err := gated.PG().TakeEpoch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return gated.Pool()
 }

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -95,7 +95,7 @@
+-	if previous := w.Attempt(slot.Attempt); previous != nil &&
++	if previous := w.Attempt(slot.Attempt); previous != nil && slot.Key != PlanningTaskKey &&
+ 		(previous.TeamProject != project || previous.TeamRun != take.TeamRun || !previous.Authority.matches(authority)) {
+ 		return TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+ 	}
+-	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
++	if !slot.Ready && slot.Key != PlanningTaskKey || slot.ReadinessRevision != take.ReadinessRevision {
+ 		return TaskGrant{}, false, ErrTaskStale
+ 	}

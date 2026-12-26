@@ -71,7 +71,7 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 		token, session := mustClaimToken(t, issue.Key, claim.RoleImplementer), "ses_implementer_"+issue.Key
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 			Role: claim.RoleImplementer, Generation: 1, Session: session, State: supervise.StateSuspended,
-			SuspendedBy: supervise.SuspendedByProjectRelease}, ""); err != nil {
+			SuspendedBy: supervise.SuspendedByProjectRelease}); err != nil {
 			t.Fatal(err)
 		}
 		stop = append(stop, store.ProjectReleaseClaim{Token: token, Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,

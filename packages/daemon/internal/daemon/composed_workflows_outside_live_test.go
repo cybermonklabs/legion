@@ -1,0 +1,445 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+)
+
+//nolint:paralleltest // The composed driver owns the NATS server and evidence directory.
+func TestComposedWorkflowsOutsideRed(t *testing.T) {
+	if os.Getenv(liveNATSURLEnv) == "" {
+		t.Skip("the composed driver supplies the real services")
+	}
+	t.Run("child-wait-defaults", func(t *testing.T) {
+		f := newComposedOutside(t, "child-wait-defaults")
+		parent := f.issue(f.home, "Parent with an explicit child input", "backlog", "")
+		child := f.issue(f.home, "Existing delegated child", "backlog", parent.Key)
+		f.selectPlan("default-with-child", parent.Key, uuid.NewString(), map[string]any{
+			"source": "default", "generation": 1, "tasks": []map[string]any{
+				composedOutsideTask("preceding"),
+				{"id": "delegated", "role": "implementer", "child_issue": child.Key, "merges": false},
+				composedOutsideTask("waiting", "delegated"),
+			},
+		})
+		view := f.workflow("open-child", parent.Key)
+		if view.Plan == nil || !slices.ContainsFunc(view.Plan.Tasks, func(task composedOutsideDefinition) bool {
+			return task.ID == "delegated" && task.ChildIssue == child.Key
+		}) {
+			t.Fatalf("selected plan lost original child binding %s", child.Key)
+		}
+		if !view.slot(t, "preceding").Ready || view.slot(t, "delegated").Ready || view.slot(t, "waiting").Ready {
+			t.Fatalf("the open child withheld unrelated work or released its consumer: %+v", view.Tasks)
+		}
+	})
+	t.Run("needs", func(t *testing.T) {
+		f := newComposedOutside(t, "needs")
+		parent := f.issue(f.home, "Parent with independent work", "backlog", "")
+		child := f.issue(f.home, "Existing child with independent work", "backlog", parent.Key)
+		f.ownerPlan("parent-v1", parent.Key, f.document(parent.Key, "a", "c", "d", "same"), 1,
+			composedOutsideTask("a"), composedOutsideTask("c"), composedOutsideTask("d"), composedOutsideTask("same"))
+		f.ownerPlan("child-v1", child.Key, f.document(child.Key, "b", "e", "same"), 1,
+			composedOutsideTask("b", composedOutsideRef(parent.Key, "a")), composedOutsideTask("e"), composedOutsideTask("same"))
+		view := f.workflow("child-wait", child.Key)
+		if view.slot(t, "b").Ready || !view.slot(t, "e").Ready {
+			t.Fatalf("qualified need failed to hold only the child consumer: %+v", view.Tasks)
+		}
+	})
+	t.Run("unplanned-takeover", func(t *testing.T) {
+		f := newComposedOutside(t, "unplanned-takeover")
+		source := f.issue(f.home, "Original unplanned backlog issue", "backlog", "")
+		if view := f.workflow("unplanned", source.Key); view.Plan != nil || len(view.Tasks) != 0 || view.PlanTask == nil ||
+			view.PlanTask.ID != "@plan" || !view.PlanTask.Ready || view.PlanTask.Attempt != "" {
+			t.Fatalf("unplanned issue did not expose its sole open plan task: %+v", view)
+		}
+	})
+	t.Run("handover", func(t *testing.T) {
+		f := newComposedOutside(t, "handover")
+		source := f.issue(f.home, "Previously planned original issue", "backlog", "")
+		plan := f.ownerPlan("before", source.Key, f.document(source.Key, "retained", "unheld"), 1,
+			composedOutsideTask("retained"), composedOutsideTask("unheld"))
+		view := f.workflow("management", source.Key)
+		if view.Plan == nil || view.Plan.ID != plan || len(view.Tasks) != 2 || view.PlanTask == nil || view.PlanTask.ID != "@plan" {
+			t.Fatalf("planned issue lacks its two original tasks and the separate current plan task: %+v", view)
+		}
+	})
+	t.Run("subset", func(t *testing.T) {
+		f := newComposedOutside(t, "subset")
+		source := f.issue(f.home, "Original source with pending approval", "in_progress", "")
+		f.holdSpec(source)
+		f.selectPlan("source-plan", source.Key, uuid.NewString(), map[string]any{
+			"source": "default", "generation": 1, "tasks": []map[string]any{
+				composedOutsideTask("contribution"), composedOutsideTask("untaken"),
+			},
+		})
+		view := f.workflow("approval-pending", source.Key)
+		f.take("without-source-approval", source.Key, "contribution", map[string]any{
+			"team_run": uuid.NewString(), "request_id": uuid.NewString(),
+			"readiness_revision": view.slot(t, "contribution").ReadinessRevision,
+		}, http.StatusConflict)
+		after := f.workflow("approval-refused", source.Key)
+		if len(after.Attempts) != 0 || f.home.issue(source.Key).Status != "in_progress" {
+			t.Fatalf("the approval refusal changed source custody or status: %+v", after)
+		}
+	})
+}
+
+type composedOutside struct {
+	t                *testing.T
+	name             string
+	board            *scratchDispatch
+	proxy            *recordingProxy
+	home             *personHandoverRig
+	other            *personHandoverRig
+	gitHome          *githubtest.GitRepo
+	gitOther         *githubtest.GitRepo
+	clients          map[*personHandoverRig]*http.Client
+	architectClients map[string]*http.Client
+	streams          map[*personHandoverRig]*built
+	broker           *ciphertest.Rig
+	sourceAccess     *composedSourceApp
+	pullObservations *sync.Map
+	launchFailure    *composedLaunchFailure
+	origin           string
+}
+
+func newComposedOutside(t *testing.T, name string) *composedOutside {
+	t.Helper()
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
+		dsn := os.Getenv("LEGION_TEST_PG_DSN")
+		if dsn == "" {
+			t.Fatal("the composed proof requires an isolated PostgreSQL service for its broker")
+		}
+		t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
+	}
+	root := liveCLICheckout(t)
+	_, nats := testnats.StartInProcess(t)
+	broker := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts())
+	brokerRig := &dispatchBrokerRig{t: t, broker: broker, dir: t.TempDir()}
+	homeGit := githubtest.GitRepository(t, "example-org", "source", "main")
+	otherGit := githubtest.GitRepository(t, "example-org", "contributor", "main")
+	sourceAccess := &composedSourceApp{}
+	pullObservations := &sync.Map{}
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if status := int(sourceAccess.repositoryStatus.Load()); status != 0 && req.Method == http.MethodGet && req.URL.Path == "/repos/"+composedSourceRepo {
+			token := req.Header.Get("Authorization")
+			if token == "Bearer "+composedImplementToken || token == "Bearer "+composedImplementToken+"-read" {
+				sourceAccess.refusals.Add(1)
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"message":"Repository is unavailable to this installation"}`)
+				return
+			}
+		}
+		if req.Method == http.MethodGet {
+			if object, ok := pullObservations.Load(req.URL.Path); ok {
+				if err := json.NewEncoder(w).Encode(object); err != nil {
+					t.Error(err)
+				}
+				return
+			}
+		}
+		if homeGit.Handler(w, req) || otherGit.Handler(w, req) {
+			return
+		}
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/repos/"+composedSourceRepo+"/branches/main":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "main", "commit": map[string]string{"sha": homeGit.Head(t, "main")},
+			})
+		case req.Method == http.MethodGet && (strings.HasPrefix(req.URL.Path, "/repos/"+composedSourceRepo+"/commits/") ||
+			strings.HasPrefix(req.URL.Path, "/repos/"+composedSourceRepo+"/git/commits/")):
+			head := homeGit.Head(t, "main")
+			if !strings.HasSuffix(req.URL.Path, "/"+head) {
+				rigGitHub(w, req)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"sha": head})
+		case req.Method == http.MethodGet && req.URL.Path == "/app":
+			_, _ = io.WriteString(w, `{"id":1,"slug":"composed-workflow-app"}`)
+		case req.Method == http.MethodGet && req.URL.Path == "/app/hook/deliveries":
+			_, _ = io.WriteString(w, `[]`)
+		case req.Method == http.MethodGet && req.URL.Path == "/app/installations":
+			_, _ = io.WriteString(w, `[{"id":1,"account":{"login":"example-org"}}]`)
+		case req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/installation"):
+			_, _ = io.WriteString(w, `{"id":1,"account":{"login":"example-org"}}`)
+		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
+			mintedToken(w, "composed-workflow-app-token", nil)
+		case req.Method == http.MethodGet && (strings.Contains(req.URL.Path, "/contents/.legion/roles") || strings.HasSuffix(req.URL.Path, "/protection/required_status_checks")):
+			rigGitHub(w, req)
+		case req.Method == http.MethodPost && req.URL.Path == "/graphql":
+			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
+		default:
+			githubtest.Unexpected(t, w, req)
+		}
+	}})
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	proxy := newRecordingProxy()
+	front := httptest.NewServer(proxy.at("composed"))
+	t.Cleanup(front.Close)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{
+		root: root, natsURL: nats, github: github,
+		log: evidenceFile(t, filepath.Join(composedEvidence(t), name+"-dispatch.log")),
+		env: []string{
+			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
+			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
+			"DISPATCH_PROOF_ORIGINS=" + front.URL,
+			"ENVOY_URL=" + listener.URL,
+		},
+	})
+	proxy.forward(board.base)
+	home := newProjectRigOn(t, board, nats, ciphertest.DelegationProject, "example-org/source", 8)
+	other := newProjectRigOn(t, board, nats, ciphertest.OtherProject, "example-org/contributor", 8)
+	if status, body := dispatchAnswerWith(t, board.base, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
+		req.Header.Set("X-Dispatch-User", ciphertest.DelegationDaemonPerson)
+	}); status != http.StatusOK {
+		t.Fatalf("sign in the broker fixture's operator: HTTP %d %s", status, body)
+	}
+	for _, project := range []string{home.cfg.Project, other.cfg.Project} {
+		dispatchCallAs(t, board.base, http.MethodPut, "/api/v2/projects/"+project+"/access/persons/"+
+			url.PathEscape(ciphertest.DelegationDaemonPerson), nil, nil, asPerson)
+	}
+	f := &composedOutside{
+		t: t, name: name, board: board, proxy: proxy, home: home, other: other, gitHome: homeGit, gitOther: otherGit,
+		clients: map[*personHandoverRig]*http.Client{}, streams: map[*personHandoverRig]*built{}, broker: broker, origin: front.URL,
+		sourceAccess:     sourceAccess,
+		pullObservations: pullObservations, architectClients: map[string]*http.Client{},
+	}
+	for r, account := range map[*personHandoverRig]string{
+		home:  ciphertest.DelegationDaemonAccount,
+		other: ciphertest.DelegationOtherDaemonAccount,
+	} {
+		subject := brokerRig.file(r.cfg.Project+"-daemon-subject", broker.MintSubjectToken(t, account, uuid.NewString()))
+		brokerEnv := map[string]string{
+			cipherclient.BrokerURLVar: broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
+			cipherclient.MachineTokenFileVar: subject,
+		}
+		getenv := getenvOf(brokerEnv)
+		r.cfg.DispatchURL, r.cfg.DispatchTokenBroker = front.URL, true
+		transport, err := settledDispatch(t.Context(), r.cfg, getenv, quietLogger())
+		if err != nil {
+			t.Fatalf("exchange the %s daemon credential: %v", r.cfg.Project, err)
+		}
+		f.clients[r] = &http.Client{Transport: transport, Timeout: 30 * time.Second}
+		f.streams[r] = &built{}
+		r.tune = func(o *overrides) {
+			o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roles appauth.RoleApps,
+				repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store,
+				cached func() []ghrepo.Repository, proactive func() bool) (runtime.Runtime, error) {
+				rt, err := fakeRuntime(r.rt, f.streams[r]).runtime(ctx, listener, address, apps, roles, repository, st, cached, proactive)
+				if err == nil && r == home && f.launchFailure != nil {
+					return composedFailureRuntime{Runtime: r.rt, failure: f.launchFailure}, nil
+				}
+				return rt, err
+			}
+			o.getenv = getenv
+			o.environ = tmuxCheckEnviron(r.cfg.StateDir, brokerEnv)
+		}
+		r.github = github
+		r.cfg.EnvoyURL = listener.URL
+		r.daemonLog = evidenceFile(t, filepath.Join(composedEvidence(t), name+"-daemon-"+r.cfg.Project+".log"))
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	composedCapture(t, name+"-executables.json", map[string]any{
+		"dispatch": composedExecutableDigest(t, board.binary), "daemon_and_worker": composedExecutableDigest(t, executable),
+		"projects": []string{home.cfg.Project, other.cfg.Project},
+	})
+	return f
+}
+
+func composedExecutableDigest(t *testing.T, executable string) string {
+	t.Helper()
+	file, err := os.Open(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
+func (f *composedOutside) issue(r *personHandoverRig, title, status, parent string) scratchIssue {
+	f.t.Helper()
+	fields := map[string]any{"force": true}
+	if parent != "" {
+		fields["parent"] = parent
+	}
+	issue := r.create(asPerson, title, fields)
+	if issue.Status != status {
+		issue = r.setStatus(issue.Key, status)
+	}
+	if issue.Status != status || (issue.Parent == nil && parent != "") || (issue.Parent != nil && *issue.Parent != parent) {
+		f.t.Fatalf("original issue setup returned %+v, want status %s and parent %q", issue, status, parent)
+	}
+	return issue
+}
+
+func (f *composedOutside) holdSpec(source scratchIssue) {
+	f.holdSpecIn(f.home, source)
+}
+
+func (f *composedOutside) holdSpecIn(rig *personHandoverRig, source scratchIssue) {
+	f.t.Helper()
+	dispatchCallAs(f.t, f.board.base, http.MethodPut, "/api/v1/projects/"+rig.cfg.Project+"/gated-steps",
+		map[string]any{"steps": []string{"spec"}}, nil, asSession)
+	dispatchCallAs(f.t, f.board.base, http.MethodPatch, "/api/v2/issues/"+source.Key, map[string]any{
+		"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.PrimaryArtifactID, "holds": true}},
+	}, nil, asPerson)
+}
+
+func (f *composedOutside) document(issue string, tasks ...string) string {
+	f.t.Helper()
+	var text strings.Builder
+	text.WriteString("## Prose\n\nThis paragraph does not name an executable task.\n\n")
+	for _, task := range tasks {
+		text.WriteString(":::plan_task{#" + task + "}\nPerform " + task + ".\n:::\n\n")
+	}
+	return f.home.uploadDocument(issue, "plan.md", text.String())
+}
+
+func composedOutsideTask(id string, needs ...string) map[string]any {
+	return map[string]any{"id": id, "role": "implementer", "merges": false, "needs": append([]string{}, needs...)}
+}
+
+func composedOutsideRef(issue, id string) string {
+	return dispatch.DocumentRef(issue, false, "plan-md") + "#b-" + id
+}
+
+func (f *composedOutside) ownerPlan(label, issue, artifact string, version int, tasks ...map[string]any) string {
+	f.t.Helper()
+	id := uuid.NewString()
+	f.selectPlan(label, issue, id, map[string]any{"source": "owner", "generation": 1, "tasks": tasks, "artifact_id": artifact, "version": version})
+	return id
+}
+
+func (f *composedOutside) selectPlan(label, issue, plan string, body map[string]any) {
+	f.t.Helper()
+	body["actor"] = map[string]string{"kind": "session", "id": dispatch.DaemonSession(f.home.cfg.Project)}
+	f.call(label, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+plan, body, http.StatusOK)
+}
+
+func (f *composedOutside) take(label, issue, task string, body map[string]any, want int) []byte {
+	f.t.Helper()
+	return f.call(label, http.MethodPost, "/api/v2/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
+}
+
+func (f *composedOutside) call(label, method, path string, input any, want int) []byte {
+	f.t.Helper()
+	return f.callWith(f.clients[f.home], label, method, path, input, want)
+}
+
+func (f *composedOutside) callWith(client *http.Client, label, method, path string, input any, want int) []byte {
+	f.t.Helper()
+	var body io.Reader
+	if input != nil {
+		encoded, err := json.Marshal(input)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequestWithContext(f.t.Context(), method, f.origin+path, body)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		f.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	evidence := map[string]any{"method": method, "path": path, "status": response.StatusCode, "body": string(answer)}
+	if json.Valid(answer) {
+		evidence["body"] = json.RawMessage(answer)
+	}
+	composedCapture(f.t, f.name+"-"+label+".json", evidence, f.origin, "http://dispatch.example", f.board.base, "http://dispatch.example")
+	if response.StatusCode != want {
+		f.t.Fatalf("%s %s %s: HTTP %d %s, want %d", label, method, path, response.StatusCode, answer, want)
+	}
+	return answer
+}
+
+type composedOutsideDefinition struct {
+	ID         string `json:"id"`
+	ChildIssue string `json:"child_issue"`
+}
+
+type composedOutsideSlot struct {
+	ID                string `json:"id"`
+	TeamRun           string `json:"team_run"`
+	Key               string `json:"key"`
+	ReadinessRevision int64  `json:"readiness_revision"`
+	Attempt           string `json:"attempt"`
+	Ready             bool   `json:"ready"`
+}
+
+type composedOutsideWorkflow struct {
+	Issue    string               `json:"issue"`
+	PlanTask *composedOutsideSlot `json:"plan_task"`
+	Plan     *struct {
+		ID      string                      `json:"id"`
+		Version int                         `json:"version"`
+		Tasks   []composedOutsideDefinition `json:"tasks"`
+	} `json:"plan"`
+	Tasks    []composedOutsideSlot `json:"tasks"`
+	Attempts []json.RawMessage     `json:"attempts"`
+}
+
+func (w composedOutsideWorkflow) slot(t *testing.T, id string) composedOutsideSlot {
+	t.Helper()
+	for _, task := range w.Tasks {
+		if task.ID == id && task.Key != "" && task.ReadinessRevision > 0 {
+			return task
+		}
+	}
+	t.Fatalf("UNKNOWN: workflow %s has no observed slot and readiness revision for %s", w.Issue, id)
+	return composedOutsideSlot{}
+}
+
+func (f *composedOutside) workflow(label, issue string) composedOutsideWorkflow {
+	f.t.Helper()
+	var result composedOutsideWorkflow
+	answer := f.call(label, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
+	if err := json.Unmarshal(answer, &result); err != nil || result.Issue != issue || result.Tasks == nil || result.Attempts == nil {
+		f.t.Fatalf("UNKNOWN: Dispatch did not enumerate %s's observed task and attempt populations: %s (%v)", issue, answer, err)
+	}
+	return result
+}

@@ -619,8 +619,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		clockNow = w.defaultBranches.now
 	}
 	w.prepareAtStart(ctx)
+	issuesDone := make(chan struct{})
+	go func() {
+		defer close(issuesDone)
+		w.runIssueReconciliation(pg.ForConcurrentWorker(ctx), clock, clockNow)
+	}()
+	defer func() { <-issuesDone }()
 	retry := w.reads().retry
-	var reread, recovery, live, follow, listedWrites, issueReconcile retrying
+	var reread, recovery, live, follow, listedWrites retrying
 	liveFailed := false
 	for {
 		now := clockNow()
@@ -638,8 +644,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		issueReconcile.stand(w.owesIssueReconcile() || w.taskIssues != nil && w.taskIssues.owesRetry(), now, retry)
-		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due, issueReconcile.due} {
+		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -665,8 +670,6 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			liveFailed = w.refreshLive(ctx) != nil
 		case <-w.followWake:
 			w.followRecorded(ctx)
-		case <-w.issueReconcileWake:
-			w.reconcileOwed(ctx)
 		case <-timer:
 			now := clockNow()
 			if isDue(reread.due, now) {
@@ -701,13 +704,6 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			if isDue(listedWrites.due, now) {
 				w.retryListedWritesOnce(ctx)
 				listedWrites.ran(retry)
-			}
-			if isDue(issueReconcile.due, now) {
-				if w.taskIssues != nil {
-					w.taskIssues.retry(ctx)
-				}
-				w.reconcileOwed(ctx)
-				issueReconcile.ran(retry)
 			}
 		}
 		if armed != nil {

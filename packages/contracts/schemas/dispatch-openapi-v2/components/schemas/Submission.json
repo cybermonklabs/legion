@@ -25,6 +25,22 @@
     "pull_request": {
       "$ref": "#/components/schemas/ResultPullRequest"
     },
+    "rating": {
+      "maximum": 5,
+      "minimum": 1,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "rating_reason": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "return_to": {
       "type": "integer"
     },

@@ -35,6 +35,7 @@ type rule7Snapshot struct {
 		Head  string          `json:"head"`
 		Check string          `json:"check"`
 		Log   json.RawMessage `json:"log_url"`
+		Job   json.RawMessage `json:"job_name"`
 	} `json:"ci_failures"`
 }
 
@@ -142,44 +143,57 @@ func TestWorkflowSnapshotRetainsRoleOfNeverLaunchedCancelledTask(t *testing.T) {
 func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
 	const firstURL = "https://github.com/acme/widgets/actions/runs/101/job/200"
 	const otherURL = "https://github.com/acme/widgets/actions/runs/102/job/201"
-	for _, item := range []struct{ name, logURL string }{{"selected URL", firstURL}, {"unavailable URL", ""}} {
+	const firstJob = "Linux / verify (Go 1.27)"
+	const otherJob = "Linux / rerun"
+	jsonStringOrNull := func(value string) string {
+		t.Helper()
+		if value == "" {
+			return "null"
+		}
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	for _, item := range []struct{ name, logURL, job string }{
+		{"selected job and URL", firstURL, firstJob},
+		{"selected job without a URL", "", firstJob},
+		{"unavailable job and URL", "", ""},
+	} {
 		t.Run(item.name, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask())
 			join := f.take(t, "join", f.team)
 			f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
-			publish := func(head, logURL string) {
+			publish := func(head, resultID, logURL, job string) {
 				t.Helper()
 				result := placedResult("build", "ci", "fail", head)
+				result.ID = resultID
 				state := stateAtSubject(stateCheckBlock("build", checkStatesJob), checkStateSubject{
 					repo: settlementRepo, head: head, pullRequests: []checkStatePullRequest{{number: settlementPull}},
-				}, checkStateCI{ci: &model.CheckCI{Result: result.ID, State: "fail", Case: "failure", URL: logURL}, result: &result}, true, []displaymodel.CheckResult{result})
+				}, checkStateCI{ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, result: &result},
+					true, []displaymodel.CheckResult{result})
 				if state.state != "no" || state.reason != "fail" || state.ciCase != "failure" {
 					t.Fatalf("the CI fixture did not derive a failed selected check: %+v", state)
 				}
 				f.publishAt(t, head, nil, state)
 			}
-			publish(lifecycleNextHead, otherURL)
+			publish(lifecycleNextHead, "provider-run-201", otherURL, otherJob)
 			if failures := readRule7(t, f.taskWorkflowRig, f.issue.Key).CIFailures; len(failures) != 0 {
 				t.Fatalf("the same check on a different head recorded a failure here: %+v", failures)
 			}
-			publish(taskWorkflowHead, item.logURL)
-			want := "null"
-			if item.logURL != "" {
-				encoded, err := json.Marshal(item.logURL)
-				if err != nil {
-					t.Fatal(err)
-				}
-				want = string(encoded)
-			}
+			publish(taskWorkflowHead, "provider-run-200", item.logURL, item.job)
+			wantLog, wantJob := jsonStringOrNull(item.logURL), jsonStringOrNull(item.job)
 			read := func() {
 				t.Helper()
 				failures := readRule7(t, f.taskWorkflowRig, f.issue.Key).CIFailures
-				if len(failures) != 1 || failures[0].Head != taskWorkflowHead || failures[0].Check != "build" || string(failures[0].Log) != want {
-					t.Fatalf("snapshot failures %+v, want the exact failed subject with log_url %s", failures, want)
+				if len(failures) != 1 || failures[0].Head != taskWorkflowHead || failures[0].Check != "build" ||
+					string(failures[0].Log) != wantLog || string(failures[0].Job) != wantJob {
+					t.Fatalf("snapshot failures %+v, want the exact failed subject with log_url %s and job_name %s", failures, wantLog, wantJob)
 				}
 			}
 			read()
-			publish(taskWorkflowHead, otherURL)
+			publish(taskWorkflowHead, "provider-run-202", otherURL, otherJob)
 			read()
 		})
 	}

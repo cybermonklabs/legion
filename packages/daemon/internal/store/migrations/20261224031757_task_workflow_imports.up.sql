@@ -128,7 +128,8 @@ select i.key, i.project, md5(jsonb_build_array('task-workflow-import', i.project
   'live_obligations', coalesce((select jsonb_agg(to_jsonb(o) order by o.kind, o.subject, o.episode)
     from core_live_obligations o where o.project = i.project and o.issue = i.key), '[]'),
   'claims', coalesce((select jsonb_agg(jsonb_build_object('token', c.token, 'session', c.session,
-      'generation', c.generation, 'state', c.state, 'locator', c.locator,
+      'generation', c.generation, 'state', c.state, 'locator', c.locator, 'role', c.role,
+      'serving_generation', c.serving_generation, 'served_entry', c.served_entry, 'role_entries', c.role_entries,
       'ended_at', c.process_ended_at, 'ended_generation', c.process_ended_generation) order by c.token)
     from claims c where c.issue = i.key), '[]'),
   'deliveries', coalesce((select jsonb_agg(to_jsonb(d) order by d.claim_token)

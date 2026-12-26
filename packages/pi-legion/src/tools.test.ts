@@ -359,6 +359,67 @@ test("Oh My Pi sends a bound implementer's report from the specified task copy",
   expect(calls).toEqual([]);
 });
 
+test("Oh My Pi completes a bound retro through Dispatch with its plan rating", async () => {
+  const { calls, daemon } = recordingDaemon({});
+  const run = "00000000-0000-4000-8000-000000000091";
+  const binding = "00000000-0000-4000-8000-000000000092";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000093",
+    issue: "LEGION-208",
+    run,
+    launch: 1,
+    session: "ses_208",
+    summary: "Reviewed the plan.",
+    body: "",
+    status: "accepted",
+    rating: 4,
+    rating_reason: "The reviewer found the missing case.",
+  };
+  const active = claimSession("implementer");
+  if (active.kind !== "phase-worker") throw new Error("expected a worker fixture");
+  const posted: unknown[] = [];
+  const fetchReport = (async (input, init) => {
+    posted.push([init?.method, new URL(input.toString()).pathname, JSON.parse(String(init?.body))]);
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    env: { DISPATCH_STATE_DIR: reportState() },
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+    session: () => ({ ...active, role: "retro" }),
+  });
+  const schema = tool.parameters as z.ZodType<Record<string, unknown>>;
+  const input = schema.parse({
+    op: "handoff_complete",
+    summary: receipt.summary,
+    task_report: { run, launch: 1, binding_id: binding, phase: "step" },
+    plan_rating: receipt.rating,
+    plan_reason: receipt.rating_reason,
+  });
+  const result = await tool.execute("", input, undefined, undefined, context());
+  expect(result.details).toEqual(receipt);
+  expect(posted).toEqual([
+    [
+      "PUT",
+      `/api/v2/issues/LEGION-208/runs/${run}/report`,
+      {
+        launch: 1,
+        binding_id: binding,
+        summary: receipt.summary,
+        rating: 4,
+        rating_reason: receipt.rating_reason,
+      },
+    ],
+  ]);
+  expect(calls).toEqual([]);
+});
+
 const rootRecord = (completionRetroReport: boolean) => ({
   issues: {
     "LEGION-208": {
@@ -739,7 +800,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
-      'register_plan does not accept field "step"; it takes issue, artifactId, version',
+      'register_plan does not accept field "step"; it takes issue, artifactId, version, cancellations',
     ],
     [
       { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
@@ -1596,6 +1657,53 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
   expect(registrations(settled.calls)).toHaveLength(1);
 });
 
+test("take_task sends the source task with a grant for the architect's current issue", async () => {
+  const taken = { issue: "SOURCE-12", task: "@plan", attempt: "source-plan-attempt" };
+  const { daemon, posted } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/tasks/take": { status: 200, body: taken },
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect", "LEGION-209"),
+  });
+  await expect(
+    tool.execute(
+      "",
+      { op: "take_task", issue: "SOURCE-12", task: "@plan" },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ details: taken });
+  expect(posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-209" },
+    ],
+    [
+      "/legion/v1/tasks/take",
+      { grantId: daemonFixture("grant.json").grantId, issue: "SOURCE-12", task: "@plan" },
+    ],
+  ]);
+  await expect(
+    tool.execute(
+      "",
+      { op: "take_task", issue: "SOURCE-12", task: " " },
+      undefined,
+      undefined,
+      context()
+    )
+  ).resolves.toMatchObject({ content: [{ type: "text", text: "take_task requires task" }] });
+  expect(posted).toHaveLength(2);
+});
+
 test("register_plan takes the document reference the Dispatch tools take and answers the plan Legion took", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   const taken = {
@@ -1675,6 +1783,20 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   await expect(
     run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209", real.daemon)
   ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(taken) }], details: taken });
+
+  const cancellations = [{ task: "drop", reason: "Retire the duplicate check. Keep its report." }];
+  await expect(
+    run(
+      { issue: "LEGION-209", artifactId: plan, version: 3, cancellations },
+      "LEGION-209",
+      real.daemon
+    )
+  ).resolves.toMatchObject({ details: taken });
+  const httpRegistration = { ...registration, grantId: "grant-for-one-command" };
+  expect(real.posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
+    ["/legion/v1/plans/register", httpRegistration],
+    ["/legion/v1/plans/register", { ...httpRegistration, cancellations }],
+  ]);
 
   const before = calls.length;
   for (const [parameters, text] of [
@@ -2247,7 +2369,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       undefined,
-      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give",
+      "the implementer's completion of implementing carries its implement report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the commit the work it reports was done against, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, and the fields your role's instructions give",
     ],
     [
       paneJj(STANDING, false),
@@ -2262,7 +2384,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
     [
       paneJj(),
       reportNaming(),
-      'your implement report names no head: complete again with the report\'s `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
+      'your implement report names no head: complete again with the report\'s `head` set to the commit you pushed as `@-`, its whole id of 40 lowercase hex characters, or 64 for a SHA-256 repository, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded',
     ],
   ] as const;
   for (const [jj, report, message] of reportRefusals) {
@@ -3648,6 +3770,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     expect(available).toEqual([
       "register_gate",
       "register_plan",
+      "take_task",
       "stop_task",
       "release_children",
       "request_backward_move",

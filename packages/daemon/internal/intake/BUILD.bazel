@@ -23,6 +23,7 @@ go_library(
         "facts.go",
         "fixed_names.go",
         "giveup.go",
+        "goal_check.go",
         "handoff.go",
         "label_setter.go",
         "own_write_ahead.go",
@@ -284,16 +285,6 @@ exports_files(
 exports_files(
     [
         "testdata/github/pr-opened.json",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/dispatch-events/scratch-status-walk.json",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",

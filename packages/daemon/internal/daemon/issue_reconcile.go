@@ -7,9 +7,11 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -64,6 +66,41 @@ func (w *workflowRuntime) owesIssueReconcile() bool {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
 	return w.issueReconcileOwed.all || len(w.issueReconcileOwed.issues) != 0
+}
+
+func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legionclock.Clock, now func() time.Time) {
+	retry := w.reads().retry
+	var work retrying
+	for ctx.Err() == nil {
+		at := now()
+		work.stand(w.owesIssueReconcile() || w.taskIssues != nil && w.taskIssues.owesRetry(), at, retry)
+		var timer <-chan time.Time
+		var armed legionclock.Timer
+		switch {
+		case work.due.IsZero():
+		case w.recheckAfter != nil:
+			timer = w.recheckAfter(max(0, work.due.Sub(at)))
+		default:
+			armed = clock.NewTimer(max(0, work.due.Sub(at)))
+			timer = armed.C()
+		}
+		select {
+		case <-ctx.Done():
+		case <-w.issueReconcileWake:
+			w.reconcileOwed(ctx)
+		case <-timer:
+			if isDue(work.due, now()) {
+				if w.taskIssues != nil {
+					w.taskIssues.retry(ctx)
+				}
+				w.reconcileOwed(ctx)
+				work.ran(retry)
+			}
+		}
+		if armed != nil {
+			armed.Stop()
+		}
+	}
 }
 
 func (w *workflowRuntime) reconcileOwed(ctx context.Context) {

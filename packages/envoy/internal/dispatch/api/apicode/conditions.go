@@ -19,6 +19,20 @@ type Refusal struct {
 	Code      Code
 }
 
+var (
+	CloseInputInvalid         = Condition{"verified close body names no request_id UUID or expected_revision"}
+	CloseCallerNotPermitted   = Condition{"verified close by a caller that is neither the issue's proven daemon nor a person"}
+	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
+	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
+	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
+	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
+	CloseCheckStandsFailed    = Condition{"verified close of an issue with a current check whose fail stands"}
+	CloseCheckNotPassed       = Condition{"verified close of an issue with a current check that has no standing pass"}
+	CloseDefectRecorded       = Condition{"verified close of an issue with an open defect"}
+	CloseAskNotSettled        = Condition{"verified close of an issue with an ask neither answered nor resolved"}
+	CloseRequestChanged       = Condition{"verified close whose request_id names another expected_revision or actor"}
+)
+
 // The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
 // {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
 // version a Define body names (POST /api/v2/definitions's version) that its document does not
@@ -168,6 +182,14 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// IssueChecksUnpassed means another kind of non-passing answer makes a close non-retryable.
+	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
+	// IssueChecksUnread means every non-passing answer is missing because its read failed.
+	IssueChecksUnread = Condition{"the issue has a merged pull request and each check of its Verification document that does not pass is one whose read failed"}
+	// IssueCloseChecksChanged means the stored inputs moved on every close attempt.
+	IssueCloseChecksChanged = Condition{"the stored inputs to the issue's Verification checks changed during every close attempt"}
+	// IssueCloseBasisMoves means the request would change which pull requests decide the checks.
+	IssueCloseBasisMoves = Condition{"closing the issue and changing the pull requests that decide its Verification checks in the same write"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
 	PostWithdrawn = Condition{"post deleted"}
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
@@ -370,6 +392,8 @@ var (
 	// does not take, or a list of deploys whose repository is no owner/repo (recordDeploy,
 	// currentDeploysIn).
 	DeployInputInvalid = Condition{"deploy input invalid"}
+	// DeployRecorderRowNotGranted is a deploy-only credential writing outside its assigned rows.
+	DeployRecorderRowNotGranted = Condition{"deploy recorder is not granted the requested repository and program"}
 	// DeployCommitAbsent is a deploy of a commit GitHub proves its repository does not hold.
 	DeployCommitAbsent = Condition{"deploy commit absent from its repository"}
 	// DeployOlderThanCurrent is a deploy older than the program's current deploy.
@@ -601,9 +625,12 @@ var (
 
 // The conditions of a check result's record and retraction, and of a step's and a plan's write.
 var (
-	ResultInputInvalid     = Condition{"result input invalid"}
-	ResultCountsContradict = Condition{"result counts contradict its verdict"}
-	ResultOfCICheck        = Condition{"result of a check CI proves"}
+	ResultInputInvalid               = Condition{"result input invalid"}
+	ResultCountsContradict           = Condition{"result counts contradict its verdict"}
+	ResultOfCICheck                  = Condition{"result of a check CI proves"}
+	CarrySourceWithoutStandingPass   = Condition{"no standing pass at the earlier commit"}
+	CarryCommitsNotOnSamePullRequest = Condition{"commits not on the same open or merged pull request"}
+	CarryOfLiveCheck                 = Condition{"carry of a check that reads a live system"}
 	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
 	// is absent, empty or whitespace alone.
 	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
@@ -682,7 +709,11 @@ var (
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}
 	// GoingPlanMissing names an owned run that has not proposed a plan.
-	GoingPlanMissing = Condition{"going plan missing"}
+	GoingPlanMissing         = Condition{"going plan missing"}
+	GoingPlanReviewMalformed = Condition{"going plan review malformed"}
+	GoingPlanReviewChanged   = Condition{"going plan or authority changed"}
+	GoingPlanSignInRequired  = Condition{"going review or reversal without the person's current sign-in"}
+	GoingReversalBeforeEnd   = Condition{"going reversal before the run ends"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.

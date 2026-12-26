@@ -94,7 +94,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears
 	sup.deps.RootTask = answers.rootTask
-	sup.OnDurableState(answers.terminal)
+	sup.OnDurableState(answers.claimDurableState)
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
 	return &childArchitectRig{
@@ -321,7 +321,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			holdSlot(t, rig.pool, parent)
 			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
-				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")}, "")
+				State: tc.state, SuspendedBy: tc.by, Session: "ses-parent-architect", SessionFile: doorSessionFile("ses-parent-architect")})
 			if err != nil {
 				t.Fatalf("create the architect of %s: %v", parent, err)
 			}

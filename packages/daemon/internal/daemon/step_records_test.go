@@ -17,10 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testrollback"
 )
 
@@ -76,6 +79,216 @@ var stepRecordsSeven = []stepWant{
 	{kind: "step", step: 5, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
 	{kind: "merge", step: 0, attempt: 1, role: "merger", result: "passed"},
 	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
+}
+
+func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
+	t.Parallel()
+	r := seedPredecessorStepWalk(t)
+
+	starts := r.storeRows(stepRecordsStartRows)
+	var stepRows, otherRows int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) filter (where kind = $1), count(*) filter (where kind <> $1) from outbox`,
+		string(record.OutboxKindStepRecord)).Scan(&stepRows, &otherRows); err != nil {
+		t.Fatalf("count the outbox's rows: %v", err)
+	}
+	if stepRows == 0 || otherRows == 0 || !slices.ContainsFunc(starts, func(row string) bool {
+		return strings.Contains(row, `"place":2`) && strings.Contains(row, `"starts":2`) && strings.Contains(row, `"run":"open"`)
+	}) {
+		t.Fatalf("at the rollback the outbox holds %d step records and %d other rows and step_starts holds %q; want both kinds of row unsent and implementing's second start open, or the way back runs over nothing it could lose",
+			stepRows, otherRows, starts)
+	}
+	var tasks int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
+		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
+	}
+	starts = r.rollBackAboveTheStepKey(starts)
+	expectedStarts := stepStartRows(t, starts)
+	queuedRows := r.storeRows(stepRecordsOutboxRows)
+	r.rollBackStepKey()
+	r.rollBackStepRecords()
+	var rolledBackAt time.Time
+	if err := r.st.Pool().QueryRow(context.Background(), `select taken_at from step_starts_rollback where issue = $1`, r.key).Scan(&rolledBackAt); err != nil {
+		t.Fatalf("read the moment the way back kept for %s: %v", r.key, err)
+	}
+	if after := r.storeRows(stepRecordsOutboxRows); !slices.Equal(after, queuedRows) {
+		t.Fatalf("the way back changed the outbox:\nbefore %q\nafter  %q", queuedRows, after)
+	}
+	afterStarts := stepStartRows(t, r.storeRows(stepRecordsStartRows))
+	for i, row := range afterStarts {
+		for _, key := range []string{"start_commit", "end_commit"} {
+			if _, present := row[key]; present {
+				t.Fatalf("start %d still holds %s after the step-commits way back: %+v", i, key, row)
+			}
+		}
+		start, ok := row["record"].(map[string]any)
+		if !ok {
+			t.Fatalf("start %d holds no start record after the step-commits way back: %+v", i, row)
+		}
+		for _, key := range []string{"startCommit", "endCommit"} {
+			if _, present := start[key]; present {
+				t.Fatalf("start %d still holds record.%s after the step-commits way back: %+v", i, key, row)
+			}
+		}
+	}
+	if !reflect.DeepEqual(afterStarts, expectedStarts) {
+		t.Fatalf("the way back changed step_starts beyond its four commit fields:\nwant %+v\nafter %+v", expectedStarts, afterStarts)
+	}
+
+	testerRow := r.phaseOf(claim.RoleTester)
+	if testerRow.CompletedAt.IsZero() || testerRow.HandoffRecord == "" {
+		t.Fatalf("at the rollback the tester's row is %+v, want its first round completed: a clear of nothing proves nothing", testerRow)
+	}
+	earlierStart := time.Now().UTC().Truncate(time.Millisecond)
+	r.exec(`update issues set phase = 'testing' where key = $1`, r.key)
+	r.exec(`update phases set handoff_commit = '', handoff_record = '', handoff_version = 0, verdict = '', summary = '', decision = null,
+		completed_at = $3, entry = entry + 1, entry_raised_at = $2 where issue = $1 and role = 'tester'`, r.key, earlierStart, time.Time{})
+	if got := r.phaseOf(claim.RoleTester); got.HandoffCommit != "" || got.HandoffRecord != "" || got.HandoffVersion != 0 ||
+		got.Verdict != "" || got.Summary != "" || got.Decision != nil || !got.CompletedAt.IsZero() ||
+		got.Claim != testerRow.Claim || got.Pass != testerRow.Pass ||
+		got.Entry != testerRow.Entry+1 || !got.EntryRaisedAt.Equal(earlierStart) {
+		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
+			got, earlierStart, testerRow)
+	}
+	r.rollBackHandoffReport()
+	r.rollBackPlanRoles()
+	r.rollBackOwnersPlans()
+	var left *string
+	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
+		t.Fatalf("after the way back of the owner's plan the store holds the table %v (%v), want none", left, err)
+	}
+	ctx := t.Context()
+	if _, err := r.st.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward the predecessor's store: %v", err)
+	}
+	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('outbox_kinds')::text`).Scan(&left); err != nil || left != nil {
+		t.Fatalf("after reapplication the retired SQL kind catalog is %v (%v), want no table: kinds come from the decoder's constants", left, err)
+	}
+	if stage, err := store.ReadTaskWorkflowImport(ctx, r.st.Pool(), r.key); err != nil || stage.ID == "" {
+		t.Fatalf("the roll-forward did not stage the old workflow: %+v, %v", stage, err)
+	}
+	runner := &outbox{dispatch: typedPlanDispatchClient(t, r.cfg)}
+	want := []stepWant{
+		{kind: "step", step: 1, attempt: 1, role: "planner", typ: "planning", result: "passed"},
+		{kind: "step", step: 2, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
+		{kind: "step", step: 2, attempt: 2, role: "implementer", typ: "implementation", result: "stopped",
+			owner: &stepOwner{agent: string(r.token(claim.RoleImplementer))}},
+		{kind: "step", step: 3, attempt: 1, role: "tester", typ: "testing", result: "passed"},
+		{kind: "step", step: 4, attempt: 1, role: "reviewer", typ: "review", result: "failed"},
+	}
+	rows := r.storeRows(`select payload::text from outbox where kind = 'step_record' order by id`)
+	if len(rows) != len(want) {
+		t.Fatalf("rollback left %d queued records, want %d: %q", len(rows), len(want), rows)
+	}
+	for _, payload := range rows {
+		var rec record.StepRecord
+		if err := json.Unmarshal([]byte(payload), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: r.key}, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read, err := r.readSteps()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stepsHold(read, want); err != nil {
+		t.Fatal(err)
+	}
+	id := workflow.StepID(r.key, 1, record.StepPlace{Task: "default", Kind: "step", Place: 2}, 2)
+	if ended := read.find("step", 2, 2); ended.ID != id || ended.EndedAt == nil || !ended.EndedAt.Equal(rolledBackAt) {
+		t.Fatalf("the implementer's run open at rollback reads %+v, want %s stopped at %s", ended, id, rolledBackAt)
+	}
+	var run string
+	if err := r.st.Pool().QueryRow(ctx, `select run from step_starts where issue = $1 and task = 'default' and kind = 'step' and place = 3
+		order by starts desc limit 1`, r.key).Scan(&run); err != nil || run != "uncounted" {
+		t.Fatalf("roll-forward marked the earlier tester entry %q, %v, want uncounted", run, err)
+	}
+	if got := read.find("step", 3, 2); got.ID != "" {
+		t.Fatalf("the roll-forward published a counted record for the earlier tester entry: %+v", got)
+	}
+}
+
+func seedPredecessorStepWalk(t *testing.T) *stepRecordsRig {
+	t.Helper()
+	ctx := t.Context()
+	r := newHistoricalStepReader(t)
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_step_walk_predecessor"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	r.st, r.records = st, record.NewStore()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutover := r.migrationEnding("_task_workflow_imports.up.sql")
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool { return m.Version >= cutover.Version }))
+	issue := record.Issue{Key: r.key, Tree: r.key, Project: r.cfg.Project, Title: "The predecessor's walk",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo}
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := putPreEntryIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: at}
+		steps := slices.Clone(record.TodaysSteps)
+		for i := range steps {
+			steps[i].Issue, steps[i].Generation = r.key, 1
+		}
+		branch := claim.IssueBranch(r.key)
+		task := record.PlanTask{Issue: r.key, Generation: 1, Task: "default", State: record.TaskRunning, Branch: branch,
+			StepsByDefault: true, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+		if err := putLegacyPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		for _, prior := range []struct {
+			place  int
+			starts int64
+			role   claim.Role
+			result string
+		}{
+			{1, 1, claim.RolePlanner, "passed"},
+			{2, 1, claim.RoleImplementer, "passed"},
+			{3, 1, claim.RoleTester, "passed"},
+			{4, 1, claim.RoleReviewer, "failed"},
+			{2, 2, claim.RoleImplementer, ""},
+		} {
+			started := at.Add(time.Duration(prior.place+int(prior.starts)) * time.Minute)
+			run := legacyStepRun{Step: steps[prior.place-1], Claim: r.token(prior.role), Starts: prior.starts,
+				StartedAt: started, Mark: record.RunOpen, StartCommit: stepRecordsHead}
+			if prior.result != "" {
+				run.Mark, run.EndCommit = record.RunEnded, stepRecordsHead
+			}
+			if err := putLegacyStepRun(ctx, tx, version, branch, run); err != nil {
+				return err
+			}
+			if prior.result == "" {
+				continue
+			}
+			id := workflow.StepID(r.key, 1, record.StepPlace{Task: "default", Kind: "step", Place: prior.place}, prior.starts)
+			end := started.Add(time.Minute)
+			if _, err := tx.Exec(ctx, `update step_starts set record = record || jsonb_build_object('ended_at', $3::timestamptz, 'result', $4::text)
+				where issue = $1 and record->>'id' = $2`, r.key, id, end, prior.result); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+				select 'step_record', issue, record, 0, now(), '' from step_starts where issue = $1 and record->>'id' = $2`, r.key, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', $1, '{"op":"start","role":"implementer","generation":1}', 0, now(), '')`, r.key); err != nil {
+			return err
+		}
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: r.key, Role: claim.RoleTester, Claim: r.token(claim.RoleTester),
+			Entry: 1, EntryRaisedAt: at, CompletedAt: at.Add(time.Minute), HandoffRecord: "old-test-report"})
+	}); err != nil {
+		t.Fatalf("seed the released predecessor's walk: %v", err)
+	}
+	return r
 }
 
 const (
@@ -212,7 +425,8 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		return nil
 	}
 	roles, handoffReport := wayBackOf(r.t, planRolesMigration), headerWayBack(r.t, handoffReportMigration)
-	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
+	cutover := r.migrationEnding("_task_workflow_imports.up.sql")
+	testrollback.Run(r.t, stepKey.Version, cutover.Version-1, []string{r.cfg.Project}, func(block string) error {
 		if block == roles || block == handoffReport {
 			return nil
 		}
@@ -247,6 +461,76 @@ func (r *stepRecordsRig) migrationEnding(suffix string) migrations.Migration {
 }
 
 const phaseStepKeyMigration = "_phase_step_key.up.sql"
+
+func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
+	t.Parallel()
+	r := newHistoricalStepReader(t)
+	runner := &outbox{dispatch: typedPlanDispatchClient(t, r.cfg)}
+	for _, tc := range []struct {
+		name    string
+		session string
+		model   string
+	}{
+		{name: "the child's own architect held its role", session: "session-of-child-architect", model: "stand-in/child-architect-second"},
+		{name: "the child's own architect was never started"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var created createdIssue
+			r.person(http.MethodPost, "/api/v1/issues", map[string]string{
+				"project": r.cfg.Project, "title": tc.name, "parent": r.key,
+			}, http.StatusCreated, &created)
+			child := created.Key
+			agent := r.tokenOf(child, claim.RoleArchitect)
+			start := time.Now().UTC().Truncate(time.Microsecond)
+			end := start.Add(time.Second)
+			place := record.StepPlace{Task: "default", Kind: "step", Place: 5}
+			id := workflow.StepID(child, 1, place, 1)
+			row := record.OutboxRow{Issue: child, Kind: record.OutboxKindStepRecord}
+			retained := record.StepRecord{
+				ID: id, Task: place.Task, Step: place.Place, Kind: place.Kind, Role: "acceptance", Type: "review",
+				Agent: string(agent), Generation: 1, StartedAt: &start, EndedAt: &end, Result: new("passed"),
+			}
+			if tc.session != "" {
+				retained.Session, retained.Model = &tc.session, &tc.model
+			}
+			if before, err := r.readStepsOf(child); err != nil || before.find("step", 5, 1).ID != "" {
+				t.Fatalf("the child already had an acceptance before its retained record arrived: %+v, %v", before, err)
+			}
+			if err := runner.publishStepRecord(t.Context(), row, retained); err != nil {
+				t.Fatal(err)
+			}
+			read, err := r.readStepsOf(child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := read.find("step", 5, 1)
+			if got.ID != id || got.Role != "acceptance" || got.EndedAt == nil || got.Result != "passed" ||
+				got.Agent != string(agent) || got.Agent == string(r.token(claim.RoleArchitect)) ||
+				got.Session != tc.session || got.Model != tc.model {
+				t.Fatalf("the child's retained acceptance = %+v, want %s by %s in session %q on model %q", got, id, agent, tc.session, tc.model)
+			}
+		})
+	}
+	if parent, err := r.readSteps(); err != nil || parent.find("step", 5, 1).ID != "" {
+		t.Fatalf("the parent read includes its child's acceptance: %+v, %v", parent, err)
+	}
+}
+
+func newHistoricalStepReader(t *testing.T) *stepRecordsRig {
+	t.Helper()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	cfg := config.Config{Project: "SR" + randomSuffix(t)[:6], DispatchURL: board.base}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &stepRecordsRig{liveProof: liveProof{t: t, cfg: cfg, project: project}, dispatch: board}
+	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Historical step records"}, http.StatusCreated, nil)
+	var created createdIssue
+	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": cfg.Project, "title": "Older step records"}, http.StatusCreated, &created)
+	r.walkIssue = walkIssue{key: created.Key, title: "Older step records"}
+	return r
+}
 
 func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body any) (int, []byte) {
 	t := r.t

@@ -21,7 +21,7 @@ func Vocabulary() []Fact {
 		DispatchApprovalMoved{}, DispatchArtifact{}, DispatchAskClosed{}, DispatchAskOpened{}, DispatchAskReply{},
 		DispatchAskRestored{}, DispatchCheckState{}, DispatchClaim{}, DispatchConsumerPosition{}, DispatchIssue{},
 		DispatchReport{}, EntrySweep{}, ForeignIssue{}, GateAboveDispatch{},
-		GateRegistered{}, GateRequestFound{}, HandoffComplete{}, Handover{}, LingerDeadline{}, LingerExpired{},
+		GateRegistered{}, GateRequestFound{}, GoalCheckDue{}, HandoffComplete{}, Handover{}, LingerDeadline{}, LingerExpired{},
 		ListenerWake{}, MemoryGuardKill{},
 		OlderPluginTask{}, OwedPass{}, OwnersAcceptanceRepair{}, P0BoundChanged{}, PendingBasisRead{}, PlanGiven{},
 		PodBackstopDue{}, ProjectResumed{}, ProjectUpdated{},
@@ -102,6 +102,7 @@ var owned = []engine.Owned{
 	engine.Own[VolumeNearFull](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDeclared](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDue](OwnerWorkflow, engine.Final),
+	engine.Own[GoalCheckDue](OwnerWorkflow, engine.Final),
 	engine.Own[WaitNews](OwnerWorkflow, engine.Final),
 }
 

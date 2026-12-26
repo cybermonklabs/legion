@@ -98,7 +98,7 @@ func (c owedChain) ask(t *testing.T) time.Duration {
 	start := time.Now()
 	got := c.planner.owed(t)
 	elapsed := time.Since(start)
-	if want := (OwedResponse{Owes: true, Work: "the planning phase of " + c.planner.issue, Architect: c.architect.token}); got != want {
+	if want := (OwedResponse{Owes: true, Work: "the planning phase of " + c.planner.issue, Architect: c.architect.token}); withoutWorkID(t, got) != want {
 		t.Fatalf("the planner at the bottom of a chain of %d issues is told %+v, want %+v", c.size, got, want)
 	}
 	return elapsed

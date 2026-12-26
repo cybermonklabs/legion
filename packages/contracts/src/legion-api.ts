@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { DISPATCH_HANDOFF_BODY_MAX, isJsonObjectText, PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import { PlanTaskCancellationSchema } from "./dispatch-verified-close";
 import { goBlankPattern } from "./go-blank";
 import { legionStepRole as stepRole } from "./legion-claim-recovery";
 import {
@@ -701,6 +702,7 @@ const legionIssue = z.object({
   podHold: legionPodHold.optional(),
   /** Served to a caller below entry state-pull-request-fields-removed alone, and filled for none. */
   closeWait: legionCloseWait.optional(),
+  goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
   branchRefused: legionBranchRefused.optional(),
   claimLeft: legionClaimLeft.optional(),
   startWaitsForPod: z
@@ -881,6 +883,7 @@ const legionCapabilityState = z.object({
 
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
+  goal_check_interval_minutes: z.number().positive().optional(),
 });
 
 const legionCacheView = z.object({
@@ -1480,34 +1483,47 @@ export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
     work: z.string(),
+    workId: nonEmptyString.optional(),
     architect: nonEmptyString.optional(),
     wait: legionWaitView.optional(),
   })
   .refine((body) => body.owes === (body.work !== ""), {
     message: "work names the owed work exactly when owes is true",
+  })
+  .refine((body) => body.workId === undefined || body.owes, {
+    message: "workId names owed work, so an answer that owes nothing carries none",
+    path: ["workId"],
   });
 
 export type LegionOwed = z.output<typeof LegionOwedResponse>;
 
-export const LegionClaimTaskRequest = z.strictObject({
-  claimToken: nonEmptyString,
-  sessionId: nonEmptyString,
-  secret: nonEmptyString,
-  forget: nonEmptyString.optional(),
-  carried: nonEmptyString.optional(),
-});
+export const LegionClaimTaskRequest = z.union([
+  z.strictObject({
+    claimToken: nonEmptyString,
+    sessionId: nonEmptyString,
+    secret: nonEmptyString,
+    forget: nonEmptyString.optional(),
+    carried: nonEmptyString.optional(),
+  }),
+  z.strictObject({
+    bootToken: nonEmptyString,
+    generation: z.number().int().positive(),
+    deliveryId: nonEmptyString,
+    taskLaunch: z.strictObject({
+      issue: nonEmptyString,
+      task: nonEmptyString,
+      attempt: nonEmptyString,
+      launch: z.number().int().positive(),
+    }),
+  }),
+]);
 
 export type LegionClaimTaskRequestBody = z.output<typeof LegionClaimTaskRequest>;
 
-export const LegionClaimTaskResponse = z
-  .object({
-    task: z.string(),
-    deliveryId: nonEmptyString.optional(),
-  })
-  .refine((body) => body.deliveryId === undefined || body.task !== "", {
-    message:
-      "deliveryId names the pending delivery a task is, so it never stands beside an empty task",
-  });
+export const LegionClaimTaskResponse = z.object({
+  task: z.string(),
+  deliveryId: nonEmptyString.optional(),
+});
 
 export type LegionClaimTask = z.output<typeof LegionClaimTaskResponse>;
 
@@ -1766,10 +1782,23 @@ export const LegionPlanRegisterResponse = z.object({
     .object({
       version: z.number().int().positive().optional(),
       added: z.array(nonEmptyString).optional(),
+      attempts: z
+        .array(
+          z.object({
+            task: nonEmptyString,
+            task_key: nonEmptyString,
+            attempt: nonEmptyString,
+            state: z.enum(["running", "waiting"]),
+          })
+        )
+        .optional(),
       tasks: z
         .array(
           z.object({
             id: nonEmptyString.optional(),
+            role: nonEmptyString.optional(),
+            agent: nonEmptyString.optional(),
+            model: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
             needs: z.array(nonEmptyString).optional(),
             running: z
@@ -2076,12 +2105,25 @@ export const LegionPlanRegisterRequest = z.strictObject({
   issue: nonEmptyString,
   artifactId: z.uuid(),
   version: z.number().int().positive(),
+  cancellations: z.array(PlanTaskCancellationSchema.strict()).optional(),
 });
 
 export const LegionTaskStopRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   task: nonEmptyString,
+});
+
+export const LegionTaskTakeRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  task: nonEmptyString,
+});
+
+export const LegionTaskTakeResponse = z.object({
+  issue: nonEmptyString,
+  task: nonEmptyString,
+  attempt: nonEmptyString,
 });
 
 export const LegionDefectReportRequest = z.strictObject({
@@ -2297,7 +2339,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "pause.endedBy|0.session",
   ],
   LegionTurnOutcomeResponse: ["refusedRun", "failed"],
-  LegionOwedResponse: ["owes", "work", "architect", "wait", "wait.id", "wait.wakeAt"],
+  LegionOwedResponse: ["owes", "work", "workId", "architect", "wait", "wait.id", "wait.wakeAt"],
   LegionClaimTaskResponse: ["task", "deliveryId"],
   LegionWaitResponse: ["wait", "wait.id", "wait.wakeAt"],
   LegionWaitNewsResponse: ["ended", "updateAsk"],

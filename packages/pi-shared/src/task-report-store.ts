@@ -5,7 +5,7 @@ import type {
   WorkflowRunReportInput,
   WorkflowRunReportReceipt,
 } from "@legion/contracts/dispatch-api-v2";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
@@ -102,7 +102,19 @@ export class TaskReportStore {
     ) {
       throw new Error("The saved task report does not match its identity.");
     }
-    const receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal);
+    const receipt = await dispatch
+      .reportWorkflowRun(issue, run, submission, signal)
+      .catch((error: unknown) => {
+        if (
+          error instanceof DispatchServiceError &&
+          error.fromDispatch &&
+          error.status === 400 &&
+          error.code === "RUN_REPORT_INPUT"
+        ) {
+          this.#clear(pending);
+        }
+        throw error;
+      });
     if (
       receipt.issue !== issue ||
       receipt.run !== run ||
@@ -111,13 +123,17 @@ export class TaskReportStore {
     ) {
       throw new Error("Dispatch did not return a receipt for this task report.");
     }
+    this.#clear(pending);
+    return receipt;
+  }
+
+  #clear(pending: PendingReport): void {
     withStore(this.#file, (store) => {
       store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
         pending.identity,
         pending.submission,
       ]);
     });
-    return receipt;
   }
 
   async replay(options: {

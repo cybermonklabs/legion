@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Open a closed task for a new take after observing the end of every launch named by that release. Send the same release ID with the exact task launch identities.",
+    "description": "Open a task for a fresh take after its launches and their work have ended. Send the standing release ID and exact ended launches. For an untaken selected task, omit the team run and use the source daemon or a person's credential.",
     "operationId": "postApiV2IssuesByKeyTasksByTaskReleaseOpen",
     "parameters": [
       {
@@ -90,6 +90,7 @@
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,

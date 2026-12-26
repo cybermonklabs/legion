@@ -1,18 +1,28 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -146,13 +156,102 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 		map[string]any{"team_run": team, "attempt": attempt}), http.StatusOK)
 	assertChange(after, report.TaskChangedEvent)
 
-	const finalized = "pull_request.finalized"
 	after = eventHead(t, tour.database)
+	finalization := finalizeTaskDependencySource(t, tour, child)
+	assertChange(after, finalization.Type)
+
+	after = eventHead(t, tour.database)
+	asOfWrite(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "done"}, "alice")
+	assertChange(after, "issue.closed")
+}
+
+func TestSelectedTaskDependenciesWakeCurrentConsumer(t *testing.T) {
+	tour := newRouteTour(t)
+	source := newDependencyPlanIssue(t, tour, "work")
+	qualified := newDependencyPlanIssue(t, tour, "wait")
+	historical := newDependencyPlanIssue(t, tour, "wait")
+	project := legionProjectOf(source.issue.Key)
+	foreign := legionProjectOf(qualified.issue.Key)
+	parent := createAtCutIssue(t, tour.handler, project, "Parent delegating work", nil)
+	wantStatus(t, "attach the original child", source.call(t, http.MethodPatch, "", tourPerson("alice"),
+		map[string]string{"parent": parent}), http.StatusOK)
+	delegate := graphTask("delegate")
+	delegate["child_issue"] = source.issue.Key
+	parentRig := taskWorkflowRig{tour, tourIssue{Key: parent}, source.daemon}
+	parentRig.setPlan(t, delegate)
+	blocker := createAtCutIssue(t, tour.handler, foreign, "Issue blocked by the child and parent", map[string]any{
+		"blocked_by": []string{source.issue.Key, parent},
+	})
+	wantStatus(t, "select the older consumer", tour.serve(historical.selection(t, uuid.NewString(), 2,
+		graphTask("wait", source.need("work")))), http.StatusOK)
+
+	team := uuid.NewString()
+	taskPath := selectedDependencyTaskPath(t, source, "work")
+	take := decodeBody[taskTakeResult](t, wantStatus(t, "take the original child task", source.call(t, http.MethodPost,
+		"/tasks/"+taskPath+"/take", source.daemon, takeTaskBody(team, uuid.NewString(), source.revision(t, "work"))), http.StatusOK))
+	worker := source.worker(t, "session-0123456789abcdef")
+	binding := source.confirm(t, take.Attempt, team, worker)
+	after := eventHead(t, tour.database)
+	receipt := decodeBody[report.Receipt](t, wantStatus(t, "accept the original child's report", source.submit(t, take.Attempt, binding, worker,
+		report.Facts{Summary: "Original child evidence", Commit: taskWorkflowHead, Body: "{}"}), http.StatusOK))
+	if receipt.ID == "" || receipt.Status != report.Accepted {
+		t.Fatalf("source report = %+v, want an accepted report", receipt)
+	}
+	var reported int64
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select id from events where issue_key = $1 and type = $2 and id > $3 and payload->>'receipt' = $4
+	`, source.issue.Key, report.Event, after, receipt.ID).Scan(&reported); err != nil {
+		t.Fatalf("find the source's accepted report event: %v", err)
+	}
+
+	wantStatus(t, "retire the earlier consumer before publication", tour.serve(historical.selection(t, uuid.NewString(), 3,
+		graphTask("wait"))), http.StatusOK)
+	wantStatus(t, "select the foreign qualified task consumer after the source report", tour.serve(qualified.selection(t, uuid.NewString(), 2,
+		graphTask("wait", source.need("work")))), http.StatusOK)
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect to the test notification stream: %v", err)
+	}
+	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store:              tour.database,
+			Publisher:          client,
+			Broker:             tour.served.deps.Events,
+			Listen:             tour.database.Pool.Listener,
+			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeys,
+		}).Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		testwait.Receive(t, "the task dependency outbox to stop", stopped)
+	})
+
+	recipients := map[string]string{parent: project, blocker: foreign, qualified.issue.Key: foreign}
+	assertTaskDependencyReceipts(t, tour, client.JS(), reported, recipients)
+
+	wantStatus(t, "select a qualified whole-issue need", tour.serve(qualified.selection(t, uuid.NewString(), 3,
+		graphTask("wait", "dispatch://"+source.issue.Key))), http.StatusOK)
+	if err := pgx.BeginFunc(t.Context(), tour.database.Pool, func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, tour.served.deps.Events, project, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}); err != nil {
+		t.Fatalf("make the source project private after selection: %v", err)
+	}
+	finalization := finalizeTaskDependencySource(t, tour, source.issue.Key)
+	assertTaskDependencyReceipts(t, tour, client.JS(), finalization.ID, recipients)
+}
+
+func finalizeTaskDependencySource(t *testing.T, tour *routeTour, child string) model.Event {
+	t.Helper()
 	var finalization model.Event
 	if err := pgx.BeginFunc(t.Context(), tour.database.Pool, func(tx pgx.Tx) error {
 		var err error
 		finalization, err = tour.served.deps.Events.Append(t.Context(), tx, issueOwner(child).event(
-			finalized, model.Actor{Kind: "system", ID: "delivery"},
+			"pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
 			map[string]any{
 				"repository": "acme/widgets", "number": 7, "base": "main", "state": "merged", "protected": true,
 				"head": taskWorkflowHead, "merge": "fedcba9876543210fedcba9876543210fedcba98",
@@ -163,9 +262,75 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 		t.Fatalf("commit the attributed pull request's finalization event: %v", err)
 	}
 	tour.served.publish(t.Context(), finalization)
-	assertChange(after, finalized)
+	return finalization
+}
 
-	after = eventHead(t, tour.database)
-	asOfWrite(t, tour.handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "done"}, "alice")
-	assertChange(after, "issue.closed")
+func assertTaskDependencyReceipts(t *testing.T, tour *routeTour, js natsgo.JetStreamContext, id int64, recipients map[string]string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("publication of Dispatch event %d", id), func() (bool, bool) {
+		var published bool
+		if err := tour.database.Pool.QueryRow(t.Context(), "select published_at is not null from events where id = $1", id).Scan(&published); err != nil {
+			t.Fatalf("read publication of event %d: %v", id, err)
+		}
+		return published, published
+	})
+	const kind = "workflow.task.dependency_changed"
+	wants := make(map[string]string, len(recipients))
+	for key, project := range recipients {
+		topic := contracts.DispatchIssueSubject(project, key, kind)
+		wants[topic] = key
+	}
+	stream, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	if stream.State.Msgs == 0 {
+		t.Fatal("the notification stream stored no messages")
+	}
+	eventID := fmt.Sprintf("dispatch-%d", id)
+	seen := make(map[string]int)
+	for seq := stream.State.FirstSeq; seq <= stream.State.LastSeq; seq++ {
+		message, err := js.GetMsg(bus.Stream, seq)
+		if err != nil {
+			t.Fatalf("read notification stream message %d: %v", seq, err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(message.Data, &item); err != nil {
+			t.Fatalf("decode notification stream message %d: %v", seq, err)
+		}
+		if item.EventID != eventID || !strings.HasSuffix(message.Subject, "."+kind) {
+			continue
+		}
+		seen[message.Subject]++
+		key, ok := wants[message.Subject]
+		if !ok {
+			t.Errorf("source event %d woke unexpected recipient %s", id, message.Subject)
+			continue
+		}
+		var payload struct {
+			ID       int64  `json:"id"`
+			IssueKey string `json:"issue_key"`
+			Project  string `json:"project"`
+			Type     string `json:"type"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(item.Payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&payload); err != nil {
+			t.Fatalf("decode the wake on %s: %v", message.Subject, err)
+		}
+		if payload.ID != id || payload.IssueKey != key || payload.Project != recipients[key] || payload.Type != kind ||
+			item.SourceSession != "" || item.InReplyTo != "" ||
+			item.PayloadSummary != key+" task dependency changed" || item.SourceEventID != fmt.Sprint(id) ||
+			item.Topic != message.Subject || item.DedupeKey != eventID+":dependency:"+key {
+			t.Errorf("wake on %s includes the wrong identity or source evidence: %+v", message.Subject, item)
+		}
+	}
+	receipts := publishedDestinations(t, tour.database, id)
+	t.Logf("source event %d JetStream wakes = %v, Postgres receipts = %v", id, seen, receipts)
+	for subject := range wants {
+		if seen[subject] != 1 || !slices.Contains(receipts, subject) {
+			t.Errorf("source event %d has %d JetStream wakes for %s, want exactly one and a Postgres receipt",
+				id, seen[subject], subject)
+		}
+	}
 }

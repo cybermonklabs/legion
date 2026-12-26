@@ -759,7 +759,7 @@ func (l *liveTasksRun) firstStepOf(task string) (*stepClaimant, taskStep) {
 	return c, step
 }
 
-var drainKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindTaskAttestationRead)}
+var drainKinds = []string{string(record.OutboxKindSupervise)}
 
 func (l *liveTasksRun) queuedWork() []string {
 	l.t.Helper()

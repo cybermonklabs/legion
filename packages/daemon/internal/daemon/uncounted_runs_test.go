@@ -1,56 +1,140 @@
 package daemon
 
 import (
-	"context"
-	"errors"
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
-	r.t.Helper()
-	planner := r.worker(claim.RolePlanner)
-	planner.take()
-	var started string
-	r.waitSteps("the start of planning", func(got stepRecordsRead) error {
-		if started = got.find("step", 1, 1).ID; started == "" {
-			return errors.New("no record of planning")
-		}
-		return nil
-	})
-	r.d.stop()
-	entry := roleEntryRun(r.t, r.st.Pool(), r.key, claim.RolePlanner)
-	if entry.Entry.Entry == 0 || entry.StartedAt.IsZero() {
-		r.t.Fatalf("the planner of %s stands on no run whose start raised its entry at a moment, %+v, want the run its start raised", r.key, entry)
+const (
+	predecessorRunIssue   = "LEGION-209"
+	predecessorRunID      = "33329ee8-44d4-43cb-93f9-fa5122f3942e"
+	predecessorRunClaim   = claim.Token("legion-legion-legion-209-planner")
+	predecessorRunSession = "session-predecessor-planner"
+)
+
+func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForItsStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		starts int
+	}{
+		{name: "the release recorded a counted run", starts: 1},
+		{name: "the release left an uncounted open entry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := seedPredecessorRunImport(t, tc.starts)
+			ctx := t.Context()
+			stage, err := store.ReadTaskWorkflowImport(ctx, pool, predecessorRunIssue)
+			if err != nil || stage.ID == "" || stage.Imported {
+				t.Fatalf("read the staged predecessor run: %+v, %v", stage, err)
+			}
+			var source legacyTaskWorkflow
+			if err := json.Unmarshal(stage.Legacy, &source); err != nil || len(source.Runs) != 1 {
+				t.Fatalf("read the old entry, including uncounted entries: %+v, %v", source.Runs, err)
+			}
+			if run := source.Runs[0]; run.ID(predecessorRunIssue) != predecessorRunID || run.Starts != int64(tc.starts) || run.State != "open" {
+				t.Fatalf("staged entry = %+v, want the predecessor's open entry with count %d", run, tc.starts)
+			}
+			facts := report.Facts{Summary: "The predecessor finished planning.", Body: "{}"}
+			matched, err := store.StageLegacyTaskWorkflowReport(ctx, pool, predecessorRunIssue, predecessorRunClaim, predecessorRunSession, 3, facts)
+			if err != nil || matched != (tc.starts > 0) {
+				t.Fatalf("retain predecessor report at count %d = %t, %v", tc.starts, matched, err)
+			}
+			queued, err := store.ReadTaskWorkflowReports(ctx, pool, predecessorRunIssue)
+			if err != nil || len(queued) != tc.starts {
+				t.Fatalf("the retained reports at count %d = %+v, %v", tc.starts, queued, err)
+			}
+			if matched {
+				got := queued[0]
+				if got.Attempt != predecessorRunID || got.Launch != 3 || got.Session != predecessorRunSession || !got.Facts.SameAs(facts) {
+					t.Fatalf("retained predecessor report lost its run, launch, session or content: %+v", got)
+				}
+			}
+		})
 	}
-	given, givenGeneration := int64(0), uint64(0)
-	if entry.Entry.Given != "" {
-		given, givenGeneration = entry.Entry.Entry, entry.Ref.Generation()
-	}
-	r.exec(`update phases set entry = $2, entry_task = $3, entry_given_task = $4, entry_given_entry = $5, entry_given_generation = $6,
-		entry_from = nullif($7, ''), entry_moved_back = $8, entry_raised_at = $9 where issue = $1 and role = 'planner'`,
-		r.key, entry.Entry.Entry, entry.Entry.Task, entry.Entry.Given, given, int64(givenGeneration), string(entry.Entry.From),
-		entry.Entry.MovedBack, entry.StartedAt)
-	r.exec(`delete from step_starts where issue = $1`, r.key)
-	r.exec(`delete from outbox where issue = $1 and kind = $2`, r.key, string(record.OutboxKindStepRecord))
-	r.deleteNode(started)
-	r.reboot()
-	return planner
 }
 
-func (r *stepRecordsRig) issueStartRows() []string {
-	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select row_to_json(s)::text from step_starts s where issue = $1
-		order by generation, task, kind, place, starts`, r.key)
-	if err != nil {
-		r.t.Fatalf("read the rows of step_starts of %s: %v", r.key, err)
+func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
+	t.Parallel()
+	pool, at := seedPredecessorRunImport(t, 1)
+	var writes atomic.Int32
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPut || req.URL.Path != "/api/v2/issues/"+predecessorRunIssue+"/workflow/import" {
+			t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		writes.Add(1)
+		var input dispatch.TaskWorkflowImport
+		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.Plan == nil {
+			t.Errorf("import did not carry the prior plan: %+v, %v", input, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
+	}))
+	t.Cleanup(board.Close)
+	prepare := func() store.TaskWorkflowImportStage {
+		t.Helper()
+		w := workflowRuntime{pool: pool, dispatch: dispatch.New(board.URL, api.DaemonAPIVersion(), nil), outbox: &outbox{},
+			engine: new(workflow.Engine), dispatchProject: "LEGION"}
+		if err := w.prepareTaskWorkflow(t.Context(), predecessorRunIssue); err != nil {
+			t.Fatalf("prepare predecessor import: %v", err)
+		}
+		stage, err := store.ReadTaskWorkflowImport(t.Context(), pool, predecessorRunIssue)
+		if err != nil || !stage.Imported || len(stage.Payload) == 0 {
+			t.Fatalf("the accepted import did not settle: %+v, %v", stage, err)
+		}
+		return stage
 	}
-	starts, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		r.t.Fatalf("read the rows of step_starts of %s: %v", r.key, err)
+	first := prepare()
+	var input dispatch.TaskWorkflowImport
+	if err := json.Unmarshal(first.Payload, &input); err != nil || len(input.Attempts) != 1 {
+		t.Fatalf("the imported planner's attempts are %+v, %v, want one original run", input.Attempts, err)
 	}
-	return starts
+	got := input.Attempts[0]
+	if got.ID != predecessorRunID || !got.Current || got.StartedAt == nil || !got.StartedAt.Equal(at) || got.Report != nil ||
+		len(got.Launches) != 1 || got.Launches[0].Session != predecessorRunSession || got.Launches[0].Agent != string(predecessorRunClaim) || got.Launches[0].Number != 3 {
+		t.Fatalf("the imported planner lost its exact open run or original launch: %+v", got)
+	}
+	if again := prepare(); writes.Load() != 1 || !bytes.Equal(again.Payload, first.Payload) {
+		t.Fatalf("recovery wrote %d imports or changed the stored payload: first %s, second %s", writes.Load(), first.Payload, again.Payload)
+	}
+}
+
+func seedPredecessorRunImport(t *testing.T, starts int) (*store.Pool, time.Time) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := pool.Exec(t.Context(), `
+		insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $1, 'Planning at the previous release', 'planning', 1, 'in_progress', 'A', 1)`, predecessorRunIssue); err != nil {
+		t.Fatalf("seed the predecessor's issue: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `
+		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+		values ($1, 'LEGION', '4c54696b-24bb-44ac-94ae-aeeb4b55da4f', 1,
+		  '[{"id":"default","role":"planner","generation":1,"legacy_task":"default","legacy_place":1,"merges":false}]',
+		  jsonb_build_object(
+		    'claims', jsonb_build_array(jsonb_build_object('token', $2::text, 'session', $3::text, 'generation', 3)),
+		    'runs', jsonb_build_array(jsonb_build_object('task', 'default', 'kind', 'step', 'place', 1,
+		      'starts', $4::int, 'generation', 1, 'run', 'open', 'role', 'planner', 'claim', $2::text,
+		      'started_at', $5::timestamptz, 'record', jsonb_build_object('id', $6::text)))));
+	`, predecessorRunIssue, predecessorRunClaim, predecessorRunSession, starts, at, predecessorRunID); err != nil {
+		t.Fatalf("seed the predecessor's stored proof: %v", err)
+	}
+	return pool, at
 }

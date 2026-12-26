@@ -44,6 +44,33 @@ func TestTaskTakeKeepsItsSavedReadinessUntilDispatchAnswers(t *testing.T) {
 	}
 }
 
+func TestTaskTakeKeepsItsSavedDependencyEvidenceAcrossTheWayBack(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-209"
+	const originalBasis = `[{"task":"prerequisite","attempt":"22b1103c-f1c4-498b-84fa-87cbc48339bc"}]`
+	const changedBasis = `[{"task":"prerequisite","attempt":"6cbf2673-4ad6-47f6-8d31-28c74712bb58"}]`
+	before, err := st.ReserveTaskTakeWithBasis(ctx, issue, "work", 6, originalBasis)
+	if err != nil || before.RequestID == "" || before.TeamRun == "" || before.TakeBasis == "" {
+		t.Fatalf("reserve a take that still owes a reply: %+v, %v", before, err)
+	}
+
+	runTheWaysBack(t, openWayBackConn(t, st), 20261225032802, 20261225111443, "LEGION")
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward after the way back: %v", err)
+	}
+	retry, err := st.ReserveTaskTakeWithBasis(ctx, issue, "work", 8, changedBasis)
+	if err != nil || retry != before {
+		t.Fatalf("take after rolling back and forward = %+v, %v, want the original %+v", retry, err, before)
+	}
+	fresh, err := st.ReserveTaskTakeWithBasis(ctx, issue, "other-work", 8, changedBasis)
+	if err != nil || fresh.RequestID == "" || fresh.RequestID == before.RequestID ||
+		fresh.TeamRun != before.TeamRun || fresh.ReadinessRevision != 8 || fresh.TakeBasis == before.TakeBasis {
+		t.Fatalf("reserve new work after rolling forward: %+v, %v", fresh, err)
+	}
+}
+
 func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -145,6 +172,128 @@ func TestTaskCustodySurvivesRemovalOfTheIssueProjection(t *testing.T) {
 	issues, err := st.HeldTaskIssues(ctx, "LEGION")
 	if err != nil || len(issues) != 1 || issues[0] != saved.Issue {
 		t.Fatalf("read custody for the startup roster: %v, %v", issues, err)
+	}
+}
+
+func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	team, err := st.ReserveTaskTake(ctx, "LEGION-209", "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := tmuxClaim("legion-legion-legion-209-outside-worker")
+	worker.Issue, worker.Tree = "LEGION-209", "LEGION-208"
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, worker.Issue); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	other := tmuxClaim("legion-legion-source-11-tester")
+	other.Issue, other.Role = worker.Issue, claim.RoleTester
+	other.ProcessEnded = supervise.EndedProcess{At: at(5), Generation: other.Generation, Incarnation: other.Locator.Incarnation}
+	if err := st.PutClaim(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	original := claim.TaskLaunch{Issue: "SOURCE-11", Task: "work", Attempt: uuid.NewString(), Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, original, team.TeamRun, worker.Token)
+	if err != nil || saved.BindingID == "" {
+		t.Fatalf("reserve the source launch using the admitted team's run: %+v, %v", saved, err)
+	}
+	if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindTaskProcess(ctx, saved, worker.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EndUnstartedTaskLaunch(ctx, saved); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("the unstarted-launch end replaced a bound process: %v", err)
+	}
+	if err := st.RecordTaskProcessExit(ctx, saved); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("a different worker's end settled the source launch: %v", err)
+	}
+	worker.ProcessEnded = supervise.EndedProcess{At: at(6), Generation: worker.Generation, Incarnation: worker.Locator.Incarnation}
+	if err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	stale := saved
+	stale.Task = "different-task"
+	if err := st.RecordTaskProcessExit(ctx, stale); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("a proof with another source task settled the launch: %v", err)
+	}
+	stale = saved
+	stale.TeamRun = uuid.NewString()
+	if err := st.RecordTaskProcessExit(ctx, stale); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("a proof naming another team settled the launch: %v", err)
+	}
+	if err := st.RecordTaskProcessExit(ctx, saved); err != nil {
+		t.Fatalf("the exact worker generation did not end the source launch: %v", err)
+	}
+	next := original
+	next.Launch++
+	unstarted, err := st.ReserveTaskLaunch(ctx, next, team.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EndUnstartedTaskLaunch(ctx, unstarted); err != nil {
+		t.Fatalf("end a confirmed launch before its process started: %v", err)
+	}
+	if err := st.BindTaskProcess(ctx, unstarted, worker.Generation); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Fatalf("a late process bound to the ended launch: %v", err)
+	}
+	var count int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from issues where key = $1`, "SOURCE-11").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("source admission records = %d, error = %v", count, err)
+	}
+}
+
+func TestReadTaskTeamRequiresASlotAndAnInFlightStatus(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	const issue = "LEGION-209"
+	take, err := st.ReserveTaskTake(ctx, issue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		status   string
+		admitted bool
+	}{
+		{"in_progress", true},
+		{"testing", true},
+		{"needs_review", true},
+		{"retro", true},
+		{"todo", false},
+		{"backlog", false},
+		{"icebox", false},
+		{"done", false},
+	} {
+		t.Run(row.status, func(t *testing.T) {
+			if _, err := st.Pool().Exec(ctx, `update issues set status = $1 where key = $2`, row.status, issue); err != nil {
+				t.Fatal(err)
+			}
+			team, err := ReadTaskTeam(ctx, st.Pool(), "LEGION", issue, take.TeamRun)
+			if err != nil || team.Tree != "LEGION-208" || team.Status != row.status || team.Admitted != row.admitted {
+				t.Fatalf("slotted team = %+v, %v, want admission %v at status %s", team, err, row.admitted, row.status)
+			}
+		})
+	}
+	if _, err := st.Pool().Exec(ctx, `update issues set status = 'testing' where key = $1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `delete from slots where issue = $1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if team, err := ReadTaskTeam(ctx, st.Pool(), "LEGION", issue, take.TeamRun); err != nil || team.Status != "testing" || team.Admitted {
+		t.Fatalf("in-flight team without a slot = %+v, %v", team, err)
 	}
 }
 

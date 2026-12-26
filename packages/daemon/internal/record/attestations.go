@@ -59,10 +59,14 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
-	return p.plannedAttestedInputs(task, position)
+	return p.stepAttestationInputs(task, position, true)
 }
 
 func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
+	return p.stepAttestationInputs(task, position, false)
+}
+
+func (p *StoredPlan) stepAttestationInputs(task string, position int, skipEndedUnmerged bool) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -73,7 +77,18 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
-	return p.ImplementationInputs(task)
+	inputs := p.ImplementationInputs(task)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && input.EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
+	}
+	return inputs
 }
 
 func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
@@ -104,7 +119,8 @@ func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
 	if !p.TaskMerges(need) {
 		return false
 	}
-	return core.RequiresMergedNeed(true, p.Implements(need), p.attestsOtherInputs(task))
+	input, _ := p.TaskOf(need)
+	return !input.CarriedUnmerged() && core.RequiresMergedNeed(true, p.Implements(need), p.attestsOtherInputs(task))
 }
 
 func (p *StoredPlan) attestsOtherInputs(task string) bool {
@@ -165,7 +181,13 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 
 func (p *StoredPlan) joinInputs(row PlanTask) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
-	ready := core.ResolveJoinInputs(row.Needs, p.ImplementationInputs(row.Task), p.attestsOtherInputs(row.Task),
+	skip := func(id string) bool {
+		need, ok := p.TaskOf(id)
+		return ok && need.CarriedUnmerged()
+	}
+	direct := slices.DeleteFunc(slices.Clone(row.Needs), skip)
+	inherited := slices.DeleteFunc(p.ImplementationInputs(row.Task), skip)
+	ready := core.ResolveJoinInputs(direct, inherited, p.attestsOtherInputs(row.Task),
 		func(id string) (core.TaskInput, bool) {
 			need, ok := p.TaskOf(id)
 			if !ok {
@@ -181,6 +203,10 @@ func (p *StoredPlan) joinInputs(row PlanTask) (map[string]string, bool) {
 		return nil, false
 	}
 	return inputs, true
+}
+
+func (t PlanTask) CarriedUnmerged() bool {
+	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
 type Attestation struct {

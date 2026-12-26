@@ -416,7 +416,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy        []string                   `json:"blocked_by"`
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
-			WriteID          string                     `json:"write_id"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -446,16 +445,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		personActor := personOf(dispatch.Actor(event.Actor))
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
-		var writeSeq int64
-		if issue.WriteID != "" {
-			writeSeq = event.Seq
-		}
 		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
 	case report.Event:
@@ -667,6 +662,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		Roles           []string `json:"roles"`
 		Results         []string `json:"results"`
 		CICase          string   `json:"ci_case"`
+		FailedCIRunIDs  []int64  `json:"failed_ci_run_ids"`
 		Serial          int64    `json:"serial"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
@@ -686,7 +682,7 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	}
 	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
 		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
-		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
+		Results: payload.Results, CICase: payload.CICase, FailedCIRunIDs: payload.FailedCIRunIDs, Serial: payload.Serial}
 	if payload.CheckArtifactID != nil {
 		fact.CheckArtifactID = *payload.CheckArtifactID
 	}

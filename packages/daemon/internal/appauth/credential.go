@@ -43,7 +43,7 @@ func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.R
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mintBundle(ctx, source, app, role, false, layout.dflt, layout, left, log)
+		return mintBundle(ctx, source, app, role, role == claim.RoleRetro, layout.dflt, layout, left, log)
 	}
 }
 
@@ -104,6 +104,7 @@ type bundleKey struct {
 	app       AppRole
 	leaseRole string
 	repo      string
+	readOnly  bool
 }
 
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -111,7 +112,7 @@ func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, rep
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
-	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String())}
+	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String()), readOnly: role == claim.RoleRetro}
 	if built, held := b.built[key]; held {
 		return built, nil
 	}

@@ -95,9 +95,9 @@ func (c *Conn) logCodeless(reason string) {
 	unlogged := c.codelessUnlogged
 	c.codelessAt, c.codelessUnlogged = now, 0
 	c.mu.Unlock()
-	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is charged unless "+
-		"the daemon's record or the agent's get_state shows it in a turn: Legion reads a busy answer from code "+
-		"session_busy and never from a refusal's words (dispatch://INFRA-3538)",
+	c.log.Warn("worker-stream: the agent refused a prompt with no machine-readable code, so it is an answered failure, "+
+		"charged nothing, unless the daemon's record or the agent's get_state shows it in a turn, which makes it busy: "+
+		"Legion reads a busy answer from code session_busy and never from a refusal's words (dispatch://INFRA-3538)",
 		"claim", c.claim, "error", reason, "agent", fmt.Sprintf("RPC protocol v%d, release not named by the hello", protocolVersion),
 		"unloggedSinceLast", unlogged)
 }
@@ -105,15 +105,16 @@ func (c *Conn) logCodeless(reason string) {
 const protocolVersion = 2
 
 type Conn struct {
-	seq         uint64
-	generation  uint64
-	modelTotals bool
-	claim       claim.Token
-	nc          net.Conn
-	writer      *shimwire.Writer
-	rpcTimeout  time.Duration
-	log         *slog.Logger
-	events      *eventQueue
+	seq            uint64
+	generation     uint64
+	modelTotals    bool
+	taskScopeEnded bool
+	claim          claim.Token
+	nc             net.Conn
+	writer         *shimwire.Writer
+	rpcTimeout     time.Duration
+	log            *slog.Logger
+	events         *eventQueue
 
 	mu                sync.Mutex
 	pending           map[string]pendingRequest
@@ -198,6 +199,16 @@ func (c *Conn) Prompt(ctx context.Context, send runtime.Send, message string) er
 		}
 	}
 	return err
+}
+
+func (c *Conn) TaskScopeEnded(ctx context.Context) bool {
+	select {
+	case <-c.done:
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.taskScopeEnded
 }
 
 func (c *Conn) Sequence() uint64 { return c.seq }
@@ -399,12 +410,12 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
 		}
 		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
 	case shimwire.Response:
 		if !answer.Success {
-			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
+			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
@@ -544,6 +555,9 @@ func (c *Conn) read(src io.Reader) {
 				c.logNotAFrame(whole, err)
 				continue
 			}
+			if frame.FrameType() == shimwire.TaskScopeEndedFrame {
+				continue
+			}
 		} else if err := chunks.Interrupt(); err != nil {
 			c.log.Warn("worker-stream: dropped an rpc_chunk sequence", "claim", c.claim, "error", err)
 		}
@@ -602,6 +616,12 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 		c.answer(frame)
 	case shimwire.Raw:
 		switch frame.Type {
+		case shimwire.TaskScopeEndedFrame:
+			if string(frame.JSON) == shimwire.TaskScopeEndedJSON {
+				c.mu.Lock()
+				c.taskScopeEnded = true
+				c.mu.Unlock()
+			}
 		case "extension_error":
 			var event struct {
 				ExtensionPath string `json:"extensionPath"`
@@ -665,7 +685,7 @@ func (c *Conn) answeredBy(raw json.RawMessage) (Answered, bool) {
 	if strings.ContainsRune(m.Model, 0) {
 		unstorable = append(unstorable, "message.model")
 	}
-	answered := Answered{Claim: c.claim, Generation: c.generation}
+	answered := Answered{Claim: c.claim, Generation: c.generation, ConnSequence: c.seq}
 	if len(unstorable) > 0 {
 		c.log.Warn("worker-stream: dropped the model a message_end named: it holds U+0000, which no store can keep",
 			"claim", c.claim, "field", strings.Join(unstorable, " and "))

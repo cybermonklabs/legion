@@ -68,9 +68,17 @@ export const WorkflowRunReportReceiptSchema = z.object({
   status: z.enum(["accepted", "applied", "returned", "historical"]),
   verdict: z.string().optional(),
   commit: z.string().optional(),
+  rating: z.number().int().nullish(),
+  rating_reason: z.string().nullish(),
   return_to: z.number().int().positive().optional(),
   failed_tasks: z.array(z.string()).optional(),
-  pull_request: z.object({ repository: z.string(), number: z.number().int().positive() }).optional(),
+  pull_request: z
+    .object({
+      repository: z.string(),
+      number: z.number().int().positive(),
+      merge_commit: z.string().optional(),
+    })
+    .optional(),
   reason: z.string().optional(),
   handoff_id: z.uuid().optional(),
   handoff_version: z.number().int().positive().optional(),

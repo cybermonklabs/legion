@@ -1,0 +1,324 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/engine"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestOutsideTaskSourceEventsUseTheExistingIssueWorker(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true)
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
+	defer consumers.Close()
+	if err := queue.readRoster(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "outside roster read", "seed only the held source", applied), run)
+	unheld := r.event("SOURCE-103", "workflow.task.changed", 400, busPerson, map[string]any{"task": "other"})
+	r.publishForeign(unheld)
+	held := r.event("SOURCE-102", "workflow.task.changed", 8, busPerson, map[string]any{"task": "needed"})
+	through := r.publishForeign(held)
+	assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "held outside source event", "the same Dispatch consumer must wake its issue worker", applied), run)
+	r.handled(through)
+}
+
+func TestOutsideTaskWakeSurvivesARestartBeforeDispatchCommitsTheTake(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	if _, err := r.st.ReserveOutsideTaskTake(t.Context(), team, run, "SOURCE-102", "needed", 7, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
+		if !outsideTaskRosterRequest(req, r.cfg.Project) {
+			return false
+		}
+		writeOutsideTaskTestJSON(t, w, map[string]any{"grants": []any{}})
+		return true
+	})
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	consumers := startTaskQueueReceiver(t, t.Context(), r, client, queue.offer, queue.configureIntake)
+	defer consumers.Close()
+	if err := queue.readRoster(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-applied:
+		t.Fatal("a pending take alone reached the worker")
+	default:
+	}
+	grant := r.event("SOURCE-102", "workflow.task.changed", 8, busPerson, map[string]any{"task": "needed"})
+	through := r.publishForeign(grant)
+	assertOutsideTaskQueueSnapshot(t, testwait.ReceiveWithin(t, taskCutoverObservation, "grant after restart", "the boot roster did not contain the late grant", applied), run)
+	r.handled(through)
+}
+
+func TestOutsideTaskWakeSurvivesTheTakeRequest(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		fresh     bool
+		wantTakes int32
+	}{
+		{name: "new take", fresh: true, wantTakes: 1},
+		{name: "current grant"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newBusRig(t)
+			team, run := seedOutsideTaskQueueTeam(t, r)
+			const sourceIssue = "SOURCE-102"
+			const attempt = "6977ccca-4b0c-4ab2-9aca-4cbd47791156"
+			var takes atomic.Int32
+			queue, applied := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, true, func(w http.ResponseWriter, req *http.Request) bool {
+				if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/SOURCE-102/tasks/needed/take" {
+					return false
+				}
+				takes.Add(1)
+				writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: "needed", Attempt: attempt, TeamRun: run})
+				return true
+			})
+			ctx := t.Context()
+			source, err := queue.client.WorkflowSnapshot(ctx, sourceIssue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.fresh {
+				source.Tasks[1].Ready = true
+				source.Tasks[1].Attempt, source.Tasks[1].TeamRun = "", ""
+				source.Attempts = nil
+			}
+			entered, release := make(chan struct{}), make(chan struct{})
+			if accepted, err := queue.engine.Offer(ctx, engine.Task{
+				Name: "hold the source issue worker", Keys: []engine.Key{engine.Issue(sourceIssue)}, Root: engine.NoTree(),
+				Open: func(ctx context.Context) error {
+					close(entered)
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				},
+			}, nil); err != nil || !accepted {
+				t.Fatalf("hold the source issue worker: accepted=%v, error=%v", accepted, err)
+			}
+			testwait.ReceiveWithin(t, taskCutoverObservation, "held source issue worker", "serialize reconciliation behind the HTTP reply", entered)
+			request, cancel := context.WithCancel(ctx)
+			defer cancel()
+			check := func(context.Context, string, dispatch.WorkflowTask, ghrepo.Repository) error { return nil }
+			granted, err := queue.takeOutsideTask(request, team, run, source, "needed", check, request.Err)
+			if err != nil || granted.Attempt != attempt || takes.Load() != row.wantTakes {
+				t.Fatalf("take returned %+v, %v after %d POSTs", granted, err, takes.Load())
+			}
+			cancel()
+			close(release)
+			snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "source reconciliation after the request ended", "the confirmed source grant must reach apply", applied)
+			assertOutsideTaskQueueSnapshot(t, snapshot, run)
+		})
+	}
+}
+
+func TestOutsideTaskTakeRechecksTheArchitectAfterReadsAndBeforeDispatch(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	team, run := seedOutsideTaskQueueTeam(t, r)
+	var takes atomic.Int32
+	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
+		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/SOURCE-102/tasks/other/take" {
+			return false
+		}
+		takes.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	})
+	ctx := t.Context()
+	source, err := queue.client.WorkflowSnapshot(ctx, "SOURCE-102")
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked := errors.New("the architect grant was revoked")
+	for _, after := range []int{1, 2} {
+		checks := 0
+		measured := false
+		check := func(context.Context, string, dispatch.WorkflowTask, ghrepo.Repository) error {
+			measured = true
+			return nil
+		}
+		authorize := func() error {
+			if !measured {
+				t.Fatal("the runner checked authority before it finished reading capabilities")
+			}
+			checks++
+			if checks == after {
+				return revoked
+			}
+			return nil
+		}
+		if _, err := queue.takeOutsideTask(ctx, team, run, source, "other", check, authorize); !errors.Is(err, revoked) || takes.Load() != 0 {
+			t.Fatalf("revocation at check %d returned %v and submitted %d takes", after, err, takes.Load())
+		}
+		var reserved int
+		if err := r.st.Pool().QueryRow(ctx, `select count(*) from task_take_requests where issue = 'SOURCE-102'`).Scan(&reserved); err != nil || reserved != after-1 {
+			t.Fatalf("revocation at check %d left %d reservations, error %v", after, reserved, err)
+		}
+	}
+}
+
+func writeOutsideTaskTestJSON(t *testing.T, w http.ResponseWriter, body any) {
+	t.Helper()
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		t.Errorf("write Dispatch response: %v", err)
+	}
+}
+
+func seedOutsideTaskQueueTeam(t *testing.T, r *busRig) (team, run string) {
+	t.Helper()
+	ctx := t.Context()
+	team = r.key(1)
+	if _, err := r.st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $2, $1, 'Executing team', 'implementing', 1, 'in_progress', 'A', 1)`, team, r.cfg.Project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, team); err != nil {
+		t.Fatal(err)
+	}
+	take, err := r.st.ReserveTaskTake(ctx, team, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.RecordTaskTake(ctx, take, outsideQueuePlanAttempt); err != nil {
+		t.Fatal(err)
+	}
+	return team, take.TeamRun
+}
+
+func outsideTaskQueueFixture(t *testing.T, r *busRig, team, run, project string, held bool, extra ...func(http.ResponseWriter, *http.Request) bool) (*taskIssueQueue, <-chan dispatch.WorkflowSnapshot) {
+	t.Helper()
+	const source = "SOURCE-102"
+	const attempt = "6977ccca-4b0c-4ab2-9aca-4cbd47791156"
+	grants := []map[string]any{}
+	tasks := []map[string]any{{"id": "other", "key": "other", "ready": true, "readiness_revision": 7}}
+	definitions := []map[string]any{
+		{"id": "other", "role": "implementer", "needs": []string{}},
+		{"id": "needed", "role": "implementer", "needs": []string{}},
+	}
+	attempts := []map[string]any{}
+	if held {
+		if project == r.cfg.Project {
+			grants = append(grants, map[string]any{"issue": source, "revision": 8, "task": "needed", "attempt": attempt, "team_run": run, "team_issue": team})
+		}
+		tasks = append(tasks, map[string]any{"id": "needed", "key": "needed", "ready": false, "attempt": attempt, "team_run": run, "readiness_revision": 8})
+		attempts = append(attempts, map[string]any{
+			"id": attempt, "task": "needed", "task_key": "needed", "current": true, "team_run": run, "team_project": project, "team_issue": team,
+			"definition": definitions[1], "inputs": []any{}, "launches": []any{},
+		})
+	}
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		for _, serve := range extra {
+			if serve(w, req) {
+				return true
+			}
+		}
+		var body any
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues":
+			if req.URL.Query().Get("project") != r.cfg.Project {
+				t.Errorf("issue listing was not scoped to %s: %s", r.cfg.Project, req.URL)
+			}
+			body = []any{}
+		case outsideTaskRosterRequest(req, r.cfg.Project):
+			body = map[string]any{"grants": grants}
+		case cutoverSnapshot(req, source):
+			body = map[string]any{
+				"issue": source, "project": "SOURCE", "revision": 8, "repository": liveRepo, "open": true,
+				"plan":   map[string]any{"id": "selected", "generation": 1, "source": "plan", "tasks": definitions},
+				"people": map[string]any{"status": map[string]any{"value": "backlog", "issue_revision": 8}},
+				"tasks":  tasks, "attempts": attempts, "checks": []any{}, "failure_rounds": []any{},
+				"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
+			}
+		case cutoverSnapshot(req, team):
+			body = map[string]any{
+				"issue": team, "project": r.cfg.Project, "revision": 1, "repository": liveRepo, "open": true,
+				"plan_task": map[string]any{"id": "@plan", "key": "@plan", "attempt": outsideQueuePlanAttempt, "team_run": run, "readiness_revision": 1},
+				"labeled":   true, "status": "in_progress",
+				"people": map[string]any{"status": map[string]any{"value": "in_progress", "issue_revision": 1}},
+				"tasks":  []any{}, "attempts": []map[string]any{
+					{"id": outsideQueuePlanAttempt, "task": "@plan", "task_key": "@plan", "team_run": run, "team_project": r.cfg.Project, "team_issue": team, "current": true},
+				},
+			}
+		default:
+			t.Errorf("unexpected Dispatch request: %s %s", req.Method, req.URL)
+			w.WriteHeader(http.StatusNotFound)
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Errorf("write Dispatch fixture: %v", err)
+		}
+		return true
+	})
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	applied := make(chan dispatch.WorkflowSnapshot, 4)
+	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: client, dispatchProject: r.cfg.Project,
+		projectID: r.project, log: quietLogger(), now: time.Now, life: t.Context()}
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		select {
+		case applied <- snapshot:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return queue, applied
+}
+
+func outsideTaskRosterRequest(req *http.Request, project string) bool {
+	return req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants"
+}
+
+const outsideQueuePlanAttempt = "c55609d2-96f0-4c51-8803-cbf2eaec74ea"
+
+func assertOutsideTaskQueueSnapshot(t *testing.T, snapshot dispatch.WorkflowSnapshot, run string) {
+	t.Helper()
+	if snapshot.Issue != "SOURCE-102" || snapshot.Project != "SOURCE" || snapshot.People == nil || snapshot.People.Status.Value != "backlog" {
+		t.Fatalf("source changed attribution or status: %+v", snapshot)
+	}
+	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Key != "needed" || snapshot.Tasks[0].Ready ||
+		len(snapshot.Attempts) != 1 || snapshot.Attempts[0].ID != "6977ccca-4b0c-4ab2-9aca-4cbd47791156" ||
+		!snapshot.Attempts[0].Current || snapshot.Attempts[0].TeamRun != run {
+		t.Fatalf("apply did not receive exactly the ready held task and its original attempt: %+v", snapshot)
+	}
+}
+
+func assertOutsideTaskQueueAdmission(t *testing.T, r *busRig, team string) {
+	t.Helper()
+	var slots, sourceIssues, sourceClaims int
+	err := r.st.Pool().QueryRow(t.Context(), `select (select count(*) from slots where issue = $1),
+		(select count(*) from issues where key like 'SOURCE-%'), (select count(*) from claims where issue like 'SOURCE-%')`, team).
+		Scan(&slots, &sourceIssues, &sourceClaims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slots != 1 || sourceIssues != 0 || sourceClaims != 0 {
+		t.Fatalf("executing team slots=%d, source admission records=%d, source claims=%d", slots, sourceIssues, sourceClaims)
+	}
+}

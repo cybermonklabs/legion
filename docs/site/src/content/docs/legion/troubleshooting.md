@@ -1842,11 +1842,41 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   it was ready: launch claim <claim>: bind work of tree <tree>: tree cleanup is reserved"` (`whose
   agent never registered` for an agent that never registered). A prompt retirement waits the same
   way, its error `retire <claim> after <n> prompt failures: launch claim <claim>: bind work of tree
-  <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit:
-  `supervise: timer` with `timer=turn` for a prompt that started no turn, `supervise: prompt
-  outcome` for a prompt the agent refused, and `supervise: an event failed` with
-  `event=supervise.StreamLateRefusal` for a late refusal. Nothing to do: the lines stop once the
-  tree has closed.
+  <tree>: tree cleanup is reserved`, on the Error line of the prompt failure that reached the limit,
+  `supervise: timer` with `timer=turn`: only a prompt that started no turn and got no answer is
+  counted, since a prompt the agent refused or ran no turn for is an answer and charges nothing.
+  Nothing to do: the lines stop once the tree has closed.
+- **`supervise: the agent answered, so its run of silent prompt failures ends`** (INFO) means an
+  answer reset the count of silent prompt failures; the retirements stay counted until a turn
+  starts, the pending task is delivered (a turn took it), or a production check look's report is
+  recorded. The answer's record on its send and the task's count are written only in the write that
+  stores that reset; if that write fails, the daemon drops both. After a write the store did not
+  take, the claim's repair writes the reset; after a refused write, the daemon rebuilds the claim
+  from its row, so the reset goes too and the silent failures before the answer stand again. A
+  replay of the answer counts once and ends the run. **`supervise: the far side keeps answering the
+  pending task's sends with a failure; the issue's architect is told`** (WARN) means
+  `prompt_failure_limit` sends of one task failed with an answer other than a busy answer since it
+  was queued, and the notice's row is written: the issue's architect gets a `worker-stalled` notice
+  once for the task, the worker is kept, and the task is sent again at each sweep. Read the notice's
+  last failed send's error for the cause. **`supervise: the notice that the far side keeps answering
+  the pending task's sends with a failure was not written; it is told at the next sweep`** (WARN)
+  means that row's write failed; the next sweep tells it. The notice goes only after the write that
+  records the answer has landed.
+- **`supervise: the daemon's store did not record the send before its prompt; the prompt was not
+  sent and the delivery waits`** (WARN) means the write that records a send before its prompt goes
+  out failed, or waited out the probe interval after a refused claim write: no prompt went out, and
+  the task is sent at a later sweep once the store takes the write. A daemon started after a send reads
+  the send from that record, so it counts the send's first answer and no repeat of it.
+- **`supervise: the process speaks another plugin contract, so this daemon refuses its every legion
+  call; the task waits for the process the refresh lane's relaunch starts`** (INFO) names, once per
+  held task, a delivery the stale-plugin gate holds until the refresh lane relaunches the process
+  onto this daemon's contract.
+- **`supervise: a plugin floor holds the pending task back from this session's older plugin; it goes
+  with the relaunch that brings a plugin at the floor`** (INFO) names, once per held task, a
+  delivery whose plugin floor (`required`) is above the contract the session registered
+  (`pluginContract`), held until a relaunch brings this daemon's plugin. Where no relaunch can bring
+  one, the WARN line `supervise: the pending task needs a newer plugin than this session
+  registered, and no relaunch of this daemon can bring one` says why instead.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means a launch's spec read something that has not caught up yet: GitHub did
   not answer a reviewer's pull request read, or answered it at another head than the record's, or
@@ -2429,15 +2459,10 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 ## A status change did not stick
 
-The daemon owns a running tree's status. A status an agent session writes on a running root is set
-back, and the tree's architect is told who wrote it. A person's move in the Dispatch dashboard, the
-controller's `set_status`, or `legion issue status` from an operator's shell, is what takes a
-tree out.
-
-A person's move between the workflow's own statuses on a running issue does not stick either. The
-daemon's status repair runs at each boot and then every `controller_wake_interval_seconds` (an
-hour by default), and writes back the status of the phase the issue stands in. `backlog` or
-`icebox` takes the tree out of the workflow, and the repair leaves it there.
+Dispatch alone commits an issue's status. A status that a session or a person writes on a running
+issue stands; one that takes the issue out of the workflow (`done`, `backlog`, `icebox` or `triage`)
+stops the tree. The daemon writes `in_progress` when it starts an issue and asks Dispatch's verified
+close when the issue's work is done; it writes no other status and sets none back.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
 `pending Dispatch status writes` line:

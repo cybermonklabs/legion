@@ -11,6 +11,7 @@ const (
 	SelectDefault ActionKind = iota + 1
 	Launch
 	Release
+	RequestClose
 )
 
 type Action struct {
@@ -29,6 +30,12 @@ type Issue struct {
 	DefaultBlocked bool
 	TeamRun        string
 	Slots          []Slot
+	SelectedWork   []TaskSettlement
+}
+
+type TaskSettlement struct {
+	Finished  bool
+	Cancelled bool
 }
 
 type Slot struct {
@@ -71,7 +78,24 @@ func Decide(issue Issue) []Action {
 			actions = append(actions, action)
 		}
 	}
+	if issue.Runnable && issue.Selected && selectedWorkFinished(issue.SelectedWork) {
+		actions = append(actions, Action{Kind: RequestClose})
+	}
 	return actions
+}
+
+func selectedWorkFinished(tasks []TaskSettlement) bool {
+	finished := false
+	for _, task := range tasks {
+		if task.Cancelled {
+			continue
+		}
+		if !task.Finished {
+			return false
+		}
+		finished = true
+	}
+	return finished
 }
 
 type Role struct {

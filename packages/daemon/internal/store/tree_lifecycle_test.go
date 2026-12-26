@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,80 @@ func openLingeringTree(t *testing.T, store *Store) {
 		t.Fatalf("open lifecycle of %s: %v", rootIssue, err)
 	}
 	seedLingeringRoot(t, store, 1)
+}
+
+func TestRootArchitectCustodyDoesNotWaitOnUnrelatedLegacyTreeLock(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openLingeringTree(t, st)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	holder, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := takeExclusiveForTest(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	root := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
+	bound, err := st.AdmitClaim(ctx, root)
+	if err != nil || bound.TreeEpoch != 1 {
+		t.Fatalf("bind the original architect while an unrelated legacy transaction holds the barrier: epoch %d, %v", bound.TreeEpoch, err)
+	}
+	if err := st.CheckLaunch(ctx, bound); err != nil {
+		t.Fatalf("check the original architect's launch while the unrelated transaction holds the barrier: %v", err)
+	}
+}
+
+func TestRootArchitectCustodyWaitsForItsLifecycleRow(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openLingeringTree(t, st)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	holder, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	var pid int32
+	if err := holder.QueryRow(ctx, `
+		update tree_lifecycles set cleanup_started = true where project = 'legion' and tree = $1 returning pg_backend_pid()
+	`, rootIssue).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	root := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue,
+		Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
+	bound := make(chan error, 1)
+	go func() {
+		_, err := st.AdmitClaim(ctx, root)
+		bound <- err
+	}()
+	locked := testwait.Holds(4*time.Second, testwait.Poll, func() bool {
+		var blocked bool
+		if err := st.Pool().QueryRow(ctx, `
+			select exists (select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid)))
+		`, pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	})
+	if !locked {
+		t.Fatal("the architect did not wait on its own lifecycle row")
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-bound:
+		if !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+			t.Fatalf("bind after lifecycle row committed: %v, want cleanup reserved", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the architect did not finish after the lifecycle row committed: %v", ctx.Err())
+	}
 }
 
 type countingReleaser struct{ calls int }
@@ -509,6 +584,41 @@ func TestIssueSandboxHomeReadsNoRecordAnotherProjectKeepsOfTheIssue(t *testing.T
 				t.Errorf("OTHER's IssueSandboxHome of %s = %q, %v; want %s from its own record", other, got, err, other)
 			}
 		})
+	}
+}
+
+func TestRunningTaskBranchesReadsOnlyTheCurrentIssuesRunningSecondaryBranches(t *testing.T) {
+	t.Parallel()
+	f := newPlanFixture(t, `
+insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 2, 'in_progress', 'A', 1),
+	('LEGION-209', 'LEGION-208', 'LEGION', 'child', 'implementing', 2, 'in_progress', 'B', 1);
+insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at) values
+	('LEGION-208', 1, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-208', 2, 1, 'owner', 'plan', 'architect', now()),
+	('LEGION-209', 2, 1, 'owner', 'plan', 'architect', now());
+insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, branch) values
+	('LEGION-208', 1, 'old', 1, 'old run', 'running', 'step', 1, 'legion/LEGION-208.old'),
+	('LEGION-208', 2, 'sdk', 1, 'sdk', 'running', 'step', 1, 'legion/LEGION-208.sdk'),
+	('LEGION-208', 2, 'docs', 1, 'docs', 'running', 'step', 1, 'legion/LEGION-208.docs.2'),
+	('LEGION-208', 2, 'own', 1, 'issue branch', 'running', 'step', 1, 'legion/LEGION-208'),
+	('LEGION-208', 2, 'blank', 1, 'no branch', 'running', 'step', 1, ''),
+	('LEGION-208', 2, 'finished', 1, 'finished', 'done', '', 0, 'legion/LEGION-208.finished'),
+	('LEGION-209', 2, 'child', 1, 'child work', 'running', 'step', 1, 'legion/LEGION-209.child');
+`)
+	ctx := t.Context()
+	for _, tc := range []struct {
+		project, issue string
+		want           []string
+	}{
+		{"legion", "LEGION-208", []string{"legion/LEGION-208.docs.2", "legion/LEGION-208.sdk"}},
+		{"legion", "LEGION-209", []string{"legion/LEGION-209.child"}},
+		{"other", "LEGION-208", nil},
+	} {
+		got, err := f.st.RunningTaskBranches(ctx, tc.project, tc.issue)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("running task branches for %s/%s = %q, %v, want %q", tc.project, tc.issue, got, err, tc.want)
+		}
 	}
 }
 

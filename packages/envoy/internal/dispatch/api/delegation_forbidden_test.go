@@ -85,7 +85,7 @@ func TestDelegationForbiddenOperations(t *testing.T) {
 		rig := newDelegationAPIRig(t)
 		own := seedProject(t, rig.brokerTokenRig, "ACME", "State-writing reads")
 		const run = "5f3c2a7e-4b1d-4c8e-9a6f-0d2e8b7c1a90"
-		for _, path := range []string{"/api/v1/going/requests/" + run + "/stream", "/api/v2/going-requests/" + run + "/stream", "/api/v2/delivery/timeline"} {
+		for _, path := range []string{"/api/v2/going-requests/" + run + "/stream", "/api/v2/delivery/timeline"} {
 			t.Run(path, func(t *testing.T) {
 				before := delegationEffectSnapshot(t, rig)
 				requireDelegationRefusal(t, path, rig.send(t, http.MethodGet, path, nil, ""))

@@ -1,6 +1,6 @@
 # composed-workflows.sh
 
-This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
+This driver exercises composed workflows through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
 The default selects the available `readers` case.
 The `obsolete-holds` case checks the upgrade of a database that earlier releases wrote, including their obsolete holds, and the way back.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
@@ -35,13 +35,68 @@ The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition,obsolete-holds`.
-`readers`, `obsolete-holds` and `upgrade` are available.
+The outside-work driver runs `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover` and `subset`.
+It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
+The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
+The proof retains each Dispatch answer and each observed process start and report in the evidence directory.
+An unread runtime population prints `UNKNOWN` and fails the case.
+`child-wait-defaults` reads `GET /api/v2/issues/{key}/close` and asks the issue's proven project daemon to use the same revision on `POST /api/v2/issues/{key}/close`.
+It requires Dispatch's verified `issue.closed` event to release the original child consumer and requires the separate aggregate close to name its open child.
+The `needs` case requires the whole-issue milestone run as well as the qualified dependency cases.
+The milestone run merges branches in the isolated Git repository, posts the observed GitHub delivery to a real Envoy listener, and waits for Dispatch's attributed `pull_request.finalized` events.
+The document-only arm records a pass at the observed default-branch revision and holds its dependent until Dispatch closes the source through the typed route.
+Without a readable typed writer or the attributed finalization, the case reports `UNKNOWN` and writes no completion record.
+The separate open-child probe checks the earlier transitions and records verified close as `UNKNOWN`.
 `obsolete-holds` and `upgrade` each run alone.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
-`readers` and `obsolete-holds` are `TestComposedWorkflowsLive` subtests.
+All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.
 The shared run reads the top-level test's line with [lib/go-tests-passed.sh](lib/go-tests-passed.md), and the script makes it in a subshell, as the subshell's last command.
 The script then reads each named case's line the same way, and its completion record, in its own `cases` check.
 The reader's last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
+
+## Outside-work cases
+
+Run the selected cases on a build Job from the candidate checkout.
+
+```sh
+bash scripts/e2e/composed-workflows.sh \
+  --cases child-wait-defaults,needs,unplanned-takeover,handover,subset \
+  --evidence-dir DIR
+```
+
+The daemon Go Job can stage a test-only patch on the earlier writer or a candidate patch on the integration head.
+Use `LEGION_E2E_COMPOSED_JOB=red` for the earlier writer’s Dispatch probes.
+The test checks behavior through the routes even when the earlier shell rejects the names.
+Use `LEGION_E2E_COMPOSED_JOB=child-wait-open` on the candidate to run the open-child probe.
+Its `child-wait-defaults-open-child.json` has `complete: false` and records the original child report and the two observed parent starts.
+
+```sh
+scripts/e2e/daemon-go-job.sh --ref REF --patch PATCH \
+  --step 'packages/daemon:./internal/daemon:TestComposedWorkflowsOutsideJob' \
+  --env LEGION_E2E_COMPOSED_JOB=needs \
+  --env LEGION_E2E_COMPOSED_JOB_CONTROL=accept-dependency-cycle \
+  --out DIR
+```
+
+Run controls before the candidate.
+Give each invocation its own output directory.
+The control requires a case failure and the named behavioral observation.
+
+| Control | Case | Required failure |
+| --- | --- | --- |
+| `accept-dependency-cycle` | `needs` | Dispatch accepts the direct B–D dependency cycle. |
+| `drop-removal-notice` | `needs` | The committed wait remains, and its architect gets no removal notice. |
+| `live-manager` | `unplanned-takeover` | Dispatch grants a second team the live holder’s plan. |
+| `management-fence` | `handover` | Dispatch accepts plan selection from the former manager after custody changes. |
+| `parent-approval` | `subset` | Dispatch grants the foreign implementation while the source’s approval is pending. |
+| `access-bypass` | `subset` | Dispatch grants the take when the daemon can only attest to another repository. |
+
+For a candidate run, omit `LEGION_E2E_COMPOSED_JOB_CONTROL` and give `LEGION_E2E_COMPOSED_JOB` the comma-separated selectors.
+Keep the Job configuration, patch, verdict, and `artifacts/composed-workflows-*` together.
+These artifacts identify the single-node case evidence.
+The broader workflow verification also needs the protected delivery and real-agent runs assigned to it.
+
+## Reader release
 
 The previous Dispatch build creates and migrates the reader case's database.
 The server built with `testhooks` migrates it forward before the case's first step.

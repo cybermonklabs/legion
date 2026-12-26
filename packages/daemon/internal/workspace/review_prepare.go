@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const (
@@ -83,7 +81,11 @@ func OriginWithHelper(url string) ReviewOrigin {
 }
 
 func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head string, origin ReviewOrigin) error {
-	store, err := openReviewObjectStore(ctx, run, dir)
+	format, ok := reviewFormatOf(head)
+	if !ok || base != "" && !format.valid(base) {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	}
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}
@@ -104,7 +106,11 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		}
 		origin.CAFile, _ = keptOriginCA(workspace.Clone)
 	}
-	store, err := openReviewObjectStore(ctx, run, dir)
+	format, ok := reviewFormatOf(head)
+	if !ok || base != "" && !format.valid(base) {
+		return fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
+	}
+	store, err := openReviewObjectStore(ctx, run, dir, format)
 	if err != nil {
 		return err
 	}
@@ -113,7 +119,7 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
-	if !reviewround.IsHead(head) || base != "" && !reviewround.IsHead(base) {
+	if !store.format.valid(head) || base != "" && !store.format.valid(base) {
 		return fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 
@@ -255,7 +261,7 @@ func (store *reviewObjectStore) reviewFetchTip(ctx context.Context, pinned strin
 	for i := range 2 {
 		id := pinned
 		if i == 1 {
-			id = reviewNegotiationTip(filepath.Dir(store.objects))
+			id = reviewNegotiationTip(filepath.Dir(store.objects), store.format)
 			if id == pinned {
 				break
 			}

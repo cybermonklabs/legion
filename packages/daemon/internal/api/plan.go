@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -20,10 +21,11 @@ import (
 )
 
 type PlanRegisterRequest struct {
-	GrantID    string `json:"grantId"`
-	Issue      string `json:"issue"`
-	ArtifactID string `json:"artifactId"`
-	Version    int    `json:"version"`
+	GrantID       string                          `json:"grantId"`
+	Issue         string                          `json:"issue"`
+	ArtifactID    string                          `json:"artifactId"`
+	Version       int                             `json:"version"`
+	Cancellations []dispatch.PlanTaskCancellation `json:"cancellations,omitempty"`
 }
 
 type PlanRegisterResponse struct {
@@ -31,9 +33,17 @@ type PlanRegisterResponse struct {
 }
 
 type RegisteredPlan struct {
-	Version int              `json:"version"`
-	Added   *[]string        `json:"added,omitempty"`
-	Tasks   []RegisteredTask `json:"tasks"`
+	Version  int                 `json:"version"`
+	Added    *[]string           `json:"added,omitempty"`
+	Tasks    []RegisteredTask    `json:"tasks"`
+	Attempts []RegisteredAttempt `json:"attempts,omitempty"`
+}
+
+type RegisteredAttempt struct {
+	Task    string `json:"task"`
+	TaskKey string `json:"task_key"`
+	Attempt string `json:"attempt"`
+	State   string `json:"state"`
 }
 
 type RegisteredTask struct {
@@ -106,11 +116,27 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	artifactID := strings.ToLower(req.ArtifactID)
-	_, generation, _, ok := s.planOwner(w, r, req.GrantID, req.Issue)
+	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok {
 		return
 	}
-	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute)
+	ownerRefusal := &heldAnswer{header: w.Header()}
+	generation, localOwner := s.planOwner(ownerRefusal, r, grant, req.Issue)
+	writeOwnerRefusal := func() {
+		w.WriteHeader(ownerRefusal.status)
+		_, _ = w.Write(ownerRefusal.body.Bytes())
+	}
+	var outside *dispatch.WorkflowSnapshot
+	if !localOwner {
+		if ownerRefusal.status != http.StatusInternalServerError {
+			outside = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
+		}
+		if outside == nil {
+			writeOwnerRefusal()
+			return
+		}
+	}
+	approval, ok := s.documentOfIssue(w, r, artifactID, req.Issue, registerPlanRoute, req.Version)
 	if !ok {
 		return
 	}
@@ -120,15 +146,23 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reference := dispatch.DocumentRef(req.Issue, approval.Primary, approval.Slug)
-	given, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
+	given, blocks, ok := s.planAt(w, r, artifactID, reference, req.Version, req.Issue)
 	if !ok {
 		return
 	}
 	if given.TaskForm() {
-		s.registerTaskPlan(w, r, req.Issue, generation, given)
+		s.registerTaskPlan(w, r, req.Issue, generation, grant, given, outside, req.Cancellations)
 		return
 	}
-	s.readImportedPlan(w, r, req.Issue, given)
+	if !localOwner {
+		writeOwnerRefusal()
+		return
+	}
+	if len(req.Cancellations) != 0 {
+		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Task cancellations require a task-form plan."}}))
+		return
+	}
+	s.readImportedPlan(w, r, req.Issue, generation, grant, given, blocks)
 }
 
 func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
@@ -152,17 +186,12 @@ func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
 	return pinned
 }
 
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, uint64, string, bool) {
-	grant, ok := s.architectGrant(w, r, grantID)
-	if !ok {
-		return credential.Grant{}, 0, "", false
-	}
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, bool) {
 	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
-	if err != nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
-		return credential.Grant{}, 0, "", false
+	if s.notOwned(w, r, recorded, owned, err) {
+		return 0, false
 	}
-	if recorded != nil && owned {
+	if recorded != nil {
 		var reenters bool
 		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -172,69 +201,33 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grantID, issu
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether a child parked at done runs again at a first step", "issue", issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
-			return credential.Grant{}, 0, "", false
+			return 0, false
 		}
 		if reenters {
-			return grant, 0, "", true
+			return 0, true
 		}
-		return grant, recorded.Generation, "", true
-	}
-	if recorded != nil {
-		if s.releaseWouldTake(w, r, grant, issue) {
-			return grant, 0, grant.Tree, true
-		}
-		return credential.Grant{}, 0, "", false
+		return recorded.Generation, true
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return credential.Grant{}, 0, "", false
+		return 0, false
 	}
 	read := s.cachedIssueReader(registerPlanRoute)
 	shown, found := read(w, r, issue)
 	if !found {
-		return credential.Grant{}, 0, "", false
+		return 0, false
 	}
 	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
-		return credential.Grant{}, 0, "", false
+		return 0, false
 	}
 	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		return grant, 0, "", true
+		return 0, true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
 		issue, shown.Status))
-	return credential.Grant{}, 0, "", false
-}
-
-func (s *server) releaseWouldTake(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) bool {
-	outside := func() bool {
-		s.writeFailure(w, r, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
-		return false
-	}
-	if s.dispatch == nil {
-		return outside()
-	}
-	held := &heldAnswer{header: w.Header()}
-	read := s.cachedIssueReader(registerPlanRoute)
-	shown, found := read(held, r, issue)
-	if found {
-		if _, found = s.treeChain(held, r, issue, shown, grant.Tree, read); found {
-			if shown.Status == record.DoneStatus {
-				s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
-					"%s is done in Dispatch, and release_children releases no child Dispatch shows done, so no release would run a plan given for it now",
-					issue))
-				return false
-			}
-			return true
-		}
-	}
-	if held.status == http.StatusNotFound || held.status == http.StatusForbidden {
-		return outside()
-	}
-	w.WriteHeader(held.status)
-	_, _ = w.Write(held.body.Bytes())
-	return false
+	return 0, false
 }
 
 type TaskStopRequest struct {
@@ -262,6 +255,9 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := s.issueLocks.Lock(req.Issue)
 	defer unlock()
+	if s.stopSelectedTask(w, r, req, grant) {
+		return
+	}
 	answer := &heldAnswer{header: w.Header()}
 	s.applyFact(answer, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
 	if answer.status < 400 {
@@ -274,25 +270,86 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer.body.Bytes())
 }
 
-func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, bool) {
+func (s *server) stopSelectedTask(w http.ResponseWriter, r *http.Request, req TaskStopRequest, grant credential.Grant) bool {
+	client, ok := s.dispatch.(dispatch.TaskWorkflowClient)
+	if !ok {
+		return false
+	}
+	ctx := r.Context()
+	snapshot, err := client.WorkflowSnapshot(ctx, req.Issue)
+	if dispatch.NoRoute(err) {
+		return false
+	}
+	if dispatch.Missing(err) {
+		s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
+		return true
+	}
+	if err != nil || snapshot.Issue != req.Issue || snapshot.Project != s.dispatchProject {
+		s.refuseDispatchRead(w, r, req.Issue, "stop_task", err)
+		return true
+	}
+	if snapshot.Plan == nil {
+		s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
+		return true
+	}
+	var tasks []string
+	for _, slot := range snapshot.Tasks {
+		if slot.Cancelled {
+			continue
+		}
+		tasks = append(tasks, slot.ID)
+		if slot.ID != req.Task {
+			continue
+		}
+		recorded, owned, err := s.ownedIssue(ctx, req.Issue, grant.Claim)
+		if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
+			return true
+		}
+		if _, ok := s.claimHolds(grant); !ok {
+			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
+			return true
+		}
+		closed, err := client.CloseTaskRelease(ctx, req.Issue, slot.Key, dispatch.TaskReleaseClose{
+			TeamRun: slot.TeamRun, Attempt: slot.Attempt,
+		})
+		var refusal *dispatch.Error
+		switch {
+		case dispatch.Missing(err):
+			s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, nil))
+		case errors.As(err, &refusal) && (refusal.Status == http.StatusForbidden || refusal.Status == http.StatusConflict):
+			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		case err != nil || closed.ClosedAt == nil:
+			s.logRequestFailure(r, err, "api: Dispatch did not confirm stopping the selected task", "issue", req.Issue, "task", slot.Key)
+			s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "Dispatch did not confirm the task stop")
+		default:
+			s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+		}
+		return true
+	}
+	s.writeRefusal(w, r, intake.TaskNotFound(req.Issue, req.Task, tasks))
+	return true
+}
+
+func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, []dispatch.DocumentBlock, bool) {
 	document, err := s.dispatch.PlanDocument(r.Context(), artifactID, version)
 	switch {
 	case errors.Is(err, dispatch.ErrNoBlocks):
 		s.writeFailure(w, r, http.StatusBadGateway, "PLAN_UNREADABLE", fmt.Sprintf(
 			"Dispatch gave version %d of %s without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. Nothing was recorded; give the plan again once Dispatch is upgraded",
 			version, artifactID))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	case dispatch.Missing(err), err == nil && document.IssueKey != issue:
 		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	case errors.Is(err, dispatch.ErrStoredFile):
 		s.writeFailure(w, r, http.StatusConflict, "PLAN_VERSION_STORED_FILE", fmt.Sprintf(
 			"Dispatch serves version %d of %s as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. Nothing was recorded; give register_plan a version of the plan written as Markdown",
 			version, artifactID))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	case err != nil:
-		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute)
-		return plan.Plan{}, false
+		s.refuseDispatchRead(w, r, fmt.Sprintf("%s at version %d", artifactID, version), registerPlanRoute, err,
+			slog.String("artifact", artifactID), slog.Int("version", version))
+		return plan.Plan{}, nil, false
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
@@ -301,9 +358,9 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
 	if err != nil {
 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: err.Error() + "."}}))
-		return plan.Plan{}, false
+		return plan.Plan{}, nil, false
 	}
-	return given, true
+	return given, document.Blocks, true
 }
 
 func registeredPlan(given plan.Plan, running []record.RunningStep, added []string) RegisteredPlan {

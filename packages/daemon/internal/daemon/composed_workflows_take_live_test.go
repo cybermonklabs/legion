@@ -1,0 +1,682 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const composedPlanTask = "@plan"
+const composedSourceRepo = "example-org/source"
+
+type composedTeam struct {
+	rig              *personHandoverRig
+	issue            string
+	run              string
+	attempt          string
+	architectSession string
+}
+
+type composedGrant struct {
+	Task    string `json:"task"`
+	Attempt string `json:"attempt"`
+	TeamRun string `json:"team_run"`
+}
+
+func (f *composedOutside) team(r *personHandoverRig, title string) composedTeam {
+	f.t.Helper()
+	issue := f.issue(r, title, "backlog", "")
+	f.admitWithApprovedSpec(r, issue)
+	return f.planTeam(r, issue.Key)
+}
+
+func (f *composedOutside) admitWithApprovedSpec(r *personHandoverRig, issue scratchIssue) {
+	f.t.Helper()
+	review := r.approve(issue.PrimaryArtifactID)
+	composedCapture(f.t, f.name+"-approved-spec-"+issue.Key+".json", review)
+	r.addLabel(issue.Key, asPerson, "legion")
+	grant := r.admit(issue.Key)
+	r.ready(issue.Key)
+	if issue.Parent != nil {
+		return
+	}
+	status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
+		GrantID: grant(), Issue: issue.Key, ArtifactID: issue.PrimaryArtifactID, Version: review.Version, Step: "spec",
+	}, false)
+	if status != http.StatusOK {
+		f.t.Fatalf("register the original approved spec on the root %s: HTTP %d %s", issue.Key, status, answer)
+	}
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the registered root design gate for "+issue.Key+" to open", func() bool {
+		gate := r.d.state().Issues[issue.Key].DesignGate
+		return gate != nil && gate.ApprovedVersion != nil && *gate.ApprovedVersion == review.Version
+	})
+}
+
+func (f *composedOutside) planTeam(r *personHandoverRig, issue string) composedTeam {
+	f.t.Helper()
+	view := f.workflow("team-"+issue, issue)
+	if view.PlanTask == nil {
+		f.t.Fatalf("UNKNOWN: %s exposes no plan custody", issue)
+	}
+	local := openOutboxStore(f.t, r.pool)
+	run, err := local.EnsureAdmittedTaskTeamRun(f.t.Context(), r.cfg.Project, issue)
+	if err != nil || run == "" {
+		f.t.Fatalf("UNKNOWN: the admitted architect of %s has no real team run: %v", issue, err)
+	}
+	team := composedTeam{rig: r, issue: issue, run: run, attempt: view.PlanTask.Attempt, architectSession: r.architects[issue].session}
+	if team.architectSession == "" {
+		f.t.Fatalf("UNKNOWN: no current architect session was observed for the plan team of %s", issue)
+	}
+	if team.attempt == "" {
+		saved, err := local.ReserveTaskTake(f.t.Context(), issue, composedPlanTask, view.PlanTask.ReadinessRevision)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		grant := f.submitTake("take-plan-"+issue, team, issue, composedPlanTask, map[string]any{
+			"team_run": saved.TeamRun, "request_id": saved.RequestID, "readiness_revision": saved.ReadinessRevision,
+		}, http.StatusOK)
+		if err := local.RecordTaskTake(f.t.Context(), saved, grant.Attempt); err != nil {
+			f.t.Fatal(err)
+		}
+		team.attempt = grant.Attempt
+	} else if view.PlanTask.TeamRun != run {
+		f.t.Fatalf("Dispatch holds %s's plan under team %s, but its admitted daemon has %s", issue, view.PlanTask.TeamRun, run)
+	}
+	return team
+}
+
+func (f *composedOutside) takeFor(label string, team composedTeam, issue, task, repository, role string, revision int64, want int) composedGrant {
+	f.t.Helper()
+	body := map[string]any{"team_run": team.run, "request_id": uuid.NewString(), "readiness_revision": revision}
+	if team.issue != issue {
+		body["team_issue"] = team.issue
+		body["capability"] = map[string]string{"repository": repository, "role": role}
+	}
+	return f.submitTake(label, team, issue, task, body, want)
+}
+
+func (f *composedOutside) submitTake(label string, team composedTeam, issue, task string, body map[string]any, want int) composedGrant {
+	f.t.Helper()
+	answer := f.callWith(f.clients[team.rig], label, http.MethodPost,
+		"/api/v2/issues/"+issue+"/tasks/"+url.PathEscape(task)+"/take", body, want)
+	var held composedGrant
+	if want == http.StatusOK {
+		if err := json.Unmarshal(answer, &held); err != nil || held.Attempt == "" || held.Task == "" || held.TeamRun != team.run {
+			f.t.Fatalf("Dispatch did not grant the current task %s for %s: %s (%v)", task, team.run, answer, err)
+		}
+	}
+	return held
+}
+
+func (f *composedOutside) selectAs(label string, actor composedTeam, issue, planID string, body map[string]any, want int) []byte {
+	f.t.Helper()
+	actor.planWriteFields(body)
+	return f.callWith(f.clients[actor.rig], label, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+planID, body, want)
+}
+
+func (team composedTeam) planWriteFields(body map[string]any) {
+	body["actor"] = map[string]string{"kind": "session", "id": dispatch.DaemonSession(team.rig.cfg.Project)}
+	if team.attempt != "" {
+		body["plan_attempt"] = team.attempt
+		if team.architectSession != "" {
+			body["architect_session"] = team.architectSession
+		}
+	}
+}
+
+func (f *composedOutside) releasePlan(label string, owner composedTeam, issue string) {
+	f.t.Helper()
+	path := "/api/v2/issues/" + issue + "/tasks/@plan/release/"
+	answer := f.callWith(f.clients[owner.rig], label+"-close", http.MethodPost, path+"close",
+		map[string]string{"team_run": owner.run, "attempt": owner.attempt}, http.StatusOK)
+	var closed struct {
+		ID       string `json:"release_id"`
+		Launches []struct {
+			Attempt string `json:"attempt"`
+			Number  int64  `json:"number"`
+		} `json:"launches"`
+	}
+	if err := json.Unmarshal(answer, &closed); err != nil || closed.ID == "" || closed.Launches == nil {
+		f.t.Fatalf("UNKNOWN: no complete release boundary for %s (%v)", issue, err)
+	}
+	if len(closed.Launches) != 0 {
+		f.t.Fatalf("UNKNOWN: release %s names live launches without process-end proof: %+v", closed.ID, closed.Launches)
+	}
+	f.callWith(f.clients[owner.rig], label+"-open", http.MethodPost, path+"open", map[string]any{
+		"team_run": owner.run, "release_id": closed.ID, "ended": []any{},
+	}, http.StatusOK)
+}
+
+func (f *composedOutside) noWorker(r *personHandoverRig, issue, why string) {
+	f.t.Helper()
+	if r.rt == nil {
+		f.t.Fatalf("UNKNOWN: %s runtime was never observed", r.cfg.Project)
+	}
+	for _, c := range r.rt.Calls() {
+		if (c.Method == "Spawn" || c.Method == "Resume") && c.Spec.Issue == issue && c.Spec.Role != claim.RoleArchitect {
+			f.t.Fatalf("%s: observed launch %s for %s", why, c.Spec.Claim, issue)
+		}
+	}
+}
+
+func (f *composedOutside) sourceUnchanged(before scratchIssue) {
+	f.t.Helper()
+	current := f.home.issue(before.Key)
+	if current.Status != before.Status || !sameComposedParent(current.Parent, before.Parent) {
+		f.t.Fatalf("the take changed the original issue's status or parent: before %+v, after %+v", before, current)
+	}
+}
+
+func sameComposedParent(a, b *string) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func (f *composedOutside) assertStart(w composedWorker, issue string, slot composedOutsideSlot) {
+	f.t.Helper()
+	if w.start.Issue != issue || w.start.Task != slot.Key && w.start.Task != slot.ID || w.start.Attempt != slot.Attempt {
+		f.t.Fatalf("the worker received %+v, want original task %s/%s attempt %s", w.start, issue, slot.Key, slot.Attempt)
+	}
+}
+
+func (f *composedOutside) completed(label, issue string, worker composedWorker, receipt report.Receipt) {
+	f.t.Helper()
+	view := f.workflow(label, issue)
+	for _, candidate := range view.Attempts {
+		var attempt struct {
+			ID     string          `json:"id"`
+			Report *report.Receipt `json:"report"`
+		}
+		if err := json.Unmarshal(candidate, &attempt); err != nil {
+			f.t.Fatal(err)
+		}
+		if attempt.ID == worker.start.Attempt && attempt.Report != nil && attempt.Report.ID == receipt.ID &&
+			attempt.Report.ForLaunch(issue, worker.start.Attempt, worker.start.Launch, worker.start.Session) && attempt.Report.Commit == receipt.Commit {
+			return
+		}
+	}
+	f.t.Fatalf("Dispatch lost the worker's report %s under %s/%s", receipt.ID, issue, worker.start.Attempt)
+}
+
+func (f *composedOutside) finish(starts []composedWorkerStart, receipts []report.Receipt) {
+	f.t.Helper()
+	if len(starts) == 0 || len(receipts) == 0 {
+		f.t.Fatal("UNKNOWN: the case did not observe both work starts and authored reports")
+	}
+	seen := map[[3]string]bool{}
+	for _, start := range starts {
+		key := [3]string{start.Issue, start.Attempt, fmt.Sprint(start.Launch)}
+		if start.PID <= 0 || start.Session == "" || start.Attempt == "" || seen[key] {
+			f.t.Fatalf("invalid or repeated process receipt: %+v", start)
+		}
+		seen[key] = true
+	}
+	for _, receipt := range receipts {
+		matched := false
+		for _, start := range starts {
+			matched = matched || receipt.ForLaunch(start.Issue, start.Attempt, start.Launch, start.Session)
+		}
+		if !matched {
+			f.t.Fatalf("no process received the reported launch %s/%s/%d", receipt.Issue, receipt.Run, receipt.Launch)
+		}
+	}
+	composedCapture(f.t, f.name+"-complete.json", map[string]any{
+		"case": f.name, "complete": true, "starts": starts, "reports": receipts,
+	})
+}
+
+func (f *composedOutside) publishPlan(label string, team composedTeam, issue, markdown string) string {
+	f.t.Helper()
+	client, session := f.architectClient(team)
+	answer := f.callWith(client, label, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+		"name": "plan.md", "content": markdown, "actor": map[string]string{"kind": "session", "id": session},
+	}, http.StatusCreated)
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(answer, &uploaded); err != nil || uploaded.Artifact.ID == "" {
+		f.t.Fatalf("holder's document publication wrote no artifact: %s (%v)", answer, err)
+	}
+	return uploaded.Artifact.ID
+}
+
+func (f *composedOutside) architectClient(team composedTeam) (*http.Client, string) {
+	f.t.Helper()
+	architect, ok := team.rig.architects[team.issue]
+	if !ok || architect.session == "" {
+		f.t.Fatalf("UNKNOWN: no current architect session observed for team %s", team.issue)
+	}
+	if client := f.architectClients[architect.session]; client != nil {
+		return client, architect.session
+	}
+	role := f.registerRole(team.rig, architect.session, architect.launch.Generation)
+	transport, err := composedRoleTransport(f.broker.URL, role.session, getenvOf(map[string]string{
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: role.subject, cipherclient.KeyDirVar: role.keyDir,
+	}))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	f.architectClients[architect.session] = client
+	return client, architect.session
+}
+
+func composedPlanMarkdown(ids ...string) string {
+	var text strings.Builder
+	for _, id := range ids {
+		text.WriteString(":::plan_task{#" + id + "}\nPerform " + id + ".\n:::\n\n")
+	}
+	return text.String()
+}
+
+func composedUnplannedTakeover(t *testing.T) {
+	f := newComposedOutside(t, "unplanned-takeover")
+	f.sourceApp(f.home, f.other)
+	f.home.boot()
+	f.other.boot()
+	incoming := f.team(f.other, "Team taking the original plan")
+	live := f.team(f.home, "Live source architect")
+	liveView := f.workflow("live-holder", live.issue)
+	f.takeFor("live-manager", incoming, live.issue, composedPlanTask, composedSourceRepo, "planner", liveView.PlanTask.ReadinessRevision, http.StatusConflict)
+	if got := f.workflow("live-holder-after", live.issue).PlanTask; got == nil || got.Attempt != live.attempt {
+		t.Fatal("live-manager ownership changed the source plan holder")
+	}
+	f.home.d.stop()
+	f.takeFor("silent-holder", incoming, live.issue, composedPlanTask, composedSourceRepo, "planner", liveView.PlanTask.ReadinessRevision, http.StatusConflict)
+	f.releasePlan("released-source", live, live.issue)
+	if slot := f.workflow("released", live.issue).PlanTask; slot == nil || slot.Attempt != "" {
+		t.Fatal("released unplanned issue still has a current holder")
+	}
+	f.home.restart()
+	contender := f.team(f.home, "Second daemon contending for the original plan")
+	source := f.issue(f.home, "Original unplanned source", "backlog", "")
+	f.home.approve(source.PrimaryArtifactID)
+	view := f.workflow("unplanned-source", source.Key)
+	if view.Plan != nil || view.PlanTask == nil || !view.PlanTask.Ready || view.PlanTask.Attempt != "" {
+		t.Fatalf("unplanned source did not expose one open plan task: %+v", view)
+	}
+	winner, won := f.racePlanTakes(source, view.PlanTask.ReadinessRevision, incoming, contender)
+	current := f.workflow("granted-source", source.Key)
+	if current.PlanTask == nil || current.PlanTask.Attempt != won.Attempt || current.Plan != nil {
+		t.Fatalf("take installed work before its plan was selected: %+v", current)
+	}
+	f.noWorker(f.home, source.Key, "started an independent default pipeline before its owner selected a plan")
+	f.noWorker(f.other, source.Key, "started an independent default pipeline before its owner selected a plan")
+	const markdown = ":::plan_task{#original role=\"implementer\" merges=\"false\"}\nPerform the original work.\n:::\n"
+	artifact := f.publishPlan("holder-publishes", winner, source.Key, markdown)
+	refusedPlanID := uuid.NewString()
+	plan := func() map[string]any {
+		return composedPlanBody("owner", artifact, 1, composedOutsideTask("original"))
+	}
+	nonholder := contender
+	if winner.issue == contender.issue {
+		nonholder = incoming
+	}
+	nonholder.attempt = won.Attempt
+	f.selectAs("nonholder-selection", nonholder, source.Key, refusedPlanID, plan(), http.StatusForbidden)
+	if f.workflow("publication-alone", source.Key).Plan != nil {
+		t.Fatal("a nonholder selected the published plan")
+	}
+	winner.attempt = won.Attempt
+	f.requireDaemonPlanSelection("holder-selection", winner, source.Key, artifact)
+	chosen := f.workflow("selected-original", source.Key)
+	if chosen.Plan == nil || chosen.Plan.ID == "" || chosen.Plan.Version != 1 {
+		t.Fatalf("the architect's selection did not record the original plan: %+v", chosen.Plan)
+	}
+	grant := f.requireDaemonTaskTake("holder-takes-original-work", winner, source.Key, chosen.slot(t, "original"))
+	w := f.worker(winner.rig, source.Key, claim.RoleImplementer)
+	f.assertStart(w, source.Key, f.workflow("original-worker-started", source.Key).slot(t, "original"))
+	if w.start.Attempt != grant.Attempt {
+		t.Fatalf("the worker received attempt %s, want the architect's grant %s", w.start.Attempt, grant.Attempt)
+	}
+	head := f.gitHome.Commit(t, "original-work", map[string]string{"result.txt": "original work\n"}, "Produce original work")
+	r := f.report(w, report.Facts{Summary: "Finished original work after selection", Commit: head, Body: `{}`})
+	f.completed("durable-result", source.Key, w, r)
+	f.noWorker(nonholder.rig, source.Key, "the losing daemon started the original implementation")
+	winner.rig.restart()
+	f.requireDaemonPlanSelection("holder-selection-replay", winner, source.Key, artifact)
+	f.completed("result-after-restart-and-replay", source.Key, w, r)
+	if observed := f.workflow("one-original-attempt", source.Key); observed.slot(t, "original").Attempt != w.start.Attempt ||
+		observed.Plan == nil || observed.Plan.ID != chosen.Plan.ID || observed.PlanTask == nil || observed.PlanTask.Attempt != won.Attempt {
+		t.Fatal("restart and replay changed the original plan grant or worker attempt")
+	}
+	f.sourceUnchanged(source)
+	f.finish([]composedWorkerStart{w.start}, []report.Receipt{r})
+}
+
+func composedHandover(t *testing.T) {
+	if !t.Run("management-fence", composedHandoverManagementFence) {
+		return
+	}
+	var starts []composedWorkerStart
+	var receipts []report.Receipt
+	for _, row := range []struct {
+		name     string
+		separate bool
+	}{{"original-team", false}, {"separate-team", true}} {
+		if !t.Run(row.name, func(t *testing.T) {
+			observed, reported := composedHandoverRow(t, row.name, row.separate)
+			starts = append(starts, observed...)
+			receipts = append(receipts, reported...)
+		}) {
+			continue
+		}
+	}
+	if !t.Failed() {
+		(&composedOutside{t: t, name: "handover"}).finish(starts, receipts)
+	}
+}
+
+func composedHandoverManagementFence(t *testing.T) {
+	f := newComposedOutside(t, "handover-management")
+	f.home.boot()
+	f.other.boot()
+	former := f.team(f.home, "Architect who plans the original work")
+	incoming := f.team(f.other, "Architect taking over the original plan")
+	doc := f.publishPlan("original-plan-published", former, former.issue, composedPlanMarkdown("work"))
+	initial := uuid.NewString()
+	body := func() map[string]any { return composedPlanBody("owner", doc, 1, composedOutsideTask("work")) }
+	f.selectAs("original-plan-selected", former, former.issue, initial, body(), http.StatusOK)
+	f.releasePlan("original-manager-release", former, former.issue)
+	released := f.workflow("released-plan", former.issue)
+	if released.PlanTask == nil || released.PlanTask.Attempt != "" {
+		t.Fatalf("original management grant did not release: %+v", released.PlanTask)
+	}
+	grant := f.takeFor("new-manager-take", incoming, former.issue, composedPlanTask, composedSourceRepo, "planner",
+		released.PlanTask.ReadinessRevision, http.StatusOK)
+	incoming.attempt = grant.Attempt
+	proposed := uuid.NewString()
+	replacement := func() map[string]any {
+		plan := body()
+		plan["generation"] = 2
+		return plan
+	}
+	f.selectAs("management-fence", former, former.issue, proposed, replacement(), http.StatusConflict)
+	after := f.workflow("original-selection-after-stale-write", former.issue)
+	if after.Plan == nil || after.Plan.ID != initial || after.PlanTask == nil || after.PlanTask.Attempt != grant.Attempt {
+		t.Fatalf("the former architect changed the selection or the current plan grant: %+v", after)
+	}
+	f.selectAs("current-architect-selection", incoming, former.issue, proposed, replacement(), http.StatusOK)
+	current := f.workflow("current-selection", former.issue)
+	if current.Plan == nil || current.Plan.ID != proposed || current.PlanTask == nil || current.PlanTask.Attempt != grant.Attempt {
+		t.Fatalf("the new architect's successful write did not select the replacement: %+v", current)
+	}
+}
+
+func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWorkerStart, []report.Receipt) {
+	f := newComposedOutside(t, "handover-"+row)
+	if !separate {
+		f.launchFailure = &composedLaunchFailure{}
+	}
+	f.home.boot()
+	f.other.boot()
+	previous := f.team(f.home, "Original planned workflow")
+	incoming := f.team(f.other, "Team taking the plan and unheld work")
+	workingTeam := previous
+	if separate {
+		workingTeam = f.team(f.other, "Already authorized worker from a different team")
+	}
+	source := f.home.issue(previous.issue)
+	ids := []string{"prior-check", "working", "unheld"}
+	tasks := []map[string]any{composedTaskAs("prior-check", "tester"), composedOutsideTask("working", "prior-check"), composedTaskAs("unheld", "tester", "working")}
+	if !separate {
+		ids = append(ids, "failed-launch")
+		tasks = append(tasks, composedTaskAs("failed-launch", "reviewer"))
+	}
+	artifact := f.publishPlan("initial-work-published", previous, source.Key, composedPlanMarkdown(ids...))
+	planID := uuid.NewString()
+	body := func() map[string]any {
+		return composedPlanBody("owner", artifact, 1, tasks...)
+	}
+	f.selectAs("initial-plan", previous, source.Key, planID, body(), http.StatusOK)
+	checked := f.worker(f.home, source.Key, claim.RoleTester)
+	f.assertStart(checked, source.Key, f.workflow("prior-check-start", source.Key).slot(t, "prior-check"))
+	var failed composedFailedLaunch
+	if !separate {
+		failed = f.failedLaunchBeforeHandover(source.Key)
+	}
+	question := "Can we remove the original compatibility seam?"
+	status, questionBody := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/asks",
+		map[string]any{"question": question}, asPerson)
+	if status != http.StatusCreated {
+		t.Fatalf("create the original pending question: HTTP %d %s", status, questionBody)
+	}
+	if separate {
+		f.home.d.stop()
+	}
+	branch := "retained-work"
+	base := f.gitHome.Commit(t, branch, map[string]string{"prior.txt": "standing work\n"}, "Retain the earlier work")
+	verdict := f.report(checked, report.Facts{Summary: "Original standing verdict", Commit: base, Verdict: "pass", Body: `{}`})
+	f.completed("prior-verdict", source.Key, checked, verdict)
+	if separate {
+		heldWork := f.workflow("unheld-original-work", source.Key).slot(t, "working")
+		f.takeFor("separate-worker-grant", workingTeam, source.Key, heldWork.Key, composedSourceRepo, "implementer", heldWork.ReadinessRevision, http.StatusOK)
+	}
+	worker := f.worker(workingTeam.rig, source.Key, claim.RoleImplementer)
+	before := f.workflow("before-custody-change", source.Key)
+	f.assertStart(worker, source.Key, before.slot(t, "working"))
+	f.takeFor("before-release", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner", before.PlanTask.ReadinessRevision, http.StatusConflict)
+	if !separate {
+		f.home.restart()
+	}
+	f.releasePlan("original-owner-release", previous, source.Key)
+	available := f.workflow("released-plan", source.Key)
+	grant := f.takeFor("incoming-plan-grant", incoming, source.Key, composedPlanTask, composedSourceRepo, "planner", available.PlanTask.ReadinessRevision, http.StatusOK)
+	if separate {
+		f.home.restart()
+	}
+	after := f.workflow("after-custody-change", source.Key)
+	if after.Plan == nil || after.Plan.ID != before.Plan.ID || after.Plan.Version != before.Plan.Version ||
+		after.slot(t, "working").Attempt != worker.start.Attempt || after.PlanTask == nil || after.PlanTask.Attempt != grant.Attempt {
+		t.Fatal("handover changed the selected plan, running attempt or new holder")
+	}
+	if !separate && f.failedLaunch(after, "failed-launch") != failed {
+		t.Fatalf("handover lost the original failed launch %+v", failed)
+	}
+	f.selectAs("management-fence", previous, source.Key, uuid.NewString(), body(), http.StatusConflict)
+	f.completed("prior-verdict-after-handover", source.Key, checked, verdict)
+	if original := f.gitHome.Head(t, branch); original != base {
+		t.Fatalf("handover moved the retained branch from %s to %s", base, original)
+	}
+	ticks, _, err := startTicks(worker.start.PID)
+	if err != nil || ticks != worker.start.StartTicks {
+		t.Fatalf("handover replaced or stopped the held worker: observed ticks %d (%v), want %d", ticks, err, worker.start.StartTicks)
+	}
+	events := scratchEventsOf(t, f.board.base, source.Key)
+	var pending []scratchEvent
+	for _, event := range events {
+		if event.Type == "ask.opened" && strings.Contains(string(event.Payload), question) {
+			pending = append(pending, event)
+		}
+	}
+	if len(pending) != 1 {
+		t.Fatalf("handover changed the pending question, found %d original records", len(pending))
+	}
+	composedCapture(t, f.name+"-original-question.json", pending)
+	head := f.gitHome.Commit(t, "retained-work", map[string]string{"work.txt": "retained\n"}, "Retain existing work")
+	if separate {
+		stopped := f.home.setStatus(source.Key, "backlog")
+		settled(t, f.home.d, "the source daemon to release the stopped issue's slot", func(state api.State) bool {
+			return !slices.Contains(state.Admission.Active, source.Key)
+		})
+		view := f.workflow("source-stopped-foreign-grant", source.Key)
+		f.assertStart(worker, source.Key, view.slot(t, "working"))
+		if ticks, _, err := startTicks(worker.start.PID); err != nil || ticks != worker.start.StartTicks {
+			t.Fatalf("the source stop replaced or stopped the foreign worker: ticks %d (%v)", ticks, err)
+		}
+		composedCapture(t, f.name+"-source-stop.json", stopped)
+	}
+	r := f.submitWorkerReport(worker, composedWorkerReportInput{
+		Facts:  report.Facts{Summary: "Original worker completes after handover", Commit: head, Body: `{}`},
+		Replay: separate,
+	})
+	f.completed("retained-report", source.Key, worker, r)
+	current := f.home.issue(source.Key)
+	if current.Status == "done" || !sameComposedParent(current.Parent, source.Parent) {
+		t.Fatal("handover closed or reparented the original issue")
+	}
+	unheld := f.workflow("remaining-work", source.Key).slot(t, "unheld")
+	if unheld.Attempt == "" {
+		f.takeFor("remaining-task-grant", incoming, source.Key, unheld.Key, composedSourceRepo, "tester", unheld.ReadinessRevision, http.StatusOK)
+	}
+	next := f.worker(f.other, source.Key, claim.RoleTester)
+	f.assertStart(next, source.Key, f.workflow("remaining-work-started", source.Key).slot(t, "unheld"))
+	return []composedWorkerStart{checked.start, worker.start, next.start}, []report.Receipt{verdict, r}
+}
+
+func composedSubset(t *testing.T) {
+	f := newComposedOutside(t, "subset")
+	app := f.sourceApp()
+	f.home.boot()
+	f.other.boot()
+	incoming := f.team(f.other, "Authorized contributor and unrelated consumer")
+	parent := f.other.issue(incoming.issue)
+	f.holdSpecIn(f.other, parent)
+	pending := f.issue(f.home, "Child whose changed scope still needs approval", "backlog", incoming.issue)
+	f.holdSpec(pending)
+	f.selectPlan("pending-child-plan", pending.Key, uuid.NewString(), composedPlanBody("default", "", 0, composedOutsideTask("work")))
+	pendingTask := f.workflow("pending-child", pending.Key).slot(t, "work")
+	f.takeFor("parent-approval", incoming, pending.Key, pendingTask.Key, composedSourceRepo, "implementer", pendingTask.ReadinessRevision, http.StatusConflict)
+	if after := f.workflow("after-parent-approval-refusal", pending.Key).slot(t, "work"); after.Attempt != "" {
+		t.Fatalf("parent-approval: the declined take installed a grant: %+v", after)
+	}
+	f.noWorker(f.other, pending.Key, "subset launched before original source approval")
+	f.sourceUnchanged(pending)
+	source := f.issue(f.home, "Original backlog source with work left open", "backlog", "")
+	f.holdSpec(source)
+	artifact := f.document(source.Key, "contribution", "remaining", "missing-tool")
+	missingModel := composedOutsideTask("missing-tool")
+	missingModel["model"] = "unavailable-composed-model"
+	planID := f.ownerPlan("source-plan", source.Key, artifact, 1, composedOutsideTask("contribution"),
+		composedOutsideTask("remaining", "contribution"), missingModel)
+	view := f.workflow("source-approval-pending", source.Key)
+	task := view.slot(t, "contribution")
+	f.takeFor("source-approval", incoming, source.Key, task.Key, composedSourceRepo, "implementer", task.ReadinessRevision, http.StatusConflict)
+	f.noWorker(f.other, source.Key, "subset launched before original source approval")
+	f.home.approve(source.PrimaryArtifactID)
+	task = f.workflow("approved-source", source.Key).slot(t, "contribution")
+	f.takeFor("access-bypass", incoming, source.Key, task.Key, "example-org/contributor", "implementer", task.ReadinessRevision, http.StatusForbidden)
+	if got := f.workflow("denied-access", source.Key).slot(t, "contribution"); got.Attempt != "" {
+		t.Fatal("access-bypass: a caller without source repository access took work")
+	}
+	f.requireRuntimeTakeRefusal("missing-runtime-model", incoming, source.Key, f.workflow("source-tools", source.Key).slot(t, "missing-tool"),
+		http.StatusConflict, "TASK_TAKE_REFUSED")
+	for _, check := range []struct {
+		name     string
+		upstream int
+		status   int
+		code     string
+	}{
+		{"source-app-denied", http.StatusForbidden, http.StatusConflict, "TASK_TAKE_REFUSED"},
+		{"source-app-unreadable", http.StatusNotFound, http.StatusServiceUnavailable, "TASK_TAKE_UNAVAILABLE"},
+	} {
+		observed := app.refusals.Load()
+		app.repositoryStatus.Store(int32(check.upstream))
+		f.requireRuntimeTakeRefusal(check.name, incoming, source.Key, task, check.status, check.code)
+		if app.refusals.Load() <= observed {
+			t.Fatalf("UNKNOWN: %s did not exercise the implementing App's repository read", check.name)
+		}
+	}
+	f.noWorker(f.other, source.Key, "the daemon started work without the required role or App")
+	app.repositoryStatus.Store(0)
+	consumerMarkdown := ":::plan_task{#independent role=\"tester\" merges=\"false\"}\nCheck independently.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#dependent role=\"joiner\" merges=\"false\" needs=%q}\nContinue after the original result.\n:::\n", composedOutsideRef(source.Key, "contribution"))
+	consumerDoc := f.publishPlan("consumer-published", incoming, incoming.issue, consumerMarkdown)
+	f.requireDaemonPlanSelection("consumer-selected", incoming, incoming.issue, consumerDoc)
+	independent := f.worker(f.other, incoming.issue, claim.RoleTester)
+	beforeResult := f.workflow("consumer-before-result", incoming.issue)
+	f.assertStart(independent, incoming.issue, beforeResult.slot(t, "independent"))
+	if waiting := beforeResult.slot(t, "dependent"); waiting.Ready || waiting.Attempt != "" {
+		t.Fatal("subset consumer started before the original result")
+	}
+	taken := f.requireDaemonTaskTake("subset-grant", incoming, source.Key, task)
+	w := f.worker(f.other, source.Key, claim.RoleImplementer)
+	original := f.workflow("original-start", source.Key).slot(t, "contribution")
+	f.assertStart(w, source.Key, original)
+	if original.TeamRun != incoming.run || original.Attempt != taken.Attempt {
+		t.Fatalf("subset launched %+v for take %+v and team %s", original, taken, incoming.run)
+	}
+	f.selectAs("contributor-plan-write", incoming, source.Key, uuid.NewString(), map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
+		"tasks": []map[string]any{composedOutsideTask("contribution")},
+	}, http.StatusForbidden)
+	if before := f.workflow("original-plan-standing", source.Key); before.Plan == nil || before.Plan.ID != planID {
+		t.Fatal("subset scope: contributor changed the original selected plan")
+	}
+	if home := f.home.d.state(); slices.Contains(home.Admission.Active, source.Key) {
+		t.Fatal("subset admitted the source issue")
+	}
+	for _, call := range f.home.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == source.Key {
+			t.Fatalf("subset started a source agent on the backlogged issue: %s", call.Spec.Claim)
+		}
+	}
+	head := f.gitHome.Commit(t, "contributed-work", map[string]string{"work.txt": "subset\n"}, "Original subset work")
+	unassigned := f.registerRole(f.other, "composed-unassigned-"+uuid.NewString(), 1)
+	r := f.report(w, report.Facts{Summary: fmt.Sprintf("Contribution to %s", source.Key), Commit: head, Body: `{}`}, unassigned)
+	f.completed("subset-report", source.Key, w, r)
+	dependent := f.worker(f.other, incoming.issue, claim.RoleImplementer)
+	afterResult := f.workflow("consumer-after-result", incoming.issue)
+	f.assertStart(dependent, incoming.issue, afterResult.slot(t, "dependent"))
+	f.assertDependencyInput(afterResult, dependent.start.Attempt, source.Key, w.start.Attempt, composedSourceRepo, head)
+	if afterResult.slot(t, "independent").Attempt != independent.start.Attempt {
+		t.Fatal("the ready foreign result changed the independent attempt")
+	}
+	f.sourceUnchanged(source)
+	type sourceLaunch struct {
+		Project    string      `json:"project"`
+		Method     string      `json:"method"`
+		Claim      claim.Token `json:"claim"`
+		Generation uint64      `json:"generation"`
+		Repository string      `json:"repository"`
+	}
+	launches := []sourceLaunch{}
+	for _, rig := range []*personHandoverRig{f.home, f.other} {
+		for _, call := range rig.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == source.Key && call.Spec.Role == claim.RoleImplementer {
+				launches = append(launches, sourceLaunch{rig.cfg.Project, call.Method, call.Spec.Claim, call.Spec.Generation, call.Spec.Repository.String()})
+			}
+		}
+	}
+	composedCapture(t, "subset-original-implementation-launches.json", launches)
+	if len(launches) != 1 || launches[0].Project != f.other.cfg.Project || launches[0].Claim != w.start.Claim ||
+		launches[0].Generation == 0 || launches[0].Repository != composedSourceRepo {
+		t.Fatalf("the original task requires one source-repository launch by the executing team, observed %+v", launches)
+	}
+	f.finish([]composedWorkerStart{w.start, independent.start, dependent.start}, []report.Receipt{r})
+}
+
+func (f *composedOutside) refuseDependency(label string, team composedTeam, issue, document string, want string, tasks ...map[string]any) {
+	f.t.Helper()
+	before := f.workflow(label+"-before", issue)
+	if before.Plan == nil {
+		f.t.Fatalf("UNKNOWN: no selected plan to protect from %s", label)
+	}
+	body := composedPlanBody("owner", document, 1, tasks...)
+	body["generation"] = 2
+	answer := f.selectAs(label, team, issue, uuid.NewString(), body, http.StatusBadRequest)
+	if !strings.Contains(string(answer), want) {
+		f.t.Fatalf("%s refused for the wrong reason, want %q: %s", label, want, answer)
+	}
+	if after := f.workflow(label+"-after", issue); after.Plan == nil || after.Plan.ID != before.Plan.ID || after.Plan.Version != before.Plan.Version {
+		f.t.Fatalf("%s refusal changed the current selected plan", label)
+	}
+}
