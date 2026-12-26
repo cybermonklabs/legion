@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/reuse"
+	"github.com/sjawhar/legion/tools/reusego/answers"
 )
 
 const (
@@ -22,22 +23,58 @@ const (
 	commit  = "0123456789abcdef0123456789abcdef01234567"
 	writer  = "full-suite"
 
-	closingKind = "go-decl-and-its-references"
+	binaryName = "the-binary-of-the-commit"
+	buildKey   = "a-build"
+	startupKey = "a-startup"
 )
+
+// decl is one declaration of a fixture package: the hash of its own syntax, which the running
+// binary writes in its package line, and the content key the answers of the commit give it.
+type decl struct{ name, syntax, answer string }
 
 var (
-	combine = declRead(pkgPath+".Combine", "h-combine")
-	readAll = declRead(pkgPath+".(Reader).Read", "h-read")
-	start   = declRead(runPath+".Start", "h-start")
-	setup   = declRead(runPath+".init#run.go#0", "h-init")
+	combine = decl{pkgPath + ".Combine", "h-combine", "a-combine"}
+	readAll = decl{pkgPath + ".(Reader).Read", "h-read", "a-read"}
+	start   = decl{runPath + ".Start", "h-start", "a-start"}
+	setup   = decl{runPath + ".init#run.go#0", "h-init", "a-init"}
 )
 
-func declRead(name, hash string) reuse.Read {
-	return reuse.Read{Question: reuse.Question{Kind: "go-decl-syntax", Name: name}, Answer: reuse.Answer{Hash: hash}}
+// read is the read a run that had the answers of its commit makes of the declaration, and
+// syntaxRead the one a run given no answers file makes.
+func (d decl) read() reuse.Read {
+	return reuse.Read{Question: reuse.Question{Kind: answers.DeclKind, Name: d.name}, Answer: reuse.Answer{Hash: d.answer}}
+}
+
+func (d decl) syntaxRead() reuse.Read {
+	return reuse.Read{Question: reuse.Question{Kind: SyntaxKind, Name: d.name}, Answer: reuse.Answer{Hash: d.syntax}}
+}
+
+// answered are the reads of a record of a run that had the answers of its commit: one for each
+// declaration its test marked, and then the two that every test of the binary makes.
+func answered(decls ...decl) []reuse.Read {
+	reads := make([]reuse.Read, 0, len(decls)+2)
+	for _, d := range decls {
+		reads = append(reads, d.read())
+	}
+	return append(reads,
+		reuse.Read{Question: reuse.Question{Kind: answers.BuildKind, Name: target}, Answer: reuse.Answer{Hash: buildKey}},
+		reuse.Read{Question: reuse.Question{Kind: answers.StartupKind, Name: target}, Answer: reuse.Answer{Hash: startupKey}})
+}
+
+// answersOfCommit is the file testkeys writes for the commit, answering those declarations.
+func answersOfCommit(decls ...decl) *answers.File {
+	file := &answers.File{
+		Format: answers.Format, Commit: commit, Target: target, Binary: binaryName,
+		Build: buildKey, Startup: startupKey, Decls: map[string]string{},
+	}
+	for _, d := range decls {
+		file.Decls[d.name] = d.answer
+	}
+	return file
 }
 
 func options() Options {
-	return Options{Target: target, Run: "run-1", Commit: commit, Writer: writer}
+	return Options{Target: target, Run: "run-1", Commit: commit, Writer: writer, Answers: answersOfCommit(combine, readAll, start, setup)}
 }
 
 func rawJSON(t *testing.T, fields map[string]any) string {
@@ -49,23 +86,25 @@ func rawJSON(t *testing.T, fields map[string]any) string {
 	return string(text) + "\n"
 }
 
-func pkgJSON(t *testing.T, base int, path string, reads ...reuse.Read) string {
+func pkgJSON(t *testing.T, base int, path string, decls ...decl) string {
 	t.Helper()
-	decls, hashes := []string{}, []string{}
-	for _, read := range reads {
-		decls, hashes = append(decls, read.Question.Name), append(hashes, read.Answer.Hash)
-	}
-	return rawJSON(t, map[string]any{"kind": "pkg", "base": base, "path": path, "decls": decls, "hashes": hashes})
+	return rawJSON(t, pkgFields(base, path, decls))
 }
 
 // holesJSON is the line of a package some of whose declarations carry no mark.
-func holesJSON(t *testing.T, base int, path string, skipped int, reads ...reuse.Read) string {
+func holesJSON(t *testing.T, base int, path string, skipped int, decls ...decl) string {
 	t.Helper()
-	decls, hashes := []string{}, []string{}
-	for _, read := range reads {
-		decls, hashes = append(decls, read.Question.Name), append(hashes, read.Answer.Hash)
+	fields := pkgFields(base, path, decls)
+	fields["skipped"] = skipped
+	return rawJSON(t, fields)
+}
+
+func pkgFields(base int, path string, decls []decl) map[string]any {
+	names, hashes := []string{}, []string{}
+	for _, d := range decls {
+		names, hashes = append(names, d.name), append(hashes, d.syntax)
 	}
-	return rawJSON(t, map[string]any{"kind": "pkg", "base": base, "path": path, "skipped": skipped, "decls": decls, "hashes": hashes})
+	return map[string]any{"kind": "pkg", "base": base, "path": path, "decls": names, "hashes": hashes}
 }
 
 func testJSONOf(t *testing.T, pkg, name, result string, ids ...uint64) string {
@@ -117,22 +156,22 @@ func writeRaw(t *testing.T, dir, name string, lines ...string) string {
 	return path
 }
 
-func everyKindCloses(string) bool { return true }
-
-func convertWith(t *testing.T, opts Options, closes func(string) bool, paths ...string) (reuse.Store, string, error) {
+func convertWith(t *testing.T, opts Options, missing []string, paths ...string) (reuse.Store, string, error) {
 	t.Helper()
 	store, err := reuse.Dir(filepath.Join(t.TempDir(), "records"))
 	if err != nil {
 		t.Fatalf("reuse.Dir: %v", err)
 	}
 	notes := &strings.Builder{}
-	err = run(t.Context(), store, opts, paths, notes, closes)
+	err = run(t.Context(), store, opts, paths, notes, missing)
 	return store, notes.String(), err
 }
 
+// converted is a run that had the answers of its commit and whose converter has no question class
+// left open, which is where a complete record is possible.
 func converted(t *testing.T, wantNotes string, paths ...string) reuse.Store {
 	t.Helper()
-	store, notes, err := convertWith(t, options(), everyKindCloses, paths...)
+	store, notes, err := convertWith(t, options(), nil, paths...)
 	if err != nil {
 		t.Fatalf("the conversion failed: %v", err)
 	}
@@ -178,7 +217,7 @@ func TestARecordHoldsWhatItsTestLineSaid(t *testing.T) {
 	for word, kind := range map[string]reuse.ResultKind{"pass": reuse.ResultPass, "fail": reuse.ResultFailure} {
 		t.Run(word, func(t *testing.T) {
 			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", word, 0, 3), unattributedJSON(t, 1, 3))
-			rec := wantRecord(t, converted(t, "", path), unitIn(pkgPath, "TestFoo"), true, combine, readAll, setup)
+			rec := wantRecord(t, converted(t, "", path), unitIn(pkgPath, "TestFoo"), true, answered(combine, readAll, setup)...)
 			if rec.Result != (reuse.Result{Kind: kind}) {
 				t.Errorf("the result is %+v, want %q", rec.Result, kind)
 			}
@@ -203,7 +242,7 @@ func TestAUnitNamesATestByTheRunsOwnParts(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), partsJSON(t, pkgPath, parts, "pass", 0))
 			want := unitIn(pkgPath, parts...)
-			rec := wantRecord(t, converted(t, "", path), want, true, combine)
+			rec := wantRecord(t, converted(t, "", path), want, true, answered(combine)...)
 			back, err := reuse.ParseUnit(rec.Unit.String())
 			if err != nil {
 				t.Fatalf("ParseUnit(%q): %v", rec.Unit, err)
@@ -217,8 +256,8 @@ func TestAUnitNamesATestByTheRunsOwnParts(t *testing.T) {
 		partsJSON(t, pkgPath, []string{"TestFoo", "sub", "deep"}, "pass", 0),
 		partsJSON(t, pkgPath, []string{"TestFoo", "sub/deep"}, "pass", 1))
 	store := converted(t, "", nested)
-	wantRecord(t, store, unitIn(pkgPath, "TestFoo", "sub", "deep"), true, combine)
-	wantRecord(t, store, unitIn(pkgPath, "TestFoo", "sub/deep"), true, readAll)
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo", "sub", "deep"), true, answered(combine)...)
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo", "sub/deep"), true, answered(readAll)...)
 }
 
 func TestAFaultOfOneTestLineLeavesItsRecordAloneIncomplete(t *testing.T) {
@@ -229,21 +268,21 @@ func TestAFaultOfOneTestLineLeavesItsRecordAloneIncomplete(t *testing.T) {
 		line  string
 		pkg   string
 		cause string
-		reads []reuse.Read
+		reads []decl
 	}{
-		"a mark no package line names": {testJSON(t, "TestFoo", "pass", 0, 7, 9), pkgPath, "marks 2 declarations that no package line of the file names, the first 7", []reuse.Read{combine, readAll}},
-		"no package":                   {testJSONOf(t, "", "TestFoo", "pass", 0), "", "names no package", []reuse.Read{combine, readAll}},
-		"no mark":                      {testJSON(t, "TestFoo", "pass"), pkgPath, "marks no declaration", []reuse.Read{readAll}},
-		"a mark cut short":             {undecodable, pkgPath, "holds marks that do not decode (mark 2 is no whole number)", []reuse.Read{combine, readAll}},
-		"a mark that does not rise":    {falling, pkgPath, "holds marks that do not decode (mark 2 does not rise from 0)", []reuse.Read{combine, readAll}},
+		"a mark no package line names": {testJSON(t, "TestFoo", "pass", 0, 7, 9), pkgPath, "marks 2 declarations that no package line of the file names, the first 7", []decl{combine, readAll}},
+		"no package":                   {testJSONOf(t, "", "TestFoo", "pass", 0), "", "names no package", []decl{combine, readAll}},
+		"no mark":                      {testJSON(t, "TestFoo", "pass"), pkgPath, "marks no declaration", []decl{readAll}},
+		"a mark cut short":             {undecodable, pkgPath, "holds marks that do not decode (mark 2 is no whole number)", []decl{combine, readAll}},
+		"a mark that does not rise":    {falling, pkgPath, "holds marks that do not decode (mark 2 does not rise from 0)", []decl{combine, readAll}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			// Every real run has marks that no record held, so the fixture has them too: a guard
 			// over the test's own marks and the file's together could not fail without them.
 			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), tc.line, testJSON(t, "TestBar", "pass", 2), unattributedJSON(t, 1))
 			store := converted(t, path+": TestFoo "+tc.cause+", so its record is incomplete\n", path)
-			wantRecord(t, store, unitIn(tc.pkg, "TestFoo"), false, tc.reads...)
-			wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, readAll, start)
+			wantRecord(t, store, unitIn(tc.pkg, "TestFoo"), false, answered(tc.reads...)...)
+			wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, answered(readAll, start)...)
 		})
 	}
 }
@@ -273,7 +312,7 @@ func TestAFaultOfAFileLeavesEachOfItsRecordsIncomplete(t *testing.T) {
 			dir := t.TempDir()
 			path := writeRaw(t, dir, "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0), tc.line)
 			whole := writeRaw(t, dir, "2.jsonl", twoPackages(t), testJSON(t, "TestBar", "pass", 1))
-			store, said, err := convertWith(t, options(), everyKindCloses, path, whole)
+			store, said, err := convertWith(t, options(), nil, path, whole)
 			if lost := err != nil; lost != tc.lost {
 				t.Errorf("the conversion returns %v, want an error is %t", err, tc.lost)
 			}
@@ -283,8 +322,8 @@ func TestAFaultOfAFileLeavesEachOfItsRecordsIncomplete(t *testing.T) {
 			if !strings.Contains(said, path+": "+tc.cause) || !strings.Contains(said, "no record of the file is complete") {
 				t.Errorf("the conversion said %q, want it to name %s and %q", said, path, tc.cause)
 			}
-			wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, combine)
-			wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, readAll)
+			wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, answered(combine)...)
+			wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, answered(readAll)...)
 		})
 	}
 }
@@ -302,7 +341,7 @@ func TestATestWithTwoLinesHasNoCompleteRecord(t *testing.T) {
 			t.Errorf("the store holds %+v of %s, want two records and neither complete", held, name)
 		}
 	}
-	wantRecord(t, store, unitIn(pkgPath+"_test", "TestFoo"), true, start)
+	wantRecord(t, store, unitIn(pkgPath+"_test", "TestFoo"), true, answered(start)...)
 }
 
 func TestAMarkIsResolvedInItsOwnFile(t *testing.T) {
@@ -311,8 +350,8 @@ func TestAMarkIsResolvedInItsOwnFile(t *testing.T) {
 	writeRaw(t, dir, "1.jsonl", pkgJSON(t, 0, pkgPath, combine, readAll), testJSON(t, "TestFoo", "pass", 0), unattributedJSON(t, 1))
 	writeRaw(t, dir, "2.jsonl", pkgJSON(t, 0, runPath, start), testJSON(t, "TestBar", "pass", 0))
 	store := converted(t, "", dir)
-	wantRecord(t, store, unitIn(pkgPath, "TestFoo"), true, combine, readAll)
-	wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, start)
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo"), true, answered(combine, readAll)...)
+	wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, answered(start)...)
 }
 
 func TestADirectoryStandsForTheRawFilesDirectlyInIt(t *testing.T) {
@@ -321,12 +360,12 @@ func TestADirectoryStandsForTheRawFilesDirectlyInIt(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "deeper.jsonl"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := convertWith(t, options(), everyKindCloses, dir); err == nil || !strings.Contains(err.Error(), dir) {
+	if _, _, err := convertWith(t, options(), nil, dir); err == nil || !strings.Contains(err.Error(), dir) {
 		t.Fatalf("a directory with no raw file gives %v, want an error that names it", err)
 	}
 	writeRaw(t, dir, "notes.txt", "no raw line\n")
 	writeRaw(t, dir, "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0))
-	wantRecord(t, converted(t, "", dir), unitIn(pkgPath, "TestFoo"), true, combine)
+	wantRecord(t, converted(t, "", dir), unitIn(pkgPath, "TestFoo"), true, answered(combine)...)
 }
 
 func TestAPathThatCannotBeReadLosesNoOtherRecord(t *testing.T) {
@@ -334,11 +373,11 @@ func TestAPathThatCannotBeReadLosesNoOtherRecord(t *testing.T) {
 	dir := t.TempDir()
 	path := writeRaw(t, dir, "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0))
 	missing := filepath.Join(dir, "2.jsonl")
-	store, _, err := convertWith(t, options(), everyKindCloses, missing, path)
+	store, _, err := convertWith(t, options(), nil, missing, path)
 	if err == nil || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("a raw file that is not there gives %v, want an error that names it", err)
 	}
-	wantRecord(t, store, unitIn(pkgPath, "TestFoo"), true, combine)
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo"), true, answered(combine)...)
 }
 
 func TestAShardIsNamedInTheRunAndNotInTheUnit(t *testing.T) {
@@ -346,11 +385,11 @@ func TestAShardIsNamedInTheRunAndNotInTheUnit(t *testing.T) {
 	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0))
 	opts := options()
 	opts.Shard = 3
-	store, _, err := convertWith(t, opts, everyKindCloses, path)
+	store, _, err := convertWith(t, opts, nil, path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), true, combine); rec.Run != "run-1/shard-3" {
+	if rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), true, answered(combine)...); rec.Run != "run-1/shard-3" {
 		t.Fatalf("the record names the run %q, want run-1/shard-3", rec.Run)
 	}
 }
@@ -375,15 +414,15 @@ func TestARunThatDidNotEndCleanlyHasNoCompleteRecord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			opts := options()
 			opts.Exit = tc.exit
-			store, notes, err := convertWith(t, opts, everyKindCloses, path)
+			store, notes, err := convertWith(t, opts, nil, path)
 			if err != nil {
 				t.Fatalf("the conversion failed: %v", err)
 			}
 			if notes != tc.notes {
 				t.Fatalf("the notes are %q, want %q", notes, tc.notes)
 			}
-			rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), tc.complete, combine)
-			wantRecord(t, store, unitIn(pkgPath, "TestBar"), tc.complete, start)
+			rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), tc.complete, answered(combine)...)
+			wantRecord(t, store, unitIn(pkgPath, "TestBar"), tc.complete, answered(start)...)
 			decision := decide(rec, answersOf(rec))
 			if decision.Reuse != tc.wantReuse || decision.Reason != tc.reason {
 				t.Fatalf("on the record's own answers the decision is reuse=%t for %q, want reuse=%t for %q", decision.Reuse, decision.Reason, tc.wantReuse, tc.reason)
@@ -411,40 +450,92 @@ func answersOf(rec reuse.Record) reuse.AnswerMap {
 	return answers
 }
 
-func TestNoRecordTheConverterWritesTodayIsReused(t *testing.T) {
+// A run the producer step gave no answers file is answered by the binary alone, which hashes each
+// declaration's own syntax and closes over nothing the declaration refers to, so no record of it
+// may be reused.
+func TestARunGivenNoAnswersFileIsNeverReused(t *testing.T) {
 	t.Parallel()
 	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0, 1, 2))
-	store, notes, err := convertWith(t, options(), ClosesOverReferences, path)
-	if err != nil || notes != "" {
-		t.Fatalf("a whole raw file gives the error %v and the notes %q, want neither", err, notes)
+	opts := options()
+	opts.Answers = nil
+	store, notes, err := convertWith(t, opts, nil, path)
+	if err != nil {
+		t.Fatalf("a whole raw file gives the error %v, want none", err)
 	}
-	rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, combine, readAll, start)
+	want := "no record of this run is complete: the run was given no answers file, so each declaration" +
+		" is answered by the hash of its own syntax, which closes over nothing it refers to\n"
+	if notes != want {
+		t.Fatalf("the notes are %q, want %q", notes, want)
+	}
+	rec := wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, combine.syntaxRead(), readAll.syntaxRead(), start.syntaxRead())
 	if decision := decide(rec, answersOf(rec)); decision.Reuse || decision.Reason != reuse.ReasonIncomplete {
 		t.Fatalf("on the record's own answers the decision is reuse=%t for %q, want a run for %q", decision.Reuse, decision.Reason, reuse.ReasonIncomplete)
 	}
 }
 
-func TestARecordWhoseAnswersCloseOverReferencesIsReusedUntilOneMoves(t *testing.T) {
+// What a Go test can use and no answer names holds every record incomplete, whatever the run
+// marked. Missing is that list, and it is not empty today.
+func TestWhatNoAnswerNamesHoldsEveryRecordIncomplete(t *testing.T) {
 	t.Parallel()
-	question := func(name string) reuse.Question { return reuse.Question{Kind: closingKind, Name: name} }
-	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0, 2))
-	written := wantRecord(t, converted(t, "", path), unitIn(pkgPath, "TestFoo"), true, combine, start)
-	reads := make([]reuse.Read, 0, len(written.Reads))
-	for _, read := range written.Reads {
-		reads = append(reads, reuse.Read{Question: question(read.Question.Name), Answer: read.Answer})
+	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0))
+	store, notes, err := convertWith(t, options(), []string{"file", "env"}, path)
+	if err != nil {
+		t.Fatalf("a whole raw file gives the error %v, want none", err)
 	}
-	rec := reuse.NewRecord(written.Unit, written.Result, written.Run, written.Commit, written.Writer, reads, true)
-	answers := answersOf(rec)
-	if decision := decide(rec, answers); !decision.Reuse {
+	want := "no record of this run is complete: a Go test can use file, env, and no answer of this converter names those\n"
+	if notes != want {
+		t.Fatalf("the notes are %q, want %q", notes, want)
+	}
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, answered(combine)...)
+	if len(Missing) == 0 {
+		t.Error("Missing names no class, so Run writes complete records, and nothing here covers the file, environment and service a test reads")
+	}
+}
+
+// A declaration the answers file does not answer is in no read of the record, and the record is
+// incomplete: an answer that is missing refuses reuse, and a loose one would allow it.
+func TestAMarkTheAnswersDoNotAnswerLeavesItsRecordIncomplete(t *testing.T) {
+	t.Parallel()
+	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0, 1))
+	opts := options()
+	opts.Answers = answersOfCommit(combine, start, setup)
+	store, notes, err := convertWith(t, opts, nil, path)
+	if err != nil {
+		t.Fatalf("a whole raw file gives the error %v, want none", err)
+	}
+	want := path + ": TestFoo marks 1 declarations the answers of the commit do not answer, the first " + readAll.name + ", so its record is incomplete\n"
+	if notes != want {
+		t.Fatalf("the notes are %q, want %q", notes, want)
+	}
+	wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, answered(combine)...)
+}
+
+// With the answers of its commit a record closes over what each declaration it marked refers to,
+// so the core reuses the test until one of the answers it holds moves. The two questions every
+// test of the binary asks move it as a declaration does.
+func TestARecordAnsweredByItsCommitIsReusedUntilOneAnswerMoves(t *testing.T) {
+	t.Parallel()
+	path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestFoo", "pass", 0, 2))
+	rec := wantRecord(t, converted(t, "", path), unitIn(pkgPath, "TestFoo"), true, answered(combine, start)...)
+	held := answersOf(rec)
+	if decision := decide(rec, held); !decision.Reuse || decision.Reason != reuse.ReasonReused {
 		t.Fatalf("with every answer equal the unit runs for %q, want it reused", decision.Reason)
 	}
-	moved := maps.Clone(answers)
-	moved[question(runPath+".Start")] = reuse.Answer{Hash: "h-moved"}
-	decision := decide(rec, moved)
-	if decision.Reuse || decision.Reason != reuse.ReasonAnswerDiffers {
-		t.Fatalf("with one hash moved the decision is reuse=%t for %q, want a run for %q", decision.Reuse, decision.Reason, reuse.ReasonAnswerDiffers)
-	}
-	if got := decision.Verdicts[0].Question; got == nil || *got != question(runPath+".Start") {
-		t.Fatalf("the decision names the question %+v, want the one whose hash moved", got)
+	for name, question := range map[string]reuse.Question{
+		"a declaration the test ran": {Kind: answers.DeclKind, Name: start.name},
+		"what ran before any test":   {Kind: answers.StartupKind, Name: target},
+		"how the binary was built":   {Kind: answers.BuildKind, Name: target},
+	} {
+		t.Run(name, func(t *testing.T) {
+			moved := maps.Clone(held)
+			moved[question] = reuse.Answer{Hash: "a-moved"}
+			decision := decide(rec, moved)
+			if decision.Reuse || decision.Reason != reuse.ReasonAnswerDiffers {
+				t.Fatalf("with one answer moved the decision is reuse=%t for %q, want a run for %q", decision.Reuse, decision.Reason, reuse.ReasonAnswerDiffers)
+			}
+			if got := decision.Verdicts[0].Question; got == nil || *got != question {
+				t.Fatalf("the decision names the question %+v, want %+v", got, question)
+			}
+		})
 	}
 }

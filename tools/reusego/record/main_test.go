@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/reuse"
+	"github.com/sjawhar/legion/tools/reusego/answers"
 	"github.com/sjawhar/legion/tools/reusego/record/convert"
 )
 
@@ -33,16 +35,36 @@ func rawDirectory(t *testing.T) string {
 	return raw
 }
 
-func flagsFor(store, raw string) []string {
-	return []string{
+func flagsFor(store, raw string, extra ...string) []string {
+	args := []string{
 		"-store", store,
 		"-target", target,
 		"-run", "run-1",
 		"-commit", commit,
 		"-writer", writer,
 		"-exit", "0",
-		raw,
 	}
+	return append(append(args, extra...), raw)
+}
+
+// answersFile writes the answers of the commit through the producer's own type, so that the
+// command reads the format a producer writes. What the contract between the two really gives is
+// proved in tools/testkeys, by a test that runs the producer itself.
+func answersFile(t *testing.T, decls map[string]string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "answers.json")
+	handle, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("making %s: %v", path, err)
+	}
+	file := &answers.File{
+		Format: answers.Format, Commit: commit, Target: target, Binary: "the-binary",
+		Build: "a-build", Startup: "a-startup", Decls: decls,
+	}
+	if err := errors.Join(file.Write(handle), handle.Close()); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	return path
 }
 
 func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
@@ -53,8 +75,11 @@ func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
 	if code := command(t.Context(), flagsFor(store, raw), notes); code != codeWritten {
 		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeWritten)
 	}
-	if notes.String() != "" {
-		t.Fatalf("the command left the notes %q, want none", notes)
+	// Every record of a run the converter leaves a question class open for is incomplete, and the
+	// notes say which class, so that a reader of a job's log never takes an incomplete record for
+	// a reusable one.
+	if !strings.Contains(notes.String(), "no record of this run is complete") {
+		t.Fatalf("the command left the notes %q, want them to say that no record is complete", notes)
 	}
 	records, err := reuse.Dir(store)
 	if err != nil {
@@ -70,14 +95,55 @@ func TestTheCommandWritesTheRecordsOfADirectoryOfRawFiles(t *testing.T) {
 		t.Fatalf("the store holds %d records of %s, want 1", len(held), unit)
 	}
 	want := []reuse.Read{{
-		Question: reuse.Question{Kind: convert.QuestionKind, Name: pkgPath + ".Combine"},
+		Question: reuse.Question{Kind: convert.SyntaxKind, Name: pkgPath + ".Combine"},
 		Answer:   reuse.Answer{Hash: "h-combine"},
 	}}
 	if !slices.Equal(held[0].Reads, want) {
 		t.Fatalf("the reads are %+v, want %+v", held[0].Reads, want)
 	}
+	if held[0].Complete {
+		t.Error("the record of a run given no answers file is complete, and its answers close over nothing")
+	}
 	if held[0].Run != "run-1" || held[0].Commit != commit || held[0].Writer != writer {
 		t.Fatalf("the record names run %q, commit %q, writer %q", held[0].Run, held[0].Commit, held[0].Writer)
+	}
+}
+
+// With -answers each mark is answered by the content key of its declaration, which closes over
+// what the declaration refers to, and the run also asks how its binary was built and what ran
+// before any test.
+func TestTheCommandAnswersEachMarkFromTheFileOfItsCommit(t *testing.T) {
+	t.Parallel()
+	raw := rawDirectory(t)
+	store := filepath.Join(t.TempDir(), "store")
+	file := answersFile(t, map[string]string{pkgPath + ".Combine": "a-combine"})
+	notes := &strings.Builder{}
+	if code := command(t.Context(), flagsFor(store, raw, "-answers", file), notes); code != codeWritten {
+		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeWritten)
+	}
+	if strings.Contains(notes.String(), "given no answers file") {
+		t.Fatalf("the command read no answers file: %q", notes)
+	}
+	records, err := reuse.Dir(store)
+	if err != nil {
+		t.Fatalf("reuse.Dir(%s): %v", store, err)
+	}
+	unit := reuse.Unit{Kind: reuse.UnitTest, Name: []string{target, pkgPath, "TestFoo"}}
+	set, err := records.Records(t.Context(), unit)
+	if err != nil {
+		t.Fatalf("Records(%s): %v", unit, err)
+	}
+	held := set.Records()
+	if len(held) != 1 {
+		t.Fatalf("the store holds %d records of %s, want 1", len(held), unit)
+	}
+	want := []reuse.Read{
+		{Question: reuse.Question{Kind: answers.DeclKind, Name: pkgPath + ".Combine"}, Answer: reuse.Answer{Hash: "a-combine"}},
+		{Question: reuse.Question{Kind: answers.BuildKind, Name: target}, Answer: reuse.Answer{Hash: "a-build"}},
+		{Question: reuse.Question{Kind: answers.StartupKind, Name: target}, Answer: reuse.Answer{Hash: "a-startup"}},
+	}
+	if !slices.Equal(held[0].Reads, want) {
+		t.Fatalf("the reads are %+v, want %+v", held[0].Reads, want)
 	}
 }
 
@@ -150,7 +216,7 @@ func TestTheCommandNamesTheExitStatusOfARunThatDidNotEndCleanly(t *testing.T) {
 	if code := command(t.Context(), args, notes); code != codeWritten {
 		t.Fatalf("the command exits %d with the notes %q, want %d", code, notes, codeWritten)
 	}
-	if want := "the test binary exited with status 2, so no record of the run is complete, of the 1 it wrote\n"; notes.String() != want {
-		t.Fatalf("the notes are %q, want %q", notes, want)
+	if want := "the test binary exited with status 2, so no record of the run is complete, of the 1 it wrote\n"; !strings.HasPrefix(notes.String(), want) {
+		t.Fatalf("the notes are %q, want them to start with %q", notes, want)
 	}
 }
