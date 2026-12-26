@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -51,22 +53,51 @@ const relaunchReportWithin = time.Minute
 func deepWorkerSystemLine(t *testing.T, root string) string {
 	t.Helper()
 	file := filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md")
-	data, err := os.ReadFile(file)
+	fields, body, err := frontmatter(file)
 	if err != nil {
-		t.Fatalf("read %s: %v", file, err)
+		t.Fatal(err)
 	}
-	text := string(data)
-	_, body, ok := strings.Cut(text, "\n---\n")
-	if !ok || !strings.HasPrefix(text, "---\n") {
+	if len(fields) == 0 {
 		t.Fatalf("%s has no frontmatter", file)
 	}
+	var marker string
 	for _, line := range strings.Split(body, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			return line
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			marker = line
+			break
 		}
 	}
-	t.Fatalf("%s has no body below its frontmatter", file)
-	return ""
+	if marker == "" || strings.Count(body, marker) != 1 {
+		t.Fatalf("%s has no unique non-heading opening prose", file)
+	}
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(role claim.Role, isRoot bool, paths []string) {
+		t.Helper()
+		main := composedPrompt(t, runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: paths}})
+		if strings.Contains(main, marker) {
+			t.Fatalf("%s's discriminator also occurs in the composed %s prompt (root=%t)", file, role, isRoot)
+		}
+	}
+	for _, role := range prompts.ComposedRoles() {
+		for _, isRoot := range []bool{false, true} {
+			parts, err := composer.Compose(role, isRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(role, isRoot, parts.RolePromptPaths)
+		}
+	}
+	for _, headless := range []bool{false, true} {
+		paths, err := composer.ControllerPromptPaths(headless)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(claim.RoleController, headless, paths)
+	}
+	return marker
 }
 
 const (

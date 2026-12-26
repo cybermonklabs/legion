@@ -664,7 +664,7 @@ func obsoleteHoldsIncarnation(t *testing.T, pool *store.Pool, token claim.Token)
 func endObsoleteHoldsWriterTurn(t *testing.T, r *stepRecordsRig, token claim.Token, incarnation string) {
 	t.Helper()
 	c := r.d.claim(token)
-	if c.State != string(supervise.StateWorking) || c.Locator == nil || c.Locator.Incarnation != incarnation {
+	if !claimHeldIn(c, supervise.StateWorking, r.d.stored(token)) || c.Locator == nil || c.Locator.Incarnation != incarnation {
 		t.Fatalf("obsolete-holds busy agent %s after boot: state %s, process %+v; want it working on the writer's process %s",
 			token, c.State, c.Locator, incarnation)
 	}

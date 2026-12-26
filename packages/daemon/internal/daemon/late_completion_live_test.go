@@ -686,7 +686,11 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	token := r.token(role)
 	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
 		held := r.claim(token)
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+		if r.twoTree != nil {
+			return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+		}
+		return claimHeldIn(held, supervise.StateIdle, r.d.stored(token)) ||
+			claimHeldIn(held, supervise.StateReady, r.d.stored(token))
 	})
 	call := r.panes[token].arm(marker, input, false)
 	task := lateRepeatTask(marker)
@@ -730,8 +734,12 @@ func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []l
 
 func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token) []loggedRecord {
 	r.await(fmt.Sprintf("the turn of %s to end after the tool answered", token), time.Minute, func() bool {
-		state := r.claim(token).State
-		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+		held := r.claim(token)
+		if r.twoTree != nil {
+			return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+		}
+		return claimHeldIn(held, supervise.StateIdle, r.d.stored(token)) ||
+			claimHeldIn(held, supervise.StateReady, r.d.stored(token))
 	})
 	return r.answersSince(mark, token)
 }

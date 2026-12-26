@@ -490,9 +490,9 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 	rig.assertLeftStoppedByDaemon(release, refused)
 }
 
-func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token) {
+func heldPodInUpdateRound(t *testing.T, timing projectReleaseTiming) (rig *idleWakeRig, held idleRigIssue, implementer, planner claim.Token) {
 	t.Helper()
-	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle},
+	rig = newIdleRigWith(t, idleRigOptions{orphanSweep: 2 * time.Second, podLoadSettle: idleRigFastPodLoadSettle, releaseTiming: timing},
 		idleRigSeed{name: "held", roles: []claim.Role{claim.RoleImplementer, claim.RolePlanner}})
 	held = rig.issue("held")
 	rig.launchAll()
@@ -510,7 +510,7 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 
 func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 	t.Parallel()
-	rig, held, implementer, planner := heldPodInUpdateRound(t)
+	rig, held, implementer, planner := heldPodInUpdateRound(t, projectReleaseTiming{})
 
 	rig.startRelease("10s")
 	release, _ := rig.awaitReleaseFinished()
@@ -534,12 +534,24 @@ func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 
 func TestProjectReleaseNamesARoundItCouldNotEnd(t *testing.T) {
 	t.Parallel()
-	rig, held, implementer, planner := heldPodInUpdateRound(t)
+	bound, timing := releaseStopTiming()
+	rig, held, implementer, planner := heldPodInUpdateRound(t, timing)
 	rig.refuseWrites("idle_rig_refuse_round_end", "before update on claims",
 		`new.token = '`+string(planner)+`' and old.update_round <> '' and new.update_round = ''`,
 		"the store refused the write", "serialization_failure")
 
-	rig.startRelease("10s")
+	started := rig.startRelease("10s")
+	idleRigEventually(t, "both claims stopped in their machines and only the implementer's stop stored", func() bool {
+		claims := rig.claimsByToken()
+		return claims[implementer].State == string(api.ClaimQueued) && claims[planner].State == string(api.ClaimQueued) &&
+			rig.claimReleaseStopped(implementer) && !rig.claimReleaseStopped(planner)
+	})
+	stopAt := started.BoundAt.Add(rig.cfg.WorkerStopTimeout)
+	bound.AwaitArmedAt(t, "the release's refused stop settlement deadline", stopAt)
+	bound.Set(stopAt)
+	finishAt := stopAt.Add(2 * rig.cfg.WorkerStopTimeout)
+	bound.AwaitArmedAt(t, "the release's refused held claim settlement deadline", finishAt)
+	bound.Set(finishAt)
 	release, _ := rig.awaitReleaseFinished()
 	line := releaseLine(t, release, held.pod)
 	if line.Outcome != api.ReleaseLeft || !strings.Contains(line.Reason, string(planner)+" is still in pod update round") {
