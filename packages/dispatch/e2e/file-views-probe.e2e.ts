@@ -1,5 +1,6 @@
 /** @stack real: synthetic file isolation with a deliberately permissive local control. */
 import { createSocket } from "node:dgram";
+import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { baseUrl, createIssue, createProject, listIssueArtifacts, uploadIssueFile } from "./api";
@@ -247,6 +248,27 @@ test("an HTML file cannot read Dispatch or act as the reader @firefox @webkit", 
           (await listIssueArtifacts(issue.key)).some((item) => item.name === "probe-wrote.txt")
         )
         .toBe(true);
+      const popup = controlPage.waitForEvent("popup");
+      await controlFrame.getByRole("button", { name: "Open tab" }).click();
+      const opened = await popup;
+      await expect(controlFrame.locator("#popup")).toHaveText("opened");
+      await opened.close();
+      const download = controlPage.waitForEvent("download");
+      await controlFrame.getByRole("button", { name: "Export" }).click();
+      const saved = await download;
+      expect(saved.suggestedFilename()).toBe("synthetic.txt");
+      const savedPath = await saved.path();
+      if (savedPath === null) throw new Error("the permissive synthetic download has no file");
+      expect(await readFile(savedPath, "utf8")).toBe("synthetic");
+      await controlFrame.getByRole("button", { name: "Submit" }).click();
+      await expect
+        .poll(
+          () =>
+            recorder
+              .requests()
+              .filter((request) => request.method === "POST" && request.path === "/form").length
+        )
+        .toBeGreaterThan(0);
     });
   } finally {
     await proxy.stop();
