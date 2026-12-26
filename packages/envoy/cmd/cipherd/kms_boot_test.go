@@ -209,6 +209,7 @@ func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
 	stub := kmssigntest.Start(t)
 	stub.AddVersion(version, key)
 	kms := &secrets.KMS{Signers: stub.Client()}
+	applied := []config.GoogleSessionAppliedKey{{Kid: "sessions-1", KeyVersion: version, Thumbprint: "thumbprint"}}
 	cfg := config.Config{
 		Secrets:       awsSecretsConfig(t, policytest.Prefix),
 		KMSAppSecrets: map[string]string{name: version},
@@ -218,7 +219,16 @@ func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
 		Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
 		Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
 	}
+	// A secret BROKER_GOOGLE_SESSION_ISSUE does not name issues nothing, whatever else is bound:
+	// the gate is the outermost refusal, so this is the state of every secret until a reviewed
+	// change names it.
 	result, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if result.Value != "" || secrets.MintErrorClass(err) != "issuance" || len(stub.Asked()) != 0 {
+		t.Fatalf("an unnamed secret returned token %t, class %s and calls %v", result.Value != "", secrets.MintErrorClass(err), stub.Asked())
+	}
+	cfg.GoogleSessionIssue = map[string]config.GoogleSessionIssuance{name: {Pin: "1", Keys: applied}}
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	result, err = m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
 	if result.Value != "" || secrets.MintErrorClass(err) != "binding" || len(stub.Asked()) != 0 {
 		t.Fatalf("GitHub-only binding returned token %t, class %s and calls %v", result.Value != "", secrets.MintErrorClass(err), stub.Asked())
 	}
@@ -227,6 +237,17 @@ func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
 	result, err = m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
 	if calls := stub.Asked(); err != nil || result.Value == "" || len(calls) != 1 || calls[0] != version {
 		t.Fatalf("Google binding returned token %t, calls %v and error %v", result.Value != "", calls, err)
+	}
+	// The applied set, not the pin number, is what admits the signer: a set holding another key
+	// version refuses, though the pin and the binding are unchanged.
+	cfg.GoogleSessionIssue = map[string]config.GoogleSessionIssuance{name: {Pin: "1", Keys: []config.GoogleSessionAppliedKey{
+		{Kid: "sessions-1", KeyVersion: strings.TrimSuffix(version, "1") + "2", Thumbprint: "thumbprint"},
+	}}}
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	signatures := len(stub.Asked())
+	elsewhere, err := m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
+	if elsewhere.Value != "" || secrets.MintErrorClass(err) != "issuance" || len(stub.Asked()) != signatures {
+		t.Fatalf("a signer outside the applied keys returned token %t, class %s (%v) and %d new signatures", elsewhere.Value != "", secrets.MintErrorClass(err), err, len(stub.Asked())-signatures)
 	}
 }
 
@@ -253,7 +274,10 @@ func TestGoogleSessionMinterTakesItsSignInDomainFromTheConfiguration(t *testing.
 			cfg := config.Config{
 				Secrets:              awsSecretsConfig(t, policytest.Prefix),
 				GoogleSessionSecrets: map[string]string{name: version},
-				SignIn:               approval.SignIn{Domain: row.domain},
+				GoogleSessionIssue: map[string]config.GoogleSessionIssuance{name: {Pin: "1", Keys: []config.GoogleSessionAppliedKey{
+					{Kid: "sessions-1", KeyVersion: version, Thumbprint: "thumbprint"},
+				}}},
+				SignIn: approval.SignIn{Domain: row.domain},
 			}
 			m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
 			req := secrets.MintRequest{

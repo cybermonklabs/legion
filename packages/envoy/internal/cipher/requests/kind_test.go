@@ -279,7 +279,12 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			tier := policy.TierHuman
 			if secretType == policy.TypeGoogleSession {
 				tier = policy.TierAgent
-				check := secrets.GoogleSession{KeyVersions: map[string]string{name: policytest.FixtureGoogleSessionKeyVersion}}
+				check := secrets.GoogleSession{
+					KeyVersions: map[string]string{name: policytest.FixtureGoogleSessionKeyVersion},
+					Issue: map[string]secrets.GoogleSessionIssue{name: {
+						Keys: []secrets.GoogleSessionAppliedKey{{Kid: "sessions-1", KeyVersion: policytest.FixtureGoogleSessionKeyVersion}},
+					}},
+				}
 				machine.Minters = map[string]TypeMinter{secretType: {Mint: check.Mint}}
 			}
 			retag(t, machine, requestTypeSecret(name, secretType, tier, ""))

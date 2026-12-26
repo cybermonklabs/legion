@@ -1903,6 +1903,17 @@ func cryptoKeyOf(version string) string {
 type GoogleSessionIssuance struct {
 	Pin        string
 	Enrollment string
+	// Keys are the verification keys of the applied, verified publication the pin names. The
+	// signing key must be one of them: a version number says which document was reviewed, not
+	// that this broker's key is in it.
+	Keys []GoogleSessionAppliedKey
+}
+
+// GoogleSessionAppliedKey is one key of the applied verified set, as the pin's reader reports it.
+type GoogleSessionAppliedKey struct {
+	Kid        string `json:"kid"`
+	KeyVersion string `json:"kms_key_version"`
+	Thumbprint string `json:"thumbprint"`
 }
 
 var googleSessionPin = regexp.MustCompile(`^[1-9][0-9]*$`)
@@ -1930,13 +1941,33 @@ func parseGoogleSessionIssue(setting, value string, bound map[string]string) (ma
 			return nil, fmt.Errorf("%s issues assertions of a secret that BROKER_GOOGLE_SESSION_SECRETS binds to no Cloud KMS key version, so it could sign none of them", where)
 		}
 		var entry struct {
-			Pin        string `json:"pin"`
-			Enrollment string `json:"enrollment"`
+			Pin        string                    `json:"pin"`
+			Enrollment string                    `json:"enrollment"`
+			Keys       []GoogleSessionAppliedKey `json:"keys"`
 		}
 		decoder := json.NewDecoder(bytes.NewReader(sources[name]))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&entry); err != nil {
-			return nil, fmt.Errorf("%s must be an object of pin and an optional enrollment: %w", where, err)
+			return nil, fmt.Errorf("%s must be an object of pin, keys and an optional enrollment: %w", where, err)
+		}
+		if len(entry.Keys) == 0 {
+			return nil, fmt.Errorf("%s names no applied verification key, so nothing says this broker's signing key is one a verifier holds", where)
+		}
+		signer := bound[name]
+		holds := false
+		for _, key := range entry.Keys {
+			switch {
+			case strings.TrimSpace(key.Kid) == "":
+				return nil, fmt.Errorf("%s names an applied key with no kid", where)
+			case !secrets.ValidKMSKeyVersion(key.KeyVersion):
+				return nil, fmt.Errorf("%s names the applied key version %q, which is no full Cloud KMS key version", where, key.KeyVersion)
+			case strings.TrimSpace(key.Thumbprint) == "":
+				return nil, fmt.Errorf("%s names the applied key %s with no thumbprint, which is what a reviewer compares the published key against", where, key.Kid)
+			}
+			holds = holds || key.KeyVersion == signer
+		}
+		if !holds {
+			return nil, fmt.Errorf("%s issues assertions signed by %s, which the applied verification keys do not hold, so every one of them would fail to verify", where, signer)
 		}
 		if !googleSessionPin.MatchString(entry.Pin) {
 			return nil, fmt.Errorf("%s must name the reviewed Secret Manager version of its verification keys as a decimal number, got %q: an entry with no pin would issue assertions no reviewed version verifies", where, entry.Pin)
@@ -1944,7 +1975,7 @@ func parseGoogleSessionIssue(setting, value string, bound map[string]string) (ma
 		if strings.TrimSpace(entry.Enrollment) != entry.Enrollment {
 			return nil, fmt.Errorf("%s names an enrolment padded with blanks, which matches no enrolment the broker verified", where)
 		}
-		issuing[name] = GoogleSessionIssuance{Pin: entry.Pin, Enrollment: entry.Enrollment}
+		issuing[name] = GoogleSessionIssuance{Pin: entry.Pin, Enrollment: entry.Enrollment, Keys: entry.Keys}
 	}
 	return issuing, nil
 }

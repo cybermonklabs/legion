@@ -37,6 +37,17 @@ type GoogleSessionIssue struct {
 	// first exchange is checked before ordinary issuance is reviewed. Empty issues to every
 	// enrolment the policy and the stored value already allow.
 	Enrollment string
+	// Keys are the verification keys of the applied, verified publication a reviewer pinned, by
+	// key id and Cloud KMS key version. The signing key must be one of them: a version number
+	// alone says which document was reviewed, not that this broker's key is in it, and an
+	// assertion signed by a key the provider does not hold verifies nowhere.
+	Keys []GoogleSessionAppliedKey
+}
+
+// GoogleSessionAppliedKey is one key of the applied verified set.
+type GoogleSessionAppliedKey struct {
+	Kid        string
+	KeyVersion string
 }
 
 type googleSessionClaims struct {
@@ -84,6 +95,10 @@ func (m GoogleSession) prepare(req MintRequest) (GoogleSessionValue, googleSessi
 	value := parsed.GoogleSession
 	if m.KeyVersions[req.Source] != value.KeyVersion {
 		return GoogleSessionValue{}, googleSessionClaims{}, fmt.Errorf("%w: %s needs a matching BROKER_GOOGLE_SESSION_SECRETS binding", ErrMintNotBound, req.named())
+	}
+	signing := GoogleSessionAppliedKey{Kid: value.Kid, KeyVersion: value.KeyVersion}
+	if !slices.Contains(issue.Keys, signing) {
+		return GoogleSessionValue{}, googleSessionClaims{}, fmt.Errorf("%w: %s signs with %s under the key id %s, which the applied verification keys do not hold, so nothing could verify what it signed", ErrMintNotIssuing, req.named(), signing.KeyVersion, signing.Kid)
 	}
 	if req.Check {
 		return value, googleSessionClaims{}, nil

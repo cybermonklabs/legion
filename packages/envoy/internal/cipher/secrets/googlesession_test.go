@@ -53,6 +53,9 @@ func googleSessionFixture(t *testing.T) (secrets.GoogleSession, secrets.MintRequ
 	minter := secrets.GoogleSession{
 		Signers: server.Client(), Now: func() time.Time { return now },
 		KeyVersions: map[string]string{"SESSION": googleSessionKey}, PersonDomain: "example.com",
+		Issue: map[string]secrets.GoogleSessionIssue{"SESSION": {
+			Keys: []secrets.GoogleSessionAppliedKey{{Kid: "sessions-1", KeyVersion: googleSessionKey}},
+		}},
 	}
 	request := secrets.MintRequest{
 		Name: "SESSION", Source: "SESSION", Type: "google-session", Value: googleSessionValue,

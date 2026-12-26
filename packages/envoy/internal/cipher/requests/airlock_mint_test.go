@@ -303,6 +303,9 @@ func (r *mintRig) machine() *requests.Machine {
 	session := secrets.GoogleSession{
 		Signers: r.kms.Client(), PersonDomain: "example.com",
 		KeyVersions: map[string]string{"SESSION_KEY": policytest.FixtureGoogleSessionKeyVersion},
+		Issue: map[string]secrets.GoogleSessionIssue{"SESSION_KEY": {
+			Keys: []secrets.GoogleSessionAppliedKey{{Kid: "sessions-1", KeyVersion: policytest.FixtureGoogleSessionKeyVersion}},
+		}},
 	}
 	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL, Accounts: map[string]string{"SA_KEY": boundServiceAccount}}
 	federation := &secrets.AnthropicFederation{

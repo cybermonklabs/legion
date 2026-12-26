@@ -40,7 +40,11 @@ func googleSessionIssue(cfg config.Config) map[string]secrets.GoogleSessionIssue
 	}
 	issuing := make(map[string]secrets.GoogleSessionIssue, len(cfg.GoogleSessionIssue))
 	for name, approved := range cfg.GoogleSessionIssue {
-		issuing[name] = secrets.GoogleSessionIssue{Enrollment: approved.Enrollment}
+		keys := make([]secrets.GoogleSessionAppliedKey, 0, len(approved.Keys))
+		for _, key := range approved.Keys {
+			keys = append(keys, secrets.GoogleSessionAppliedKey{Kid: key.Kid, KeyVersion: key.KeyVersion})
+		}
+		issuing[name] = secrets.GoogleSessionIssue{Enrollment: approved.Enrollment, Keys: keys}
 	}
 	return issuing
 }

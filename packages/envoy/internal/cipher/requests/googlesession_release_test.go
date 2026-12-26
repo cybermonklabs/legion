@@ -63,7 +63,12 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 			}
 			kms := kmssigntest.Start(t)
 			kms.AddVersion(version, key)
-			minter := secrets.GoogleSession{Signers: kms.Client(), PersonDomain: "example.com", KeyVersions: map[string]string{name: version}}
+			applied := []secrets.GoogleSessionAppliedKey{{Kid: "sessions-1", KeyVersion: version}}
+			minter := secrets.GoogleSession{Signers: kms.Client(), PersonDomain: "example.com", KeyVersions: map[string]string{name: version},
+				Issue: map[string]secrets.GoogleSessionIssue{
+					name:              {Keys: applied},
+					"GOOGLE_APPROVAL": {Keys: applied},
+				}}
 			checks := 0
 			m.Minters = map[string]TypeMinter{"google-session": {
 				Mint: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
