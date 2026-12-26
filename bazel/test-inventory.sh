@@ -95,16 +95,23 @@ done <<< "$other_tests" > "$scratch/other"
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 read -r -d '' READ_GRAPH <<'PY' || true
+import errno
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
+
+sys.path.insert(0, "bazel/go")
+from go_name_lists import (  # noqa: E402
+    Manifests as name_list_manifests, field as name_list_field, logged as name_list_log,
+    verdict as name_list_verdict)
 
 scratch = Path(sys.argv[1])
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -121,12 +128,18 @@ def report_errors(problems):
 
 
 try:
-    graph = RuleGraph.load(sys.argv[2] or None)
+    graph = RuleGraph.load(sys.argv[2])
 except QueryFailed as error:
     print(f"::error::bazel query {RuleGraph.QUERY} failed, so this check cannot say which test files a target holds, "
-          "how the wrappers hold their inner tests, what the Bun tests read or what budgets the tests declare:", file=sys.stderr)
+          "how the wrappers hold their inner tests, what the Bun tests read, what budgets the tests declare or "
+          "whether the Go test name lists hold:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
+names_started = time.monotonic()
+with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
+    go_names = subprocess.Popen([sys.executable, "bazel/go/go_name_lists.py", "--rules", sys.argv[2],
+                                 "--findings", str(scratch / "go-name-records")],
+                                stdout=names_out, stderr=names_err)
 tests = graph.tests()
 go_binaries = {name for name, rule in graph.rules.items()
                if rule.kind == "go_test_binary" and graph.listed(name, "tags", r"\bci-inner\b")}
@@ -165,6 +178,16 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 
+# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
+# and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
+# manifest commands) takes what it read. No consumer opens a manifest itself.
+manifests = name_list_manifests()
+workspace_manifest_paths = manifests.workspace_manifests("package.json")
+for path in tracked:
+    if path.rsplit("/", 1)[-1] == "package.json":
+        manifests.load(path)
+root_manifest = (manifests.value("package.json"), manifests.reason("package.json"), manifests.warnings)
+
 
 def label_of(path):
     """The label of a tracked file: its name under the nearest directory with a BUILD file."""
@@ -188,12 +211,32 @@ def held_by(paths, universe, what):
 
 
 def workspace_inputs():
-    root = json.loads(Path("package.json").read_text())
+    """The inputs every installing Bun test target must hold, or None where the root package.json
+    cannot be read.
+
+    The root package.json is one of those inputs and names the workspaces, so a root this check
+    cannot read leaves the whole list unknown: that is the one UNKNOWN here, and it names the
+    file. A workspace's own package.json is one workspace's input, so one this check cannot read
+    is a refusal naming that workspace, and every other workspace still reports: its manifest
+    stays in the inputs, and only the file: dependencies it would have named are missing."""
+    root, trouble, warnings = root_manifest
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    if root is None:
+        problems.append(f"Bun lock inputs: {trouble}, so which inputs every Bun test target must hold is UNKNOWN")
+        return None
     inputs = ["bun.lock", "package.json"]
     for workspace in root.get("workspaces") or []:
         manifest = f"{workspace}/package.json"
         inputs.append(manifest)
-        data = json.loads(Path(manifest).read_text()) if Path(manifest).is_file() else {}
+        # No permission question is asked of the path, and no second open: the loader read it,
+        # so a workspace a permission denies is a refusal of that workspace, not a silent nothing.
+        data, trouble = manifests.value(manifest), manifests.reason(manifest)
+        if data is None:
+            if not trouble.endswith(f"({os.strerror(errno.ENOENT)})"):
+                problems.append(f"Bun lock inputs: {trouble}, so the inputs {workspace} names are unread, and the "
+                                "other workspaces' inputs stand")
+            data = {}
         for field in ("dependencies", "devDependencies", "optionalDependencies"):
             for spec in (data.get(field) or {}).values():
                 if isinstance(spec, str) and spec.startswith("file:"):
@@ -213,9 +256,19 @@ else:
             problems.append(f"{name}: a {graph.rules[name].kind} carries the tag {BUN_TAG}, which belongs on "
                             f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
-    held_by(workspace_inputs(), installing, "every Bun test target that installs")
+    lock_inputs = workspace_inputs()
+    if lock_inputs is not None:
+        held_by(lock_inputs, installing, "every Bun test target that installs")
+# Every other package.json this run read and could not shape is a reason naming it: a consumer met
+# it as that reason, not as a raise, and the good manifests' findings above stand.
+for path in sorted(manifests.rejected - set(workspace_manifest_paths)):
+    reason = manifests.reason(path)
+    if not reason.endswith(f"({os.strerror(errno.ENOENT)})"):
+        problems.append(f"Bun manifests: {reason}, so no check reads it, and the other manifests stand")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
+# The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
+# the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
 result = check_test_sizes(
     graph, scratch, check_cases=check_test_cases,
     base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
@@ -223,15 +276,34 @@ result = check_test_sizes(
 problems.extend(result.errors)
 for warning in result.warnings:
     print(f"::warning::{warning}")
-if any("--junit" in graph.values(name, "args") for name in tests):
+if root_manifest[0] is None:
+    # The root manifest is the run's one UNKNOWN, already reported; the Bun timeout ratchet reads
+    # it too, so it cannot run, and it adds no second UNKNOWN of its own.
+    pass
+elif any("--junit" in graph.values(name, "args") for name in tests):
     from casecap.bun_timeouts import check as check_bun_timeouts
 
     bun_problems = []
-    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems)
+    # The Bun timeout ratchet reads the same manifests; hand it the ones this run already read, so
+    # no package.json is read a second time.
+    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems,
+                       preloaded=manifests.texts(), rejected=manifests.rejected)
     if bun_problems:
         problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
 else:
     problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
+go_name_status = go_names.wait()
+print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
+go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)
+wrote, log_problems, log_warnings = name_list_log(scratch / "go-name-errors")
+sys.stderr.buffer.write(wrote)
+for warning in go_name_warnings + log_warnings:
+    print(warning, file=sys.stderr)
+go_name_problems += log_problems
+if go_name_problems:
+    problems.extend(f"Go test name lists: {name_list_field(problem)}" for problem in go_name_problems)
+else:
+    print("the Go test name lists hold every rule of bazel/go/go_name_lists.py")
 if result.caps is not None:
     deadline_problems = []
     status = check_deadlines(graph, result.caps, deadline_problems)
@@ -243,7 +315,7 @@ if result.caps is not None:
 report_errors(problems)
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "$rules" "$base_rules" || exit 1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"
