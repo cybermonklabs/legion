@@ -106,7 +106,7 @@ func dispatchEventStoreEnv(store *DispatchEventStoreArgs, dispatch, secretName s
 	if reads {
 		env = append(env,
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CLICKHOUSE_READ_USER"), Value: dispatchEventStoreUser(store.ReadUser, dispatch, "eventStore.readUser",
-				"Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its board, Delivery and Pipeline say telemetry not configured")},
+				"Dispatch reads none of the store's views with DISPATCH_CLICKHOUSE_READ_USER blank, and its Legion board says telemetry not configured")},
 			secretEnv(dispatchEventStoreReadPasswordKey, secretName, dispatchEventStoreReadPasswordKey))
 	}
 	return env

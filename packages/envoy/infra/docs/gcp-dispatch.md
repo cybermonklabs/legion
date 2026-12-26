@@ -119,6 +119,8 @@ Each entry's pod is the app's pod with the entry's `cpu`, `memory`, `DISPATCH_RO
 With `migrateStep`, the one migrate Job runs the pod of the entry that runs `api`, its `cpu`, `memory`, `DISPATCH_ROLES`, pool sizes and connection budget included, with `envoy-dispatch migrate` as its command; every entry's Deployment depends on the Job, and every entry's `envoy-dispatch` container takes the migrate step's probes and apply wait ([The pods](gcp-dispatch-operations.md#the-pods)).
 With `eventStore`, each entry receives the [ClickHouse settings for its roles](gcp-dispatch-inputs.md#migration-jobs-and-the-event-store).
 The migrate Job keeps the API entry's environment, validates it and sends ClickHouse no request.
+Before applying split-role entries with the read login, pin `envoyImage` to a server image that accepts `DISPATCH_CLICKHOUSE_URL` and read credentials without schema credentials on a process without `worker`.
+The component plugin and server image release independently; a server image that requires schema credentials whenever the URL is set refuses the API entry's environment.
 Set neither top-level `replicas` nor `appPdbMinAvailable` with `roles`.
 `clusterOnly` refuses `roles`.
 

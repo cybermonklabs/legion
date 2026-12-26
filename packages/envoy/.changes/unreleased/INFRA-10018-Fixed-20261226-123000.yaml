@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch reads pull-request attribution through the public attributiontext contract, backed by the listener's existing parser. Both readers preserve versioned body inputs, citation order and unread-versus-empty lists. Historical document comparisons include the parser source, and kept-head reads declare the row-lock answers they consume.
+time: 2026-12-26T12:30:00Z
+custom:
+  Issue: INFRA-10018
