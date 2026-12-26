@@ -145,9 +145,22 @@ func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testin
 		t.Fatalf("confirmation %+v did not bind the contribution's head %s", answer, lifecycleNextHead)
 	}
 	facts := report.Facts{Summary: "Review done", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}"}
-	wantStatus(t, "refuse a report at the old head", f.submit(t, attempt, body["binding_id"].(string), worker, facts), http.StatusConflict)
-	facts.Commit = lifecycleNextHead
-	f.reportFor(t, attempt, body["binding_id"].(string), worker, facts)
+	binding := body["binding_id"].(string)
+	requireRefused(t, f.submit(t, attempt, uuid.NewString(), worker, facts), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	requireRefused(t, f.submit(t, attempt, binding, f.worker(t, "other-reviewer"), facts), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusBadRequest, "RUN_REPORT_INPUT")
+	if rejected := taskAttemptIn(t, f.workflow(t), attempt); rejected.Report != nil {
+		t.Fatalf("the wrong revision left a report: %+v", rejected.Report)
+	}
+
+	corrected := facts
+	corrected.Commit = lifecycleNextHead
+	receipt := f.reportFor(t, attempt, binding, worker, corrected)
+	replay := f.reportFor(t, attempt, binding, worker, corrected)
+	if replay.ID != receipt.ID {
+		t.Fatalf("the corrected report replay returned receipt %q, want %q", replay.ID, receipt.ID)
+	}
+	requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	if after := taskAttemptIn(t, f.workflow(t), attempt); !after.PassStands || after.Report == nil || after.Report.Commit != lifecycleNextHead {
 		t.Fatalf("the pass on the reported contribution did not stand: %+v", after)
 	}

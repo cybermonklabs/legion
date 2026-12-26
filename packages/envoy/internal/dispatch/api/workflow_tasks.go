@@ -357,7 +357,7 @@ func taskLaunchPlacement(workflow *workflowstore.TaskWorkflow, a *workflowstore.
 	return place, nil
 }
 
-func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) (string, int64, []string, error) {
+func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical bool) (string, int64, []string, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return "", 0, nil, errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -365,6 +365,10 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		return "", 0, nil, errorf(apicode.RunReportInput, "the task requires an exact commit")
 	}
 	if a.Definition.Checking() && !a.Definition.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
+		if !historical && a.Definition.Role == "reviewer" && !a.Definition.Testing() &&
+			a.Report == nil && workflow.InputsCurrent(a) {
+			return "", 0, nil, errorf(apicode.RunReportInput, "the reviewer report must name the commit bound to this launch")
+		}
 		return "", 0, nil, errReportStale
 	}
 	if a.Definition.Checking() && !a.Definition.Testing() && facts.Verdict == "" {
@@ -435,7 +439,7 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 			return nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
 		}
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts)
+	decision, serial, failed, err := taskReportDecision(workflow, a, launch.Placement, facts, historical)
 	if err != nil {
 		return nil, err
 	}
