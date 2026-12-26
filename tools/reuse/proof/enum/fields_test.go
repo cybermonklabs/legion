@@ -142,6 +142,7 @@ func TestEveryFieldOfARequestChangesADecision(t *testing.T) {
 	if err != nil {
 		t.Errorf("the records of the bound: %v", err)
 	}
+	made := slices.Concat(walker.fields...)
 	var sent []string
 	at := 0
 	if _, err := walker.Walk(func(req reuse.Request) bool {
@@ -149,15 +150,14 @@ func TestEveryFieldOfARequestChangesADecision(t *testing.T) {
 		if at > Refused+Misbehaving {
 			sent = append(sent, fields.Text(req))
 		}
-		return at < Refused+Misbehaving+Fields
+		return len(sent) < len(made)
 	}); err != nil {
 		t.Errorf("the walk: %v", err)
 	}
-	for _, req := range slices.Concat(walker.fields...) {
-		if len(sent) == 0 || sent[0] != fields.Text(req) {
+	for i, req := range made {
+		if i >= len(sent) || sent[i] != fields.Text(req) {
 			t.Fatalf("the walk does not send, in its place, the request\n%s", walker.Describe(req))
 		}
-		sent = sent[1:]
 	}
 	seen := cover(walker.fields, walker.namedByPlace, func(req reuse.Request) string {
 		decision, err := walker.Decide(req)
