@@ -9,9 +9,11 @@ ran the package's own tests over the mutated tree:
 `./reuse/proof/enum/` is not thereby equivalent: those tests hold the counts to their floors and
 the rendering to its cases, not every request to its line.
 
-Eight mutants of the decision survive the enumeration, and the package's own tests kill none of
-them, so each one carries the argument that no request of the bound can tell it from the original,
-and, where one exists, the widening of the bound that would kill it.
+Eight mutants of the decision survive the enumeration. Three of them are killed by the package's
+own tests, named below, because the widening of the bound that would kill each is a check of the
+stored form of a record and not of the decision the proved rule models. The other five carry the
+argument that no request of the bound, and no test of the package, can tell them from the
+original.
 
 ## The freshness limit
 
@@ -50,9 +52,9 @@ encoding of true keeps the bound's records apart, and no two records of the boun
 the first part of their unit name.
 
 Two records whose unit names differ only in their first part would kill
-`record:144:23:range-second`. Nothing in the space of requests kills the two mutants of
-`writeBool`: only pinning one record's identity to a literal digest would, and that is a check of
-the stored form of a record, not of the decision the proved rule models.
+`record:144:23:range-second`, and `TestNewRecordTellsRecordsApart/another first name part` is that
+pair, so the package's own tests kill it. Nothing in the space of requests kills the two mutants of
+`writeBool`: only pinning one record's identity to a literal digest would, and no test does that.
 
 ## The unit with no kind
 
@@ -68,8 +70,10 @@ does.
 `record:204:47:cond-true` returns from the first turn of `Unit.Valid`'s loop over the name parts,
 and `record:207:2:loop-once` breaks out of it, so both check the first part of a unit name and no
 other. The bound's one unit name that is not valid UTF-8 carries the bad part first, so no request
-can tell either mutant from the original. A refused record whose unit name is a valid part followed
-by a part that is not valid UTF-8 would kill both.
+can tell either mutant from the original. A unit name that is a valid part followed by a part that
+is not valid UTF-8 kills both, and
+`TestUnitValidRefusesAUnitWithNoKindOrNoName/a later name part that is not valid UTF-8` is that
+name, so the package's own tests kill both.
 
 # The harness mutants the bound cannot tell from the original
 
