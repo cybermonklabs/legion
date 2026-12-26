@@ -22,25 +22,33 @@
 -- the record that the stop was applied here, which a reader needs to tell "the stop applied once"
 -- from "the stop never arrived".
 --
+-- issue is an issue of this daemon's project and references issues, so a claim does not outlive the
+-- issue it was taken for. by_key is an issue of another project, which this store does not record,
+-- so it is a key and not a reference. The table carries the write fence every issue-scoped table
+-- carries (legion_tree_fence over its issue column, and the BEFORE TRUNCATE fence), which
+-- record/fence_test.go's census requires of every table that is not open with a stated reason: this
+-- one is not open, because each row belongs to one issue and is written in that issue's own
+-- transaction.
+--
 -- A rollback past this migration runs its way back first, the last paragraph of this header
--- (migrations.WayBack), with every daemon of the database stopped. It drops the table and deletes
--- this migration's version row, so a roll forward runs this file again. Nothing else read or wrote
--- the table, and the release before this one took no cross-project stop at all, so no other row
--- changes. Each statement runs again with no error.
+-- (migrations.WayBack), with every daemon of the database stopped. It drops the table, which takes
+-- its two fence triggers with it, and deletes this migration's version row, so a roll forward runs
+-- this file again. Nothing else read or wrote the table, and the release before this one took no
+-- cross-project stop at all, so no other row changes. Each statement runs again with no error.
 --
 -- begin;
 -- drop table if exists issue_stops_seen;
 -- delete from schema_version where version = 20261226203747;
 -- commit;
 
-begin;
-
 create table issue_stops_seen (
-  issue   text        not null,
+  issue   text        not null references issues(key) on delete cascade,
   by_key  text        not null,
   by_seq  bigint      not null check (by_seq > 0),
   seen_at timestamptz not null default now(),
   primary key (issue, by_key)
 );
-
-commit;
+create trigger issue_stops_seen_tree_fence after insert or update or delete on issue_stops_seen
+  for each row execute function legion_tree_fence('issue', 'issue');
+create trigger issue_stops_seen_truncate_fence before truncate on issue_stops_seen
+  for each statement execute function legion_tree_fence();
