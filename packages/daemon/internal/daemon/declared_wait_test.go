@@ -468,7 +468,7 @@ func TestWaitSettlementThroughDaemonEntryPoints(t *testing.T) {
 
 		result, err := intake.ApplyFact(t.Context(), pool, "dispatch", "child-moved-under-parent", intake.DispatchIssue{
 			Key: filedChild, Parent: startedParent, Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: filedChild, Rank: "B", ResolvedRepo: "acme/widgets", Blockers: []string{"CAPTURE-63"},
+			Title: filedChild, Rank: "B", ResolvedRepo: "acme/widgets", Eligible: new(false),
 		}, w.handlers...)
 		if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
 			t.Fatalf("apply the child fact: result %+v, error %v", result, err)
