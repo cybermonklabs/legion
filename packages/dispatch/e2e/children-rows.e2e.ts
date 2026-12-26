@@ -76,17 +76,42 @@ for (const newPage of [false, true]) {
     await documentRoot.evaluate((element) =>
       element.setAttribute("data-outline-move", "same-document")
     );
-    const movedLink = page.getByRole("link", { name: new RegExp(grandchild.title) });
-    const branchLink = childRow.getByRole("link", { name: new RegExp(grandchild.title) });
+    const href = `/issues/${grandchild.key}`;
+    const address = `a[href="${href}"]`;
+    const keyedRow = `li:has(> div > ${address})`;
+    const rootRow = newPage
+      ? page.locator(`[data-node-row][data-node-id="${grandchild.key}"]`)
+      : page.locator(`#issue-children-panel > ul > ${keyedRow}`);
+    const nestedRow = childRow.locator(keyedRow);
     const pageName = newPage ? "new" : "current";
+    const expectLocation = async (atRoot: boolean, timeout?: number) => {
+      const chosen = atRoot ? rootRow : nestedRow;
+      await expect(chosen, "the exact destination row is present").toHaveCount(1, { timeout });
+      await expect(chosen, "the exact destination row is visible").toBeVisible({ timeout });
+      const link = chosen.locator(address);
+      await expect(link, "the destination displays the exact issue key and address").toHaveText(
+        newPage && atRoot ? grandchild.key : `${grandchild.key} · ${grandchild.title}`,
+        { timeout }
+      );
+      await expect(link, "the destination issue link is visible").toBeVisible({ timeout });
+      if (newPage && atRoot) {
+        await expect(chosen.getByText(grandchild.title, { exact: true })).toBeVisible({ timeout });
+      }
+      await expect(
+        atRoot ? nestedRow : rootRow,
+        "the old parent no longer lists that key"
+      ).toHaveCount(0, { timeout });
+      await expect(page.locator(address), "the issue occurs once in the outline").toHaveCount(1, {
+        timeout,
+      });
+    };
+    await expectLocation(false);
+    await expect(expectLocation(true, 120)).rejects.toThrow("the exact destination row is present");
     for (const destination of [parent.key, child.key]) {
       traffic.reset();
       await patchIssue(grandchild.key, { parent: destination });
-      await expectNothingLater(page, traffic, async () => {
-        await expect(branchLink).toHaveCount(destination === child.key ? 1 : 0);
-        await expect(movedLink).toHaveCount(1);
-        await expect(movedLink).toBeVisible();
-      });
+      const atRoot = destination === parent.key;
+      await expectNothingLater(page, traffic, () => expectLocation(atRoot));
       await expect(documentRoot).toHaveAttribute("data-outline-move", "same-document");
       const gets = traffic.requests
         .filter(({ method }) => method === "GET")
@@ -109,6 +134,53 @@ for (const newPage of [false, true]) {
       console.log(
         `W16 outline ${testInfo.project.name} ${pageName} moved to ${destination}: ${branches.join(", ")}`
       );
+      if (!atRoot) continue;
+      const planted = await rootRow.elementHandle();
+      if (!planted)
+        throw new Error("cannot plant a missing destination without a verified root row");
+      const before = await planted.evaluate((row, childHref) => {
+        const link = row.querySelector<HTMLAnchorElement>(`a[href="${childHref}"]`);
+        if (!link) throw new Error("verified destination row lost the expected link");
+        const prior = { node: row.getAttribute("data-node-id"), style: row.getAttribute("style") };
+        row.setAttribute("data-node-id", "DECOY-1");
+        link.setAttribute("href", "/issues/DECOY-1");
+        return prior;
+      }, href);
+      try {
+        await expect(page.locator('a[href="/issues/DECOY-1"]')).toBeVisible();
+        await expect(expectLocation(true, 120)).rejects.toThrow(
+          "the exact destination row is present"
+        );
+        await planted.evaluate((row, childHref) => {
+          const link = row.querySelector('a[href="/issues/DECOY-1"]');
+          if (!link) throw new Error("the planted wrong row disappeared");
+          link.setAttribute("href", childHref);
+        }, href);
+        await planted.evaluate((row, attributes) => {
+          if (attributes.node === null) row.removeAttribute("data-node-id");
+          else row.setAttribute("data-node-id", attributes.node);
+          row.style.setProperty("display", "none", "important");
+        }, before);
+        await expect(expectLocation(true, 120)).rejects.toThrow(
+          "the exact destination row is visible"
+        );
+        console.log(
+          `W16 locator controls ${testInfo.project.name} ${pageName}: stale, wrong key, hidden`
+        );
+      } finally {
+        await planted.evaluate(
+          (row, setup) => {
+            if (setup.before.node === null) row.removeAttribute("data-node-id");
+            else row.setAttribute("data-node-id", setup.before.node);
+            const decoy = row.querySelector('a[href="/issues/DECOY-1"]');
+            decoy?.setAttribute("href", setup.href);
+            if (setup.before.style === null) row.removeAttribute("style");
+            else row.setAttribute("style", setup.before.style);
+          },
+          { before, href }
+        );
+      }
+      await expectLocation(true);
     }
   });
 
