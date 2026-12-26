@@ -68,18 +68,12 @@ func logfmtField(line []byte, field string) ([]byte, bool) {
 }
 
 func runUpkeepApplied(args []string) error {
-	fs := flag.NewFlagSet("upkeep-applied", flag.ExitOnError)
+	fs := flag.NewFlagSet("upkeep-applied", flag.ContinueOnError)
 	step := fs.String("step", "", "the step's directory, whose dispatch.log is read (required)")
-	fs.Usage = func() {
-		if err := writeFlagUsage(fs,
-			"usage: loadgen upkeep-applied -step <step dir>\n"+
-				"Writes "+upkeepAppliedFileName+": the batches, issue text marks, superseded marks and their\n"+
-				"markdown bytes of the step's "+strconv.Quote(upkeep.AppliedMessage)+" lines.\n"); err != nil {
-			fmt.Fprintf(os.Stderr, "loadgen upkeep-applied: write usage: %v\n", err)
-			os.Exit(1)
-		}
-	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseUsageArgs(fs, args,
+		"usage: loadgen upkeep-applied -step <step dir>\n"+
+			"Writes "+upkeepAppliedFileName+": the batches, issue text marks, superseded marks and their\n"+
+			"markdown bytes of the step's "+strconv.Quote(upkeep.AppliedMessage)+" lines.\n"); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 || *step == "" {

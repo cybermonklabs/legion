@@ -654,18 +654,8 @@ func pgResetStatistics(ctx context.Context, db pgStatsDB) pgStatementsReset {
 	return r
 }
 
-func writeFlagUsage(fs *flag.FlagSet, usage string) error {
-	var defaults strings.Builder
-	output := fs.Output()
-	fs.SetOutput(&defaults)
-	fs.PrintDefaults()
-	fs.SetOutput(output)
-	_, err := fmt.Fprint(output, usage, defaults.String())
-	return err
-}
-
 func runPGStatements(args []string) error {
-	fs := flag.NewFlagSet("pg-statements", flag.ExitOnError)
+	fs := flag.NewFlagSet("pg-statements", flag.ContinueOnError)
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgStatementsFileName+")")
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, the slowest by total time first")
@@ -679,18 +669,12 @@ func runPGStatements(args []string) error {
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
-	fs.Usage = func() {
-		if err := writeFlagUsage(fs,
-			"usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0] [-keep <name>=<text>]... [-ready-file <path>] [-stop-file <path>]\n"+
-				"Resets "+pgStatementsExtension+" at the step's start, samples the lock waits of pg_locks\n"+
-				"until SIGTERM or the stop file, and then writes the window's slowest statements, the ones each\n"+
-				"-keep names and those waits as "+pgStatementsFileName+". Exits 3 when the database has no\n"+
-				pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.\n"); err != nil {
-			fmt.Fprintf(os.Stderr, "loadgen pg-statements: write usage: %v\n", err)
-			os.Exit(1)
-		}
-	}
-	if err := parseArgs(fs, args); err != nil {
+	if err := parseUsageArgs(fs, args,
+		"usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0] [-keep <name>=<text>]... [-ready-file <path>] [-stop-file <path>]\n"+
+			"Resets "+pgStatementsExtension+" at the step's start, samples the lock waits of pg_locks\n"+
+			"until SIGTERM or the stop file, and then writes the window's slowest statements, the ones each\n"+
+			"-keep names and those waits as "+pgStatementsFileName+". Exits 3 when the database has no\n"+
+			pgStatementsExtension+" or a view it can read, 2 for a usage error and 1 for any other failure.\n"); err != nil {
 		return err
 	}
 	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {

@@ -199,10 +199,36 @@ type commandLineForm interface {
 	refusalOf(value string) error
 }
 
+func parseUsageArgs(fs *flag.FlagSet, args []string, usage string) error {
+	var outputErr error
+	fs.Usage = func() {
+		var defaults strings.Builder
+		output := fs.Output()
+		fs.SetOutput(&defaults)
+		fs.PrintDefaults()
+		fs.SetOutput(output)
+		_, outputErr = fmt.Fprint(output, usage, defaults.String())
+	}
+	if err := fs.Parse(args); err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			os.Exit(2)
+		}
+		if outputErr != nil {
+			return fmt.Errorf("write usage: %w", outputErr)
+		}
+		os.Exit(0)
+	}
+	return checkCommandLineForms(fs)
+}
+
 func parseArgs(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	return checkCommandLineForms(fs)
+}
+
+func checkCommandLineForms(fs *flag.FlagSet) error {
 	var refused error
 	fs.VisitAll(func(f *flag.Flag) {
 		if form, ok := f.Value.(commandLineForm); ok && refused == nil {

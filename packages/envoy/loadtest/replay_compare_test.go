@@ -132,16 +132,26 @@ func TestReplaySucceededIDsTrackCompletedActions(t *testing.T) {
 
 func TestTheUsageWriterReportsOutputFailures(t *testing.T) {
 	t.Parallel()
-	if args := flag.Args(); len(args) > 0 {
-		os.Args = append([]string{"loadgen"}, args...)
+	commands := []string{"pg-statements", "stub-embed", "window-statement", "upkeep-applied"}
+	if args := flag.Args(); len(args) > 0 && args[0] == "loadgen-usage-child" {
+		if len(args) != 3 || !slices.Contains(commands, args[1]) ||
+			!slices.Contains([]string{"-h", "-help", "-unknown-flag"}, args[2]) {
+			os.Exit(97)
+		}
+		defer func() {
+			if recover() != nil {
+				os.Exit(97)
+			}
+		}()
+		os.Args = append([]string{"loadgen"}, args[1:]...)
 		main()
-		return
+		os.Exit(97)
 	}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, command := range []string{"pg-statements", "stub-embed", "window-statement", "upkeep-applied"} {
+	for _, command := range commands {
 		for _, tc := range []struct {
 			name     string
 			arg      string
@@ -153,6 +163,7 @@ func TestTheUsageWriterReportsOutputFailures(t *testing.T) {
 			{"help/writable", "-help", os.O_WRONLY, 0},
 			{"help/read-only", "-help", os.O_RDONLY, 1},
 			{"unknown/writable", "-unknown-flag", os.O_WRONLY, 2},
+			{"unknown/read-only", "-unknown-flag", os.O_RDONLY, 2},
 		} {
 			t.Run(command+"/"+tc.name, func(t *testing.T) {
 				file, err := os.OpenFile(filepath.Join(t.TempDir(), "stderr"), os.O_CREATE|tc.openFlag, 0o600)
@@ -164,7 +175,7 @@ func TestTheUsageWriterReportsOutputFailures(t *testing.T) {
 						t.Error(err)
 					}
 				})
-				cmd := exec.CommandContext(t.Context(), self, "-test.run=^TestTheUsageWriterReportsOutputFailures$", "--", command, tc.arg)
+				cmd := exec.CommandContext(t.Context(), self, "-test.run=^TestTheUsageWriterReportsOutputFailures$", "--", "loadgen-usage-child", command, tc.arg)
 				cmd.Stderr = file
 				if err := cmd.Run(); err != nil {
 					var exited *exec.ExitError
@@ -174,6 +185,22 @@ func TestTheUsageWriterReportsOutputFailures(t *testing.T) {
 				}
 				if code := cmd.ProcessState.ExitCode(); code != tc.exit {
 					t.Fatalf("loadgen %s %s with %s stderr exited %d, want %d", command, tc.arg, tc.name, code, tc.exit)
+				}
+				if tc.openFlag != os.O_WRONLY {
+					return
+				}
+				output, err := os.ReadFile(file.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(output, []byte("loadgen "+command+": ")) {
+					t.Errorf("loadgen %s %s went on past its flags: %s", command, tc.arg, output)
+				}
+				if tc.exit == 0 && !bytes.Contains(output, []byte("usage: loadgen "+command+" ")) {
+					t.Errorf("loadgen %s %s did not print its command help: %s", command, tc.arg, output)
+				}
+				if tc.exit == 2 && !bytes.Contains(output, []byte(tc.arg)) {
+					t.Errorf("loadgen %s does not name the unknown flag: %s", command, output)
 				}
 			})
 		}
