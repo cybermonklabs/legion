@@ -3351,7 +3351,7 @@ func crcRequireClosedWithinPoll(t *testing.T, r *Rig, what string, sum native.Ma
 // deposed owner's liveness key, and the touch both land before the window closes.
 func TestMarksVCopy15CR56(t *testing.T) {
 	t.Parallel()
-	t.Run("partition 0 moved onto a replica whose flag is off, then a repair", func(t *testing.T) {
+	if !t.Run("partition 0 moved onto a replica whose flag is off, then a repair", func(t *testing.T) {
 		r := StartRig(t, RigOptions{Partitions: 2})
 		on := r.StartFanout(t, 0, crcRepairOptions(r, "fanout-on", true, CopyHooks{}))
 		r.AwaitMarksOn(t, on)
@@ -3390,8 +3390,10 @@ func TestMarksVCopy15CR56(t *testing.T) {
 			t.Fatalf("marks-repair is %+v, want restored 2 and untouched 2", sum)
 		}
 		crcRequireClosedWithinPoll(t, r, "the first repair", sum, second.WindowStart.Add(r.Settings.RestoredWindow))
-	})
-	t.Run("a takeover midway through a window, an owner's touch before it closes", func(t *testing.T) {
+	}) {
+		return
+	}
+	if !t.Run("a takeover midway through a window, an owner's touch before it closes", func(t *testing.T) {
 		r := StartRig(t, RigOptions{Partitions: 2})
 		window := r.AtScale(t, 4*time.Minute)
 		options := func(holder string) service.Options {
@@ -3436,7 +3438,9 @@ func TestMarksVCopy15CR56(t *testing.T) {
 			last = zero.WindowStart
 		}
 		crcRequireClosedWithinPoll(t, r, "the second repair", sum, last.Add(window))
-	})
+	}) {
+		return
+	}
 	t.Run("an empty repair before any marks flag turns on", func(t *testing.T) {
 		r := StartRig(t, RigOptions{Partitions: 2})
 		snap := fanouttest.SnapshotBucket(t, r.Ops, native.MarksBucket)
