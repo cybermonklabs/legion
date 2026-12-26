@@ -112,6 +112,7 @@ func QueueWrite(b *store.WriteBatch, nodes []Node, tuples []Tuple) {
 		return
 	}
 	RegisterFacts(b, nodes, tuples)
+	queueConversationSources(b, nodes, tuples)
 	mark := int64(0)
 	if len(nodes) > 0 {
 		mark = nextNodeMark()
@@ -258,6 +259,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		return
 	}
 	RegisterWrite(b, write)
+	queueConversationSources(b, write.Nodes, tuples)
 	check.queue(b)
 	queueLensArtifactIDs(b, tuples)
 	changes := changedByRunMarks(b.Run(), write.Nodes, write.changes, tuples)

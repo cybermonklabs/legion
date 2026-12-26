@@ -44,6 +44,7 @@ import {
   requestApprovalCommand,
 } from "./documents";
 import { handoffReadCommand, handoffWriteCommand } from "./handoffs";
+import { checkNodeCommand, requirementCommand } from "./conversation-nodes";
 import {
   claimCommand,
   issueCommand,
@@ -206,6 +207,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_finding: acting(findingCommand),
   dispatch_risk: acting(riskCommand),
   dispatch_constraint: acting(constraintCommand),
+  dispatch_requirement: acting(requirementCommand),
+  dispatch_check: acting(checkNodeCommand),
   dispatch_constraints: acting(constraintsCommand),
   dispatch_pointer: acting(pointerCommand),
   dispatch_lenses: onSession(lensesCommand),

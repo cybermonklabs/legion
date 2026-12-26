@@ -295,7 +295,7 @@ func (s *server) writeNodeStateRoute(w http.ResponseWriter, r *http.Request) {
 				}
 				return nil
 			}
-			if takesTheSettleRule(stored.State, input.State) && !maySettle(proving, stored.MadeBy) {
+			if takesTheSettleRule(stored.State, input.State) && !maySettle(target.kind, proving, stored.MadeBy) {
 				return errorf(apicode.StateNotPermitted,
 					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
 					target.kind, target.address, stored.State, input.State)
@@ -321,7 +321,10 @@ func takesTheSettleRule(held, asked string) bool {
 		asked == graphstore.StateProposed || asked == graphstore.StateSettled)
 }
 
-func maySettle(proving, author model.Actor) bool {
+func maySettle(kind string, proving, author model.Actor) bool {
+	if graphstore.IsConversationNode(kind) {
+		return graphstore.MaySettleConversationNode(proving)
+	}
 	return proving.Credential.Holds(model.ScopePerson) || graphstore.SameAuthor(author, proving)
 }
 
@@ -340,7 +343,10 @@ func (s *server) settleNode(w http.ResponseWriter, r *http.Request) {
 			if stored.State != graphstore.StateProposed {
 				return notProposed(target, stored.State)
 			}
-			if !maySettle(proving, stored.MadeBy) {
+			if !maySettle(target.kind, proving, stored.MadeBy) {
+				if graphstore.IsConversationNode(target.kind) {
+					return errorf(apicode.SettleNotPermitted, "settling %s requires approve", target.address)
+				}
 				return errorf(apicode.SettleNotPermitted,
 					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
 					target.kind, target.address)

@@ -4454,7 +4454,7 @@ type ArtifactReferences struct {
 // own (api's graphNodeRead), never here: this row is the one the whole deployment shares, and an
 // event payload carries it.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,check,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,requirement,result,risk,role,session"`
 	ID             string      `json:"id"`
 	BlockID        string      `json:"block_id,omitempty"`
 	IssueKey       *string     `json:"issue_key,omitempty"`
@@ -4474,6 +4474,8 @@ type GraphNode struct {
 	State          string      `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
 	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
 	Text           string      `json:"text,omitempty"`
+	Revision       string      `json:"revision,omitempty"`
+	Serves         []string    `json:"serves,omitempty"`
 	Pin            *BlockPin   `json:"pin,omitempty"`
 	NamedDocument
 	Frames []GraphFrame `json:"frames,omitempty"`
@@ -4498,9 +4500,10 @@ type GraphFrame struct {
 // no document. A block's excerpt is its parent's text, so a reader of a block node reads the
 // parent's. A parent no reader-specific read named carries none.
 type NodeParent struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Ref  string `json:"ref,omitempty"`
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Ref     string `json:"ref,omitempty"`
+	Removed bool   `json:"removed,omitempty"`
 	NamedDocument
 }
 

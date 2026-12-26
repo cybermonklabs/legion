@@ -165,7 +165,12 @@ import type {
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
+  paths as DispatchV2Paths,
 } from "@legion/contracts/dispatch-api-v2";
+
+type ConversationOperationsPost = DispatchV2Paths["/api/v2/issues/{key}/node-operations"]["post"];
+export type ConversationNodeInput = NonNullable<ConversationOperationsPost["requestBody"]>["content"]["application/json"];
+export type ConversationNodesWritten = ConversationOperationsPost["responses"][200]["content"]["application/json"];
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
   isAttachment,
@@ -2649,6 +2654,15 @@ export class DispatchClient {
       "POST",
       ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
       WRITE_ROWS.writeConstraint,
+      input
+    );
+  }
+
+  async applyConversationNodes(issue: string, input: ConversationNodeInput): Promise<ConversationNodesWritten> {
+    return this.#write(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
+      WRITE_ROWS.conversationNodes,
       input
     );
   }
