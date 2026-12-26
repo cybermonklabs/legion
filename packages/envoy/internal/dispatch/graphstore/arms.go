@@ -45,6 +45,11 @@ func writeArms(b *store.WriteBatch, first int, nodes []Node, tuples []Tuple, cla
 	if err := checkBaseValues(nodes, tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}
+	for _, node := range nodes {
+		if IsConversationNode(node.Kind) {
+			return "", nil, Uncaused{}, ErrConversationState
+		}
+	}
 	if err := refusePointersInArms(tuples, claims); err != nil {
 		return "", nil, Uncaused{}, err
 	}

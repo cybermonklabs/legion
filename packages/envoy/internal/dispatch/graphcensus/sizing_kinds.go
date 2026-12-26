@@ -552,6 +552,18 @@ func storeKinds() []StoreKind {
 			" production writes no risk before this release: its node, its visibility, state and project, its" +
 			" part_of its lens, its heading, early_warning and prevention values, its authored_by, at most two aliases" +
 			" of its author, and one prevented_by",
+	}, {
+		Name: "conversation_requirement", MovedBy: movedWithBlocks, Nodes: 1, Tuples: 116, Assumed: sizingWindowDays,
+		Driver: "assumed at one requirement creation a day until there is production history. The bound includes the" +
+			" base attributes, text, rank, placement, author and aliases, up to six selection facts and 100 served nodes",
+	}, {
+		Name: "conversation_check", MovedBy: movedWithBlocks, Nodes: 1, Tuples: 133, Assumed: sizingWindowDays,
+		Driver: "assumed at one check creation a day until there is production history. The same bound as a requirement" +
+			" includes the seventeen additional writable check fields",
+	}, {
+		Name: "conversation_update", MovedBy: movedWithBlocks, Tuples: 230, Assumed: sizingWindowDays,
+		Driver: "assumed at one typed node update a day until there is production history. The bound accounts for" +
+			" state, text, rank, source, check fields, and a replacement of all 100 served nodes",
 	}}
 }
 

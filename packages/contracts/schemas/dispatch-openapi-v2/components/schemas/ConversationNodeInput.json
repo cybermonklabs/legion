@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "ops": {
+      "items": {
+        "$ref": "#/components/schemas/Operation"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "ops"
+  ],
+  "type": "object"
+}

@@ -1246,14 +1246,17 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"reading":  {tuples: 1, writes: 10 * sizingWindowDays, assumed: true},
 		// No table holds a kind of the lenses child's yet, so each term reads the writes it
 		// is assumed at, and the tuples its writer appends (storeKinds names each writer).
-		"interaction":   {tuples: 11, writes: 10 * sizingWindowDays, assumed: true},
-		"frame":         {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
-		"lens":          {tuples: 11, writes: 2 * sizingWindowDays, assumed: true},
-		"document_move": {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
-		"lens_finding":  {tuples: 8, writes: 10 * sizingWindowDays, assumed: true},
-		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
-		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
-		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
+		"interaction":              {tuples: 11, writes: 10 * sizingWindowDays, assumed: true},
+		"frame":                    {tuples: 1, writes: 500 * sizingWindowDays, assumed: true},
+		"lens":                     {tuples: 11, writes: 2 * sizingWindowDays, assumed: true},
+		"document_move":            {tuples: 1, writes: 1 * sizingWindowDays, assumed: true},
+		"lens_finding":             {tuples: 8, writes: 10 * sizingWindowDays, assumed: true},
+		"lens_kind":                {tuples: 8, writes: 22, assumed: true},
+		"constraint":               {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
+		"risk":                     {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
+		"conversation_requirement": {tuples: 116, writes: sizingWindowDays, assumed: true},
+		"conversation_check":       {tuples: 133, writes: sizingWindowDays, assumed: true},
+		"conversation_update":      {tuples: 230, writes: sizingWindowDays, assumed: true},
 
 		"command_bar_run": {tuples: 7, writes: 10 * sizingWindowDays, assumed: true},
 	}
@@ -1284,6 +1287,17 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	for written, count := range appended {
 		if slices.Contains(countedBy[written], "command_bar_run") {
 			runTuples += count
+		}
+	}
+	for _, term := range []string{"conversation_requirement", "conversation_check", "conversation_update"} {
+		var observed int64
+		for written, count := range appended {
+			if slices.Contains(countedBy[written], term) {
+				observed += count
+			}
+		}
+		if observed == 0 || observed > terms[term].tuples {
+			t.Errorf("%s counted %d observed tuples against a budget of %d", term, observed, terms[term].tuples)
 		}
 	}
 	if budget := terms["command_bar_run"].tuples; runTuples != budget {

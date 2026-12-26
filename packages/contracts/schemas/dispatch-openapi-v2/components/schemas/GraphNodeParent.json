@@ -4,6 +4,9 @@
     "id": {
       "type": "string"
     },
+    "issue_key": {
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },
@@ -15,6 +18,9 @@
     },
     "ref": {
       "type": "string"
+    },
+    "removed": {
+      "type": "boolean"
     }
   },
   "required": [

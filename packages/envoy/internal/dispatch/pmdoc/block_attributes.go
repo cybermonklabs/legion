@@ -32,6 +32,33 @@ func (a BlockAttributes) Has(name string) bool {
 	return ok
 }
 
+func EncodeAuthoredBlockField(kind, name string, value any, held string) (string, error) {
+	definitions, ok := BlockTypeAttributes(kind)
+	definition, known := definitions.Lookup(name)
+	if !ok || !known || definition.Server {
+		return "", fmt.Errorf("attribute %q is not writable on %q", name, kind)
+	}
+	if err := validateAttributeValue(kind, name, definition, value); err != nil {
+		return "", err
+	}
+	encoded, err := encodeTypedAttribute(kind, name, definition, value)
+	if err != nil || encoded == held || createStaged.Load() {
+		return encoded, err
+	}
+	manifest := active.Load()
+	attribute := Element{Kind: AttributeElement, Block: kind, Name: name}
+	if held == "" && manifest.uncreatable[attribute] {
+		return "", uncreatableRefusal(attribute, manifest.versions[attribute].CreatableSince)
+	}
+	if definition.Kind == BlockAttributeEnum {
+		choice := Element{Kind: ChoiceElement, Block: kind, Attribute: name, Name: encoded}
+		if manifest.uncreatable[choice] {
+			return "", uncreatableRefusal(choice, manifest.versions[choice].CreatableSince)
+		}
+	}
+	return encoded, nil
+}
+
 func (a *BlockAttributes) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	opening, err := decoder.Token()

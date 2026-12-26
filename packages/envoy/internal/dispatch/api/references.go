@@ -91,6 +91,14 @@ func (s *server) readReferences(
 		return graphReferencesRead{}, false
 	}
 	who := caller
+	if graphstore.IsConversationNode(query.Kind) {
+		viewer, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
+		who.Viewer = &viewer
+	}
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {

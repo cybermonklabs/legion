@@ -2891,7 +2891,7 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		if !resultsScope && resultsOnlyRequest(r) {
 			return apicode.ResultsOnlyToken, s.resultsRefusal, true
 		}
-		if !approveOnly && approveOnlyRequest(r) {
+		if !approveOnly && approveOnlyRequest(r) && !allowsTypedSettlement(name, r.PathValue("id")) {
 			return apicode.ApproveOnlyToken, s.approveRefusal, true
 		}
 		if delegatedRequest(r) && !delegationAdmitted {

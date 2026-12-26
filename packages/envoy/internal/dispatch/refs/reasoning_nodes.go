@@ -31,11 +31,12 @@ func GoneStandingIssueSQL(kindExpr, idExpr string) string {
 
 func standingIssueSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	address := graphstore.AddressKindSQL(`standing.kind`, `standing.id`)
-	return `(` + standingWalkSQL(`standing`, kindExpr, idExpr, nil) + `
+	owned := `(case when (` + kindExpr + `) in ('requirement','check') then ` + conversationIssueSQL(kindExpr, idExpr) + ` else `
+	return owned + `(` + standingWalkSQL(`standing`, kindExpr, idExpr, nil) + `
 		select ` + issueOfSQL(`standing.kind`, `standing.id`, documentIssue) + `
 		from standing
 		where ` + address + ` not in (` + store.QuoteLiterals(standingKinds) + `)
-		limit 1)`
+		limit 1) end)`
 }
 
 func StandingDocumentSQL(kindExpr, idExpr string) string {
@@ -145,6 +146,8 @@ func spelledDocumentIssueSQL(address string) string {
 }
 
 var standingText = map[string]func(alias, param string) string{
+	graphstore.KindRequirement: conversationTextSQL,
+	graphstore.KindCheck:       conversationTextSQL,
 	graphstore.KindLens: func(alias, param string) string {
 		return `coalesce(nullif(` + alias + `.attributes->>'` + graphstore.AttributeVerdict + `', ''), (
 			` + LensKindSQL(alias, `kind_node.attributes->>'`+graphstore.AttributeWords+`'`, param) + `), '')`
@@ -158,6 +161,8 @@ var standingText = map[string]func(alias, param string) string{
 			alias + `.attributes->>'` + graphstore.AttributeMeasurement + `', '')`
 	},
 }
+
+func conversationTextSQL(alias, _ string) string { return FindingTextSQL(alias) }
 
 func FindingTextSQL(alias string) string {
 	return `coalesce((
