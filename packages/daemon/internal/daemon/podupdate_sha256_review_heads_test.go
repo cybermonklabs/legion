@@ -1,13 +1,19 @@
 package daemon
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -76,5 +82,108 @@ func TestABootReadingGivesAPodBelowTheSHA256ReviewHeadsEntryTheReviewersWait(t *
 	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: sha256ReviewHeadsFakeReason(podUpdatePod)}
 	if err != nil || !slices.Contains(reasons, reason) {
 		t.Fatalf("the boot reading = %+v, %v; want the reason %+v", reasons, err, reason)
+	}
+}
+
+func TestR44TesterWaitingForReviewObjectsOpensItsPodRound(t *testing.T) {
+	t.Parallel()
+	const (
+		task = "check"
+		head = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		pull = 41
+	)
+	entry := api.DaemonAPISHA256ReviewHeads()
+	for _, tc := range []struct {
+		name  string
+		made  sandbox.PodContract
+		waits bool
+	}{
+		{name: "pod below the entry", made: madeAt(entry - 1), waits: true},
+		{name: "pod at the entry", made: madeAt(entry)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: tc.made}})
+			ctx := rig.ctx
+			composer, err := prompts.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.sup.deps.TaskClaim = rig.st.HasTaskClaim
+			rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: podUpdateProject, prompts: composer, appOwners: noAppOwners, runtimeName: "kubernetes"}
+			take, err := rig.st.ReserveTaskTake(ctx, podUpdateIssue, task, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			placement := report.Placement{Workspace: "worktree", PlaceKey: podUpdateIssue + "/" + task,
+				Repository: podUpdateRepo, Revision: head, PullRequest: pull}
+			client := &keyedTaskRoundDispatch{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun}, placement: placement}
+			w := &workflowRuntime{pool: rig.pool, bootStore: rig.st, projectID: podUpdateProject, dispatchProject: "LEGION", dispatch: client, outbox: rig.lane}
+			snapshot := dispatch.WorkflowSnapshot{Issue: podUpdateIssue, Project: "LEGION", Open: true,
+				PullRequests: []dispatch.WorkflowPull{{Repository: podUpdateRepo, Number: pull, Head: head}},
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Current: true,
+					Definition: dispatch.WorkflowTask{ID: task, Agent: task, Role: string(claim.RoleTester),
+						Workspace: &placement.Workspace, Repository: podUpdateRepo, PullRequest: pull}}}}
+			slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+
+			token := mustClaimToken(t, podUpdateIssue, claim.Role(task))
+			rig.tokens[claim.RoleTester] = token
+			rig.rt.ScriptPodRepository(token, podUpdateRepo)
+			pod := awaitedLocator(token, podUpdatePod, 1)
+			wantReason := sha256ReviewHeadsFakeReason(podUpdatePod)
+			if tc.waits {
+				rig.rt.ScriptSpawn(fake.SpawnResult{Err: &runtime.AwaitingPodRound{Pod: pod, Reason: wantReason}})
+			} else {
+				rig.rt.ScriptSpawn(fake.SpawnResult{Locator: pod})
+			}
+			startErr := w.launchSelectedTask(ctx, snapshot, slot)
+			spawns := rig.rt.CallsOf("Spawn")
+			if len(spawns) != 1 {
+				t.Fatalf("tester spawn calls = %d, want one (launch returned %v)", len(spawns), startErr)
+			}
+			if spec := spawns[0].Spec; spec.Role != claim.RoleTester || spec.Checkout.RequestID == "" || spec.Checkout.ReviewHead != head {
+				t.Fatalf("spawn role = %s, checkout = %+v, want a tester with a confirmed checkout at review head %s", spec.Role, spec.Checkout, head)
+			}
+			m, unpin, found, err := rig.sup.MachineOf(ctx, token)
+			if err != nil || !found {
+				t.Fatalf("load the tester's machine: found %t, %v", found, err)
+			}
+			defer unpin()
+			c := m.Claim()
+			if tc.waits {
+				if !errors.Is(startErr, runtime.ErrAwaitingPodRound) || c.Locator != nil || podOf(c.AwaitsPod) != podUpdatePod {
+					t.Fatalf("tester launch answered %v, process = %+v, awaits = %+v, want a wait on pod %s before starting a process",
+						startErr, c.Locator, c.AwaitsPod, podUpdatePod)
+				}
+			} else if startErr != nil || podOf(c.Locator) != podUpdatePod || c.AwaitsPod != nil {
+				t.Fatalf("tester launch answered %v, process = %+v, awaits = %+v, want a process in compatible pod %s",
+					startErr, c.Locator, c.AwaitsPod, podUpdatePod)
+			}
+
+			rig.tick()
+			rig.settleAll()
+			if !slices.ContainsFunc(rig.rt.CallsOf("PodDrift"), func(call fake.Call) bool {
+				return call.Pod.Claim == token && podOf(call.Pod.Locator) == podUpdatePod
+			}) {
+				t.Fatalf("the sweep did not read drift for the tester's pod %s", podUpdatePod)
+			}
+			opened, found, err := rig.st.ReadClaim(ctx, token)
+			if err != nil || !found {
+				t.Fatalf("read the tester's stored claim after the sweep: found %t, %v", found, err)
+			}
+			if !tc.waits {
+				if opened.UpdateRound != "" {
+					t.Fatalf("the compatible pod records update round %q, want none", opened.UpdateRound)
+				}
+				return
+			}
+			if opened.UpdateRound != podUpdateRound || !strings.Contains(opened.UpdateReasons, wantReason) {
+				t.Fatalf("the waiting tester records update round %q for %q, want %q for %q (recorded review head %q)",
+					opened.UpdateRound, opened.UpdateReasons, podUpdateRound, wantReason, opened.ReviewLaunchHead)
+			}
+		})
 	}
 }

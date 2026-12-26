@@ -103,6 +103,97 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 	}
 }
 
+func TestR44StoppedReviewerCannotSettleAfterResume(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		stopAndResume bool
+	}{
+		{name: "uninterrupted"},
+		{name: "stopped_then_resumed", stopAndResume: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
+			setStatus := func(status string) {
+				t.Helper()
+				issue := decodeBody[model.Issue](t, wantStatus(t, "set the team issue to "+status,
+					dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+f.issue.Key,
+						map[string]string{"status": status}, "alice"), http.StatusOK))
+				if issue.Key != f.issue.Key || issue.Status != status {
+					t.Fatalf("updated issue %s has status %q, want %s at %q", issue.Key, issue.Status, f.issue.Key, status)
+				}
+			}
+			setStatus("todo")
+			join := f.take(t, "join", f.team)
+			f.reportJoin(t, join, taskWorkflowHead, taskWorkflowHead)
+			attempt := f.take(t, "review", f.team)
+			reviewer := f.worker(t, "session-reviewer")
+			binding := f.confirmAt(t, attempt, reviewer, taskWorkflowHead)
+			launchPath := "/runs/" + attempt + "/launches/1?task=review"
+			eligible := decodeBody[taskLaunchEligibility](t, wantStatus(t, "authorize the newly confirmed reviewer for first delivery",
+				f.call(t, http.MethodGet, launchPath, reviewer, nil), http.StatusOK))
+			if !eligible.Eligible {
+				t.Fatalf("confirmed reviewer launch %s/1 was ineligible before any stop", attempt)
+			}
+
+			if tc.stopAndResume {
+				setStatus("backlog")
+				setStatus("todo")
+				var transitions []bool
+				if err := f.database.Pool.QueryRow(t.Context(), `
+					select array(
+						select e.stops_work from workflow_task_issue_lifecycle e
+						join workflow_run_launches l on l.issue_key = e.issue_key
+						where l.issue_key = $1 and l.run_id = $2 and l.launch = 1
+							and e.id > l.team_lifecycle_event_id
+						order by e.seq
+					)`, f.issue.Key, attempt).Scan(&transitions); err != nil || !slices.Equal(transitions, []bool{true, false}) {
+					t.Fatalf("team issue %s lifecycle after launch %s/1 = %v, want a stop followed by a resume: %v",
+						f.issue.Key, attempt, transitions, err)
+				}
+			}
+
+			who := decodeBody[whoamiAnswer](t, wantStatus(t, "authenticate the exact bound reviewer",
+				peopleRequest(t, f.routeTour, http.MethodGet, "/api/v1/whoami", reviewer, nil), http.StatusOK))
+			if who.Kind != "agent" || who.Session == nil || *who.Session != reviewer.Token {
+				t.Fatalf("identity = %+v, want the original session %s", who, reviewer.Token)
+			}
+			workflow := f.workflow(t)
+			review := taskAttemptIn(t, workflow, attempt)
+			slot := taskSlotIn(t, workflow, "review")
+			launch := review.LatestLaunch()
+			if !workflow.Open || slot.Attempt != attempt || !slot.LaunchReady || slot.ClosedAt != nil || slot.Cancelled ||
+				!review.Current || review.Decision != "" || review.Report != nil || review.PassStands ||
+				launch == nil || launch.Number != 1 || launch.Session != reviewer.Token || launch.Retired || launch.EndedAt != nil ||
+				launch.Placement == nil || launch.Placement.Revision != taskWorkflowHead {
+				t.Fatalf("want the same current, undecided reviewer launch at %s: open=%t slot=%+v review=%+v",
+					taskWorkflowHead, workflow.Open, slot, review)
+			}
+
+			facts := report.Facts{Summary: "Review pass", Verdict: "pass", Commit: taskWorkflowHead, Body: "{}"}
+			if !tc.stopAndResume {
+				receipt := f.reportFor(t, attempt, binding, reviewer, facts)
+				review := taskAttemptIn(t, f.workflow(t), attempt)
+				if !receipt.ForLaunch(f.issue.Key, attempt, 1, reviewer.Token) || review.Decision != "pass" ||
+					review.Report == nil || review.Report.ID != receipt.ID || !review.PassStands {
+					t.Fatalf("uninterrupted review = %+v, want a standing pass from the confirmed launch: %+v", review, receipt)
+				}
+				return
+			}
+
+			wantStatus(t, "refuse first delivery to the stopped launch after resume",
+				f.call(t, http.MethodGet, launchPath, reviewer, nil), http.StatusConflict)
+			response := f.submit(t, attempt, binding, reviewer, facts)
+			if response.Code != http.StatusConflict {
+				t.Errorf("stopped reviewer report returned %d, want %d: %s", response.Code, http.StatusConflict, response.Body.String())
+			}
+			review = taskAttemptIn(t, f.workflow(t), attempt)
+			if review.Decision != "" || review.Report != nil || review.PassStands {
+				t.Errorf("stopped reviewer changed the current decision: %+v", review)
+			}
+		})
+	}
+}
+
 func TestTaskPlanReviewReportRequiresItsBoundCommit(t *testing.T) {
 	for _, roleType := range []string{"review", "reviewing"} {
 		t.Run(roleType, func(t *testing.T) {
