@@ -131,8 +131,8 @@ function HandoffVersions({
         <div>
           <p role="status">{THREADS_WORDS.handoffs_refresh_failed}</p>
           <Button
-            disabled={isFetching}
             onClick={() => void history.refetch({ cancelRefetch: false })}
+            pending={isFetching}
             variant="secondary-compact"
           >
             {THREADS_WORDS.handoffs_retry}
