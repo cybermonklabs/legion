@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -450,6 +451,123 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	}
 }
 
+func TestResultsStandingKeepsEachRulesNewestResult(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "STAND", "Standing results", "A spec\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+	for range 12 {
+		recordResult(t, handler, issue.Key, resultBody("k1", "fail", headCommit, map[string]any{"failed": 1}))
+	}
+	recordResult(t, handler, issue.Key, resultBody("k2", "pass", headCommit, nil))
+	path := "/api/v1/issues/" + issue.Key + "/results"
+	read := func(query string) (*httptest.ResponseRecorder, issueResults) {
+		t.Helper()
+		res := dispatchRequest(t, handler, http.MethodGet, path+query, nil, "alice")
+		if res.Code != http.StatusOK {
+			t.Fatalf("results %s: %d %s", query, res.Code, res.Body)
+		}
+		return res, decodeBody[issueResults](t, res)
+	}
+	full, all := read("")
+	small, standing := read("?results=standing")
+	first := checkOf(t, all, "k1")
+	kept := checkOf(t, standing, "k1")
+	if len(first.Results) != 12 || first.ResultCount != nil {
+		t.Fatalf("control: wanted twelve results, got %d", len(first.Results))
+	}
+	if kept.ResultCount == nil || *kept.ResultCount != 12 || len(kept.Results) != 1 ||
+		kept.Results[0].ID != first.Results[0].ID || small.Body.Len() >= full.Body.Len() {
+		t.Fatalf("standing returned %d results and %d bytes, default returned %d bytes", len(kept.Results), small.Body.Len(), full.Body.Len())
+	}
+	_, history := read("?check=k1")
+	if len(history.Checks) != 1 || len(checkOf(t, history, "k1").Results) != 12 ||
+		!slices.EqualFunc(first.Results, checkOf(t, history, "k1").Results,
+			func(left, right displaymodel.CheckResult) bool { return left.ID == right.ID }) {
+		t.Fatalf("check history must return only the requested check and all its results: %+v", history)
+	}
+	t.Logf("result response bytes: full=%d standing=%d", full.Body.Len(), small.Body.Len())
+}
+
+func TestResultsStandingKeepsPassStands(t *testing.T) {
+	t.Parallel()
+	check := displaymodel.CheckBlock{
+		PassStands: displaymodel.CheckPassStands{
+			Results:  []string{"by-overall"},
+			Subjects: []model.PassStandsSubject{{Results: []string{"by-subject"}}},
+		},
+		Results: []displaymodel.CheckResult{
+			{ID: "newest", NotCounted: "wrong_commit"},
+			{ID: "newest-counted-retracted", Retracted: &model.CheckResultRetracted{}},
+			{ID: "newest-standing", CheckWordsMoved: new(true)},
+			{ID: "newest-naming-commit", CommitSHA: headCommit},
+			{ID: "newest-at-basis", CommitStands: &model.ResultCommitStands{Answer: model.CommitAtBasis}},
+			{ID: "dropped"},
+			{ID: "by-overall"},
+			{ID: "by-subject"},
+		},
+	}
+	keepStandingResults(&check)
+	var kept []string
+	for _, result := range check.Results {
+		kept = append(kept, result.ID)
+	}
+	want := []string{"newest", "newest-counted-retracted", "newest-standing", "newest-naming-commit", "newest-at-basis", "by-overall", "by-subject"}
+	if !slices.Equal(kept, want) || check.ResultCount == nil || *check.ResultCount != 8 {
+		t.Fatalf("kept %v, want %v and full count of eight", kept, want)
+	}
+}
+
+func TestResultsStandingPropertyFixture(t *testing.T) {
+	var seed uint32 = 0xb917c4
+	next := func() uint32 {
+		seed = 1664525*seed + 1013904223
+		return seed >> 8
+	}
+	const checks = 3000
+	masks := make([]byte, checks)
+	for i := range masks {
+		check := displaymodel.CheckBlock{}
+		for row := range 8 {
+			bits := next()
+			result := displaymodel.CheckResult{
+				CreatedAt: time.Unix(int64(8-row), 0),
+				ID:        strconv.Itoa(row),
+				Verdict:   "pass",
+			}
+			if bits&1 != 0 {
+				result.Verdict = "fail"
+			}
+			if bits&2 != 0 {
+				result.NotCounted = "other_deploy"
+			}
+			if bits&4 != 0 {
+				result.CheckWordsMoved = new(true)
+			}
+			if bits&8 != 0 {
+				result.Retracted = &model.CheckResultRetracted{}
+			}
+			if bits&16 != 0 {
+				result.CommitSHA = strconv.Itoa(int((bits >> 6) & 3))
+			}
+			if bits&32 != 0 {
+				result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
+			}
+			check.Results = append(check.Results, result)
+		}
+		check.PassStands.Results = []string{strconv.Itoa(int(next() & 7))}
+		keepStandingResults(&check)
+		for _, result := range check.Results {
+			row, err := strconv.Atoi(result.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			masks[i] |= 1 << row
+		}
+	}
+	t.Logf("standing-fixture: %s", base64.StdEncoding.EncodeToString(masks))
+}
+
 // A pass that counts a skipped case contradicts itself.
 func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 	t.Parallel()
@@ -553,6 +671,36 @@ func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	standsAt(t, readResults(t, handler, issue.Key), "k1", moved.Result.ID,
 		"a result of a check whose words were restored", model.CommitAtBasis, false)
+}
+
+func TestResultsStandingMayOmitComparisonsWithoutChangingVerdict(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
+		func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "RESS", "acme/widgets", "Standing")
+	owner := "/api/v1/issues/" + issue.Key
+	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+	recorded := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
+		resultBody("k1", "pass", headCommit, nil)))
+	read := func(query string) displaymodel.CheckBlock {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, owner+"/results?results=standing"+query, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", query, response.Code, response.Body)
+		}
+		return checkOf(t, decodeBody[issueResults](t, response), "k1")
+	}
+	with := read("")
+	if len(with.ComparedWith) != 1 || len(with.PassStands.Subjects) != 1 || with.PassStands.Answer != "yes" {
+		t.Fatalf("control: the pass must stand at the fixture head; got %+v", with)
+	}
+	without := read("&comparisons=none")
+	if len(without.ComparedWith) != 0 || len(without.PassStands.Subjects) != 0 ||
+		without.PassStands.Answer != with.PassStands.Answer ||
+		len(without.Results) != 1 || without.Results[0].ID != recorded.Result.ID {
+		t.Fatalf("summary must omit the lists and keep the same pass and evidence, got %+v", without)
+	}
 }
 
 func TestBeforeMergePassStaysCurrentUntilTheCheckChangeIsApproved(t *testing.T) {
@@ -1046,6 +1194,7 @@ type linkedGitHub struct {
 	merged                             map[string]linkedMerge
 	heads                              map[string]int
 	branches                           map[string][]string
+	exactBranches                      map[string]string
 	uninstalled                        []string
 	unminted                           []string
 	mintStatus                         int
@@ -1144,6 +1293,15 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 			return
 		}
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
+		repo, branch := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("branch")
+		head := linked.exactBranches[repo+":"+branch]
+		if head == "" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+branch, head)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		repo, sha := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")
@@ -3191,12 +3349,9 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 	}
 }
 
-// A check CI proves takes no result from any role: a tester's and an implementer's are both
-// refused, 409 CHECK_PROVED_BY_CI naming the block and the check run, and nothing is stored. The
-// refusal comes before the commit is asked of GitHub: the commit here is one the repository does
-// not hold, which would otherwise be refused as RESULT_COMMIT_UNKNOWN. The same call against an
-// ordinary check of the same document is recorded.
-func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
+// A CI-named check takes no agent result without evidence of absence. Unknown pull request
+// evidence refuses every role before checking ordinary commit placement.
+func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
 		map[string]bool{headCommit: true}, func(string, string) string { return "diverged" })
@@ -3210,7 +3365,7 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 		}
 	}
 	if results := checkOf(t, readResults(t, handler, issue.Key), "c1").Results; len(results) != 0 {
-		t.Fatalf("the check CI proves holds %+v, want no result", results)
+		t.Fatalf("c1 holds %+v, want no result", results)
 	}
 	if events := resultEventsOn(t, database, issue.Key); events != 0 {
 		t.Fatalf("the issue holds %d result.recorded events, want none", events)
@@ -3225,7 +3380,7 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 // holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
 // gives a ci_check to a check already holding a result, before any settlement: the results read
 // shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
-// further result. Its sibling, given the same ci_check and holding no result, is CI's. The next
+// further result. Its sibling, given the same ci_check and holding no result, needs proof that its named CI job is absent. The next
 // settlement takes the inert ci_check off the block holding results, with one block.invalid
 // naming the fourth rule, and keeps its sibling's.
 func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -86,86 +87,57 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResultSupersession, error) {
+	pool := s.deps.Store.Pool
+	later, err := readSupersessionPair(ctx, pool, id, annotation, callerProject)
+	if err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+	if later.Supersession != nil {
+		return *later.Supersession, nil
+	}
+	repository, err := s.supersessionRepository(ctx, pool, later)
+	if err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+	if err := s.verifySupersessionBranch(ctx, repository, annotation.LaterContext.Branch, later.CommitSHA); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
 	defer tx.Rollback(ctx)
 
-	result, err := readRetractedResult(ctx, tx, id)
+	// Retractions take the same owner lock. Recheck the pair and its repository after GitHub answers.
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(later.CheckIssueKey)); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+	current, err := readSupersessionPair(ctx, tx, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	if err := refuseRetractionOfUncoveredCheck(ctx, tx, callerProject, result.CheckIssueKey); err != nil {
-		return displaymodel.CheckResultSupersession{}, err
+	if current.Supersession != nil {
+		return *current.Supersession, nil
 	}
-	// Retractions take this same owner lock. Both measurements must be live when the explanation is recorded.
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(result.CheckIssueKey)); err != nil {
-		return displaymodel.CheckResultSupersession{}, err
-	}
-	later, err := readCheckResult(ctx, tx, id)
+	currentRepository, err := s.supersessionRepository(ctx, tx, current)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	if !later.RecordedAt.IsZero() && !later.Actor.Proven {
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionForbidden, "the later measurement must have been recorded by a verified author")
-	}
-	if !independentSupersessionActor(annotation.Actor, later) {
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
-	}
-	earlier, err := scanCheckResult(tx.QueryRow(ctx, checkResultSelect+`
-		where id = $1 and check_artifact_id = $2 and check_block_id = $3`,
-		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return displaymodel.CheckResultSupersession{}, invalidSupersessionPair()
-	}
-	if err != nil {
-		return displaymodel.CheckResultSupersession{}, fmt.Errorf("read the earlier check result: %w", err)
-	}
-	if callerProject != "" {
-		project, private, err := issueProject(ctx, tx, earlier.IssueKey)
-		if err != nil {
-			return displaymodel.CheckResultSupersession{}, err
-		}
-		if project == "" || !access.CredentialCovers(listedCredential(ctx, callerProject), project, private) {
-			return displaymodel.CheckResultSupersession{}, outsideProjectScopeError(callerProject)
-		}
-	}
-	if !sameMeasurementSubject(earlier, later) || !earlier.OrderTime().Before(later.OrderTime()) {
-		return displaymodel.CheckResultSupersession{}, invalidSupersessionPair()
-	}
-	if err := validateSupersessionBranches(earlier, later, annotation); err != nil {
-		return displaymodel.CheckResultSupersession{}, err
-	}
-	if present := later.Supersession; present != nil {
-		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
-			present.EarlierContext == annotation.EarlierContext && present.LaterContext == annotation.LaterContext &&
-			present.LegacyBranchesAttested == annotation.LegacyBranchesAttested &&
-			actorIdentity(present.Actor) == actorIdentity(annotation.Actor) {
-			return *present, nil
-		}
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
-	}
-	var retracted bool
-	err = tx.QueryRow(ctx, `select exists (select 1 from check_result_retractions where result_id in ($1, $2))`, id, earlier.ID).Scan(&retracted)
-	if err != nil {
-		return displaymodel.CheckResultSupersession{}, fmt.Errorf("read the retractions for supersession: %w", err)
-	}
-	if retracted {
-		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
-	}
-	if err := s.verifySupersessionBranch(ctx, tx, later, annotation.LaterContext.Branch); err != nil {
-		return displaymodel.CheckResultSupersession{}, err
+	if !sameMeasurementSubject(later, current) || later.CheckIssueKey != current.CheckIssueKey ||
+		!strings.EqualFold(repository, currentRepository) {
+		return displaymodel.CheckResultSupersession{}, errorf(apicode.ResultSupersessionConflict,
+			"the measurement's subject changed while Dispatch checked the branch; retry the annotation")
 	}
 	if err := tx.QueryRow(ctx, `
 		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by, legacy_branches_attested)
 		values ($1, $2, $3, $4, $5, $6, $7) returning created_at`,
-		id, earlier.ID, annotation.Reason, annotation.EarlierContext, annotation.LaterContext,
+		id, annotation.Supersedes, annotation.Reason, annotation.EarlierContext, annotation.LaterContext,
 		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt); err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(later.CheckIssueKey).event("result.superseded", annotation.Actor, map[string]string{
-		"result_id": later.ID, "supersedes": earlier.ID, "check_block_id": later.CheckBlockID, "commit_sha": later.CommitSHA,
+	event, err := s.appendEvent(ctx, tx, issueOwner(current.CheckIssueKey).event("result.superseded", annotation.Actor, map[string]string{
+		"result_id": current.ID, "supersedes": annotation.Supersedes, "check_block_id": current.CheckBlockID, "commit_sha": current.CommitSHA,
 	}))
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -177,21 +149,93 @@ func (s *server) recordResultSupersession(ctx context.Context, id string, annota
 	return annotation, nil
 }
 
-func (s *server) verifySupersessionBranch(ctx context.Context, q store.Queryer, result displaymodel.CheckResult, branch string) error {
-	repository := result.CommitRepo
-	if repository == nil {
-		var err error
-		repository, err = refs.IssueRepository(ctx, q, result.CheckIssueKey)
+func readSupersessionPair(ctx context.Context, q queryer, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResult, error) {
+	later, err := readCheckResult(ctx, q, id)
+	if err != nil {
+		return displaymodel.CheckResult{}, err
+	}
+	if err := refuseRetractionOfUncoveredCheck(ctx, q, callerProject, later.CheckIssueKey); err != nil {
+		return displaymodel.CheckResult{}, err
+	}
+	if !later.RecordedAt.IsZero() && !later.Actor.Proven {
+		return displaymodel.CheckResult{}, errorf(apicode.ResultSupersessionForbidden, "the later measurement must have been recorded by a verified author")
+	}
+	if !independentSupersessionActor(annotation.Actor, later) {
+		return displaymodel.CheckResult{}, errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
+	}
+	earlier, err := scanCheckResult(q.QueryRow(ctx, checkResultSelect+`
+		where id = $1 and check_artifact_id = $2 and check_block_id = $3`,
+		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return displaymodel.CheckResult{}, invalidSupersessionPair()
+	}
+	if err != nil {
+		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
+	}
+	if callerProject != "" {
+		project, private, err := issueProject(ctx, q, earlier.IssueKey)
 		if err != nil {
-			return err
+			return displaymodel.CheckResult{}, err
+		}
+		if project == "" || !access.CredentialCovers(listedCredential(ctx, callerProject), project, private) {
+			return displaymodel.CheckResult{}, outsideProjectScopeError(callerProject)
 		}
 	}
-	if repository == nil {
-		return errorf(apicode.ResultSupersessionInput, "the measurement has no repository in which to verify the branch")
+	if !sameMeasurementSubject(earlier, later) || !earlier.OrderTime().Before(later.OrderTime()) {
+		return displaymodel.CheckResult{}, invalidSupersessionPair()
 	}
+	if err := validateSupersessionBranches(earlier, later, annotation); err != nil {
+		return displaymodel.CheckResult{}, err
+	}
+	if present := later.Supersession; present != nil {
+		if present.Supersedes == annotation.Supersedes && present.Reason == annotation.Reason &&
+			present.EarlierContext == annotation.EarlierContext && present.LaterContext == annotation.LaterContext &&
+			present.LegacyBranchesAttested == annotation.LegacyBranchesAttested &&
+			actorIdentity(present.Actor) == actorIdentity(annotation.Actor) {
+			return later, nil
+		}
+		return displaymodel.CheckResult{}, errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
+	}
+	var retracted bool
+	err = q.QueryRow(ctx, `select exists (select 1 from check_result_retractions where result_id in ($1, $2))`, id, earlier.ID).Scan(&retracted)
+	if err != nil {
+		return displaymodel.CheckResult{}, fmt.Errorf("read the retractions for supersession: %w", err)
+	}
+	if retracted {
+		return displaymodel.CheckResult{}, errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
+	}
+	return later, nil
+}
+
+func (s *server) supersessionRepository(ctx context.Context, q store.Queryer, result displaymodel.CheckResult) (string, error) {
+	own, err := refs.IssueRepository(ctx, q, result.CheckIssueKey)
+	if err != nil {
+		return "", err
+	}
+	if result.CommitRepo == nil {
+		if own == nil {
+			return "", errorf(apicode.ResultSupersessionInput, "the measurement has no repository in which to verify the branch")
+		}
+		return *own, nil
+	}
+	repo := *result.CommitRepo
+	if own == nil || strings.EqualFold(*own, repo) {
+		return repo, nil
+	}
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, result.CheckIssueKey, delivery.HeadAnswers{}, nil)
+	if err != nil {
+		return "", err
+	}
+	if parentReadThroughOwn(heads, *own, repo) {
+		return *own, nil
+	}
+	return repo, nil
+}
+
+func (s *server) verifySupersessionBranch(ctx context.Context, repository, branch, commit string) error {
 	ctx, cancel := s.clock().WithTimeout(ctx, githubapp.RequestTimeout)
 	defer cancel()
-	contains, err := s.exactResultCommitOnBranch(ctx, *repository, branch, result.CommitSHA)
+	contains, err := s.exactResultCommitOnBranch(ctx, repository, branch, commit)
 	switch {
 	case errors.Is(err, githubapp.ErrNoBranch):
 		return errorf(apicode.ResultSupersessionInput, "the annotation must name an existing branch of the measurement's repository")

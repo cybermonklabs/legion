@@ -1,13 +1,18 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const branchNewestChecks = ":::check{#c9 when=\"after_merge\"}\n" +
@@ -571,7 +576,6 @@ func TestBranchAttestationCannotFillFreshMeasurementBranches(t *testing.T) {
 func TestLegacySupersessionRejectsATagAndPlacesAgainstTheExactBranch(t *testing.T) {
 	t.Parallel()
 	rig := newBranchNewestRig(t)
-	rig.rig.github.shadowBranchWithTag("main", branchNewestX, branchNewestH)
 	fail := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
 		resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1}))
 	pass := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
@@ -580,6 +584,10 @@ func TestLegacySupersessionRejectsATagAndPlacesAgainstTheExactBranch(t *testing.
 		update check_results set recorded_at = null where id in ($1, $2)`, fail.ID, pass.ID); err != nil {
 		t.Fatal(err)
 	}
+	if got := rig.stands(t, "c9"); got.Answer != "unknown" || got.Reason != "pass_and_fail" {
+		t.Fatalf("the unannotated pair must be placed on main before it moves: %+v", got)
+	}
+	rig.rig.github.shadowBranchWithTag("main", branchNewestX, branchNewestH)
 	path := "/api/v2/results/" + pass.ID + "/supersession"
 	const reason = "The gateway repair changed the response from 403 to 429."
 	attest := func(branch string) *httptest.ResponseRecorder {
@@ -608,4 +616,170 @@ func TestLegacySupersessionRejectsATagAndPlacesAgainstTheExactBranch(t *testing.
 	if got := rig.rig.github.comparesOf(branchNewestX, branchNewestC); got == comparesBeforeRead {
 		t.Error("the verdict read did not place the result against the exact branch head")
 	}
+
+	rig.rig.github.mu.Lock()
+	rig.rig.github.heads["main"] = branchNewestH
+	rig.rig.github.carries["main"] = []string{branchNewestH}
+	rig.rig.github.tags["main"] = branchNewestX
+	rig.rig.github.mu.Unlock()
+	if got := rig.stands(t, "c9"); got.Answer == "yes" {
+		t.Errorf("the recovery still stands after main moved off its commit: %+v", got)
+	}
+	if got := rig.rig.github.comparesOf(branchNewestH, branchNewestC); got != 1 {
+		t.Errorf("the verdict checked recovery against the moved head %d times, want once", got)
+	}
+}
+
+func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
+	t.Parallel()
+	rig := newBranchNewestRig(t)
+	fail := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+		resultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"}))
+	pass := recordBranchResultAsPerson(t, rig.rig.handler, rig.issue, "bob",
+		resultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
+
+	reachedGitHub := make(chan struct{})
+	ctx := testwait.Context(t)
+	gate, releaseGitHub := context.WithCancel(ctx)
+	defer releaseGitHub()
+	rig.rig.github.mu.Lock()
+	rig.rig.github.beforeExactBranch = func() {
+		close(reachedGitHub)
+		<-gate.Done()
+	}
+	rig.rig.github.mu.Unlock()
+	pending := startRequest(func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.rig.handler, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession",
+			supersessionBody(fail.ID, "The repaired environment passed the same check."), "alice")
+	})
+	select {
+	case <-reachedGitHub:
+	case <-pending.done:
+		t.Fatalf("annotation finished before checking GitHub: %s", pending)
+	case <-ctx.Done():
+		t.Fatal("the annotation did not reach GitHub")
+	}
+
+	taken, err := store.TryLockOwners(ctx, rig.rig.database.Pool, store.IssueOwner(rig.issue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(taken) != 1 {
+		t.Fatal("the annotation held the issue lock while waiting for GitHub")
+	}
+	requireTaken(t, "retract the earlier result while GitHub is waiting",
+		retractAsPerson(t, rig.rig.handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
+	releaseGitHub()
+	select {
+	case <-pending.done:
+	case <-ctx.Done():
+		t.Fatal("the annotation did not finish after GitHub answered")
+	}
+	if code, _ := refusalOf(t, pending.response); pending.response.Code != http.StatusConflict || code != "RESULT_RETRACTED" {
+		t.Fatalf("annotation of a result retracted during branch verification: %s, want 409 RESULT_RETRACTED", pending)
+	}
+}
+
+func TestDispositionCheckClosesAfterAnIndependentSameHeadRecovery(t *testing.T) {
+	t.Parallel()
+	const check = "delivery-head"
+	const branch = "main"
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "Disposition leaves its agreed check required", `
+:::check{#delivery-head when="default_branch"}
+The disposition preserves the original attempt and all agreed verification.
+:::
+
+:::check{#other-check when="default_branch"}
+A different observation cannot answer the disposition check.
+:::
+`)
+	rig.github.carry(branch, branchNewestC)
+	rig.github.setPull(31, afterMergePull(issue, 31, branchNewestH, "legion/work", branch, branchNewestC, "2026-11-20T12:00:00Z"), 0)
+	writeHeadOnBase(t, rig.database, "acme/widgets", 31, branchNewestH, "merged", issue, branch)
+
+	record := func(actor, id, verdict string) displaymodel.CheckResult {
+		t.Helper()
+		fields := map[string]any{"run_branch": branch, "run": "Run the disposition verification at the delivered revision."}
+		if verdict == "fail" {
+			fields["failed"] = 1
+		}
+		result := recordBranchResultAsPerson(t, rig.handler, issue, actor, resultBody(id, verdict, branchNewestC, fields))
+		if result.Actor.Kind != "user" || result.Actor.ID != actor || !result.Actor.Proven {
+			t.Fatalf("result %s actor = %+v, want the authenticated writer %s", result.ID, result.Actor, actor)
+		}
+		t.Logf("result write accepted: %s %s by %s at %s", verdict, result.ID, actor, result.CommitSHA)
+		return result
+	}
+	record("alice", "other-check", "pass")
+	close := func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+issue+"/status-writes", map[string]any{
+			"status": "done", "expected_sequence": issueLastSeq(t, rig.database, issue), "write_id": uuid.NewString(),
+		}, "alice")
+	}
+	hold := func(reason string) {
+		t.Helper()
+		reply := close()
+		closeCheckRefusal(t, reply, http.StatusConflict, closeCheckNotPassing, reason)
+		closeCheckStatus(t, rig.database, issue, "triage", false)
+		t.Logf("close refused: %d %s", reply.Code, reason)
+	}
+	hold(check + " (no, no_result)")
+	fail := record("alice", check, "fail")
+	hold(check + " (no, fail)")
+	pass := record("bob", check, "pass")
+	hold(check + " (unknown, pass_and_fail)")
+
+	annotate := func(actor, earlier string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := supersessionBody(earlier, "The independent rerun passed after the test environment recovered.")
+		body["earlier_context"] = map[string]string{"branch": branch, "environment": "Original environment"}
+		body["later_context"] = map[string]string{"branch": branch, "environment": "Repaired environment"}
+		return dispatchRequest(t, rig.handler, http.MethodPut, "/api/v2/results/"+pass.ID+"/supersession", body, actor)
+	}
+	if reply := annotate("bob", fail.ID); reply.Code != http.StatusForbidden {
+		t.Fatalf("the recovery writer tried to clear their own result: %d %s, want 403", reply.Code, reply.Body.String())
+	}
+	t.Log("self-clear refused: 403")
+	other := record("alice", "other-check", "pass")
+	if reply := annotate("alice", other.ID); reply.Code != http.StatusBadRequest {
+		t.Fatalf("a result of another check was accepted as the earlier measurement: %d %s, want 400", reply.Code, reply.Body.String())
+	}
+	t.Log("different check refused: 400")
+	before := settledResultsCut(t, rig.database, rig.served)
+	reply := annotate("alice", fail.ID)
+	if reply.Code != http.StatusOK {
+		t.Fatalf("independent same-head annotation: %d %s, want 200", reply.Code, reply.Body.String())
+	}
+	link := decodeBody[displaymodel.CheckResultSupersession](t, reply)
+	if link.Supersedes != fail.ID || !link.Actor.Proven || link.Actor.ID != "alice" || link.LaterContext.Branch != branch {
+		t.Fatalf("annotation = %+v, want independent actor, earlier result and exact branch", link)
+	}
+	t.Logf("independent annotation accepted: %d, %s replaces %s", reply.Code, pass.ID, fail.ID)
+	assertPair := func(results []displaymodel.CheckResult, annotated bool) {
+		t.Helper()
+		if len(results) != 2 || results[0].ID != pass.ID || results[0].Verdict != "pass" ||
+			results[1].ID != fail.ID || results[1].Verdict != "fail" || results[1].Supersession != nil ||
+			results[0].Retracted != nil || results[1].Retracted != nil || (results[0].Supersession != nil) != annotated {
+			t.Fatalf("result history (annotation expected %t) = %+v, want both original verdicts", annotated, results)
+		}
+	}
+	history := dispatchRequest(t, rig.handler, http.MethodGet, withAsOf(t, "/api/v1/issues/"+issue+"/results", before), nil, "alice")
+	requireTaken(t, "read the cut before the annotation", history, http.StatusOK)
+	assertPair(checkOf(t, decodeBody[issueResults](t, history), check).Results, false)
+	current := checkOf(t, readResults(t, rig.handler, issue), check)
+	assertPair(current.Results, true)
+	if current.PassStands.Answer != "yes" || current.PassStands.Commit != branchNewestC ||
+		!slices.Equal(current.PassStands.Results, []string{pass.ID}) {
+		t.Errorf("disposition verdict after annotation: %+v, want yes from the same-head recovery", current.PassStands)
+	}
+	reply = close()
+	if reply.Code != http.StatusOK {
+		t.Errorf("verified close after independent same-head recovery: %d %s, want 200", reply.Code, reply.Body.String())
+		return
+	}
+	closeCheckStatus(t, rig.database, issue, "done", true)
+	t.Logf("verified close accepted: %d, issue %s is done", reply.Code, issue)
+	assertPair(checkOf(t, readResults(t, rig.handler, issue), check).Results, true)
+	t.Logf("history retained after close: pass %s and failure %s, both unretracted", pass.ID, fail.ID)
 }

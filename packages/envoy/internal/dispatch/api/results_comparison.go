@@ -89,7 +89,7 @@ type comparison struct {
 	live         bool
 	program      string
 	deploy       *displaymodel.CheckDeploy
-	exactRefs    map[[2]string]bool
+	exactRefs    map[[3]string]bool
 	deployHolds  model.ResultCommitStands
 	deployReason string
 }
@@ -174,7 +174,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
-	compared.exactRefs = supersessionBranchCommits(*check, compared.live)
+	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 		return err
@@ -210,7 +210,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	for _, result := range check.Results {
 		key := [3]string{repo, basis.Branch, result.CommitSHA}
 		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] ||
-			compared.exactRefs[[2]string{basis.Branch, result.CommitSHA}] {
+			compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
 			continue
 		}
 		if _, answered := c.commits[key]; answered {
@@ -821,7 +821,7 @@ func (c *comparisonReader) onNamedBranch(
 	defaultBranch, read := c.defaultBranchIn(ctx, walked)
 	basis := compared.bases[0]
 	var answer delivery.BranchAnswer
-	if exactRefs[[2]string{basis.Branch, result.CommitSHA}] {
+	if exactRefs[[3]string{strings.ToLower(walked), basis.Branch, result.CommitSHA}] {
 		answer = c.onExactBranch(ctx, walked, basis.Branch, result.CommitSHA)
 	} else {
 		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
@@ -1168,20 +1168,20 @@ func (c *comparisonReader) onExactBranch(ctx context.Context, repo, branch, sha 
 	return answer
 }
 
-func supersessionBranchCommits(check displaymodel.CheckBlock, live bool) map[[2]string]bool {
+func (c *comparisonReader) supersessionBranchCommits(ctx context.Context, check displaymodel.CheckBlock, live bool) map[[3]string]bool {
 	if live || check.When != checkWhenAfterMerge && check.When != checkWhenDefaultBranch {
 		return nil
 	}
-	var commits map[[2]string]bool
+	var commits map[[3]string]bool
 	for _, result := range check.Results {
 		if result.Supersession == nil || result.Retracted != nil {
 			continue
 		}
 		if commits == nil {
-			commits = make(map[[2]string]bool)
+			commits = make(map[[3]string]bool)
 		}
-		link := result.Supersession
-		commits[[2]string{link.LaterContext.Branch, result.CommitSHA}] = true
+		repo := cmp.Or(c.rowRepository(ctx, check.IssueKey, result.CommitRepo), check.Repo)
+		commits[[3]string{strings.ToLower(repo), result.Supersession.LaterContext.Branch, result.CommitSHA}] = true
 	}
 	return commits
 }

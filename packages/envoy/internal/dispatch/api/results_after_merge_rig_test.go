@@ -28,16 +28,17 @@ import (
 const afterMergeProject = "ACME"
 
 type afterMergeGitHub struct {
-	mu         sync.Mutex
-	carries    map[string][]string
-	holds      map[string][]string
-	heads      map[string]string
-	tags       map[string]string
-	failing    []string
-	pulls      map[int]map[string]any
-	pullStatus map[int]int
-	compares   map[string]int
-	pullReads  map[int]int
+	mu                sync.Mutex
+	carries           map[string][]string
+	holds             map[string][]string
+	heads             map[string]string
+	tags              map[string]string
+	failing           []string
+	pulls             map[int]map[string]any
+	pullStatus        map[int]int
+	compares          map[string]int
+	pullReads         map[int]int
+	beforeExactBranch func()
 }
 
 func (g *afterMergeGitHub) carry(branch string, commits ...string) {
@@ -56,7 +57,11 @@ func (g *afterMergeGitHub) exactBranch(w http.ResponseWriter, r *http.Request) {
 	branch := r.PathValue("branch")
 	g.mu.Lock()
 	head := g.branchHead(branch)
+	before := g.beforeExactBranch
 	g.mu.Unlock()
+	if before != nil {
+		before()
+	}
 	if head == "" {
 		http.NotFound(w, r)
 		return

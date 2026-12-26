@@ -73,6 +73,7 @@ type CheckResult struct {
 	RunBranch       string                      `json:"run_branch,omitempty" description:"The branch recorded with the measurement, independent of the branch used to compare its commit."`
 	Observed        string                      `json:"observed"`
 	CommitSHA       string                      `json:"commit_sha"`
+	CarriedFrom     *string                     `json:"carried_from,omitempty" description:"The earlier pull request head of a carried pass."`
 	NegativeControl string                      `json:"negative_control"`
 	Failed          int                         `json:"failed"`
 	Skipped         int                         `json:"skipped"`
@@ -94,6 +95,10 @@ type CheckResult struct {
 	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
 	Supersession    *CheckResultSupersession    `json:"supersession,omitempty"`
 	Currency        string                      `json:"currency,omitempty" enum:"current,older" description:"A compatibility field answered only by GET /api/v1/issues/{key}/results with no ?at=, for dispatch clients older than pi-envoy 17.1.0, which print it beside each result and read none of commit_stands, check_words_moved and retracted; read those instead. current: commit_stands is at_basis, check_words_moved is false and no retraction stands. older: commit_stands is other_commit, or it is at_basis and check_words_moved is true. Left out otherwise (commit_stands unknown, a retracted result at its basis under the check's words now). It is removed once no client older than pi-envoy 17.1.0 is in use."`
+
+	CIAbsent           bool  `json:"-"`
+	CISuperseded       int16 `json:"-"`
+	CISupersedingRunID int64 `json:"-"`
 }
 
 // OrderTime is the insertion time. Historical visibility uses CreatedAt, shared with the event.
@@ -125,11 +130,10 @@ type CheckResultSupersession struct {
 // stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
 // where the block stores no `ci_check` or an empty one. CIRepo is the block's `ci_repo` as
 // written: the repository, owner/repo, whose heads and branches the check applies to, and ""
-// where the block names none. CI is what Dispatch read of the run that `ci_check` names, set only for a
-// check CI proves, and CI.Run is that run's name. Such a check's one result is the one derived
-// from that run. Text is the block's words with each link's text
-// and no link target: every word that writes a URL with a scheme is dropped, and each dispatch://
-// address stays as written; TextTree is the block's own
+// where the block names none. CI describes the selected run of `ci_check`, if any; an agent result
+// for a verified absent job is a recorded result, not a derived CI result. Text is the block's
+// words with each link's text and no link target: every word that writes a URL with a scheme
+// is dropped, and each dispatch:// address stays as written; TextTree is the block's own
 // content whole, links and references kept, as the reader is shown it, present only for a
 // caller that sent `Dispatch-Trees: 1`. Subject is what the check reads, its `subject` as stored:
 // code, production or graph, and "" where the block names none, which reads as code. Program is
@@ -163,6 +167,7 @@ type CheckBlock struct {
 	Version         int                `json:"version"`
 	SHA256          string             `json:"sha256"`
 	Results         []CheckResult      `json:"results"`
+	ResultCount     *int               `json:"result_count,omitempty"`
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
 	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
