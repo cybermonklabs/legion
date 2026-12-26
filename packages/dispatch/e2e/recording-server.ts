@@ -13,10 +13,15 @@ export async function startRecordingServer(): Promise<{
   paths(): readonly string[];
   requests(): readonly RecordedRequest[];
   markerWasWritten(): boolean;
+  setVersion(path: string, body: Uint8Array, headers: Record<string, string>): void;
+  setVersionDisposition(disposition: "attachment" | "inline"): void;
   stop(): Promise<void>;
 }> {
   const seen: RecordedRequest[] = [];
   let markerWritten = false;
+  let version:
+    | { path: string; body: Uint8Array; headers: Record<string, string>; disposition: string }
+    | undefined;
   const linkBody = readFileSync(
     new URL("./fixtures/file-kinds/link-control.html", import.meta.url)
   );
@@ -25,6 +30,14 @@ export async function startRecordingServer(): Promise<{
     seen.push({ method: request.method ?? "", path, time: Date.now() });
     response.setHeader("Access-Control-Allow-Origin", "*");
     response.setHeader("Cache-Control", "no-store");
+    if (version !== undefined && path === version.path && request.method === "GET") {
+      response.sendDate = false;
+      for (const [name, value] of Object.entries(version.headers)) response.setHeader(name, value);
+      response.setHeader("Content-Disposition", version.disposition);
+      response.writeHead(200);
+      response.end(version.body);
+      return;
+    }
     if (path === "/lib.js") {
       response.writeHead(200, { "Content-Type": "text/javascript" });
       response.end('document.getElementById("library").textContent = "Library loaded";');
@@ -56,6 +69,18 @@ export async function startRecordingServer(): Promise<{
     paths: () => seen.map((entry) => entry.path),
     requests: () => seen,
     markerWasWritten: () => markerWritten,
+    setVersion: (path, body, headers) => {
+      version = {
+        path,
+        body,
+        headers,
+        disposition: headers["content-disposition"] ?? "attachment",
+      };
+    },
+    setVersionDisposition: (disposition) => {
+      if (version === undefined) throw new Error("the synthetic version is not configured");
+      version.disposition = disposition;
+    },
     stop: () => {
       const stopped = Promise.withResolvers<void>();
       server.close((error) => (error === undefined ? stopped.resolve() : stopped.reject(error)));

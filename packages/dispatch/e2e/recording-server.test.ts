@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 
 import { startRecordingServer } from "./recording-server";
 
