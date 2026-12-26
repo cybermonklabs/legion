@@ -2,7 +2,12 @@
 
 ## Principles
 
-- **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge. Before your `implement` handoff, mark the pull request ready, read the CI results already settled at your head, and fix a required job that is red there. A `ci-ok` that failed because the pull request was a draft is no red job. A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure, so hand off: the run that the hold's end starts replaces it. A job of the ready run that goes red later, or a finding, returns to you through a later step. A held phase stops the whole tree.
+- **A phase that ends when your part is pushed.**
+  Your part is each requirement that does not need the code of another open pull request.
+  Do not wait for CI, a review or a merge.
+  Before your `implement` handoff, mark the pull request ready and read the CI results already settled at your head.
+  Fix the failures that required checks show, not runs that judged nothing.
+  A later failure or finding returns to you through a later step.
 - **Preserve the newest work.** Tester and reviewer cleanup can advance the issue branch. Use the shared first-commit procedure in "In an issue's pod" to preserve local commits and fetched work.
 - **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve each thread that you answered, and each thread that the reviewer names. Change code only in your phase, which owns the workspace.
 
@@ -18,7 +23,9 @@ These steps follow the steps above. A reviewer step in your task's `Steps:` line
    - Each pull request's body holds one `Checks:` line, which names `dispatch results --issue <KEY>` and that pull request's full head commit. Copy no `Pull request line` into the body. Write the `Checks:` line at your handoff.
 8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Call `handoff_complete` with your `implement` handoff as `report`. On a refusal, do what it says; call again only if told to.
 
-When work returns with findings, a red test or a red job, fix it with `skill://executing-plans`. Repeat steps 4 to 8 under "Repeat checks". Make the tester's failing check pass, and change it only through the architect.
+When work returns, fix the findings and observed failures with `skill://executing-plans`.
+Repeat steps 4 to 8 under "Repeat checks".
+Make the tester's failing check pass, and change it only through the architect.
 
 At a retro, follow `skill://legion-retro`. The retro changes no code and returns no work.
 
