@@ -276,6 +276,7 @@ var silentRefusals = []string{
 	"record Postgres.PutStanding",
 	"record Postgres.PutStandingNotingGatewayClass",
 	"record Postgres.PutSubmittedReview",
+	"record Postgres.PutTaskSteps",
 	"record Postgres.QueueAdmissionBlock",
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
@@ -293,6 +294,7 @@ var silentRefusals = []string{
 	"record Postgres.StartSubmittedReview",
 	"record Postgres.StopTask",
 	"record Postgres.TakeSignOff",
+	"record Postgres.TaskRan",
 	"record Postgres.WithdrawDefect",
 	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
@@ -380,7 +382,6 @@ var silentEmpty = []string{
 	"store Store.IssuesClaims",
 	"store Store.IssuesClaimsTx",
 	"store Store.IssuesReleasedForWait",
-	"store Store.ScanConversations",
 }
 
 func methodCalls(pkg string, receiver any) map[string]readCall {

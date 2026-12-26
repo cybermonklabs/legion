@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -833,6 +834,100 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 		t.Fatalf("the tester's processes outlived its stop: its beat moved from %s to %s while the reviewer's beats went on for half a second", stopped, again)
 	}
 	f.role("reviewer").stop(2)
+}
+
+func TestCredentialReplayUpdatesOnlyTheRunningSlotsOwnFiles(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	f := newFleet(t, waitBound(t), "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		if err := os.WriteFile(filepath.Join(f.rolesDir, role, RoleGHDir, "hosts.yml"), []byte(role+"-first"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+		keys := filepath.Join(f.rolesDir, ".broker-keys", role)
+		if err := os.MkdirAll(keys, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"key.pem": role + "-key\n", "enrollment": role + "-enrollment"} {
+			if err := os.WriteFile(filepath.Join(keys, name), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	siblingKeys := filepath.Join(f.rolesDir, ".broker-keys", "reviewer")
+	siblingBefore := filesUnder(t, siblingKeys)
+	siblingGH := filepath.Join(f.rolesDir, "reviewer", RoleGHDir)
+	ghBefore := filesUnder(t, siblingGH)
+	siblingProjection := filepath.Join(f.rolesDir, RoleCredentialsDir, "reviewer", RoleLauncherDir, LauncherTokenFile)
+	if err := os.MkdirAll(filepath.Dir(siblingProjection), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(siblingProjection, []byte("reviewer-projected-token"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	tester := f.role("tester")
+	const probe = `
+set -eu
+read_files() {
+  cat "$1" || return
+  printf '\n'
+  cat "$5" "$6" || return
+  test ! -e "$2" && test ! -e "$3" && test ! -e "$4" && test ! -e "$7" && test ! -e "$8"
+}
+snapshot() {
+  dest="$1"
+  shift
+  if ! read_files "$@" > "$dest.tmp"; then
+    printf 'missing own files or visible sibling files' > "$dest.tmp"
+  fi
+  mv "$dest.tmp" "$dest"
+}
+snapshot /tmp/before "$@"
+while [ ! -e /tmp/refresh ]; do /bin/sleep 0.01; done
+snapshot /tmp/after "$@"
+`
+	start := shimwire.LauncherStart{ID: "start", Generation: 1, Argv: []string{
+		"/bin/sh", "-c", probe, "probe", filepath.Join(f.fixed, RoleGHDir, "hosts.yml"),
+		filepath.Join(f.rolesDir, "reviewer", RoleGHDir, "hosts.yml"),
+		filepath.Join(f.rolesDir, "reviewer", RoleLauncherDir, LauncherTokenFile),
+		siblingProjection,
+		filepath.Join(f.fixed, RoleAgentSecretsDir, "key.pem"),
+		filepath.Join(f.fixed, RoleAgentSecretsDir, "enrollment"),
+		filepath.Join(siblingKeys, "key.pem"),
+		filepath.Join(siblingKeys, "enrollment"),
+	}}
+	if got := tester.start(start); !got.OK {
+		t.Fatalf("start tester: %v", got.Error)
+	}
+	if got := f.waitForRoleFile(f.roleTmp("tester", "before")); got != "tester-first\ntester-key\ntester-enrollment" {
+		t.Fatalf("running tester read %q before refresh, want its first GitHub file, key and enrollment only", got)
+	}
+	tokenPath := filepath.Join(f.rolesDir, "tester", RoleLauncherDir, LauncherTokenFile)
+	tokenBefore, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := shimwire.Raw{Type: shimwire.TypeLauncherRefreshGitHub, JSON: []byte(
+		`{"type":"launcher_refresh_github","id":"refresh","role":"reviewer","gh":{"hosts.yml":"tester-second"}}`,
+	)}
+	if answer, ok := tester.answer(refresh).(shimwire.LauncherRefreshGitHubResult); !ok || !answer.OK || answer.ID != "refresh" {
+		t.Fatalf("refresh answer %+v, want the tester's launcher to acknowledge the update", answer)
+	}
+	if after, err := os.Stat(tokenPath); err != nil || !os.SameFile(tokenBefore, after) || !tokenBefore.ModTime().Equal(after.ModTime()) {
+		t.Errorf("the running slot's GitHub refresh rewrote its launcher token: %v", err)
+	}
+	if err := os.WriteFile(f.roleTmp("tester", "refresh"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ghAfter := filesUnder(t, siblingGH); !maps.Equal(ghBefore, ghAfter) {
+		t.Fatal("the tester's refresh changed the sibling's GitHub files")
+	}
+	if got := f.waitForRoleFile(f.roleTmp("tester", "after")); got != "tester-second\ntester-key\ntester-enrollment" {
+		t.Fatalf("the same running tester read %q after refresh, want its new GitHub file and unchanged keys only", got)
+	}
+	if siblingAfter := filesUnder(t, siblingKeys); !maps.Equal(siblingBefore, siblingAfter) {
+		t.Fatal("the sibling's broker key or enrollment changed after the tester refreshed")
+	}
 }
 
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
