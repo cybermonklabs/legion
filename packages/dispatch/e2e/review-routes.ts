@@ -201,6 +201,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    layers: ["scan"],
+    name: "issue-file-csv",
+    path: (seed) => `/issues/${seed.issue}/artifacts/metrics-csv`,
+    pattern: "/issues/:key/*",
+    ready: (page) => [page.getByRole("columnheader", { name: /score/ })],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "issue-activity",
     path: (seed) => `/issues/${seed.issue}/activity`,

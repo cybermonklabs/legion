@@ -50,6 +50,12 @@ test("names empty or extra columns and pads a short row", () => {
   });
 });
 
+test("a sparse table keeps short rows short while naming every column", () => {
+  const result = tableColumns(["a", "b"], [["one"], ["two", "2", "extra"]], false);
+  expect(result.header).toEqual(["a", "b", "Column 3"]);
+  expect(result.rows).toEqual([["one"], ["two", "2", "extra"]]);
+});
+
 test("an unclosed quote names its physical opening row", () => {
   expect(parseDelimited('name,note\nfirst,ok\nsecond,"unterminated\ncontinued', ",")).toEqual({
     ok: false,
