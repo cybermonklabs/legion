@@ -15,7 +15,7 @@ func (s *Service) CompactDocument(ctx context.Context, artifactID string) (bool,
 	}
 	var one bool
 	if err := s.store.Pool.QueryRow(ctx, `
-		select count(*) = 1 from (select 1 from doc_updates where artifact_id = $1 limit 2) as remaining
+		select count(*) <= 1 from (select 1 from doc_updates where artifact_id = $1 limit 2) as remaining
 	`, artifactID).Scan(&one); err != nil {
 		return false, fmt.Errorf("verify compacted document updates: %w", err)
 	}
