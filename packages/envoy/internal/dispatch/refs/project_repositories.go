@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -28,7 +29,9 @@ const PullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\
 // repository the App is installed on nowhere and the project does not own; and
 // delivery_pull_requests, the merged ones), and each one an issue of the project links
 // (PullRequestURLPattern).
-var projectRepositoriesQuery = `
+func projectRepositoriesQuery() string {
+	projectReposOnce.Do(func() {
+		projectReposSQL = `
 	with recursive subjects as (select key from issues where project_key = $1), ` + IssueRepoTerms + `
 	select i.key, lower(` + IssueRepoResolved + `), ` + IssueRepoTooDeep + `
 	from issues i ` + IssueRepoJoin + `
@@ -47,6 +50,14 @@ var projectRepositoriesQuery = `
 		join issues i on i.key = l.issue_key
 		cross join lateral (select regexp_match(l.url, '` + PullRequestURLPattern + `') as part) link
 	where i.project_key = $1 and link.part is not null and link.part[2] not in ('.', '..')`
+	})
+	return projectReposSQL
+}
+
+var (
+	projectReposOnce sync.Once
+	projectReposSQL  string
+)
 
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those
@@ -59,7 +70,7 @@ var projectRepositoriesQuery = `
 // chain the walk could not finish makes the whole read an error with no list: a shorter one would
 // be a wrong answer about what the project owns.
 func ProjectRepositories(ctx context.Context, q store.Queryer, project string) ([]string, error) {
-	rows, err := q.Query(ctx, projectRepositoriesQuery, project)
+	rows, err := q.Query(ctx, projectRepositoriesQuery(), project)
 	if err != nil {
 		return nil, fmt.Errorf("read the repositories of %s: %w", project, err)
 	}
