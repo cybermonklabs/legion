@@ -21,9 +21,8 @@
 
 - **CI evidence:** When CI proves a check, set `ci_check` to the pull request check's name, not its run ID. Exclude `ci-ok`.
   When the CI check has `when="before_merge"`, also exclude test jobs, test legs (for example, `test-arm64 (3)`) and `private-names`.
-  - Pull request CI builds the affected targets it selects from the Bazel graph. It runs affected tests with short or moderate timeouts and no `external` tag.
-    The merge group or merge bot's train runs all required tests before merge.
-    `.github/workflows/ci.yaml` skips its `private-names` job on pull requests.
+  - A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
+    The `private-names` job runs in a separate workflow.
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
   - For a test's own result, set `run` in the Verification check to `bazel test` on its label at the pull request head.
     Use the configuration from `CONTRIBUTING.md`. Specify execution in the issue pod.

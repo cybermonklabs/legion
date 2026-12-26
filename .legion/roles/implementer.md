@@ -32,7 +32,8 @@ Test prompt, skill and task-agent behavior, not their wording.
 
 - A control pull request is not meant to merge. When opening it, state its purpose after `Control:` in the body.
 
-- **CI lanes:** Pull request CI runs only reached tests with short or moderate timeouts and no `external` tag. See `.github/ci-notes/ci-job-targets.md`, “The pull-request selection”. The merge group or merge bot's train runs every required test before merging. `.github/workflows/ci.yaml` keeps its `private-names` job off pull request runs.
+- **CI lanes:** A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
+  See `docs/testing/running-tests-with-bazel.md` for selection and exclusions. The `private-names` job runs in a separate workflow.
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
   - For a `before_merge` `ci_check` in the issue's Verification document, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`), `private-names` and `ci-ok`.
   - If Verification needs a test result, use the Envoy CI exception above when it applies. Otherwise run `bazel test` on the test's label at the head. If the pod cannot run it, use `"$LEGION_REMOTE_TEST"` as described above.
