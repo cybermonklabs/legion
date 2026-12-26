@@ -19,10 +19,7 @@ import (
 )
 
 var (
-	sessionGroupMissingRefusal = apicode.Refusal{Condition: apicode.SessionGroupMissing, Code: apicode.SessionGroupNotFound}
 	goingRequestMissingRefusal = apicode.Refusal{Condition: apicode.GoingRequestMissing, Code: apicode.GoingRequestNotFound}
-	deployRunMissingRefusal    = apicode.Refusal{Condition: apicode.DeployRunMissing, Code: apicode.DeployRunNotFound}
-	runIDMalformedRefusal      = apicode.Refusal{Condition: apicode.RunIDMalformed, Code: apicode.RunIDInput}
 )
 
 var (
@@ -36,24 +33,7 @@ var (
 	goingAskerNamesNobodyRefusal    = apicode.Refusal{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody}
 	goingWordsBlankRefusal          = apicode.Refusal{Condition: apicode.GoingWordsBlank, Code: apicode.GoingInput}
 	bodyProjectMalformedRefusal     = apicode.Refusal{Condition: apicode.BodyProjectMalformed, Code: apicode.InvalidProject}
-	sessionGroupInvalidRefusal      = apicode.Refusal{Condition: apicode.SessionGroupInvalid, Code: apicode.SessionGroupInput}
-	sessionAlreadyGroupedRefusal    = apicode.Refusal{Condition: apicode.SessionAlreadyGrouped, Code: apicode.SessionInGroup}
-	sessionGroupNameHeldRefusal     = apicode.Refusal{Condition: apicode.SessionGroupNameHeld, Code: apicode.SessionGroupNameTaken}
-	sessionGroupNameTitledRefusal   = apicode.Refusal{Condition: apicode.SessionGroupNameTitled, Code: apicode.SessionGroupNameIsSessionTitle}
 )
-
-func sessionGroupWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append(more, sessionGroupInvalidRefusal, sessionAlreadyGroupedRefusal, sessionGroupNameHeldRefusal, sessionGroupNameTitledRefusal)
-}
-
-var deliveryUnconfiguredRefusal = apicode.Refusal{Condition: apicode.DeliveryUnconfigured, Code: apicode.DeliveryNotConfigured}
-
-const sessionGroupText = "The Delivery page " +
-	"shows it as the Parent agent of every pull request whose first session it holds. Any signed-in person or " +
-	"agent writes one, a bearer naming its session in actor, and no event is appended; a credential scoped to " +
-	"one project is refused, since a group belongs to none."
-
-func v2SessionGroupIDs() *idRoute { return &idRoute{Reason: "a Delivery session group id"} }
 
 type agentsV2Query struct {
 	pageQuery
@@ -205,7 +185,14 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
 	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
+	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
+	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
+	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
+	"(off by default), adds there, as a row of kind issue, an issue that is "+
+	"not itself a hit, where the issue meets status=, author=, from and to and q writes no \"phrase\", -word "+
+	"or OR, since the issue's own text is not read to test it against them; where one or more of those "+
+	"documents are on the page, the issue's snippet is the matched passage of the highest-ranked of them on "+
+	"the page, not its title. A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
@@ -412,29 +399,6 @@ func (s *server) listDashboardBuildsV2(w http.ResponseWriter, r *http.Request) {
 		builds[index] = dashboardBuildV2{Entry: entry, Serving: entry == s.deps.DashboardEntry}
 	}
 	WriteJSON(w, http.StatusOK, pageOf(builds, v2Query[dashboardBuildsV2Query](r).pageQuery))
-}
-
-func (s *server) createSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	s.createDeliverySessionGroupFrom(w, r, v2Body[createDeliverySessionGroupInput](r))
-}
-
-func (s *server) requireSessionGroupV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "session group", `select exists (select 1 from delivery_session_groups where id = $1::uuid)`,
-		errorf(apicode.SessionGroupNotFound, "no session group %s", id))
-}
-
-func (s *server) deleteSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
-		return
-	}
-	s.deleteDeliverySessionGroupAs(w, r, v2Body[actorInput](r))
-}
-
-func (s *server) updateSessionGroupV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireSessionGroupV2(w, r, r.PathValue("id")) {
-		return
-	}
-	s.updateDeliverySessionGroupFrom(w, r, v2Body[updateDeliverySessionGroupInput](r))
 }
 
 func (s *server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {

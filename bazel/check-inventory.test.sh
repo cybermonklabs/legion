@@ -9,15 +9,15 @@ source "$script_dir/sh/test-lib.sh"
 work=$(mktemp -d)
 trap 'chmod -R u+w -- "$work"; rm -rf -- "$work"' EXIT
 root=$work/candidate
-export STUB_LOG=$work/commands TMPDIR="$work/tmp #1"
+export STUB_LOG=$work/commands RULE_LOG=$work/rules TMPDIR="$work/tmp #1"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-mkdir -p "$root/bazel" "$TMPDIR"
+mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
 
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-cache=shared command=
+cache=shared command= format= query_file=
 for arg in "$@"; do
   case $arg in
     --bazelrc=*)
@@ -25,6 +25,8 @@ for arg in "$@"; do
 print(shlex.split(open(sys.argv[1]).read(), comments=True)[1].removeprefix("--repo_contents_cache="))' "${arg#*=}")
       ;;
     --repo_contents_cache=*) cache=${arg#*=} ;;
+    --output=*) format=${arg#*=} ;;
+    --query_file=*) query_file=${arg#*=} ;;
     -*) ;;
     *) command=${command:-$arg} ;;
   esac
@@ -36,25 +38,74 @@ if [[ $cache != shared && ! -d $cache ]]; then
   chmod a-w "$cache/repository/read-only"
 fi
 if [[ $command == query ]]; then
-  printf '{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test"}}\n'
+  [[ $format == streamed_jsonproto && $(<"$query_file") == '//...' ]]
+  read -r _ version < bazel/query-input.py
+  printf '{"type":"RULE","rule":{"name":"//a:%s_test","ruleClass":"sh_test"}}\n' "$version"
 fi
 STUB
 chmod +x "$work/bazel"
 
+cat > "$work/inventory-bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if (( $# == 2 )) && [[ ( $1 == build && $2 == //bazel/bun:typescript ) || ( $1 == info && $2 == bazel-bin ) ]]; then
+  cd "$GITHUB_WORKSPACE"
+  exec "$LEGION_TARGET_BAZEL" "$@"
+fi
+exec "$LEGION_INVENTORY_BAZEL" "$@"
+STUB
+chmod +x "$work/inventory-bazel"
+
+printf '# base\n' > "$root/bazel/query-input.py"
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
-"$BAZEL" build //a:tool
-printf '{"file":"","message":"%s build //a:tool failed"}\n' "$BAZEL" > "$LEGION_INVENTORY_FINDINGS"
+[[ $# == 2 && $1 == --rules && -s $2 ]]
+query_file=$(mktemp)
+printf '//...\n' > "$query_file"
+"$BAZEL" --batch --output_base="$query_file-output" query --output=streamed_jsonproto "--query_file=$query_file" >/dev/null
+"$BAZEL" build //bazel/bun:typescript
+"$BAZEL" info bazel-bin
+: > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
-exit 1
 INVENTORY
-
 git -C "$root" init -q
 git -C "$root" config user.email test@example.com
 git -C "$root" config user.name test
 git -C "$root" add -A
-git -C "$root" commit -q -m base
+git -C "$root" commit -q -m "base without saved comparison graph support"
+old_base=$(git -C "$root" rev-parse HEAD)
+
+cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
+#!/usr/bin/env bash
+set -euo pipefail
+rules= base_rules=
+while (( $# )); do
+  case $1 in
+    --rules) rules=$2 ;;
+    --base-rules) base_rules=$2 ;;
+    *) exit 2 ;;
+  esac
+  shift 2
+done
+python3 - "$rules" "$base_rules" >> "$RULE_LOG" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+def label(path):
+    return json.loads(Path(path).read_text())["rule"]["name"]
+
+print(Path.cwd().name, label(sys.argv[1]), label(sys.argv[2]), sep="\t")
+PY
+"$BAZEL" build //bazel/bun:typescript
+"$BAZEL" info bazel-bin
+printf '{"file":"","message":"%s build //bazel/bun:typescript failed"}\n' "$BAZEL" > "$LEGION_INVENTORY_FINDINGS"
+echo "test inventory: complete"
+exit 1
+INVENTORY
+
+git -C "$root" commit -q -am "base with saved comparison graph support"
 base=$(git -C "$root" rev-parse HEAD)
 
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
@@ -64,25 +115,46 @@ set -euo pipefail
 : > "$LEGION_INVENTORY_FINDINGS"
 echo "test inventory: complete"
 INVENTORY
+printf '# candidate\n' > "$root/bazel/query-input.py"
 git -C "$root" commit -q -am "change the checker"
+printf '# dirty\n' > "$root/bazel/query-input.py"
 
+: > "$STUB_LOG"
+: > "$RULE_LOG"
 status=0
-output=$(BAZEL=$work/bazel LEGION_BASE_SHA=$base bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 
 commands() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $2 }' "$STUB_LOG" | LC_ALL=C sort | paste -sd ' ' -; }
 caches() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $3 }' "$STUB_LOG" | LC_ALL=C sort -u; }
+scratch_cache() { [[ $1 == "$TMPDIR/"* ]] && echo true || echo false; }
 
 echo "case: a change to a checker file"
-check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build query")"
-check "the candidate's graph query and checker both run Bazel" "$(is "$(commands candidate)" "build query")"
-check "the base checker runs Bazel in the candidate's snapshot" "$(is "$(commands head-tree)" build)"
-check "each Bazel command of the base tree names one contents cache of its own" \
-  "$(contains "$(caches base-tree)" "^$TMPDIR/[^/]*/base-repo-contents$")"
+check "the base tree's graph query and checker both run Bazel" "$(is "$(commands base-tree)" "build info query")"
+check "the current checker runs in the candidate checkout without querying again" "$(is "$(commands candidate)" build)"
+check "the candidate's snapshot is queried and replayed" "$(is "$(commands head-tree)" "build info query")"
+check "both replays read the committed graphs for their own tree and the comparison base" \
+  "$(is "$(LC_ALL=C sort "$RULE_LOG")" $'base-tree\t//a:base_test\t//a:base_test\nhead-tree\t//a:candidate_test\t//a:base_test')"
+check "the base tree's contents cache is in scratch" "$(scratch_cache "$(caches base-tree)")"
 check "the base tree names no second contents cache" "$(is "$(caches base-tree | wc -l)" 1)"
 check "the candidate names the shared contents cache" "$(is "$(caches candidate)" shared)"
 check "the candidate's snapshot names the shared contents cache" "$(is "$(caches head-tree)" shared)"
 check "a finding that names Bazel is the same finding in both trees" "$(is "$status" 0)"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+echo "case: the historical checker uses the trusted compiler and queries its own comparison graph"
+: > "$STUB_LOG"
+status=0
+output=$(GITHUB_WORKSPACE="$work/trusted" LEGION_TARGET_BAZEL="$work/bazel" \
+  LEGION_INVENTORY_BAZEL="$work/bazel" BAZEL="$work/inventory-bazel" LEGION_BASE_SHA="$old_base" \
+  bash "$root/bazel/check-inventory.sh" --legacy 2>&1) || status=$?
+check "both replays build and find the compiler in the trusted checkout" "$(is "$(commands trusted)" "build build info info")"
+check "the comparison capture and replay both run a graph query" "$(is "$(commands base-tree)" "query query")"
+check "the comparison queries use a contents cache in scratch" "$(scratch_cache "$(caches base-tree)")"
+check "the comparison queries do not also use the shared cache" "$(is "$(caches base-tree | wc -l)" 1)"
+check "legacy mode does not run the current candidate checker" "$(is "$(commands candidate)" "")"
+check "the historical check completes without new findings" "$(is "$status" 0)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh"
