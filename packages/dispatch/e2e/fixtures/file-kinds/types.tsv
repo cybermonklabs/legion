@@ -7,4 +7,10 @@ log.txt	text/plain	c-text
 change.patch	application/octet-stream	c-text
 latin1.txt	text/plain	c-text
 utf8.txt	text/plain	c-text
+metrics.csv	text/csv	c-table
+metrics-v2.csv	text/csv	c-everywhere
+metrics.tsv	text/tab-separated-values	c-table
+broken.csv	text/csv	c-table
+table.json	application/json	c-logged-table
+rows-are-objects.json	application/json	c-logged-table
 not-a-table.json	application/json	c-logged-table
