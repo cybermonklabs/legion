@@ -22,7 +22,6 @@ const (
 	reportPath = "example.com/legion/report"
 )
 
-// rawLine is one line of the file a recorded run writes.
 type rawLine struct {
 	Kind    string   `json:"kind"`
 	Base    uint64   `json:"base"`
@@ -57,8 +56,6 @@ func copyInto(t *testing.T, dir, from string) {
 	}
 }
 
-// fixtureModule is a module that holds the rewritten fixtures and the hooks they call, which are the
-// sources of rechook and rectest as they stand.
 func fixtureModule(t *testing.T) string {
 	t.Helper()
 	module := t.TempDir()
@@ -113,8 +110,6 @@ func decodeIDs(t *testing.T, encoded string) []uint64 {
 	return ids
 }
 
-// recorded reads the raw files of one run: what each test executed, what each test's result was,
-// what ran under no test, and how many declarations of each package carry no mark.
 func recorded(t *testing.T, dir string) (map[string][]string, map[string]string, []string, map[string]int) {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -167,7 +162,6 @@ func recorded(t *testing.T, dir string) (map[string][]string, map[string]string,
 	return tests, results, slices.Compact(unattributed), holes
 }
 
-// goTool runs the go command in a module, with the raw directory a run records into or none.
 func goTool(t *testing.T, module, raw string, args ...string) ([]byte, error) {
 	t.Helper()
 	goBin, err := exec.LookPath("go")
@@ -308,9 +302,6 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 			t.Errorf("%s ran before any test and is not in %v", id, unattributed)
 		}
 	}
-	// Tight carries //go:nosplit, so the rewriter leaves it without a mark, and TestRefused runs it:
-	// no record of the run names it, and only the package's count says that a record can name less
-	// than its test ran.
 	for _, id := range []string{runPath + ".Tight", runPath + "._#run.go#0"} {
 		if slices.Contains(unattributed, id) {
 			t.Errorf("%s carries no mark and is recorded", id)

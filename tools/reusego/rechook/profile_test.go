@@ -13,11 +13,6 @@ import (
 	"time"
 )
 
-// A profile is a gzipped protocol buffer, and the reader of it that the pprof tool uses is not in
-// the standard library, so these tests read the fields they ask about out of the wire form:
-// Profile.sample 2, Profile.location 4, Profile.function 5, Profile.string_table 6,
-// Sample.location_id 1, Sample.label 3, Label.key 1, Label.str 2, Location.id 1, Location.line 4,
-// Line.function_id 1, Function.id 1 and Function.name 2.
 type profile struct {
 	strings   []string
 	functions map[uint64]string
@@ -30,7 +25,6 @@ type sample struct {
 	locations []uint64
 }
 
-// stacks are the functions of each sample that carries that label.
 func (p *profile) stacks(key, value string) [][]string {
 	var held [][]string
 	for _, s := range p.samples {
@@ -154,8 +148,6 @@ func (p *profile) text(at uint64) string {
 	return p.strings[at]
 }
 
-// fields reads each field of one message, giving the field number, its wire type, the value of a
-// varint field and the bytes of a length-delimited one.
 func fields(data []byte, each func(number, wire int, value uint64, held []byte) error) error {
 	for at := 0; at < len(data); {
 		key, size := binary.Uvarint(data[at:])
@@ -213,8 +205,6 @@ func packed(data []byte, each func(uint64)) error {
 	return nil
 }
 
-// burn holds a goroutine on the processor, in a function of its own so that a CPU profile names
-// it, until the record it marks has samples.
 func burn(until time.Time) int {
 	held := 0
 	for at := 0; ; at++ {
@@ -277,8 +267,6 @@ func TestAGoroutineProfileOfARecordedTestCarriesItsLabel(t *testing.T) {
 	t.Fatalf("the goroutines the record labelled are %v, and the one it started is parked in park", held)
 }
 
-// park holds a goroutine that the test started, so a goroutine profile shows the label it
-// inherited on a stack of its own.
 func park(parked chan<- struct{}, release <-chan struct{}) {
 	close(parked)
 	<-release
