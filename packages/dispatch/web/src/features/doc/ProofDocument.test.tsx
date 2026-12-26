@@ -914,8 +914,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const openCompose = () => {
     const compose = margin.current?.composes.get(artifact.id);
-    if (compose?.open === undefined) throw new Error("expected an open compose");
-    return { ...compose.open, seq: compose.seq };
+    if (compose?.open?.anchor === undefined) throw new Error("expected an open anchored compose");
+    return { anchor: compose.open.anchor, kind: compose.open.kind, seq: compose.seq };
   };
   const sendOpenCompose = () => {
     const { anchor, kind } = openCompose();
