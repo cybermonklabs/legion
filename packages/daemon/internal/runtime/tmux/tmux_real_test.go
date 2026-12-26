@@ -789,6 +789,61 @@ func panePid(t *testing.T, loc runtime.Locator) int {
 	return inc.pid
 }
 
+func TestRealTmuxReleaseStopsDetachedWriter(t *testing.T) {
+	t.Parallel()
+	setsid, err := exec.LookPath("setsid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writes := filepath.Join(dir, "writes")
+	pidFile := filepath.Join(dir, "pid")
+	script := shellprefix.Word(setsid) + " /bin/sh -c " + shellprefix.Word(
+		`trap '' HUP TERM; echo "$$" >"$1"; while :; do date +%s%N >>"$2"; sleep 0.05; done`) +
+		" sh " + shellprefix.Word(pidFile) + " " + shellprefix.Word(writes) +
+		" </dev/null >/dev/null 2>&1 & exec /bin/sleep 60"
+	r := newRig(t, func(o *Options) {
+		o.Launchers = ompOnly(shellprefix.Word("/bin/sh") + " -c " + shellprefix.Word(script) + " sh")
+	})
+	ctx := testwait.Context(t)
+	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-20", "LEGION-20", claim.RoleArchitect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.stream.await(t, loc.Claim)
+	writer := testwait.Until(t, "detached process to publish its pid", paced(costlyPace, func() (int, bool) {
+		data, _ := os.ReadFile(pidFile)
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+		return pid, pid > 1
+	}))
+	t.Cleanup(func() { _ = syscall.Kill(-writer, syscall.SIGKILL) })
+	writing := func() (int, bool) {
+		raw, _ := os.ReadFile(writes)
+		lines := strings.Count(string(raw), "\n")
+		return lines, lines >= 2
+	}
+	testwait.Until(t, "the detached writer to write repeatedly before release", paced(costlyPace, writing))
+	if err := r.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	awaitGone(t, r.rt, loc, "release")
+	after, _ := writing()
+	limit := time.NewTimer(350 * time.Millisecond)
+	defer limit.Stop()
+	tick := time.NewTicker(costlyPace)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if now, _ := writing(); now > after {
+				t.Fatalf("detached writer appended %d lines after release returned and the pane was gone", now-after)
+			}
+		case <-limit.C:
+			return
+		}
+	}
+}
+
 func procCmdline(pid int) []string {
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
@@ -1025,8 +1080,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	}
 
 	before := len(r.recorded())
-	if err := r.rt.Suspend(ctx, loc); err != nil {
-		t.Fatalf("Suspend: %v", err)
+	if err := r.rt.Stop(ctx, loc); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 	if hasKillPane(r.recorded()[before:]) {
 		t.Errorf("a graceful stop killed the pane")
@@ -1344,9 +1399,9 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 	if probeErr != nil || obs.Kind != runtime.Uncertain || !strings.Contains(obs.Detail, "cannot verify pane %1: list-panes -t %1 timed out") {
 		t.Errorf("Probe on a hung server = %+v, %v; want uncertain naming the timeout", obs, probeErr)
 	}
-	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Suspend(ctx, loc) })
+	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Stop(ctx, loc) })
 	if suspendErr == nil || !strings.Contains(suspendErr.Error(), "cannot verify pane %1") {
-		t.Errorf("Suspend on a hung server = %v, want a refusal", suspendErr)
+		t.Errorf("Stop on a hung server = %v, want a refusal", suspendErr)
 	}
 	hung.returning(t, r, "the release on the hung server", func() { releaseErr = r.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}) })
 	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "cannot verify pane %1") {
@@ -1684,8 +1739,8 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 				t.Errorf("Probe = %+v, want not_recorded_process: %s", obs, tc.detail)
 			}
 			before := len(r.recorded())
-			if err := r.rt.Suspend(ctx, tc.loc); err != nil {
-				t.Errorf("Suspend: %v", err)
+			if err := r.rt.Stop(ctx, tc.loc); err != nil {
+				t.Errorf("Stop: %v", err)
 			}
 			if err := r.rt.Release(ctx, runtime.Known{Claim: tc.loc.Claim, Locator: &tc.loc}); err != nil {
 				t.Errorf("Release: %v", err)
@@ -2075,7 +2130,7 @@ func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
 	if err := r.rt.Release(ctx, runtime.Known{Claim: worker.Claim, Locator: &worker}); err == nil {
 		t.Fatal("the worker's release succeeded with no pane lookup")
 	}
-	if err := r.rt.Suspend(ctx, root); err == nil {
+	if err := r.rt.Stop(ctx, root); err == nil {
 		t.Fatal("the root's suspend succeeded with no pane lookup")
 	}
 	r.rt.run = run
