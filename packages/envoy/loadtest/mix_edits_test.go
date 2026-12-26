@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -33,6 +34,13 @@ const editRoute = "POST /api/v1/artifacts/{id}/edits"
 
 func newEditTestServer(t *testing.T, database *store.Store, deferBlocks int) http.Handler {
 	t.Helper()
+	handler, stop := newStoppableEditTestServer(t, database, deferBlocks)
+	t.Cleanup(stop)
+	return handler
+}
+
+func newStoppableEditTestServer(t *testing.T, database *store.Store, deferBlocks int) (http.Handler, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
 	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("edit-test-signing-key"), nil)}
@@ -45,18 +53,21 @@ func newEditTestServer(t *testing.T, database *store.Store, deferBlocks int) htt
 	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{Store: database, Identity: ident, Docs: docSvc, Events: broker, AgentTokens: tokens})
 	if err != nil {
 		cancel()
+		_ = docSvc.Shutdown(context.Background())
 		t.Fatalf("api.NewDeps: %v", err)
 	}
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux
+	var once sync.Once
+	return mux, func() {
+		once.Do(func() {
+			cancel()
+			bg.Wait()
+			if err := docSvc.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown docs service: %v", err)
+			}
+		})
+	}
 }
 
 func editTestCall(t *testing.T, handler http.Handler, method, path, person string, body any) (int, []byte) {

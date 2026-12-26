@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -9,12 +10,12 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
-	"syscall"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,8 @@ import (
 const pgStatementsExtension = "pg_stat_statements"
 
 const pgLockInterval = 2 * time.Second
+
+const pgActivityInterval = time.Minute
 
 const pgTopStatements = 50
 
@@ -50,20 +53,94 @@ type pgLockWaitGroup struct {
 }
 
 type pgStatementsOut struct {
-	Database           string            `json:"database"`
-	ServerVersion      string            `json:"server_version"`
-	Extension          string            `json:"extension"`
-	ExtensionVersion   string            `json:"extension_version"`
-	StartedAt          time.Time         `json:"started_at"`
-	EndedAt            time.Time         `json:"ended_at"`
-	WindowS            float64           `json:"window_s"`
-	Statements         []rankedStatement `json:"statements"`
-	StatementsPartial  bool              `json:"statements_partial"`
-	LockSamples        int               `json:"lock_samples"`
-	LockSampleFailures int               `json:"lock_sample_failures"`
-	LockIntervalS      float64           `json:"lock_interval_s"`
-	LockWaitSource     string            `json:"lock_wait_source"`
-	LockWaits          []pgLockWaitGroup `json:"lock_waits"`
+	Database             string                 `json:"database"`
+	ServerVersion        string                 `json:"server_version"`
+	Extension            string                 `json:"extension"`
+	ExtensionVersion     string                 `json:"extension_version"`
+	StartedAt            time.Time              `json:"started_at"`
+	EndedAt              time.Time              `json:"ended_at"`
+	WindowS              float64                `json:"window_s"`
+	Statements           []rankedStatement      `json:"statements"`
+	StatementsPartial    bool                   `json:"statements_partial"`
+	LockSamples          int                    `json:"lock_samples"`
+	LockSampleFailures   int                    `json:"lock_sample_failures"`
+	LockIntervalS        float64                `json:"lock_interval_s"`
+	LockWaitSource       string                 `json:"lock_wait_source"`
+	LockWaits            []pgLockWaitGroup      `json:"lock_waits"`
+	IO                   *pgIOWindow            `json:"io"`
+	HotSet               *pgHotSet              `json:"hot_set,omitempty"`
+	MeaningGraphs        *pgMeaningGraphsWindow `json:"meaning_graphs,omitempty"`
+	DatabaseBytes        *int64                 `json:"database_bytes"`
+	SharedBuffersBytes   *int64                 `json:"shared_buffers_bytes"`
+	Extensions           []pgExtension          `json:"extensions"`
+	Activity             *pgActivityWindow      `json:"activity"`
+	SearchStatements     *pgSearchStatements    `json:"search_statements,omitempty"`
+	QueueCount           *pgQueueCount          `json:"queue_count"`
+	QueueCountStatements []rankedStatement      `json:"queue_count_statements"`
+}
+
+type pgExtension struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type pgActivityWindow struct {
+	IntervalS float64            `json:"interval_s"`
+	Samples   []pgActivitySample `json:"samples"`
+	Failures  int                `json:"failures"`
+}
+
+type pgActivitySample struct {
+	At      time.Time      `json:"at"`
+	Active  int            `json:"active"`
+	Waiting map[string]int `json:"waiting"`
+}
+
+type pgSearchStatements struct {
+	Patterns   []string          `json:"patterns"`
+	Statements []rankedStatement `json:"statements"`
+}
+
+type pgMeaningGraphsWindow struct {
+	Start meaningGraphsReading `json:"start"`
+	End   meaningGraphsReading `json:"end"`
+}
+
+type pgIOWindow struct {
+	TrackIOTiming   bool        `json:"track_io_timing"`
+	ReadBytesSource string      `json:"read_bytes_source"`
+	Rows            []pgIODelta `json:"rows"`
+	Totals          pgIOTotals  `json:"totals"`
+	ClientBackend   pgIOTotals  `json:"client_backend"`
+	Relation        pgIOTotals  `json:"relation"`
+}
+
+type pgIODelta struct {
+	BackendType string  `json:"backend_type"`
+	Object      string  `json:"object"`
+	Context     string  `json:"context"`
+	Reads       int64   `json:"reads"`
+	ReadTimeMs  float64 `json:"read_time_ms"`
+	ReadBytes   *int64  `json:"read_bytes"`
+}
+
+type pgIOTotals struct {
+	Reads      int64   `json:"reads"`
+	ReadTimeMs float64 `json:"read_time_ms"`
+	ReadBytes  *int64  `json:"read_bytes"`
+}
+
+type pgHotSet struct {
+	At         time.Time        `json:"at"`
+	Relations  []pgRelationSize `json:"relations"`
+	TotalBytes int64            `json:"total_bytes"`
+	Missing    []string         `json:"missing"`
+}
+
+type pgRelationSize struct {
+	Name       string `json:"name"`
+	Bytes      int64  `json:"bytes"`
+	TotalBytes int64  `json:"total_bytes"`
 }
 
 type pgSizeOut struct {
@@ -88,6 +165,18 @@ type pgLockSample struct {
 	Waits []pgLockObservation
 }
 
+type pgIOReading struct {
+	BackendType, Object, Context string
+	Reads                        int64
+	ReadTimeMs                   float64
+	ReadBytes                    *int64
+}
+
+type pgRelationSizeReading struct {
+	Name              string
+	Bytes, TotalBytes *int64
+}
+
 type pgStatsDB interface {
 	database(ctx context.Context) (string, error)
 	serverVersion(ctx context.Context) (string, error)
@@ -97,6 +186,15 @@ type pgStatsDB interface {
 	statementsDealloc(ctx context.Context) (int64, error)
 	lockWaits(ctx context.Context, waitstart bool) ([]pgLockObservation, error)
 	databaseSize(ctx context.Context) (int64, error)
+	statIO(ctx context.Context, bytesSource string) ([]pgIOReading, error)
+	ioTiming(ctx context.Context) (bool, error)
+	relationSizes(ctx context.Context, names []string) ([]pgRelationSizeReading, error)
+	meaningGraphs(ctx context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error)
+	extensions(ctx context.Context) ([]pgExtension, error)
+	sharedBuffers(ctx context.Context) (int64, error)
+	activity(ctx context.Context) (pgActivitySample, error)
+	tableExists(ctx context.Context, name string) (bool, error)
+	queueCount(ctx context.Context) (int64, error)
 	close()
 }
 
@@ -124,6 +222,18 @@ func (d *pgxStatsDB) serverVersion(ctx context.Context) (string, error) {
 	var v string
 	err := d.conn.QueryRow(ctx, `select current_setting('server_version')`).Scan(&v)
 	return v, err
+}
+
+func (d *pgxStatsDB) tableExists(ctx context.Context, name string) (bool, error) {
+	var held bool
+	err := d.conn.QueryRow(ctx, `select to_regclass($1) is not null`, name).Scan(&held)
+	return held, err
+}
+
+func (d *pgxStatsDB) queueCount(ctx context.Context) (int64, error) {
+	var n int64
+	err := d.conn.QueryRow(ctx, queueCountQuery).Scan(&n)
+	return n, err
 }
 
 func (d *pgxStatsDB) extensionVersion(ctx context.Context, name string) (string, error) {
@@ -163,7 +273,7 @@ func (d *pgxStatsDB) windowStatements(ctx context.Context) ([]pgStatementReading
 	var out []pgStatementReading
 	for rows.Next() {
 		var r pgStatementReading
-		if err := rows.Scan(&r.QueryID, &r.Calls, &r.TotalExecTime, &r.Rows, &r.SharedBlksRead, &r.SharedBlksHit, &r.Query); err != nil {
+		if err := rows.Scan(&r.QueryID, &r.Calls, &r.TotalExecTime, &r.Rows, &r.SharedBlksRead, &r.SharedBlksHit, &r.SharedBlkReadTime, &r.Query); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -198,6 +308,171 @@ func (d *pgxStatsDB) databaseSize(ctx context.Context) (int64, error) {
 	var size int64
 	err := d.conn.QueryRow(ctx, `select pg_catalog.pg_database_size(current_database())`).Scan(&size)
 	return size, err
+}
+
+func (d *pgxStatsDB) statIO(ctx context.Context, bytesSource string) ([]pgIOReading, error) {
+	bytes := "null::bigint"
+	switch bytesSource {
+	case pgIOReadBytes:
+		bytes = "read_bytes::bigint"
+	case pgIOOpBytes:
+		bytes = "(coalesce(reads, 0) * op_bytes)::bigint"
+	}
+	rows, err := d.conn.Query(ctx, `select backend_type, object, context, coalesce(reads, 0), coalesce(read_time, 0), `+bytes+`
+from pg_catalog.pg_stat_io`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pgIOReading
+	for rows.Next() {
+		var r pgIOReading
+		if err := rows.Scan(&r.BackendType, &r.Object, &r.Context, &r.Reads, &r.ReadTimeMs, &r.ReadBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (d *pgxStatsDB) ioTiming(ctx context.Context) (bool, error) {
+	var setting string
+	err := d.conn.QueryRow(ctx, `show track_io_timing`).Scan(&setting)
+	return setting == "on", err
+}
+
+func (d *pgxStatsDB) relationSizes(ctx context.Context, names []string) ([]pgRelationSizeReading, error) {
+	rows, err := d.conn.Query(ctx, `select u.name, pg_catalog.pg_relation_size(r.oid), pg_catalog.pg_total_relation_size(r.oid)
+from unnest($1::text[]) with ordinality as u(name, i)
+cross join lateral (select pg_catalog.to_regclass(u.name) as oid) r
+order by u.i`, names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []pgRelationSizeReading
+	for rows.Next() {
+		var r pgRelationSizeReading
+		if err := rows.Scan(&r.Name, &r.Bytes, &r.TotalBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (d *pgxStatsDB) meaningGraphs(ctx context.Context, bounds map[string]meaningBound) (meaningGraphsReading, error) {
+	return readMeaningGraphs(ctx, d.conn, bounds)
+}
+
+func (d *pgxStatsDB) extensions(ctx context.Context) ([]pgExtension, error) {
+	rows, err := d.conn.Query(ctx, `select extname, extversion from pg_catalog.pg_extension order by extname`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []pgExtension{}
+	for rows.Next() {
+		var e pgExtension
+		if err := rows.Scan(&e.Name, &e.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (d *pgxStatsDB) sharedBuffers(ctx context.Context) (int64, error) {
+	var bytes int64
+	err := d.conn.QueryRow(ctx, `select pg_catalog.pg_size_bytes(pg_catalog.current_setting('shared_buffers'))`).Scan(&bytes)
+	return bytes, err
+}
+
+func (d *pgxStatsDB) activity(ctx context.Context) (pgActivitySample, error) {
+	rows, err := d.conn.Query(ctx, `select coalesce(wait_event_type, ''), count(*)::int from pg_catalog.pg_stat_activity
+where state = 'active' and pid <> pg_catalog.pg_backend_pid()
+group by 1`)
+	if err != nil {
+		return pgActivitySample{}, err
+	}
+	defer rows.Close()
+	s := pgActivitySample{At: time.Now().UTC(), Waiting: map[string]int{}}
+	for rows.Next() {
+		var kind string
+		var n int
+		if err := rows.Scan(&kind, &n); err != nil {
+			return pgActivitySample{}, err
+		}
+		s.Active += n
+		if kind != "" {
+			s.Waiting[kind] = n
+		}
+	}
+	return s, rows.Err()
+}
+
+const (
+	pgIOReadBytes = "read_bytes"
+	pgIOOpBytes   = "op_bytes"
+)
+
+func pgIOBytesSource(cols []string) string {
+	switch {
+	case slices.Contains(cols, pgIOReadBytes):
+		return pgIOReadBytes
+	case slices.Contains(cols, pgIOOpBytes):
+		return pgIOOpBytes
+	}
+	return ""
+}
+
+func summarizePGIO(start, end []pgIOReading, bytesSource string, timing bool) pgIOWindow {
+	type key struct{ backendType, object, context string }
+	base := make(map[key]pgIOReading, len(start))
+	for _, r := range start {
+		base[key{r.BackendType, r.Object, r.Context}] = r
+	}
+	w := pgIOWindow{TrackIOTiming: timing, ReadBytesSource: bytesSource, Rows: []pgIODelta{}}
+	if bytesSource != "" {
+		w.Totals.ReadBytes, w.ClientBackend.ReadBytes, w.Relation.ReadBytes = new(int64(0)), new(int64(0)), new(int64(0))
+	}
+	for _, e := range end {
+		s := base[key{e.BackendType, e.Object, e.Context}]
+		d := pgIODelta{BackendType: e.BackendType, Object: e.Object, Context: e.Context,
+			Reads: e.Reads - s.Reads, ReadTimeMs: e.ReadTimeMs - s.ReadTimeMs}
+		if d.Reads == 0 {
+			continue
+		}
+		if bytesSource != "" {
+			d.ReadBytes = new(derefOr(e.ReadBytes) - derefOr(s.ReadBytes))
+		}
+		w.Rows = append(w.Rows, d)
+		totals := []*pgIOTotals{&w.Totals}
+		if d.BackendType == "client backend" {
+			totals = append(totals, &w.ClientBackend)
+		}
+		if d.Object == pgIORelationObject {
+			totals = append(totals, &w.Relation)
+		}
+		for _, t := range totals {
+			t.Reads += d.Reads
+			t.ReadTimeMs += d.ReadTimeMs
+			if d.ReadBytes != nil {
+				*t.ReadBytes += *d.ReadBytes
+			}
+		}
+	}
+	slices.SortStableFunc(w.Rows, func(a, b pgIODelta) int { return cmp.Compare(b.Reads, a.Reads) })
+	return w
+}
+
+const pgIORelationObject = "relation"
+
+func derefOr(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 func pgLockWaitsQuery(waitstart bool) string {
@@ -304,11 +579,18 @@ func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLo
 }
 
 type pgStatementsOptions struct {
-	top         int
-	interval    time.Duration
-	window      time.Duration
-	windowStart func() (time.Time, bool)
-	lg          *log.Logger
+	top              int
+	interval         time.Duration
+	activityInterval time.Duration
+	window           time.Duration
+	windowStart      func() (time.Time, bool)
+	hotSet           []string
+	searchStatements []*regexp.Regexp
+	meaningGraphs    map[string]meaningBound
+	pg               string
+	counting         context.Context
+	queued           chan<- pgQueueCount
+	lg               *log.Logger
 }
 
 func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOptions) (pgStatementsOut, error) {
@@ -343,6 +625,11 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if waitstart {
 		out.LockWaitSource = "pg_locks.waitstart"
 	}
+	ioCols, err := db.relationColumns(setup, "pg_stat_io")
+	if err != nil {
+		return out, err
+	}
+	bytesSource := pgIOBytesSource(ioCols)
 	cancel()
 
 	if err := untilWindowStart(ctx, opt.windowStart, opt.interval); err != nil {
@@ -359,16 +646,61 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if err != nil {
 		return out, err
 	}
+	startIO, err := db.statIO(edge, bytesSource)
+	if err != nil {
+		return out, err
+	}
+	startTiming, err := db.ioTiming(edge)
+	if err != nil {
+		return out, err
+	}
+	if opt.hotSet != nil {
+		if out.HotSet, err = readPGHotSet(edge, db, opt.hotSet); err != nil {
+			return out, err
+		}
+	}
+	if opt.meaningGraphs != nil {
+		out.MeaningGraphs = &pgMeaningGraphsWindow{Start: meaningGraphsAt(edge, db, opt.meaningGraphs)}
+	}
+	size, err := db.databaseSize(edge)
+	if err != nil {
+		return out, err
+	}
+	buffers, err := db.sharedBuffers(edge)
+	if err != nil {
+		return out, err
+	}
+	out.DatabaseBytes, out.SharedBuffersBytes = &size, &buffers
+	if out.Extensions, err = db.extensions(edge); err != nil {
+		return out, err
+	}
 
 	start := time.Now()
 	until := start.Add(365 * 24 * time.Hour)
 	if opt.window > 0 {
 		until = start.Add(opt.window)
 	}
+	sampler, counting, to, queued := &queueSampler{}, ctx, until, make(chan pgQueueCount, 1)
+	sent := chan<- pgQueueCount(queued)
+	if opt.counting != nil {
+		counting, to, sent = opt.counting, start.Add(365*24*time.Hour), opt.queued
+	}
+	go func() { sent <- sampler.loop(counting, opt.pg, start, to, opt.lg) }()
 	samples := make([]pgLockSample, 0, 1024)
+	out.Activity = &pgActivityWindow{IntervalS: opt.activityInterval.Seconds(), Samples: []pgActivitySample{}}
+	nextActivity := start
 	out.LockSampleFailures = poll(ctx, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
 		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
 		defer cancel()
+		if now := time.Now(); !now.Before(nextActivity) {
+			nextActivity = now.Add(opt.activityInterval)
+			if s, err := db.activity(read); err != nil {
+				out.Activity.Failures++
+				opt.lg.Printf("pg-statements activity: %v", err)
+			} else {
+				out.Activity.Samples = append(out.Activity.Samples, s)
+			}
+		}
 		waits, err := db.lockWaits(read, waitstart)
 		if err != nil {
 			return err
@@ -378,6 +710,9 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	})
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
+	if opt.counting == nil {
+		out.QueueCount = new(<-queued)
+	}
 
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
@@ -389,12 +724,51 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	if err != nil {
 		return out, err
 	}
+	endIO, err := db.statIO(end, bytesSource)
+	if err != nil {
+		return out, err
+	}
+	endTiming, err := db.ioTiming(end)
+	if err != nil {
+		return out, err
+	}
+	if opt.meaningGraphs != nil {
+		out.MeaningGraphs.End = meaningGraphsAt(end, db, opt.meaningGraphs)
+	}
+	out.IO = new(summarizePGIO(startIO, endIO, bytesSource, startTiming && endTiming))
 	ranked, partial := topStatementsByIncrease(startStatements, endStatements, endDealloc > startDealloc, opt.top)
 	out.Statements = append(out.Statements, ranked...)
 	out.StatementsPartial = partial
+	if opt.searchStatements != nil {
+		out.SearchStatements = &pgSearchStatements{Statements: matchingStatements(startStatements, endStatements, opt.searchStatements)}
+		for _, re := range opt.searchStatements {
+			out.SearchStatements.Patterns = append(out.SearchStatements.Patterns, re.String())
+		}
+	}
+	out.QueueCountStatements = matchingStatements(startStatements, endStatements, []*regexp.Regexp{queueCountStatement})
 	out.EndedAt = time.Now().UTC()
 	out.WindowS = out.EndedAt.Sub(out.StartedAt).Seconds()
+	if opt.counting != nil {
+		out.QueueCount = new(sampler.through(out.EndedAt))
+	}
 	return out, nil
+}
+
+func readPGHotSet(ctx context.Context, db pgStatsDB, names []string) (*pgHotSet, error) {
+	h := &pgHotSet{At: time.Now().UTC(), Relations: []pgRelationSize{}, Missing: []string{}}
+	sizes, err := db.relationSizes(ctx, names)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range sizes {
+		if s.Bytes == nil || s.TotalBytes == nil {
+			h.Missing = append(h.Missing, s.Name)
+			continue
+		}
+		h.Relations = append(h.Relations, pgRelationSize{Name: s.Name, Bytes: *s.Bytes, TotalBytes: *s.TotalBytes})
+		h.TotalBytes += *s.TotalBytes
+	}
+	return h, nil
 }
 
 func untilWindowStart(ctx context.Context, windowStart func() (time.Time, bool), interval time.Duration) error {
@@ -422,24 +796,75 @@ func runPGStatements(args []string) error {
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, ranked by the increase of their total execution time")
 	interval := fs.Duration("interval", pgLockInterval, "how often pg_locks is read for the step's lock waits")
 	window := fs.Duration("window", 0, "how long to sample before writing the file; 0 samples until SIGTERM or SIGINT")
+	countOut := fs.String("queue-count-out", "", "where the count of search_items_queue goes once it ends: with it, the count goes on past the window's end, which the first SIGTERM or SIGINT ends, until the second, and this file holds its every second from the window's start (default: none, the count ends with the window)")
 	meta := fs.String("meta", "", "the run's meta.json, whose window_start loadgen run writes before its window opens: the start edge is read at that time, so the warm-up's statements are out (without it, at once: for a harness whose run writes its meta.json on another machine)")
+	hotSetFile := fs.String("hot-set-relations", "", "file of relation names, one a line (# begins a comment), whose sizes are read at the window's start into hot_set (default: none)")
+	searchFile := fs.String("search-statements", "", "file of regular expressions (RE2), one a line (# begins a comment), any of which matches the normalized text of a statement of the search route: every such statement of the window goes into search_statements, however low it ranks (default: none)")
+	activityInterval := fs.Duration("activity-interval", pgActivityInterval, "how often pg_stat_activity's active backends are counted by wait-event type into activity")
+	meaningGraphs := fs.Bool("meaning-graphs", false, "read at the window's start and at its end whether each meaning graph is walkable at the -bound given (loadgen graph-walkable's reading), into meaning_graphs")
+	meaningBounds := meaningBoundsFlag{}
+	fs.Var(meaningBounds, "bound", "with -meaning-graphs, a kind's exact-read bound, KIND>N or KIND>=N, repeated or comma-separated, as loadgen graph-walkable's -bound (required with -meaning-graphs)")
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-window <duration>]")
-		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" at the window's start (-meta's window_start), samples the lock waits of")
-		_, _ = fmt.Fprintln(fs.Output(), "pg_locks, and on SIGTERM reads every row again and writes the ranked increases and those waits as "+pgStatementsFileName+".")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-meta <step>/meta.json] [-top <n>] [-interval <duration>] [-activity-interval <duration>] [-window <duration>] [-queue-count-out <file>] [-hot-set-relations <file>] [-search-statements <file>] [-meaning-graphs -bound <KIND>N|KIND>=N>...]")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" and pg_stat_io at the window's start (-meta's window_start), samples the lock waits of")
+		_, _ = fmt.Fprintln(fs.Output(), "pg_locks and the active backends of pg_stat_activity, and on SIGTERM reads every row again and writes the")
+		_, _ = fmt.Fprintln(fs.Output(), "ranked increases, those waits and backends and pg_stat_io's reads over the window as "+pgStatementsFileName+";")
+		_, _ = fmt.Fprintln(fs.Output(), "neither view is reset: the end read minus the start read is what a reset at the window's start would read.")
 		_, _ = fmt.Fprintln(fs.Output(), `
 pg-statements.json fields:
   database, server_version, extension, extension_version, started_at, ended_at,
   window_s, statements, statements_partial, lock_samples, lock_sample_failures,
-  lock_interval_s, lock_wait_source and lock_waits.
+  lock_interval_s, lock_wait_source, lock_waits, io, database_bytes, shared_buffers_bytes,
+  extensions, activity, queue_count, queue_count_statements, with -hot-set-relations,
+  hot_set, with -search-statements, search_statements and, with -meaning-graphs,
+  meaning_graphs.
   Each statements entry has queryid, query, calls_increase, total_exec_time_increase,
-  rows_increase, shared_blks_read_increase and shared_blks_hit_increase.
+  rows_increase, shared_blks_read_increase, shared_blks_hit_increase and
+  shared_blk_read_time_increase (ms; pg_stat_statements' shared_blk_read_time, Postgres 17
+  and later, counted only with track_io_timing on).
   Each lock_waits entry has lock_type, target, mode, waiter_query, blocker_query,
-  observations, first_seen, last_seen, seen_for_s, wait_ms_max and wait_ms_mean.`)
+  observations, first_seen, last_seen, seen_for_s, wait_ms_max and wait_ms_mean.
+  io is pg_stat_io's end read minus its start read by (backend_type, object, context):
+  track_io_timing (on at both edges, so read_time_ms is a reading), read_bytes_source
+  (read_bytes on Postgres 18, op_bytes on 16 and 17, "" where the server gives neither),
+  rows (backend_type, object, context, reads, read_time_ms and read_bytes, null without a
+  source, for each row that read in the window, most reads first), totals (every row),
+  client_backend (the client backends' rows) and relation (the rows of object relation,
+  the relations' reads), each with reads, read_time_ms and read_bytes.
+  database_bytes is pg_database_size of the database and shared_buffers_bytes the server's
+  shared_buffers, each at the window's start; extensions is each extension of the database
+  then, name and version.
+  activity is interval_s, failures (reads of pg_stat_activity that failed) and samples, one
+  every -activity-interval from the window's start: at, active (the backends of every
+  database in state active, the watcher's own left out) and waiting (those of them waiting,
+  by wait_event_type; an active backend with none waits on nothing). A login without
+  pg_read_all_stats reads no state of another login's backends, which then count for none.
+  search_statements is patterns (the -search-statements expressions) and statements, every
+  statement of the window whose text one of them matches, in the form of statements.
+  queue_count is the count of search_items_queue once a second from the window's start, on a
+  connection of its own, one count at a time: table, table_missing (the database holds no
+  such table, so nothing was counted), lost (why the count's readings are lost, where its
+  connection or its read of the catalogue failed; the watcher goes on), interval_s, seconds
+  (at, the second a count started, and count), missed (each second that came while the count
+  before had not ended, so no count started) and failures (counts that failed). The count
+  running when the window ends is dropped. queue_count_statements is every statement of the
+  window whose text is that count's, in the form of statements.
+  With -queue-count-out, the count goes on after the window's end, on the same connection and
+  at the same rate, until a second SIGTERM or SIGINT, and that file holds queue_count's fields
+  over the whole count, window_end (the window's ended_at) and ended_at (the count's end);
+  queue_count above keeps the window's seconds alone.
+  hot_set is at (when the sizes were read), relations (name, bytes from pg_relation_size and
+  total_bytes from pg_total_relation_size, which holds a table's indexes and TOAST),
+  total_bytes (the relations' total_bytes summed) and missing (each listed name the
+  database holds no relation of).
+  meaning_graphs is start and end, each loadgen graph-walkable's reading without -wait at
+  the -bound given (see loadgen graph-walkable -h for its fields); a reading that failed,
+  or that found copies of a kind -bound names no bound for, is recorded with no graph and
+  unmeasured, its error, and the watcher goes on.`)
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -461,6 +886,26 @@ pg-statements.json fields:
 		return fmt.Errorf("-interval must be above 0, not %s", *interval)
 	case *window < 0:
 		return fmt.Errorf("-window must not be below 0, not %s", *window)
+	case *activityInterval <= 0:
+		return fmt.Errorf("-activity-interval must be above 0, not %s", *activityInterval)
+	case *meaningGraphs && len(meaningBounds) == 0:
+		return errors.New("-meaning-graphs needs -bound: each kind's exact-read bound, as loadgen meaning-bounds prints them from the server's build")
+	case !*meaningGraphs && len(meaningBounds) > 0:
+		return errors.New("-bound is the bound of -meaning-graphs, which is not given")
+	}
+	var hotSet []string
+	if *hotSetFile != "" {
+		var err error
+		if hotSet, err = readRelationList(*hotSetFile); err != nil {
+			return fmt.Errorf("-hot-set-relations: %w", err)
+		}
+	}
+	var search []*regexp.Regexp
+	if *searchFile != "" {
+		var err error
+		if search, err = readStatementPatterns(*searchFile); err != nil {
+			return fmt.Errorf("-search-statements: %w", err)
+		}
 	}
 	if _, ok := parsePG(pg); !ok {
 		return fmt.Errorf("-pg %s is not a Postgres URL", redactPG(pg))
@@ -470,8 +915,33 @@ pg-statements.json fields:
 	}
 	lg := newLogger("pg-statements")
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
+	signals, stopSignals := pgStatementsSignals()
+	defer stopSignals()
+	ctx, endWindow := context.WithCancel(context.Background())
+	defer endWindow()
+	var counting context.Context
+	endCount := context.CancelFunc(func() {})
+	queued := make(chan pgQueueCount, 1)
+	if *countOut != "" {
+		counting, endCount = context.WithCancel(context.Background())
+		defer endCount()
+	}
+	go func() {
+		select {
+		case <-signals:
+			endWindow()
+		case <-ctx.Done():
+			return
+		}
+		if counting == nil {
+			return
+		}
+		select {
+		case <-signals:
+			endCount()
+		case <-counting.Done():
+		}
+	}()
 	connect, cancel := context.WithTimeout(ctx, pgReadTimeout)
 	defer cancel()
 	db, err := openPGStats(connect, pg)
@@ -484,7 +954,12 @@ pg-statements.json fields:
 	if *meta != "" {
 		windowStart = pgStatementsWindowStart(*meta)
 	}
-	f, err := collectPGStatements(ctx, db, pgStatementsOptions{top: *top, interval: *interval, window: *window, windowStart: windowStart, lg: lg})
+	opt := pgStatementsOptions{top: *top, interval: *interval, activityInterval: *activityInterval, window: *window,
+		windowStart: windowStart, hotSet: hotSet, searchStatements: search, pg: pg, counting: counting, queued: queued, lg: lg}
+	if *meaningGraphs {
+		opt.meaningGraphs = meaningBounds
+	}
+	f, err := collectPGStatements(ctx, db, opt)
 	if err != nil {
 		return err
 	}
@@ -493,6 +968,15 @@ pg-statements.json fields:
 	}
 	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed)",
 		*out, len(f.Statements), len(f.LockWaits), f.Database, f.WindowS, f.LockSamples, f.LockSampleFailures)
+	if counting == nil {
+		return nil
+	}
+	all := pgQueueCountThrough{pgQueueCount: <-queued, WindowEnd: f.EndedAt, EndedAt: time.Now().UTC()}
+	if err := writeIndentedJSON(*countOut, all); err != nil {
+		return err
+	}
+	lg.Printf("wrote %s: %d counts of %s from the window's start to %s, %d missed", *countOut, len(all.Seconds), queueCountTable,
+		all.EndedAt.Format(time.RFC3339), len(all.Missed))
 	return nil
 }
 
@@ -585,21 +1069,66 @@ func pgSizeRecord(path, phase, database string, size int64, at time.Time) (pgSiz
 	return f, nil
 }
 
-type pgStatementReading struct {
-	QueryID        int64
-	Calls          int64
-	TotalExecTime  float64
-	Rows           int64
-	SharedBlksRead int64
-	SharedBlksHit  int64
-	Query          string
+func readRelationList(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the relation list: %w", err)
+	}
+	var names []string
+	for line := range strings.Lines(string(b)) {
+		name, _, _ := strings.Cut(line, "#")
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("the relation list %s names no relation", path)
+	}
+	return names, nil
 }
 
-var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "query"}
+func readStatementPatterns(path string) ([]*regexp.Regexp, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the statement list: %w", err)
+	}
+	var patterns []*regexp.Regexp
+	n := 0
+	for line := range strings.Lines(string(b)) {
+		n++
+		text, _, _ := strings.Cut(line, "#")
+		if text = strings.TrimSpace(text); text == "" {
+			continue
+		}
+		re, err := regexp.Compile(text)
+		if err != nil {
+			return nil, fmt.Errorf("the statement list %s line %d: %w", path, n, err)
+		}
+		patterns = append(patterns, re)
+	}
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("the statement list %s holds no expression", path)
+	}
+	return patterns, nil
+}
+
+type pgStatementReading struct {
+	QueryID           int64
+	Calls             int64
+	TotalExecTime     float64
+	Rows              int64
+	SharedBlksRead    int64
+	SharedBlksHit     int64
+	SharedBlkReadTime float64
+	Query             string
+}
+
+var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "shared_blk_read_time", "query"}
 
 func pgStatementsWindowQuery() string {
 	return "select queryid, sum(calls) as calls, sum(total_exec_time) as total_exec_time, sum(rows) as rows, " +
-		"sum(shared_blks_read) as shared_blks_read, sum(shared_blks_hit) as shared_blks_hit, left(min(query), " +
+		"sum(shared_blks_read) as shared_blks_read, sum(shared_blks_hit) as shared_blks_hit, " +
+		"sum(shared_blk_read_time) as shared_blk_read_time, left(min(query), " +
 		strconv.Itoa(pgStatementTextMax) + ") as query\nfrom " + pgStatementsExtension +
 		"\nwhere dbid = (select oid from pg_database where datname = current_database())\ngroup by queryid"
 }
@@ -625,23 +1154,36 @@ func parsePGStatementCSV(r io.Reader) ([]pgStatementReading, error) {
 		nrows, err4 := strconv.ParseInt(rec[3], 10, 64)
 		read, err5 := strconv.ParseInt(rec[4], 10, 64)
 		hit, err6 := strconv.ParseInt(rec[5], 10, 64)
-		if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+		readTime, err7 := strconv.ParseFloat(rec[6], 64)
+		if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
 			return nil, fmt.Errorf("statements CSV row %d: %w", i+1, err)
 		}
 		rows = append(rows, pgStatementReading{QueryID: qid, Calls: calls, TotalExecTime: total,
-			Rows: nrows, SharedBlksRead: read, SharedBlksHit: hit, Query: rec[6]})
+			Rows: nrows, SharedBlksRead: read, SharedBlksHit: hit, SharedBlkReadTime: readTime, Query: rec[7]})
 	}
 	return rows, nil
 }
 
 type rankedStatement struct {
-	QueryID                int64   `json:"queryid"`
-	Query                  string  `json:"query"`
-	CallsIncrease          int64   `json:"calls_increase"`
-	TotalExecTimeIncrease  float64 `json:"total_exec_time_increase"`
-	RowsIncrease           int64   `json:"rows_increase"`
-	SharedBlksReadIncrease int64   `json:"shared_blks_read_increase"`
-	SharedBlksHitIncrease  int64   `json:"shared_blks_hit_increase"`
+	QueryID                   int64   `json:"queryid"`
+	Query                     string  `json:"query"`
+	CallsIncrease             int64   `json:"calls_increase"`
+	TotalExecTimeIncrease     float64 `json:"total_exec_time_increase"`
+	RowsIncrease              int64   `json:"rows_increase"`
+	SharedBlksReadIncrease    int64   `json:"shared_blks_read_increase"`
+	SharedBlksHitIncrease     int64   `json:"shared_blks_hit_increase"`
+	SharedBlkReadTimeIncrease float64 `json:"shared_blk_read_time_increase"`
+}
+
+func matchingStatements(start, end []pgStatementReading, patterns []*regexp.Regexp) []rankedStatement {
+	all, _ := topStatementsByIncrease(start, end, false, 0)
+	out := []rankedStatement{}
+	for _, s := range all {
+		if slices.ContainsFunc(patterns, func(re *regexp.Regexp) bool { return re.MatchString(s.Query) }) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, top int) (ranked []rankedStatement, partial bool) {
@@ -653,13 +1195,14 @@ func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, 
 			continue
 		}
 		ranked = append(ranked, rankedStatement{
-			QueryID:                e.QueryID,
-			Query:                  e.Query,
-			CallsIncrease:          e.Calls - base.Calls,
-			TotalExecTimeIncrease:  increase,
-			RowsIncrease:           e.Rows - base.Rows,
-			SharedBlksReadIncrease: e.SharedBlksRead - base.SharedBlksRead,
-			SharedBlksHitIncrease:  e.SharedBlksHit - base.SharedBlksHit,
+			QueryID:                   e.QueryID,
+			Query:                     e.Query,
+			CallsIncrease:             e.Calls - base.Calls,
+			TotalExecTimeIncrease:     increase,
+			RowsIncrease:              e.Rows - base.Rows,
+			SharedBlksReadIncrease:    e.SharedBlksRead - base.SharedBlksRead,
+			SharedBlksHitIncrease:     e.SharedBlksHit - base.SharedBlksHit,
+			SharedBlkReadTimeIncrease: e.SharedBlkReadTime - base.SharedBlkReadTime,
 		})
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -684,6 +1227,7 @@ func sumStatementsByQueryID(rows []pgStatementReading) map[int64]pgStatementRead
 		agg.Rows += s.Rows
 		agg.SharedBlksRead += s.SharedBlksRead
 		agg.SharedBlksHit += s.SharedBlksHit
+		agg.SharedBlkReadTime += s.SharedBlkReadTime
 		if agg.Query == "" {
 			agg.Query = s.Query
 		}

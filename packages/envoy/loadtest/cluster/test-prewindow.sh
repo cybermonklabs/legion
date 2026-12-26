@@ -313,8 +313,9 @@ jq -e '.clock == {source: "coordinator /proc/uptime CLOCK_BOOTTIME, fixed epoch 
   "$run_dir/steps/pw/phase.json" >/dev/null ||
   fail "phase.json lost a causal domain, common BOOTTIME clock or final watermark: $(cat "$run_dir/steps/pw/phase.json")"
 cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" || fail "phase.json did not reach the runner's step directory"
-grep -qF 'background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" ||
-  fail "replay-mix does not ship the phase's files and the window sender's record with the step's files"
+grep -qF 'rollout.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json' "$fake/kubectl.log" &&
+  grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json( |$)' "$fake/job-files-runs" ||
+  fail "replay-mix does not ship the phase's files, the two background counts and the window sender's record with the step's files: $(cat "$fake/job-files-runs")"
 
 ! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
 run_cluster down --namespace "$ns"

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"math/rand/v2"
@@ -9,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,35 +30,86 @@ type targetCopy struct {
 
 func writeTargetCopy(t *testing.T) targetCopy {
 	t.Helper()
-	database := storetest.Open(t)
+	return openTargetCopy(t, storetest.OpenFilled(t, targetCopyFilled(t)))
+}
+
+func targetCopyFilled(t *testing.T) storetest.Filled {
+	t.Helper()
+	return storetest.Filled{Key: "loadtest-write-target-copy", Fill: func(_ context.Context, database *store.Store) error {
+		handler, stop := newStoppableEditTestServer(t, database, 0)
+		defer stop()
+		populateTargetCopy(t, database, handler)
+		return nil
+	}}
+}
+
+var multipliedTargetRecords sync.Map
+
+func multipliedTargetCopy(t *testing.T, multiple int) (targetCopy, copyRecord) {
+	t.Helper()
+	base := targetCopyFilled(t)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: fmt.Sprintf("loadtest-write-target-copy-m%d", multiple), From: &base,
+		Fill: func(ctx context.Context, database *store.Store) error {
+			rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+				Multiple: multiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+			})
+			if err != nil {
+				return err
+			}
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				return err
+			}
+			multipliedTargetRecords.Store(multiple, raw)
+			return nil
+		}})
+	raw, ok := multipliedTargetRecords.Load(multiple)
+	if !ok {
+		t.Fatal("the multiplied target template has no copy record")
+	}
+	var rec copyRecord
+	if err := json.Unmarshal(raw.([]byte), &rec); err != nil {
+		t.Fatal(err)
+	}
+	return openTargetCopy(t, database), rec
+}
+
+func openTargetCopy(t *testing.T, database *store.Store) targetCopy {
+	t.Helper()
 	ctx := context.Background()
 	c := targetCopy{handler: newEditTestServer(t, database, 0), database: database}
 	c.server = httptest.NewServer(c.handler)
 	t.Cleanup(c.server.Close)
 	c.url = isolatedTestDatabaseURL(t, ctx, database)
+	return c
+}
+
+func populateTargetCopy(t *testing.T, database *store.Store, handler http.Handler) {
+	t.Helper()
+	ctx := context.Background()
 	writer := map[string]any{"kind": "session", "id": "ses-writer"}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "ED", "name": "Edits"})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "ED", "name": "Edits"})
 	for _, title := range []string{"Drain the queue", "Size the pool", "Name the lane"} {
-		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": title, "spec": "# Spec\n\nThe service reads the queue.\n"})
+		editTestOK(t, handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": title, "spec": "# Spec\n\nThe service reads the queue.\n"})
 	}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-3/claim", "alice", map[string]any{})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "alice", map[string]any{"body": "A person's comment."})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "", map[string]any{"body": "A session's comment.", "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-3/claim", "alice", map[string]any{})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "alice", map[string]any{"body": "A person's comment."})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/comments", "", map[string]any{"body": "A session's comment.", "actor": writer})
 	options := []map[string]string{{"label": "Yes", "description": "Go on"}, {"label": "No", "description": "Stop"}}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which queue drains first?", "urgency": "low", "options": options, "actor": writer})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which lane runs last?", "urgency": "low", "options": options, "actor": writer})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-2/asks", "", map[string]any{"question": "Which pool is larger?", "urgency": "low", "options": options, "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which queue drains first?", "urgency": "low", "options": options, "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which lane runs last?", "urgency": "low", "options": options, "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-2/asks", "", map[string]any{"question": "Which pool is larger?", "urgency": "low", "options": options, "actor": writer})
 	var answered string
 	if err := database.Pool.QueryRow(ctx, `select id::text from asks where issue_key = 'ED-2'`).Scan(&answered); err != nil {
 		t.Fatal(err)
 	}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", "alice", map[string]any{"expected_edited_at": nil, "selected": []string{"Yes"}})
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": "plan.md", "content": "# Plan\n\nOne task.\n", "actor": writer})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", "alice", map[string]any{"expected_edited_at": nil, "selected": []string{"Yes"}})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": "plan.md", "content": "# Plan\n\nOne task.\n", "actor": writer})
 	var spec string
 	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'ED-1' and is_primary`).Scan(&spec); err != nil {
 		t.Fatal(err)
 	}
-	editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
+	editTestOK(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
 	for i, session := range []string{"ses-recorder", "ses-recorder-2", "ses-retracted"} {
 		var id string
 		if err := database.Pool.QueryRow(ctx, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
@@ -74,7 +128,6 @@ func writeTargetCopy(t *testing.T) targetCopy {
 		where c.author->>'id' = 'alice' on conflict (login, thread_id) do update set dismissed_at = null`); err != nil {
 		t.Fatal(err)
 	}
-	return c
 }
 
 func (c targetCopy) drawn(t *testing.T, method, route, caller string, statuses map[string]float64) (*mixRun, mixRequest) {
@@ -777,15 +830,11 @@ func TestTheReplaysSecondRunOnOneDatabaseWritesNewRecords(t *testing.T) {
 // before, each sent and landing.
 func TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent(t *testing.T) {
 	t.Parallel()
-	c := writeTargetCopy(t)
+	c, rec := multipliedTargetCopy(t, 10)
 	ctx := context.Background()
-	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, c.database), copyOptions{Multiple: 10, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	route := targetRoute("POST /api/v1/asks/{id}/answer", mixPersonKind, landing)
 	route.RequestsPerDay = 40 * 86400
-	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, *rec)
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Routes: []mixRoute{route}}, rec)
 	r := rand.New(rand.NewPCG(5, 7))
 	answered := 0
 	for range 40 {
@@ -805,6 +854,7 @@ func TestTheReplaysArrivalsWithNoTargetAreOfferedAndNotSent(t *testing.T) {
 	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/asks", "", map[string]any{"question": "Which drain runs next?", "urgency": "low",
 		"options": options, "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
 	mr.refillTargets(ctx, c.url)
+	mr = newMixRun(mr.setup, mr.lg)
 	st := &step{cfg: runConfig{rngSeed: 1, duration: time.Second}, lg: newLogger("test", io.Discard), ids: mr.setup.sessionIDs()}
 	st.cfg.ep.pg = c.url
 	st.mix = mr

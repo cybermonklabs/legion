@@ -1,0 +1,180 @@
+kind: Added
+body: |-
+  The load test measures candidate Cloud SQL shapes at ten times on scratch instances.
+  `loadgen campaign` runs the whole campaign from the issue pod and resumes from its state: each
+  dump's copies and shape runs as Jobs of `cluster.sh run-job --create` under run names of their
+  own, each run's verdict as it comes, and the runs it owes, within the namespace's storage quota
+  read before each start. Named Jobs frame their output files under the Job name so the campaign
+  can fetch them; gzip neighbour schemas keep their bytes through ConfigMap binaryData.
+  `cluster.sh prepare` makes a prepared copy on a
+  scratch instance (the restore, the build's migrations, the meaning-vector fill, the graphs built
+  and counted at multiple 1 on a parallel clone, the multiply, the neighbour databases), refusing a
+  copy whose graphs grew by less than nine tenths of its multiple (`loadgen hnsw-count`); `derive`
+  and `shape` clone it, move the clone to a shape, wait until every large meaning graph is walkable
+  by each kind's exact-read bound from the server build (`loadgen meaning-bounds`,
+  `graph-walkable`), and replay the mix with headroom and restart steps timed from the moment the
+  instance accepts connections again (`loadgen prewarm-report`). Each run starts sending load at
+  most 24 hours after its copy is ready (`shape --start-by`), and a copy's restore at most 24 hours
+  after the dump's snapshot. `prepare` marks each restored copy and records its freeze time;
+  `cluster.sh recall` runs the meaning search's recall check on a kept instance in a Job that holds
+  only that instance's DSN, waits for the copy's fill and pass indexes first, and records the
+  check's verdict, a dry run's setup stop or no result; `cluster.sh catalog` reads the Cloud
+  Billing Catalog in a Job that `loadgen shape-price -catalog` prices each shape from. `loadgen
+  run` and `neighbour-drive` end a warm-up at a file the issue pod creates. The neighbour load
+  (`neighbour-profile`, `neighbour-schema`, `neighbour-seed`, `neighbour-drive`, `neighbour-cpu`)
+  runs each other database's statements scaled to its measured work and its writes at ten times,
+  holds its CPU between its target and 10% above it over the hour and in the target's p95 and
+  highest minutes, posts its comparison beside production's figures, and posts the tier of their
+  own instance, which `cluster.sh calibrate` measures alone on a scratch instance of each tier of
+  production's series.
+  Its stored and live readings use each interval's midpoint, including the hour's boundary
+  minutes. A write minute with tuples but no measured statements sends its tuples with one
+  synthetic statement per receiving table, beside the unchanged production statement count.
+  A neighbour window starts at a selected minute of the replayed hour and keeps that hour's
+  labels in its schedule, readings and comparison; only its measured minutes decide its sent
+  share and CPU and block ratios. Calibration still measures the whole hour.
+  The neighbour load reads agent-infra's published catalog snapshots
+  (`neighbour-profile -catalog-snapshots`), skipping and naming one that does not decode or breaks
+  the form, and takes the newest usable snapshot with a usable one 50 to 70 minutes before it and
+  no counter fallen between them, passing over and naming a pair whose counter fell, as after a
+  restart; both must be at most 7 days old when the profile starts. The newer snapshot gives the
+  neighbour databases, their sizes and, as DDL `neighbour-schema` builds from it, the schema of a
+  database no repository holds, a materialized view as a plain table; the two snapshots' counts
+  divide each database's writes across its tables. The profile records each snapshot's time and
+  hash, and `-check` refuses another pair.
+  A database whose series write no tuple and run at most 1.1 times `postgres`'s statements in the
+  hour is idle: it carries no load and no target and posts its own series beside it, so `ledger`
+  runs no fitted mix. A database the snapshot cannot read for want of CONNECT is built as an empty
+  database where it is idle; any other it cannot read is built empty and held, with why.
+  `loadgen campaign -schedule FILE` replays the hour minute by minute in every run's measured step,
+  from the minute that puts the busiest one eighth in its window, with the neighbour load from the
+  same minute; the other steps run at the hour's mean rate, and shape.json names the schedule. A
+  dry run with no schedule is a rehearsal (`-rehearsal WHY`), which its result and shapes reports
+  name. shapes-report records each run's minutes as the replay counted them and voids a run that
+  sent under 95% of a minute's offered requests.
+  `loadgen campaign` reads the catalog snapshot pair at its start from
+  `-catalog-store gs://BUCKET[/PREFIX]` with the issue pod's own Google identity, or from
+  `-catalog-snapshots DIR`, and keeps only the pair in its state, from which `neighbour-schema`
+  builds the neighbour schema in the pod. A counted campaign starts nothing with no usable pair or
+  a pair more than 7 days old, and refuses a profile made from another pair, or from seed sizes
+  beside a usable pair; a dry run with no usable pair runs on seed sizes.
+  The campaign reads each production database's transactions, statements and written tuples over
+  the hour to the first dump's snapshot from Cloud Monitoring itself and stores the pages, lists
+  the databases of the pair's newer snapshot, judges each by the profile's idle rule, and holds
+  counted runs until that read holds and, where a database not idle then had no series in the
+  replayed hour or the profile holds a database, until `-load-ruling` (a run late for the ruling
+  counting toward no stop and no hold). Its result posts the pair's times, completeness and hashes,
+  the sizes and write shares the profile took from it, each idle database with its series, each
+  held database with why, and each database's load in that hour.
+  The judge reports the database's reads, the hot set, disk rates against their
+  limits, memory, the data cache, the resource that limits the shape, the related checks'
+  cross-project leg, and counts every degraded search answer above every search limit. `loadgen
+  shapes-report` decides the shared and alone cases with their ladders, the late-run and
+  24-hour rules and the recall check's outcomes, posts what the named shape is worked out from,
+  and names the shape production takes; `loadgen campaign-plan` plans each dump's places.
+  `prepare` waits for a head's background search index build on dispatch to end, or to fail a
+  third time, before it stops the fill's server, posts each failure, and records the build's
+  outcome and failures, `search_items_search` as `pg_get_indexdef` writes it and whether
+  `search_items_search_next` or `search_items_search_old` is left before the freeze, for the
+  prepared copy, the A' copy and each restore onto a disk. The
+  campaign makes no clone of such a copy whose build failed or left another definition or a spare
+  index: it posts the copy with that read and holds its runs until `-resume -search-index-fix`, a
+  run late for that fix counting toward no stop and no hold, and `derive` and `shape` given its
+  `--prepare-record` refuse it without the fix.
+  `loadgen pg-statements` counts `search_items_queue` once a second, one count at a time, and the
+  judge posts each second's count, the largest, the missed seconds and the count statement's calls
+  and time beside the CPU lines, ungated and subtracting nothing.
+  On a run at INFRA-7302's head's build the count goes on through the drain, the collection and
+  item 2's restart (`-queue-count-out`). Item 2: after the measured step's collection, judging
+  and the broker's restart, `cluster.sh shape --after-hour-bound` starts the head's servers again
+  with no load, and `loadgen after-hour` counts `search_items_queue` and `search_term_queue`
+  before and at the first ready pod, then until the queue drains and the first related-terms pass
+  that started after the restart has ended, for at most the bound from the first ready pod
+  (`-after-hour-bound`, default 20 minutes), marking a count read at the bound; a restart with no
+  ready pod within its own bound loses item 2 and the run goes on. The recall check's pause starts
+  before item 2, beside it. Item 4: `loadgen kept-lines` keeps, compressed, the lines and fields
+  INFRA-7302's checks read from the head build's Dispatch pods' logs for the counted hour, the drain
+  and item 2's restart, with each pod's coverage and its gaps. `campaign-plan -after-hour` plans
+  item 2's time before step 3, the campaign posts items 1, 2 and 4 in shapes-result.md, and a dry
+  run posts item 2's times and fails on a mark at the bound. Item 3: once in the campaign, and once
+  more for each `-swap-again`, a first or second run of n4-48-inrow at the head's build that took
+  the swap's bytes beside its full store runs the index swap under load after its last step, where
+  the campaign answers its ask go: the head's servers start again, main's `gin (search)` goes back,
+  and a replay of 100 minutes kills a Dispatch pod at 5 minutes so its replacement builds the head's
+  index under load, for at most 2 hours from putting main's index back. It ends at the build's end
+  line or first failure line, its bound, a run waiting for a place, a named recall fix or the store
+  watch, stopping the replay before it posts swap-index.json; item 4 keeps it as one more period.
+  The dry run runs its first commands with no replay, and shapes-result.md posts each swap's record;
+  a dry run where no host ran the first commands fails, naming each host's refusal, and no recall
+  result of a dry run's copy, whose checks gate nothing, keeps its host from them.
+  `loadgen meaning-bounds` reads each kind's exact-read bound from the `ExactBound` of its entry in
+  the store's `MeaningGraphKinds` at the server commit, large at it or above it as the comparison
+  the store's residency read calls reads the kind exactly below it or up to it, and refuses an entry
+  with no Key or no whole-number bound, a kind listed twice, a comparison of another form and a
+  store with no such list. `campaign -depth-constant NAME=REF` takes a field of a kind's entry,
+  such as `store.MeaningGraphKinds[issue].L`, beside a `PKG.NAME` constant, and meaning-bounds'
+  record names each value's file and symbol.
+  Each run at the head's build starts its servers, and restarts them, with the settings
+  production's deployment sets for its shape, each by production's rule from its table entry: the
+  meaning graph builds' memory (the smaller of a quarter of the tier's memory and 7/12 of it less
+  `shared_buffers`), CPUs (an eighth of its vCPUs) and workers (0), the index upkeep's tables
+  (`public.meaning_vectors_p_*`) and the clone's own `DISPATCH_DATABASE_GAUGE`, the prewarm's
+  scope, and its sessions (the largest count whose reads stay within a quarter of the disk's read
+  IOPS and read throughput), now on the first start as well as on each restart, so step 4 is
+  planned against that count, and `-step-one-sessions` is gone. `cluster.sh up` and `shape` set a
+  `--production-env` setting only where the build's `envoy-dispatch settings` lists it and record
+  it as not set, with why, where the build does not; run.json's `production_settings` keeps each
+  value with its rule. A shape table may not set any of them itself.
+  shape.json's `index_upkeep`, which run.json carries, summarizes what the server's index upkeep did
+  over the whole run from every step's Dispatch pod logs (`loadgen upkeep-lines`): whether its loop
+  and its rebuilder started, each statement started and rebuild ended, the refusals by guard, the
+  pods with no gauge and the gauge's last state, beside whether the run set its tables and gauge; a
+  build with no index upkeep is recorded so. It changes no verdict. `loadgen shapes-report` names,
+  beside each run's lines in shapes.json and SHAPES.md, each rebuild the index upkeep started in the
+  run's measured hour with its table, graph, pod and end, or says why it names none; where the run
+  set the upkeep's tables it says that the check does not show R20's "at a chosen multiple of
+  today's" for the index upkeep, since no copy starts with the work the upkeep owes. None of it
+  changes a verdict, a limit or a price.
+  Harness test targets compile shared helpers independently, run neighbour schema/profile cases
+  once, and separate the recall test's real build from campaign simulations without extending
+  their time limits.
+  The cluster sampler stops its descendant role loops, pod lookups and exec streams on heartbeat
+  loss or TERM, including calls in another process group. Drive sampling uses the same shutdown.
+  A named run's pre-window open-documents drive connects to its own Dispatch Service.
+  Recall records validate Go checks' environment depths against their reported readings, as they do
+  for the psql command's arguments.
+  Campaigns refuse failed recall-part proofs, send input refusals to the campaign's architect and
+  emit failure diagnostics before retrying. Storage admission reads the quota before each start.
+  Scratch and shape commands move verbatim into sibling shell modules, shipped beside cluster.sh
+  and linted independently under the unchanged memory bound, with no CLI or behavior change.
+  Prepared recall attempts bind the original A56 launcher, sources and executable identity to a
+  standalone private evidence volume that ordinary teardown keeps; campaigns refuse real execution
+  until its readers and lifetime are approved.
+  `loadgen recall-dispose` is an explicit existing-worker operation after root-recorded last use
+  across every consumer and durable public source, identity, digest and outcome records. It
+  checks the attempt and claim identities, refuses remaining claim users, fences deletion by UID
+  and resourceVersion, and journals confirmation and pending receipt publication separately.
+  It neither runs from ordinary cleanup nor removes the prepared-execution custody refusal.
+  `loadgen recall-observe` adds a separately typed measurement-only path on an existing frozen
+  ten-times n4-48 shape-A copy, with finite interval records, same-attempt recovery and O-only
+  public protocol. Only the existing writer confirms exact backend identities with its scratch
+  login and persists private backend receipts before exit; writer loss retains unknown state,
+  the host hold and the claim without extending its lifetime. Real execution remains refused.
+  Prepared staging's shared build lock now observes cancellation and deadlines while contended.
+  Copied comment lists keep their scope marks, the mix's write-target and 52,000-document fixtures
+  build once or without per-row scope work, and campaign simulations run in parallel within their
+  unchanged limits.
+  Replay-mix's independent schedule refusals, ordinary lifecycle and scheduled split-layout
+  lifecycle run as separate required shell targets, preserving every case and the existing
+  60-second bounds.
+  Publication timestamp tests join the client's completed writes before reading their final
+  timestamps; a stream acknowledgement alone does not establish local write completion.
+  Observation contract Jobs keep the same autoscaler eviction protection as the harness's other
+  Jobs.
+  A completed named recall fix is applied once per attempt, including after an explicit decision,
+  and a resume applies a recall result fetched before an interruption; a new fix still
+  invalidates earlier decisions.
+  Probe consumers clone one fully stopped seeded template and decode independent metadata.
+time: 2026-12-22T13:30:00Z
+custom:
+  Issue: INFRA-9502

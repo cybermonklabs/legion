@@ -128,8 +128,15 @@ func judgeInputFixture(t *testing.T) string {
 	}})
 
 	write(pgStatementsFileName, pgStatementsOut{
-		Statements: []rankedStatement{{QueryID: 1003, TotalExecTimeIncrease: 89950}}, StatementsPartial: true,
-		LockWaits: make([]pgLockWaitGroup, 3),
+		Statements:        []rankedStatement{{QueryID: 1003, TotalExecTimeIncrease: 89950, SharedBlksReadIncrease: 58, SharedBlkReadTimeIncrease: 29}},
+		StatementsPartial: true,
+		LockWaits:         make([]pgLockWaitGroup, 3),
+		IO: &pgIOWindow{TrackIOTiming: true, ReadBytesSource: pgIOReadBytes,
+			Rows:          []pgIODelta{{BackendType: "client backend", Object: "relation", Context: "normal", Reads: 3000, ReadTimeMs: 1500, ReadBytes: new(int64(3000 * 8192))}},
+			Totals:        pgIOTotals{Reads: 3000, ReadTimeMs: 1500, ReadBytes: new(int64(3000 * 8192))},
+			ClientBackend: pgIOTotals{Reads: 3000, ReadTimeMs: 1500, ReadBytes: new(int64(3000 * 8192))}},
+		HotSet: &pgHotSet{At: winStart, TotalBytes: 1000 << 20, Missing: []string{},
+			Relations: []pgRelationSize{{Name: "public.embeddings", Bytes: 100 << 20, TotalBytes: 1000 << 20}}},
 	})
 	listing := json.RawMessage(`{"items":[{"metadata":{"name":"dispatch-a"},"status":{"containerStatuses":[{"name":"envoy-dispatch","restartCount":2}]}}]}`)
 	write(podsWindowStartFile, listing)
@@ -180,5 +187,25 @@ func writeJudgeStepJSON(t *testing.T, dir, name string, v any) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, name), b, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func ungatedValue(t *testing.T, ms []measure, id string, want float64) {
+	t.Helper()
+	m := measureByID(t, ms, id)
+	if m.Gated || m.State != measurePass || m.Value == nil || math.Abs(*m.Value-want) > 1e-9 {
+		var got any
+		if m.Value != nil {
+			got = *m.Value
+		}
+		t.Errorf("%s is %+v (value %v), want an ungated %g", id, m, got, want)
+	}
+}
+
+func ungatedUnmeasured(t *testing.T, ms []measure, id, why string) {
+	t.Helper()
+	m := measureByID(t, ms, id)
+	if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, why) {
+		t.Errorf("%s is %+v, want it ungated and unmeasured, naming %q", id, m, why)
 	}
 }

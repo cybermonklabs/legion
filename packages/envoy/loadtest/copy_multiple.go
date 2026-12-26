@@ -127,6 +127,9 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 		}
 		src = copySource{Kind: kind, SnapshotTime: recoveryPoint.UTC(), BuildStartedAt: buildStart.UTC()}
 	}
+	if restored && src.Kind == copySourceSeed {
+		return src, nil
+	}
 	if err := checkBuildFresh(src.SnapshotTime, src.BuildStartedAt); err != nil {
 		return copySource{}, err
 	}

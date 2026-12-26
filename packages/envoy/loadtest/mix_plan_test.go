@@ -210,10 +210,29 @@ func TestTheJudgeJudgesTheRoutesTheRunPlanned(t *testing.T) {
 
 func copyWithIssues(t *testing.T, n int) (*store.Store, http.Handler, []string) {
 	t.Helper()
-	database := storetest.Open(t)
-	handler := newAgentTestServer(t, database)
+	database := storetest.OpenFilled(t, storetest.Filled{Key: fmt.Sprintf("loadtest-copy-with-%d-issues", n), Fill: func(_ context.Context, database *store.Store) error {
+		handler, stop := newStoppableAgentTestServer(t, database, func(*dispatchapi.DepsInput) {})
+		defer stop()
+		populateIssueCopy(t, handler, n)
+		return nil
+	}})
+	rows, err := database.Pool.Query(context.Background(), `select key from issues where project_key = 'ACME' order by number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != n {
+		t.Fatalf("the issue fixture holds %d issues, want %d", len(keys), n)
+	}
+	return database, newAgentTestServer(t, database), keys
+}
+
+func populateIssueCopy(t *testing.T, handler http.Handler, n int) {
+	t.Helper()
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
-	var keys []string
 	for i := range n {
 		created := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"ACME","title":"Issue %d","spec":"# Spec %d\n\nText.\n"}`, i, i))
 		var issue struct {
@@ -222,12 +241,10 @@ func copyWithIssues(t *testing.T, n int) (*store.Store, http.Handler, []string) 
 		if err := json.Unmarshal(created, &issue); err != nil {
 			t.Fatal(err)
 		}
-		keys = append(keys, issue.Key)
 	}
 	for _, content := range []string{"# Charter\n\nOne.\n", "# Charter\n\nTwo.\n"} {
 		copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", fmt.Sprintf(`{"name":"charter.md","content":%q}`, content))
 	}
-	return database, handler, keys
 }
 
 func spreadOf(hole string, values []string) mixKeySpread {
@@ -380,24 +397,54 @@ func TestTheRunSendsTheReadsWhoseQueryNamesTheCopysItems(t *testing.T) {
 	}
 }
 
-func workflowIssues(t *testing.T, ctx context.Context, database *store.Store, runs int) map[string]string {
+func workflowIssues(t *testing.T, ctx context.Context, database *store.Store, runs int, rec copyRecord) map[string]string {
 	t.Helper()
-	rows, err := database.Pool.Query(ctx, `select id::text, attributes->>'issue' from workflow_nodes where kind in ('plan', 'step')`)
+	rows, err := database.Pool.Query(ctx, `select n.id::text, i.project_key, i.number
+		from workflow_nodes n join issues i on i.key = n.attributes->>'issue' where n.kind in ('plan', 'step')`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	issueOf := map[string]string{}
-	var id, issue string
-	if _, err := pgx.ForEachRow(rows, []any{&id, &issue}, func() error {
-		issueOf[id] = issue
-		for run := range runs {
-			issueOf[mixRunID(id, 1, run)] = issue
+	spans := rec.projectSpans()
+	var id, project string
+	var number int
+	if _, err := pgx.ForEachRow(rows, []any{&id, &project, &number}, func() error {
+		span := spans[project]
+		if number > span {
+			return nil
+		}
+		for replica := range rec.Multiple {
+			issue := fmt.Sprintf("%s-%d", project, number+replica*span)
+			issueOf[copyReplicaID(id, replica)] = issue
+			for run := range runs {
+				issueOf[copyReplicaID(mixRunID(id, 1, run), replica)] = issue
+			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	return issueOf
+}
+
+func checkWorkflowIssue(t *testing.T, ctx context.Context, database *store.Store, req mixRequest) {
+	t.Helper()
+	parts := strings.Split(req.path, "/")
+	kind := workflowstore.KindStep
+	if parts[5] == "plans" {
+		kind = workflowstore.KindPlan
+	}
+	var issue string
+	var partOf bool
+	if err := database.Pool.QueryRow(ctx, `select n.attributes->>'issue', exists (
+		select 1 from workflow_tuples owner where owner.from_kind = n.kind and owner.from_id = n.id
+			and owner.kind = 'part_of' and owner.to_kind = 'issue' and owner.to_id = $3 and owner.asserted)
+		from workflow_nodes n where n.kind = $1 and n.id = $2`, kind, parts[6], parts[4]).Scan(&issue, &partOf); err != nil {
+		t.Fatal(err)
+	}
+	if issue != parts[4] || !partOf {
+		t.Fatalf("%s stored its workflow record under %q with an asserted relation to its issue: %t", req.path, issue, partOf)
+	}
 }
 
 func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
@@ -446,7 +493,8 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	if held != copies*len(keys)*3 {
 		t.Fatalf("the copy holds %d workflow records, want %d plans, steps and retros across all replicas", held, copies*len(keys)*3)
 	}
-	issueOf := workflowIssues(t, ctx, database, 600)
+	rec := copyRecord{Multiple: copies, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
+	issueOf := workflowIssues(t, ctx, database, 600, rec)
 	others := slices.Clone(keys)
 	slices.Reverse(others)
 	write := func(method, route string, ids []string) mixRoute {
@@ -459,7 +507,6 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}", steps),
 		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating", append(slices.Clone(retros), steps[0], "ffffffff-ffff-4fff-8fff-ffffffffffff")),
 	}}
-	rec := copyRecord{Multiple: copies, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
 	s := planAsTheRunDoes(t, database, doc, rec)
 	s.opt.phaseCopies = copies
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
@@ -483,6 +530,7 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 			if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
 				t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
 			}
+			checkWorkflowIssue(t, ctx, database, req)
 			sent[req.entry.Name]++
 			replicas[key] = true
 			last = req
@@ -740,7 +788,8 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(5, 11))
 	sent := map[string]int{}
-	issueOf := workflowIssues(t, ctx, database, 300)
+	issueOf := workflowIssues(t, ctx, database, 300, *rec)
+	var lastWorkflow mixRequest
 	for range 240 {
 		req, ok := d.draw(r)
 		if !ok {
@@ -774,11 +823,34 @@ func TestACopyOfTheSeedSendsTheMixsLegionHandoffAndUploadRoutes(t *testing.T) {
 		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code/100 != 2 {
 			t.Fatalf("%s %s as the replay sends it answered %d: %.300s", req.method, req.path, answer.Code, answer.Body.String())
 		}
+		switch req.entry.Name {
+		case plans, steps, ratings:
+			checkWorkflowIssue(t, ctx, database, req)
+			lastWorkflow = req
+		}
 		sent[req.entry.Name]++
 	}
 	for _, name := range []string{plans, steps, ratings, issueUploads, projectUploads, bodies} {
 		if sent[name] == 0 {
 			t.Errorf("the replay of a copy of the seed sent no %s (left out: %q)", name, leftOutWhy(s, name))
+		}
+	}
+	if lastWorkflow.path != "" {
+		parts := strings.Split(lastWorkflow.path, "/")
+		project, number, err := splitIssueKey(parts[4])
+		if err != nil {
+			t.Fatal(err)
+		}
+		span := rec.projectSpans()[project]
+		if number > span {
+			number -= span
+		} else {
+			number += span
+		}
+		parts[4] = fmt.Sprintf("%s-%d", project, number)
+		lastWorkflow.path = strings.Join(parts, "/")
+		if answer := sendAsTheReplay(t, ctx, handler, lastWorkflow); answer.Code != http.StatusConflict {
+			t.Fatalf("a workflow write under another replica's issue answered %d: %s: %.300s", answer.Code, lastWorkflow.path, answer.Body.String())
 		}
 	}
 

@@ -12,7 +12,8 @@
 # the helm version HELM names below and nats-values.yaml, with each image pinned to the digest a
 # registry manifest read gives its tag, and refuses a render that holds a kind the load-test Role
 # cannot write or an image not pinned by digest. The output keeps the placeholders __NAMESPACE__,
-# __STORAGE_CLASS__, __RUN_ID__, __NATS_CLAIM__ and __OMP_SESSION__, which cluster.sh fills.
+# __STORAGE_CLASS__, __RUN_ID__, __NATS_CLAIM__ and __OMP_SESSION__, which cluster.sh fills, and
+# __P__, the run's name prefix, ahead of every name the chart derives from the release.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm. Otherwise, after the chart check,
@@ -46,6 +47,7 @@ IMAGES=(
   "natsBox.container.image mirror.gcr.io/natsio/nats-box:0.20.0"
 )
 ALLOWED_KINDS=" ConfigMap Deployment Secret Service StatefulSet "
+RELEASE_PREFIX=xprefixx-
 
 out=$here/manifests/nats.yaml
 pin_from=""
@@ -104,7 +106,7 @@ if [ ${#helm[@]} -eq 0 ]; then
   helm=("$tmp/helm")
 fi
 
-(cd -- "$tmp" && "${helm[@]}" template nats nats.tgz --skip-tests -f "$here/nats-values.yaml" "${sets[@]}") >"$tmp/rendered.yaml" ||
+(cd -- "$tmp" && "${helm[@]}" template "${RELEASE_PREFIX}nats" nats.tgz --skip-tests -f "$here/nats-values.yaml" "${sets[@]}") >"$tmp/rendered.yaml" ||
   die "helm template failed"
 
 while read -r kind; do
@@ -120,8 +122,8 @@ fi
   printf '# helm template --skip-tests at helm %s with nats-values.yaml, each image pinned to\n' "$helm_version"
   printf '# its digest:\n'
   printf '#   %s\n' "${pins[@]}"
-  printf '# cluster.sh fills the namespace, storage class, run id and claim placeholders.\n'
-  cat -- "$tmp/rendered.yaml"
+  printf '# cluster.sh fills the namespace, storage class, run id, claim and name prefix placeholders.\n'
+  sed "s/$RELEASE_PREFIX/__P__/g" "$tmp/rendered.yaml"
 } >"$out.tmp"
 mv -- "$out.tmp" "$out"
 printf 'render-nats.sh: wrote %s\n' "$out" >&2

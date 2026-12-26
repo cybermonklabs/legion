@@ -121,6 +121,13 @@ func newAgentTestServer(t *testing.T, database *store.Store) http.Handler {
 
 func newAgentTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) http.Handler {
 	t.Helper()
+	handler, stop := newStoppableAgentTestServer(t, database, set)
+	t.Cleanup(stop)
+	return handler
+}
+
+func newStoppableAgentTestServer(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
 	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("replay-test-signing-key"), nil)}
@@ -135,18 +142,21 @@ func newAgentTestServerWith(t *testing.T, database *store.Store, set func(*dispa
 	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {
 		cancel()
+		_ = docSvc.Shutdown(context.Background())
 		t.Fatalf("api.NewDeps: %v", err)
 	}
 	mux := http.NewServeMux()
 	bg := dispatchapi.Register(mux, ctx, deps)
-	t.Cleanup(func() {
-		cancel()
-		bg.Wait()
-		if err := docSvc.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown docs service: %v", err)
-		}
-	})
-	return mux
+	var once sync.Once
+	return mux, func() {
+		once.Do(func() {
+			cancel()
+			bg.Wait()
+			if err := docSvc.Shutdown(context.Background()); err != nil {
+				t.Errorf("shutdown docs service: %v", err)
+			}
+		})
+	}
 }
 
 func sendAsTheReplay(t *testing.T, ctx context.Context, handler http.Handler, req mixRequest) *httptest.ResponseRecorder {

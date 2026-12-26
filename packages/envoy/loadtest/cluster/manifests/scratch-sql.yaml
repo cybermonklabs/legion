@@ -1,0 +1,67 @@
+# scratch-sql.yaml: the Job whose one pod runs one verb of the scratch-instance tool, the script the
+# deployment keeps in a ConfigMap of the namespace (cluster.sh's --tool-configmap and --tool-key),
+# against Cloud SQL's admin API (cluster.sh instance, prepare and shape). It runs as the restore
+# identity's ServiceAccount, which may create, change and delete the scratch instances, those under
+# the deployment's name prefix, and no other instance; the pod resolves sqladmin.googleapis.com to
+# Google's private API address. cluster.sh validates the verb and each of its arguments and renders
+# them as the container's args list, so no shell reads them. The tool waits for each operation it
+# starts for DISPATCH_SCRATCH_WAIT seconds, the Job's deadline less a margin, so it gives up inside
+# the deadline. The whole ConfigMap is mounted at the tool's own path, with no items: the tool reads
+# the file source-instance beside its script. A Job of one pod (backoffLimit 0, restartPolicy Never,
+# so a create or clone is never retried: a retried one makes a new instance) whose name is
+# cluster.sh's call's own; cluster.sh reads its pod's log, then deletes it.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __SCRATCH_SQL_JOB__
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __SCRATCH_SQL_RUN__
+    dispatch-loadtest/role: scratch-sql
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: __SCRATCH_SQL_DEADLINE__
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __SCRATCH_SQL_RUN__
+        dispatch-loadtest/role: scratch-sql
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      serviceAccountName: __RESTORE_SERVICE_ACCOUNT__
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+      hostAliases:
+        - ip: 199.36.153.8
+          hostnames: [sqladmin.googleapis.com]
+      containers:
+        - name: scratch-sql
+          image: __SCRATCH_SQL_IMAGE__
+          command: [python3, /opt/dispatch-scratch-sql/__SCRATCH_SQL_KEY__]
+          args: __SCRATCH_SQL_ARGS__
+          env:
+            - name: DISPATCH_SCRATCH_WAIT
+              value: "__SCRATCH_SQL_WAIT__"
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: tool
+              mountPath: /opt/dispatch-scratch-sql
+              readOnly: true
+      volumes:
+        - name: tool
+          configMap:
+            name: __SCRATCH_SQL_CONFIGMAP__

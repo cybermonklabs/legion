@@ -27,6 +27,7 @@ type report struct {
 	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
 	Sizing             *reportSizing        `json:"sizing,omitempty"`
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
+	Readings           *reportReadings      `json:"readings,omitempty"`
 }
 
 type reportCPU struct {

@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: __RECALL_CLAIM__
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RECALL_RUN__
+    dispatch-loadtest/role: recall-evidence
+    dispatch-loadtest/recall-attempt: __RECALL_RUN__
+  annotations:
+    dispatch-loadtest/content-version: "__RECALL_CONTENT_VERSION__"
+    dispatch-loadtest/file-version: "__RECALL_FILE_VERSION__"
+    dispatch-loadtest/binary-sha256: "__RECALL_BINARY_SHA__"
+    dispatch-loadtest/head-commit: "__RECALL_HEAD__"
+    dispatch-loadtest/main-commit: "__RECALL_MAIN__"
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: __RECALL_STORAGE_CLASS__
+  resources:
+    requests:
+      storage: __RECALL_CLAIM_SIZE__

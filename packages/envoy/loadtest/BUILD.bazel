@@ -27,6 +27,7 @@ go_library(
     name = "loadtest_lib",
     srcs = [
         "accept.go",
+        "afterhour.go",
         "api.go",
         "attribution_pass.go",
         "background.go",
@@ -37,6 +38,15 @@ go_library(
         "background_raise.go",
         "background_report.go",
         "backlog.go",
+        "campaign.go",
+        "campaign_plan.go",
+        "campaign_recall_disposition.go",
+        "campaign_recall_prepared.go",
+        "campaign_recall_private.go",
+        "campaign_swap.go",
+        "campaign_table.go",
+        "catalog_price.go",
+        "catalog_snapshot.go",
         "cgroup.go",
         "cgrouptables.go",
         "cilane_read.go",
@@ -74,7 +84,9 @@ go_library(
         "families.go",
         "fleet_peers.go",
         "github_fake_window.go",
+        "graph_walkable.go",
         "guard.go",
+        "hnsw.go",
         "hold_check.go",
         "job_files.go",
         "judge.go",
@@ -89,6 +101,7 @@ go_library(
         "judge_parts.go",
         "judge_pods.go",
         "judge_standins.go",
+        "keptlines.go",
         "legion_settings.go",
         "live.go",
         "live_documents.go",
@@ -102,6 +115,7 @@ go_library(
         "loopsessions.go",
         "main.go",
         "marker.go",
+        "meaning_bounds.go",
         "mentions.go",
         "merges.go",
         "metrics.go",
@@ -126,6 +140,19 @@ go_library(
         "mix_schedule.go",
         "mix_target_pool.go",
         "mix_targets.go",
+        "neighbour.go",
+        "neighbour_compare.go",
+        "neighbour_cpu.go",
+        "neighbour_drive.go",
+        "neighbour_fill.go",
+        "neighbour_params.go",
+        "neighbour_post.go",
+        "neighbour_profile.go",
+        "neighbour_schema.go",
+        "neighbour_seed.go",
+        "neighbour_series.go",
+        "neighbour_tier.go",
+        "neighbour_writes.go",
         "oidcmint.go",
         "opendocs.go",
         "opendocs_day.go",
@@ -145,11 +172,22 @@ go_library(
         "plandocs.go",
         "podcpu.go",
         "pr_subscribers.go",
+        "prewarm.go",
+        "prewarm_rate.go",
         "prheads.go",
         "probe.go",
         "probe_run.go",
         "prodlatency.go",
         "proxy.go",
+        "queuesampler.go",
+        "recall_observe.go",
+        "recall_observe_backend.go",
+        "recall_observe_cluster.go",
+        "recall_observe_collect.go",
+        "recall_observe_command.go",
+        "recall_observe_intervals.go",
+        "recall_observe_protocol.go",
+        "recall_observe_run.go",
         "reconnect.go",
         "recovery.go",
         "refs.go",
@@ -180,6 +218,7 @@ go_library(
         "restart.go",
         "restartreport.go",
         "restore.go",
+        "restore_seed.go",
         "results_measures.go",
         "rooms.go",
         "routecensus.go",
@@ -198,6 +237,8 @@ go_library(
         "sender_transport.go",
         "server_latency.go",
         "sessions.go",
+        "shapeprice.go",
+        "shapes_report.go",
         "sizing.go",
         "sse.go",
         "standins.go",
@@ -211,6 +252,7 @@ go_library(
         "stublegion.go",
         "stubmergewindow.go",
         "tables.go",
+        "upkeep_lines.go",
         "util.go",
         "vmsample.go",
         "webhook_rates.go",
@@ -218,6 +260,7 @@ go_library(
         "xactsampler.go",
     ],
     embedsrcs = [
+        "cluster/manifests/recall-collector.yaml",
         "cluster/replay-residual.md",
         "commit-trigger.sql",
         "outage-2026-10-26-buckets.csv",
@@ -271,6 +314,8 @@ go_library(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/verify",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
@@ -282,12 +327,14 @@ go_library(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_klauspost_compress//zstd",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
         "@org_golang_x_sync//errgroup",
@@ -369,9 +416,11 @@ go_test(
     name = "loadtest_test",
     size = "small",
     srcs = [
+        "afterhour_test.go",
         "api_transport_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
+        "cloudsql_fixture_test.go",
         "cloudsqlcpu_test.go",
         "cluster_hub_size_test.go",
         "conditionalreads_test.go",
@@ -398,9 +447,11 @@ go_test(
         "judge_lines_test.go",
         "judge_pods_test.go",
         "judge_prewindow_test.go",
+        "judge_seed_test.go",
         "judge_sizing_test.go",
         "judge_standins_test.go",
         "judge_test.go",
+        "keptlines_test.go",
         "legion_settings_test.go",
         "locksampler_waitstart_test.go",
         "logger_test.go",
@@ -442,10 +493,13 @@ go_test(
         "run_test.go",
         "scrape_processes_test.go",
         "scrape_window_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
         "sizing_test.go",
         "stubembed_test.go",
         "stubfilestore_cancel_test.go",
         "testmain_test.go",
+        "upkeep_lines_test.go",
         "webhooks_test.go",
     ],
     args = [
@@ -459,6 +513,9 @@ go_test(
         "cluster/cilane.sh",  # keep
         "cluster/cluster.sh",  # keep
         "cluster/prewindow.sh",  # keep
+        "cluster/recall.sh",  # keep
+        "cluster/scratch.sh",  # keep
+        "cluster/shapes.sh",  # keep
         "cluster/standins.sh",  # keep
         "common.sh",  # keep
         "open-docs-2026-11-30.json",  # keep
@@ -793,6 +850,8 @@ go_test(
 # gazelle:exclude bootwork_named_test.go
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_multiple_test.go
+# gazelle:exclude copy_seed_test.go
+# gazelle:exclude restore_seed_test.go
 # gazelle:exclude restore_test.go
 # keep
 go_test(
@@ -802,9 +861,12 @@ go_test(
         "bootwork_named_test.go",
         "copy_boot_rows_test.go",
         "copy_multiple_test.go",
+        "copy_seed_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
+        "restore_seed_test.go",
         "restore_test.go",
+        "shape_fixture_test.go",
         "testmain_test.go",
     ],
     embed = [":loadtest_lib"],
@@ -1298,6 +1360,9 @@ go_test(
         "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/prewindow.sh",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
         "cluster/standins.sh",
         "common.sh",
         "//packages/envoy:go_tree",
@@ -1604,6 +1669,470 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
+# gazelle:exclude campaign_after_hour_test.go
+# gazelle:exclude campaign_catalog_test.go
+# gazelle:exclude campaign_check_hosts_test.go
+# gazelle:exclude campaign_check_versions_test.go
+# gazelle:exclude campaign_checks_test.go
+# gazelle:exclude campaign_decisions_test.go
+# gazelle:exclude campaign_degraded_test.go
+# gazelle:exclude campaign_fixture_test.go
+# gazelle:exclude campaign_load_test.go
+# gazelle:exclude campaign_marked_recall_test.go
+# gazelle:exclude campaign_plan_test.go
+# gazelle:exclude campaign_recall_build_test.go
+# gazelle:exclude campaign_recall_fixes_test.go
+# gazelle:exclude campaign_recall_inputs_test.go
+# gazelle:exclude campaign_recall_private_test.go
+# gazelle:exclude campaign_recall_test.go
+# gazelle:exclude campaign_resume_test.go
+# gazelle:exclude campaign_rulings_test.go
+# gazelle:exclude campaign_run_store_test.go
+# gazelle:exclude campaign_runs_test.go
+# gazelle:exclude campaign_search_index_test.go
+# gazelle:exclude campaign_seed_test.go
+# gazelle:exclude campaign_setup_test.go
+# gazelle:exclude campaign_store_flow_test.go
+# gazelle:exclude campaign_store_test.go
+# gazelle:exclude campaign_swap_test.go
+# gazelle:exclude campaign_table_test.go
+# gazelle:exclude campaign_test.go
+# gazelle:exclude campaign_windows_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_test",
+    size = "small",
+    srcs = [
+        "campaign_after_hour_test.go",
+        "campaign_fixture_test.go",
+        "campaign_recall_inputs_test.go",
+        "campaign_setup_test.go",
+        "campaign_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_runs_test",
+    size = "small",
+    srcs = [
+        "campaign_decisions_test.go",
+        "campaign_degraded_test.go",
+        "campaign_fixture_test.go",
+        "campaign_recall_fixes_test.go",
+        "campaign_resume_test.go",
+        "campaign_run_store_test.go",
+        "campaign_runs_test.go",
+        "campaign_table_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_rulings_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_rulings_test.go",
+        "campaign_search_index_test.go",
+        "campaign_windows_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_checks_test",
+    size = "small",
+    srcs = [
+        "campaign_check_versions_test.go",
+        "campaign_checks_test.go",
+        "campaign_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_check_hosts_test",
+    size = "small",
+    srcs = [
+        "campaign_check_hosts_test.go",
+        "campaign_fixture_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_recall_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_plan_test.go",
+        "campaign_recall_test.go",
+        "campaign_seed_test.go",
+        "campaign_swap_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_store_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_marked_recall_test.go",
+        "campaign_store_flow_test.go",
+        "campaign_store_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_catalog_test",
+    size = "small",
+    srcs = [
+        "campaign_catalog_test.go",
+        "campaign_fixture_test.go",
+        "campaign_load_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_recall_build_test",
+    size = "small",
+    srcs = ["campaign_recall_build_test.go"],
+    embed = [":loadtest_lib"],
+    tools = [
+        "git",
+        "go",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_recall_private_test",
+    size = "small",
+    srcs = ["campaign_recall_private_test.go"],
+    data = ["cluster/recall.sh"],
+    embed = [":loadtest_lib"],
+    deps = ["//packages/envoy/internal/testwait"],
+)
+
+# gazelle:exclude campaign_recall_disposition_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_recall_disposition_test",
+    size = "small",
+    srcs = ["campaign_recall_disposition_test.go"],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude campaign_recall_retention_test.go
+# keep
+go_test(
+    name = "loadtest_campaign_recall_retention_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_recall_retention_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude recall_observe_collect_test.go
+# gazelle:exclude recall_observe_fixture_test.go
+# gazelle:exclude recall_observe_inputs_test.go
+# gazelle:exclude recall_observe_lock_test.go
+# gazelle:exclude recall_observe_recovery_test.go
+# gazelle:exclude recall_observe_safety_test.go
+# gazelle:exclude recall_observe_test.go
+# gazelle:exclude recall_observe_transport_test.go
+# keep
+go_test(
+    name = "loadtest_recall_observe_test",
+    size = "small",
+    srcs = [
+        "recall_observe_collect_test.go",
+        "recall_observe_fixture_test.go",
+        "recall_observe_inputs_test.go",
+        "recall_observe_lock_test.go",
+        "recall_observe_recovery_test.go",
+        "recall_observe_safety_test.go",
+        "recall_observe_test.go",
+    ],
+    embed = [":loadtest_lib"],
+)
+
+# keep
+go_test(
+    name = "loadtest_recall_observe_transport_test",
+    size = "small",
+    srcs = [
+        "recall_observe_fixture_test.go",
+        "recall_observe_transport_test.go",
+    ],
+    data = ["cluster/recall.sh"],
+    embed = [":loadtest_lib"],
+)
+
+# gazelle:exclude catalog_fixture_test.go
+# gazelle:exclude catalog_price_test.go
+# gazelle:exclude catalog_snapshot_test.go
+# gazelle:exclude meaning_bounds_test.go
+# gazelle:exclude mix_line_test.go
+# gazelle:exclude neighbour_compare_test.go
+# gazelle:exclude neighbour_cpu_test.go
+# gazelle:exclude neighbour_params_test.go
+# gazelle:exclude neighbour_profile_fixture_test.go
+# gazelle:exclude neighbour_profile_test.go
+# gazelle:exclude neighbour_series_test.go
+# gazelle:exclude prewarm_rate_test.go
+# gazelle:exclude prewarm_test.go
+# gazelle:exclude shapeprice_test.go
+# gazelle:exclude shapes_report_test.go
+# keep
+go_test(
+    name = "loadtest_shape_report_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "catalog_price_test.go",
+        "catalog_snapshot_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "meaning_bounds_test.go",
+        "mix_fixture_test.go",
+        "mix_line_test.go",
+        "neighbour_compare_test.go",
+        "neighbour_cpu_test.go",
+        "neighbour_params_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_profile_test.go",
+        "neighbour_series_test.go",
+        "prewarm_rate_test.go",
+        "prewarm_test.go",
+        "shape_fixture_test.go",
+        "shapeprice_test.go",
+        "shapes_report_fixture_test.go",
+        "shapes_report_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//pgtype",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude graph_walkable_test.go
+# gazelle:exclude hnsw_test.go
+# gazelle:exclude pgstats_db_test.go
+# keep
+go_test(
+    name = "loadtest_shape_db_test",
+    size = "small",
+    srcs = [
+        "cloudsql_fixture_test.go",
+        "credential_file_test.go",
+        "graph_walkable_test.go",
+        "hnsw_test.go",
+        "judge_fixture_test.go",
+        "pgstats_db_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# gazelle:exclude neighbour_drive_fixture_test.go
+# gazelle:exclude neighbour_drive_test.go
+# gazelle:exclude neighbour_seed_fixture_test.go
+# keep
+go_test(
+    name = "loadtest_shape_drive_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "mix_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_drive_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude neighbour_drive_window_test.go
+# keep
+go_test(
+    name = "loadtest_shape_drive_window_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_drive_window_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude neighbour_seed_test.go
+# keep
+go_test(
+    name = "loadtest_shape_seed_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "neighbour_seed_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
@@ -1657,6 +2186,9 @@ exports_files(
         "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/prewindow.sh",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
         "cluster/standins.sh",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],

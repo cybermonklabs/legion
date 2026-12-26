@@ -6,7 +6,7 @@
 #   mirror.gcr.io/library/nats:2.15.4-alpine -> mirror.gcr.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
 #   mirror.gcr.io/natsio/nats-server-config-reloader:0.24.0 -> mirror.gcr.io/natsio/nats-server-config-reloader@sha256:d758a82a9c20337e46c2f7356a413faa52cf4d6b02497c3ad81f72f1ba106464
 #   mirror.gcr.io/natsio/nats-box:0.20.0 -> mirror.gcr.io/natsio/nats-box@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295
-# cluster.sh fills the namespace, storage class, run id and claim placeholders.
+# cluster.sh fills the namespace, storage class, run id, claim and name prefix placeholders.
 ---
 # Source: nats/templates/nats-box/contexts-secret.yaml
 apiVersion: v1
@@ -14,19 +14,19 @@ kind: Secret
 metadata:
   labels:
     app.kubernetes.io/component: nats-box
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: nats
     app.kubernetes.io/part-of: dispatch-loadtest
     app.kubernetes.io/version: 2.15.1
     dispatch-loadtest/run: __RUN_ID__
     helm.sh/chart: nats-2.15.1
-  name: nats-box-contexts
+  name: __P__nats-box-contexts
   namespace: __NAMESPACE__
 stringData:
   default.json: |
     {
-      "url": "nats://nats"
+      "url": "nats://__P__nats"
     }
 type: Opaque
 ---
@@ -36,13 +36,13 @@ data:
   nats.conf: |
     {
       "cluster": {
-        "name": "nats",
+        "name": "__P__nats",
         "no_advertise": true,
         "port": 6222,
         "routes": [
-          "nats://nats-0.nats-headless:6222",
-          "nats://nats-1.nats-headless:6222",
-          "nats://nats-2.nats-headless:6222"
+          "nats://__P__nats-0.__P__nats-headless:6222",
+          "nats://__P__nats-1.__P__nats-headless:6222",
+          "nats://__P__nats-2.__P__nats-headless:6222"
         ]
       },
       "http_port": 8222,
@@ -61,14 +61,14 @@ kind: ConfigMap
 metadata:
   labels:
     app.kubernetes.io/component: nats
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: nats
     app.kubernetes.io/part-of: dispatch-loadtest
     app.kubernetes.io/version: 2.15.1
     dispatch-loadtest/run: __RUN_ID__
     helm.sh/chart: nats-2.15.1
-  name: nats-config
+  name: __P__nats-config
   namespace: __NAMESPACE__
 ---
 # Source: nats/templates/headless-service.yaml
@@ -77,14 +77,14 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: nats
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: nats
     app.kubernetes.io/part-of: dispatch-loadtest
     app.kubernetes.io/version: 2.15.1
     dispatch-loadtest/run: __RUN_ID__
     helm.sh/chart: nats-2.15.1
-  name: nats-headless
+  name: __P__nats-headless
   namespace: __NAMESPACE__
 spec:
   clusterIP: None
@@ -104,7 +104,7 @@ spec:
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: nats
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/name: nats
 ---
 # Source: nats/templates/service.yaml
@@ -113,14 +113,14 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: nats
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: nats
     app.kubernetes.io/part-of: dispatch-loadtest
     app.kubernetes.io/version: 2.15.1
     dispatch-loadtest/run: __RUN_ID__
     helm.sh/chart: nats-2.15.1
-  name: nats
+  name: __P__nats
   namespace: __NAMESPACE__
 spec:
   ports:
@@ -130,7 +130,7 @@ spec:
     targetPort: nats
   selector:
     app.kubernetes.io/component: nats
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/name: nats
 ---
 # Source: nats/templates/nats-box/deployment.yaml
@@ -139,21 +139,21 @@ kind: Deployment
 metadata:
   labels:
     app.kubernetes.io/component: nats-box
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: nats
     app.kubernetes.io/part-of: dispatch-loadtest
     app.kubernetes.io/version: 2.15.1
     dispatch-loadtest/run: __RUN_ID__
     helm.sh/chart: nats-2.15.1
-  name: nats-box
+  name: __P__nats-box
   namespace: __NAMESPACE__
 spec:
   replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: nats-box
-      app.kubernetes.io/instance: nats
+      app.kubernetes.io/instance: __P__nats
       app.kubernetes.io/name: nats
   template:
     metadata:
@@ -161,7 +161,7 @@ spec:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
       labels:
         app.kubernetes.io/component: nats-box
-        app.kubernetes.io/instance: nats
+        app.kubernetes.io/instance: __P__nats
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: nats
         app.kubernetes.io/part-of: dispatch-loadtest
@@ -211,7 +211,7 @@ spec:
       volumes:
       - name: contexts
         secret:
-          secretName: nats-box-contexts
+          secretName: __P__nats-box-contexts
 ---
 # Source: nats/templates/stateful-set.yaml
 apiVersion: apps/v1
@@ -219,14 +219,14 @@ kind: StatefulSet
 metadata:
   labels:
     app.kubernetes.io/component: nats
-    app.kubernetes.io/instance: nats
+    app.kubernetes.io/instance: __P__nats
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: nats
     app.kubernetes.io/part-of: dispatch-loadtest
     app.kubernetes.io/version: 2.15.1
     dispatch-loadtest/run: __RUN_ID__
     helm.sh/chart: nats-2.15.1
-  name: nats
+  name: __P__nats
   namespace: __NAMESPACE__
 spec:
   persistentVolumeClaimRetentionPolicy:
@@ -237,16 +237,16 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/component: nats
-      app.kubernetes.io/instance: nats
+      app.kubernetes.io/instance: __P__nats
       app.kubernetes.io/name: nats
-  serviceName: nats-headless
+  serviceName: __P__nats-headless
   template:
     metadata:
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
       labels:
         app.kubernetes.io/component: nats
-        app.kubernetes.io/instance: nats
+        app.kubernetes.io/instance: __P__nats
         app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: nats
         app.kubernetes.io/part-of: dispatch-loadtest
@@ -325,7 +325,7 @@ spec:
         - mountPath: /var/run/nats
           name: pid
         - mountPath: /data
-          name: nats-js
+          name: __P__nats-js
       - args:
         - -pid
         - /var/run/nats/nats.pid
@@ -354,7 +354,7 @@ spec:
       - labelSelector:
           matchLabels:
             app.kubernetes.io/component: nats
-            app.kubernetes.io/instance: nats
+            app.kubernetes.io/instance: __P__nats
             app.kubernetes.io/name: nats
         maxSkew: 1
         minDomains: 3
@@ -362,7 +362,7 @@ spec:
         whenUnsatisfiable: DoNotSchedule
       volumes:
       - configMap:
-          name: nats-config
+          name: __P__nats-config
         name: config
       - emptyDir: {}
         name: pid
@@ -371,7 +371,7 @@ spec:
       labels:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
-      name: nats-js
+      name: __P__nats-js
     spec:
       accessModes:
       - ReadWriteOnce

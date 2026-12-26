@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -63,6 +65,131 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 	if !j.Run.Window.From.Equal(winStart) || !j.Run.Window.To.Equal(winStart.Add(30*time.Minute)) {
 		t.Errorf("run window = %+v, want the step's window", j.Run.Window)
+	}
+}
+
+func TestJudgeInputReadsTheVoidReadings(t *testing.T) {
+	dir := judgeInputFixture(t)
+	at := func(d time.Duration) string { return winStart.Add(d).UTC().Format(logTimeLayout) }
+	var stub strings.Builder
+	fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: query 1 texts, 9 bytes, HTTP 200, query delay 999999us\n", at(-time.Minute))
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: query 1 texts, 9 bytes, HTTP 200, query delay %dus\n", at(time.Duration(i)*time.Minute), i*1000)
+	}
+	fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: 4 texts, 90 bytes, HTTP 200\n", at(2*time.Minute))
+	fmt.Fprintf(&stub, "%s loadgen stub-embed: POST /openai/deployments/e/embeddings: query 1 texts, 9 bytes, HTTP 200, query delay 888888us\n", at(31*time.Minute))
+	if err := os.WriteFile(filepath.Join(dir, stubEmbedLogFile), []byte(stub.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var samples strings.Builder
+	for s := -10; s <= 31*60+10; s += 5 {
+		for _, p := range []struct{ pod, cpuMax string }{{"dispatch-a", "200000 100000"}, {"dispatch-b", "max 100000"}} {
+			fmt.Fprintf(&samples, `{"at":%q,"role":"dispatch","pod":%q,"container":"envoy-dispatch","usage_usec":%d,"throttled_usec":0,"cpu_max":%q,"memory_current":1000,"inactive_file":0,"error":""}`+"\n",
+				winStart.Add(time.Duration(s)*time.Second).Format(time.RFC3339Nano), p.pod, int64(s+100)*1_000_000, p.cpuMax)
+		}
+		fmt.Fprintf(&samples, `{"at":%q,"role":"postgres","pod":"postgres-0","container":"postgres","usage_usec":%d,"throttled_usec":0,"cpu_max":"100000 100000","memory_current":1000,"inactive_file":0,"error":""}`+"\n",
+			winStart.Add(time.Duration(s)*time.Second).Format(time.RFC3339Nano), int64(s+100)*1_000_000)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.jsonl"), []byte(samples.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	delays := credentialFileAt(t, "query-delays", "1000\n2000\n3000\n4000\n5000\n6000\n7000\n8000\n9000\n10000\n")
+
+	if err := runJudgeInput([]string{"-step", dir, "-embed-query-delays", delays}); err != nil {
+		t.Fatalf("judge-input: %v", err)
+	}
+	j := readAssembledInputFile(t, dir)
+	if j.Void == nil {
+		t.Fatal("judge-input.json holds no void block")
+	}
+	e := j.Void.EmbedQuery
+	if e.Unmeasured != "" || e.Production == nil || e.Drawn == nil {
+		t.Fatalf("the embed reading is %+v, want both times", e)
+	}
+	if *e.Production != (delayQuantiles{Count: 10, P50Us: 5000, P95Us: 10000, P99Us: 10000}) {
+		t.Errorf("production is %+v, want 10 times at 5000, 10000, 10000 µs", *e.Production)
+	}
+	if *e.Drawn != (delayQuantiles{Count: 20, P50Us: 10000, P95Us: 19000, P99Us: 20000}) {
+		t.Errorf("drawn is %+v, want the window's 20 draws at 10000, 19000, 20000 µs", *e.Drawn)
+	}
+	pods := j.Void.DispatchCPU
+	if len(pods) != 2 || pods[0].Pod != "dispatch-a" || pods[1].Pod != "dispatch-b" {
+		t.Fatalf("the pods are %+v, want dispatch-a and dispatch-b and no postgres", pods)
+	}
+	if a := pods[0]; a.Unmeasured != "" || a.CoresP95 == nil || math.Abs(*a.CoresP95-1) > 1e-9 || a.LimitCores == nil || *a.LimitCores != 2 || a.Minutes != 30 {
+		t.Errorf("dispatch-a is %+v (p95 %v, limit %v), want 1 core of 2 over 30 minutes", a, shown(a.CoresP95), shown(a.LimitCores))
+	}
+	if b := pods[1]; !strings.Contains(b.Unmeasured, "CPU limit") {
+		t.Errorf("dispatch-b is %+v, want unmeasured for its missing CPU limit", b)
+	}
+
+	if err := runJudgeInput([]string{"-step", dir}); err != nil {
+		t.Fatalf("judge-input without -embed-query-delays: %v", err)
+	}
+	if e := readAssembledInputFile(t, dir).Void.EmbedQuery; !strings.Contains(e.Unmeasured, "-embed-query-delays") || e.Drawn != nil {
+		t.Errorf("without a delays file the embed reading is %+v, want it unmeasured naming the flag", e)
+	}
+	if err := os.WriteFile(filepath.Join(dir, stubEmbedLogFile), []byte(strings.SplitAfter(stub.String(), "\n")[0]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runJudgeInput([]string{"-step", dir, "-embed-query-delays", delays}); err != nil {
+		t.Fatalf("judge-input: %v", err)
+	}
+	if e := readAssembledInputFile(t, dir).Void.EmbedQuery; !strings.Contains(e.Unmeasured, "in the window") || e.Drawn != nil || e.Production == nil {
+		t.Errorf("with no draw in the window the embed reading is %+v, want it unmeasured, production's times kept", e)
+	}
+	if err := runJudgeInput([]string{"-step", dir, "-embed-query-delays", credentialFileAt(t, "bad-delays", "1000\n2ms\n")}); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Errorf("a delays file holding 2ms was not refused by its line: %v", err)
+	}
+}
+
+func readAssembledInputFile(t *testing.T, dir string) judgeInputJSON {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, judgeInputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j judgeInputJSON
+	if err := json.Unmarshal(b, &j); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func TestJudgeInputCarriesTheDatabasesReadsToTheJudge(t *testing.T) {
+	dir := judgeInputFixture(t)
+	j := readAssembledInput(t, dir)
+	if j.IO == nil || !j.IO.TrackIOTiming || j.IO.Totals.Reads != 3000 || j.IO.ClientBackend.ReadTimeMs != 1500 || len(j.IO.Rows) != 1 {
+		t.Errorf("io = %+v, want pg-statements.json's", j.IO)
+	}
+	if j.HotSet == nil || j.HotSet.TotalBytes != 1000<<20 || len(j.HotSet.Relations) != 1 || j.HotSet.Relations[0].Name != "public.embeddings" {
+		t.Errorf("hot_set = %+v, want pg-statements.json's", j.HotSet)
+	}
+	if len(j.Statements) != 1 || j.Statements[0].SharedBlkReadTimeIncrease != 29 || j.Statements[0].SharedBlksReadIncrease != 58 {
+		t.Errorf("statements = %+v, want the statement's 58 blocks read in 29 ms", j.Statements)
+	}
+
+	cio := cloudsqlIOFile{DatabaseID: "example-project:example-scratch-b", ReadOps: cloudsqlRate{Samples: 2, PerSMean: new(150.0)},
+		DataCache: cloudsqlDataCache{Absent: "the instance has no data cache"}}
+	b, err := json.Marshal(cio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, cloudsqlIOFileName), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.IO == nil || in.IO.Totals.Reads != 3000 || in.HotSet == nil || in.HotSet.TotalBytes != 1000<<20 {
+		t.Errorf("the judge read io %+v and hot_set %+v, want judge-input.json's", in.IO, in.HotSet)
+	}
+	if in.CloudSQLIO == nil || in.CloudSQLIO.DatabaseID != cio.DatabaseID || in.CloudSQLIO.DataCache.Absent == "" {
+		t.Errorf("the judge read %+v from %s, want the instance's reads", in.CloudSQLIO, cloudsqlIOFileName)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "db.statement.1003.read_ms_per_block"); m.Value == nil || *m.Value != 0.5 {
+		t.Errorf("db.statement.1003.read_ms_per_block is %+v, want 29 ms over 58 blocks", m)
 	}
 }
 
@@ -418,6 +545,223 @@ func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
 	if len(procs) != 1 {
 		t.Fatalf("got %d processes, want 1", len(procs))
 	}
+}
+
+func TestJudgeInputCarriesTheMeaningGraphsReadings(t *testing.T) {
+	dir := judgeInputFixture(t)
+	path := filepath.Join(dir, pgStatementsFileName)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stmts map[string]any
+	if err := json.Unmarshal(b, &stmts); err != nil {
+		t.Fatal(err)
+	}
+	reading := func(walkable bool) map[string]any {
+		return map[string]any{
+			"read_at": winStart, "server_started": winStart.Add(-time.Hour), "all_large_walkable": walkable, "all_valid_resident": false,
+			"bounds": map[string]any{"issue": map[string]any{"bound": 52000, "large_when": ">="}, "comment_block": map[string]any{"bound": 10000, "large_when": ">"}},
+			"graphs": []map[string]any{
+				{"partition": "public.meaning_vectors_p_infra", "graph": "public.meaning_vectors_p_infra_hnsw", "copies": map[string]any{"issue": 52000, "comment_block": 3},
+					"copies_from": "statistics", "large": true, "valid": true, "ready": true, "live": true, "resident": walkable, "walkable": walkable},
+				{"partition": "public.meaning_vectors_p_small", "graph": "public.meaning_vectors_p_small_hnsw", "copies": map[string]any{"comment_block": 10000},
+					"copies_from": "statistics", "large": false, "valid": true, "ready": true, "live": true, "resident": false, "walkable": false},
+			},
+		}
+	}
+	stmts["meaning_graphs"] = map[string]any{"start": reading(true), "end": reading(false)}
+	if b, err = json.Marshal(stmts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := readAssembledInput(t, dir)
+	if g := j.MeaningGraphs; g == nil || g.Start == nil || g.End == nil || len(g.End.Graphs) != 2 || g.End.Graphs[0].Walkable || g.End.Graphs[0].Copies["issue"] != 52000 ||
+		g.End.Bounds["issue"] != (meaningBound{Bound: 52000, LargeWhen: ">="}) || g.End.Bounds["comment_block"] != (meaningBound{Bound: 10000, LargeWhen: ">"}) {
+		t.Fatalf("judge-input.json's meaning_graphs is %+v, want pg-statements.json's two edges with their bounds", j.MeaningGraphs)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureFail || m.Value == nil || *m.Value != 1 ||
+		!strings.Contains(m.Reason, "public.meaning_vectors_p_infra_hnsw") || strings.Contains(m.Reason, "public.meaning_vectors_p_small_hnsw") {
+		t.Errorf("void.search.graph_not_walkable is %+v, want it failing at the end edge alone, naming the large graph and not the small one", m)
+	}
+
+	bare := judgeInputFixture(t)
+	if j := readAssembledInput(t, bare); j.MeaningGraphs != nil {
+		t.Errorf("a step whose pg-statements.json holds no meaning_graphs carries %+v", j.MeaningGraphs)
+	}
+	in, _, err = readJudgeInput(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureUnmeasured || m.Reason == "" {
+		t.Errorf("void.search.graph_not_walkable with no reading is %+v, want it unmeasured with why", m)
+	}
+}
+
+func TestJudgeHoldsTheMeaningGraphsUnmeasuredWithTheReplaysReason(t *testing.T) {
+	const why = "replay-mix was given no --graph-bound, the server build's exact-read bound of each kind"
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, meaningGraphsNoteFile, map[string]any{"meaning_graphs": nil, "meaning_graphs_unmeasured": why})
+	if j := readAssembledInput(t, dir); j.MeaningGraphs != nil || j.MeaningGraphsUnmeasured != why {
+		t.Fatalf("judge-input.json holds meaning_graphs %+v and meaning_graphs_unmeasured %q, want none and the replay's reason", j.MeaningGraphs, j.MeaningGraphsUnmeasured)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := measureByID(t, runJudgeMeasures(in), "void.search.graph_not_walkable"); m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, why) {
+		t.Errorf("void.search.graph_not_walkable is %+v, want it unmeasured with the replay's reason", m)
+	}
+}
+
+func TestJudgeInputCarriesTheShapesReadings(t *testing.T) {
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, pgStatementsFileName, pgStatementsOut{
+		Statements: []rankedStatement{}, LockWaits: []pgLockWaitGroup{},
+		DatabaseBytes: new(int64(700 << 30)), SharedBuffersBytes: new(int64(14 << 30)),
+		Extensions: []pgExtension{{Name: "vector", Version: "0.8.1"}},
+		Activity:   &pgActivityWindow{IntervalS: 60, Samples: []pgActivitySample{{At: winStart.Add(time.Minute), Active: 5, Waiting: map[string]int{"IO": 3}}}},
+		SearchStatements: &pgSearchStatements{Patterns: []string{"from search_items"},
+			Statements: []rankedStatement{{QueryID: 41, SharedBlksReadIncrease: 100, SharedBlkReadTimeIncrease: 40}}},
+		QueueCount: &pgQueueCount{Table: "search_items_queue", IntervalS: 1, Seconds: []queueCountSecond{{At: winStart.Add(time.Second), Count: 6}},
+			Missed: []time.Time{winStart.Add(2 * time.Second)}},
+		QueueCountStatements: []rankedStatement{{QueryID: 9, CallsIncrease: 2}},
+	})
+	search := mixEntryRecord{Name: "GET /api/v1/search", Method: "GET", Route: "/api/v1/search", Family: familySearch, Kind: kindRead,
+		PerSecond: 1, RequestsPerDay: 86400, Offered: 10, Sent: 10, Answered: 10, SearchAnswers: 9, SearchFound: 6, SearchUnlisted: 1}
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{MixSHA256: "mixsha", CorpusMultiple: 10, RateMultiple: 1, SessionMultiple: 1,
+		Entries: []mixEntryRecord{issueReadPlanned, search}}})
+	lines := slices.Concat(searchAnswers(winStart.Add(time.Minute), 3, ""), searchAnswers(winStart.Add(2*time.Minute), 2, markMeaningTimeout))
+	if err := os.WriteFile(filepath.Join(dir, "final-metrics-search.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j := readAssembledInput(t, dir)
+	if j.DatabaseBytes == nil || *j.DatabaseBytes != 700<<30 || j.SharedBuffersBytes == nil || *j.SharedBuffersBytes != 14<<30 || len(j.Extensions) != 1 {
+		t.Errorf("judge-input holds database_bytes %v, shared_buffers_bytes %v and extensions %+v, want pg-statements.json's",
+			shown(j.DatabaseBytes), shown(j.SharedBuffersBytes), j.Extensions)
+	}
+	if j.Activity == nil || len(j.Activity.Samples) != 1 || j.SearchStatements == nil || len(j.SearchStatements.Statements) != 1 {
+		t.Errorf("judge-input holds activity %+v and search_statements %+v, want pg-statements.json's", j.Activity, j.SearchStatements)
+	}
+	if q := j.QueueCount; q == nil || q.Lost != "" || len(q.Seconds) != 1 || q.Seconds[0].Count != 6 || len(q.Missed) != 1 || len(j.QueueCountStatements) != 1 {
+		t.Errorf("judge-input holds queue_count %+v and queue_count_statements %+v, want pg-statements.json's", q, j.QueueCountStatements)
+	}
+	if f := j.SearchFound; f == nil || *f != (searchFoundReading{Answers: 9, Found: 6, Unlisted: 1}) {
+		t.Errorf("search_found is %+v, want the search entry's 9 answers, 6 found and 1 unlisted", f)
+	}
+	if len(j.SearchMinutes) != 2 || j.SearchMinutes[0].Answers != 3 || j.SearchMinutes[1].Degraded != 2 || !j.SearchMinutes[0].Minute.Equal(winStart.Add(time.Minute)) {
+		t.Errorf("search_minutes are %+v, want 3 answers in the window's second minute and 2 degraded in its third", j.SearchMinutes)
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.DatabaseBytes == nil || in.Activity == nil || in.SearchStatements == nil || in.SearchFound == nil || len(in.SearchMinutes) != 2 || len(in.Extensions) != 1 ||
+		in.QueueCount == nil || len(in.QueueCountStatements) != 1 {
+		t.Errorf("the judge read %+v, want each of judge-input.json's readings", in)
+	}
+}
+
+// TestJudgePostsLostQueueCountsAndLeavesTheRunAsItIs: the count of search_items_queue owes the run
+// nothing. Where its readings are lost (the sampler lost them, pg-statements.json holds no
+// queue_count, its queue_count is unreadable, or the step ended before any second's count) the
+// judge posts the largest count as lost, naming why, and every other line, the run's verdict and
+// its other readings are those of the same step with its counts; a step without pg-statements.json
+// has its counts posted as lost too, and neither judge-input nor the judge fails for any of them.
+func TestJudgePostsLostQueueCountsAndLeavesTheRunAsItIs(t *testing.T) {
+	t.Parallel()
+	judge := func(t *testing.T, queueCount string, file bool) ([]measure, report) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		path := filepath.Join(dir, pgStatementsFileName)
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f map[string]json.RawMessage
+		if err := json.Unmarshal(b, &f); err != nil {
+			t.Fatal(err)
+		}
+		delete(f, "queue_count")
+		f["activity"] = json.RawMessage(fmt.Sprintf(`{"interval_s":60,"samples":[{"at":%q,"active":4,"waiting":{"IO":1}}],"failures":0}`, winStart.Add(time.Minute).Format(time.RFC3339)))
+		if queueCount != "" {
+			f["queue_count"] = json.RawMessage(queueCount)
+		}
+		writeJudgeStepJSON(t, dir, pgStatementsFileName, f)
+		if !file {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := runJudgeInput([]string{"-step", dir}); err != nil {
+			t.Fatalf("judge-input: %v", err)
+		}
+		in, run, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatalf("the judge: %v", err)
+		}
+		ms := runJudgeMeasures(in)
+		return ms, reportOf(in, run, ms)
+	}
+	counted := fmt.Sprintf(`{"table":"search_items_queue","interval_s":1,"seconds":[{"at":%q,"count":5}],"missed":[],"failures":0}`, winStart.Add(time.Second).Format(time.RFC3339))
+	control, controlReport := judge(t, counted, true)
+	ungatedValue(t, control, "db.search_items_queue.count.max", 5)
+	controlCode, controlNamed := reportExit(control)
+	otherSeries := func(r report) []readingSeries {
+		kept := []readingSeries{}
+		if r.Readings != nil {
+			for _, s := range r.Readings.Series {
+				if s.ID != "db.search_items_queue.count" {
+					kept = append(kept, s)
+				}
+			}
+		}
+		return kept
+	}
+	if len(otherSeries(controlReport)) == 0 {
+		t.Fatal("the step with its counts holds no other reading's series to compare")
+	}
+	queueLine := func(id string) bool {
+		return id == "db.search_items_queue.count.max" || id == "db.search_items_queue.count.missed_seconds"
+	}
+	for _, c := range []struct {
+		name, queueCount, why string
+	}{
+		{"the sampler lost them", `{"table":"search_items_queue","lost":"the count of search_items_queue: its connection failed: dial tcp: connection refused","seconds":[],"missed":[]}`,
+			"lost: the count of search_items_queue: its connection failed"},
+		{"pg-statements.json holds no queue_count", "", "lost: " + pgStatementsFileName + " holds no queue_count"},
+		{"its queue_count is unreadable", `{"seconds":"every second"}`, "lost: " + pgStatementsFileName + "'s queue_count is unreadable"},
+		{"the step ended before any second's count", `{"table":"search_items_queue","interval_s":1,"seconds":[],"missed":[],"failures":0}`,
+			"lost: the count of search_items_queue ended for no second"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ms, rep := judge(t, c.queueCount, true)
+			ungatedUnmeasured(t, ms, "db.search_items_queue.count.max", c.why)
+			if code, named := reportExit(ms); code != controlCode || !slices.Equal(named, controlNamed) {
+				t.Errorf("the run exits %d naming %v, want %d naming %v as with its counts", code, named, controlCode, controlNamed)
+			}
+			for _, m := range control {
+				if queueLine(m.ID) {
+					continue
+				}
+				if got := measureByID(t, ms, m.ID); !reflect.DeepEqual(got, m) {
+					t.Errorf("%s is %+v, want %+v as with its counts", m.ID, got, m)
+				}
+			}
+			if got, want := otherSeries(rep), otherSeries(controlReport); !reflect.DeepEqual(got, want) {
+				t.Errorf("the readings' series are %+v, want %+v as with its counts", got, want)
+			}
+		})
+	}
+	ms, _ := judge(t, counted, false)
+	ungatedUnmeasured(t, ms, "db.search_items_queue.count.max", "lost: the step holds no "+pgStatementsFileName)
+	ungatedUnmeasured(t, ms, "db.search_items_queue.count.missed_seconds", "lost: the step holds no "+pgStatementsFileName)
 }
 
 func disturbedPodsSection(t *testing.T, dir string) string {

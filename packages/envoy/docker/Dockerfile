@@ -122,12 +122,6 @@ COPY --from=web /repo/packages/dispatch/web/dist /srv/dispatch-web
 ENV DISPATCH_WEB_DIST=/srv/dispatch-web
 ENTRYPOINT ["/out/dispatchd-test"]
 
-# The loadtest image, a stage of its own on the same runtime base as the listener image below: the
-# Dispatch load test's own image, which the run's Job in dispatch-scratch
-# runs. packages/envoy/loadtest/cluster/cluster.sh's run-job prints that Job, which runs
-# /usr/local/bin/cluster.sh in in-cluster mode from this image. It carries cluster.sh and its
-# manifests, kubectl, jq and the static loadgen and fixturebuckets loadgen-build built, and nothing
-# of the listener.
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
@@ -146,7 +140,7 @@ ARG JQ_VERSION=1.7.1
 ARG JQ_SHA256_amd64=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
 ARG JQ_SHA256_arm64=4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
 RUN set -eu; \
-    apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl \
+    apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl postgresql-client \
     && rm -rf /var/lib/apt/lists/*; \
     case "$TARGETARCH" in \
       amd64) kubectl_sha="$KUBECTL_SHA256_amd64"; jq_sha="$JQ_SHA256_amd64" ;; \
@@ -172,7 +166,7 @@ COPY --from=loadgen-build /out/fixturebuckets /usr/local/bin/fixturebuckets
 # (source "$here/../common.sh"): /usr/local/bin/cluster.sh finds manifests at /usr/local/bin/manifests
 # and common.sh at /usr/local/common.sh, as it finds them beside its checkout copy.
 COPY packages/envoy/loadtest/cluster/cluster.sh /usr/local/bin/cluster.sh
-COPY packages/envoy/loadtest/cluster/standins.sh packages/envoy/loadtest/cluster/prewindow.sh packages/envoy/loadtest/cluster/cilane.sh /usr/local/bin/
+COPY packages/envoy/loadtest/cluster/standins.sh packages/envoy/loadtest/cluster/prewindow.sh packages/envoy/loadtest/cluster/cilane.sh packages/envoy/loadtest/cluster/scratch.sh packages/envoy/loadtest/cluster/shapes.sh packages/envoy/loadtest/cluster/recall.sh /usr/local/bin/
 COPY packages/envoy/loadtest/cluster/manifests /usr/local/bin/manifests
 COPY packages/envoy/loadtest/common.sh /usr/local/common.sh
 

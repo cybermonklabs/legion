@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -106,22 +107,113 @@ func lineValueNeedsQuoting(s string) bool {
 }
 
 type requestLine struct {
-	At          time.Time
-	Method      string
-	Route       string
-	Path        string
-	CallerKind  string
-	Caller      string
-	Host        string
-	Address     string
-	Peer        string
-	UserAgent   string
-	Status      int
-	ElapsedMS   int64
-	Bytes       int64
-	Credential  string
-	SearchKey   string
-	SearchShape string
+	At                   time.Time
+	Method               string
+	Route                string
+	Path                 string
+	CallerKind           string
+	Caller               string
+	Host                 string
+	Address              string
+	Peer                 string
+	UserAgent            string
+	Status               int
+	ElapsedMS            int64
+	Bytes                int64
+	Credential           string
+	SearchKey            string
+	SearchShape          string
+	SearchFallback       string
+	SearchDegraded       string
+	SearchMeaningPartial string
+	SearchDegradedMarked bool
+}
+
+const (
+	searchDegradedField          = "search_degraded"
+	searchShapeField             = "search_shape"
+	searchFallbackField          = "search_fallback"
+	searchMeaningPartialField    = "search_meaning_partial"
+	searchDegradedMeaningPartial = "meaning_partial"
+)
+
+var searchColdGraphCauses = []string{"graph_missing", "graph_cold"}
+
+func searchColdGraph(reason, cause string) bool {
+	return reason == searchDegradedMeaningPartial && slices.Contains(searchColdGraphCauses, cause)
+}
+
+func (l requestLine) coldGraph() bool {
+	return searchColdGraph(l.SearchDegraded, l.SearchMeaningPartial)
+}
+
+const (
+	searchClassBusy                = "busy"
+	searchClassEmbedderUnavailable = "embedder_unavailable"
+	searchClassMeaningTimeout      = "meaning_timeout"
+	searchClassOther               = "other"
+)
+
+var searchClasses = []string{searchClassBusy, searchClassEmbedderUnavailable, searchClassMeaningTimeout, searchClassOther}
+
+var searchClassTable = []searchClassRow{
+	{degraded: "embedder_unavailable", shape: "keyword-busy", class: searchClassBusy},
+	{degraded: "embedder_unavailable", class: searchClassEmbedderUnavailable},
+	{degraded: "meaning_timeout", class: searchClassMeaningTimeout},
+	{shape: "keyword-busy", class: searchClassBusy},
+	{shape: "keyword-degraded", class: searchClassEmbedderUnavailable},
+	{shape: "meaning-*", fallback: "keyword", class: searchClassMeaningTimeout},
+}
+
+type searchClassRow struct{ degraded, shape, fallback, class string }
+
+func (r searchClassRow) matches(l requestLine) bool {
+	if r.degraded != l.SearchDegraded || (r.fallback != "" && r.fallback != l.SearchFallback) {
+		return false
+	}
+	if prefix, ok := strings.CutSuffix(r.shape, "*"); ok {
+		return strings.HasPrefix(l.SearchShape, prefix)
+	}
+	return r.shape == "" || r.shape == l.SearchShape
+}
+
+func (l requestLine) degradedClass() string {
+	if l.Status/100 != 2 || (l.SearchDegradedMarked && l.SearchDegraded == "") {
+		return ""
+	}
+	for _, row := range searchClassTable {
+		if row.matches(l) {
+			return row.class
+		}
+	}
+	if l.SearchDegradedMarked {
+		return searchClassOther
+	}
+	return ""
+}
+
+func searchClassMarks(class string) string {
+	var marks []string
+	for _, row := range searchClassTable {
+		if row.class != class {
+			continue
+		}
+		parts := []string{"no " + searchDegradedField}
+		if row.degraded != "" {
+			parts = []string{searchDegradedField + "=" + row.degraded}
+		}
+		if row.shape != "" {
+			parts = append(parts, searchShapeField+"="+row.shape)
+		}
+		if row.fallback != "" {
+			parts = append(parts, searchFallbackField+"="+row.fallback)
+		}
+		marks = append(marks, strings.Join(parts, " with "))
+	}
+	if len(marks) == 0 {
+		return "any other " + searchDegradedField
+	}
+	return strings.Join(marks, " or ")
 }
 
 var errNotARequestLine = errors.New("the entry is no request line")
@@ -175,8 +267,14 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.Credential = field.Value
 		case "search_key":
 			line.SearchKey = field.Value
-		case "search_shape":
+		case searchShapeField:
 			line.SearchShape = field.Value
+		case searchFallbackField:
+			line.SearchFallback = field.Value
+		case searchDegradedField:
+			line.SearchDegraded, line.SearchDegradedMarked = field.Value, true
+		case searchMeaningPartialField:
+			line.SearchMeaningPartial = field.Value
 		}
 		if err != nil {
 			return requestLine{}, fmt.Errorf("the line's %s %q: %w", field.Key, field.Value, err)

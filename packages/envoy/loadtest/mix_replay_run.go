@@ -58,7 +58,8 @@ func mixSuccess(status int) bool {
 }
 
 type mixEntryCounts struct {
-	offered, dropped, sent atomic.Int64
+	offered, dropped, sent                   atomic.Int64
+	searchAnswers, searchFound, searchNoList atomic.Int64
 }
 
 type mixWrite struct {
@@ -175,10 +176,14 @@ func (st *step) prepareMix(ctx context.Context) error {
 	return nil
 }
 
+func (st *step) mixPlan(base float64, start, winStart, winEnd time.Time) []rateSegment {
+	st.mix.scheduleWindow(winStart, winEnd)
+	return st.mix.setup.mixRatePlan(base, start, winStart)
+}
+
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	mr := st.mix
-	mr.scheduleWindow(st.winStart, st.winEnd)
-	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
+	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: st.newPacer()}
 	d := newMixDrawer(mr.setup, st.ids, st.nonce, func() int64 { return st.marker.Add(1) })
 	closed := make(chan struct{})
 	go func() {
@@ -189,7 +194,7 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 		refills := make(chan struct{})
 		defer close(refills)
 		wg.Go(func() { mr.refillEvery(ctx, st.cfg.ep.pg, refills) })
-		openLoop(ctx, st.cfg.rngSeed, p.requestStream, mr.setup.mixRatePlan(mr.setup.drawnPerSecond(), st.start, st.winStart), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
+		st.openLoop(ctx, p.requestStream, mr.setup.drawnPerSecond(), st.mixPlan, load.pace, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			var reqs []mixRequest
 			var held []bool
@@ -208,8 +213,9 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 			}
 			reqs = sent
 			c := mr.counts[entry.Name]
-			minute := mr.scheduleLedger.minute(at)
+			var minute *mixMinuteCounts
 			if in {
+				minute = mr.scheduleLedger.minute(at)
 				c.offered.Add(int64(offered))
 				if minute != nil {
 					minute.offered.Add(int64(offered))
@@ -321,6 +327,18 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	if !in {
 		return
 	}
+	if req.entry.Family == familySearch && res.err == nil && res.status/100 == 2 {
+		c := mr.counts[req.entry.Name]
+		switch found, listed := searchItemsFound(res.body); {
+		case !listed:
+			c.searchNoList.Add(1)
+		case found:
+			c.searchAnswers.Add(1)
+			c.searchFound.Add(1)
+		default:
+			c.searchAnswers.Add(1)
+		}
+	}
 	mr.remapped.Add(int64(req.remapped))
 	mr.presented(req).Add(1)
 	recs.add(reqRec{
@@ -332,6 +350,27 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		latency:   time.Duration(res.end - res.arrival()),
 		connWait:  res.connWait,
 	})
+}
+
+func searchItemsFound(body []byte) (found, listed bool) {
+	var list []json.RawMessage
+	if json.Unmarshal(body, &list) == nil {
+		return len(list) > 0, true
+	}
+	var page struct {
+		Results *[]json.RawMessage `json:"results"`
+		Items   *[]json.RawMessage `json:"items"`
+	}
+	if json.Unmarshal(body, &page) != nil {
+		return false, false
+	}
+	switch {
+	case page.Results != nil:
+		return len(*page.Results) > 0, true
+	case page.Items != nil:
+		return len(*page.Items) > 0, true
+	}
+	return false, false
 }
 
 const mixRefillEvery = 10 * time.Second
@@ -541,7 +580,6 @@ const mixLiveOpenStream = 0x6c6976
 func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collector[reqRec]) <-chan struct{} {
 	mr := st.mix
 	mr.live = d.sockets
-	mr.scheduleWindow(st.winStart, st.winEnd)
 	done := make(chan struct{})
 	e := mr.setup.liveOpens
 	if e == nil || st.cfg.dashboard == dashboardSSE {
@@ -552,9 +590,10 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 	person := mr.presented(mixRequest{caller: mixPersonKind})
 	go func() {
 		defer close(done)
-		openLoop(ctx, st.cfg.rngSeed, mixLiveOpenStream, mr.setup.mixRatePlan(e.total, st.start, st.winStart), st.winStart, st.winEnd, func(_ *rand.Rand, at time.Time, in bool) {
-			minute := mr.scheduleLedger.minute(at)
+		st.openLoop(ctx, mixLiveOpenStream, e.total, st.mixPlan, nil, func(_ *rand.Rand, at time.Time, in bool) {
+			var minute *mixMinuteCounts
 			if in {
+				minute = mr.scheduleLedger.minute(at)
 				c.offered.Add(1)
 				person.Add(1)
 				if minute != nil {
@@ -701,12 +740,16 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	mr.messages.Sessions = len(targets)
 	r := rand.New(rand.NewPCG(st.cfg.rngSeed, 0x6d7367))
 	window := st.winEnd.Sub(st.winStart)
+	wait := sleepUntil
+	if st.windowEnd != nil {
+		wait = st.windowEnd.waitBefore
+	}
 	for _, id := range targets {
 		at := st.winStart.Add(time.Duration(r.Float64() * float64(window)))
 		marker := st.marker.Add(1)
 		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": "btw"}
 		wg.Go(func() {
-			if !sleepUntil(ctx, at) {
+			if !wait(ctx, at) {
 				return
 			}
 			mr.msgSent.Add(1)
@@ -796,6 +839,9 @@ type mixEntryRecord struct {
 	MixNotModifiedShare float64     `json:"mix_not_modified_share"`
 	Unmeasured          bool        `json:"unmeasured"`
 	LatencyMs           stat        `json:"latency_ms"`
+	SearchAnswers       int64       `json:"search_answers,omitempty"`
+	SearchFound         int64       `json:"search_found,omitempty"`
+	SearchUnlisted      int64       `json:"search_unlisted,omitempty"`
 }
 
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
@@ -842,7 +888,8 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
 		rec := mixEntryRecord{Name: e.Name, Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
-			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(), MixNotModifiedShare: e.source.NotModifiedShare}
+			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(), MixNotModifiedShare: e.source.NotModifiedShare,
+			SearchAnswers: c.searchAnswers.Load(), SearchFound: c.searchFound.Load(), SearchUnlisted: c.searchNoList.Load()}
 		rec.Unsent = max(0, rec.Offered-rec.Dropped-rec.Sent)
 		if t := by[e.Name]; t != nil {
 			rec.Answered, rec.OK = t.answered, t.ok

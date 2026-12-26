@@ -185,6 +185,7 @@ func TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay(t *testing.T) {
 	for _, q := range []string{
 		`select set_config('statement_timeout', '0', true)`,
 		`set local session_replication_role = replica`,
+		`alter table artifacts disable trigger artifacts_scope_marks`,
 		`insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`,
 		`insert into projects (key, name, next_number, default_assignee) values ('VER', 'Versions', 2, 'alice')`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -221,6 +222,9 @@ func TestVersionReadsAtMultipleTenNameAsManyDocumentsAsTheDay(t *testing.T) {
 	}
 	if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, mime, size, named)
 		select id, 1, '# Doc', 'text/markdown', 5, true from artifacts where project_key = 'VER'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `alter table artifacts enable always trigger artifacts_scope_marks`); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {

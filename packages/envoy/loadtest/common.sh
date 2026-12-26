@@ -854,6 +854,11 @@ export SEED_COUNTS_SQL
 
 
 replay_download() {
+  if [ -z "${DISPATCH_TOKEN_FILE:-}" ] && command -v dispatch >/dev/null; then
+    note "downloading dispatch://$2/artifact/$3 version $4 (dispatch api)"
+    dispatch api --path "/api/v1/issues/$2/artifacts/$3/versions/$4" >"$1"
+    return
+  fi
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
   [ -r "${DISPATCH_TOKEN_FILE:-}" ] || die "DISPATCH_TOKEN_FILE does not name a readable file: set it to download the replay's parts, or pass --from-dir"
   local token

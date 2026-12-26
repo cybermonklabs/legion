@@ -31,6 +31,8 @@ var cloudSQLAllowedDatabases = map[string]bool{
 	"cloudsqladmin":  true,
 }
 
+const neighbourDatabasePrefix = "loadtest_neighbour_"
+
 var inClusterAllowedDatabases = map[string]bool{
 	"dispatch":       true,
 	"dispatch_seed":  true,
@@ -114,6 +116,7 @@ type cloudSQLCopyTarget struct {
 	Instance       string
 	ProdAddress    string
 	InstancePrefix string
+	RestoreCreate  bool
 }
 
 func (t cloudSQLCopyTarget) targetKind() string          { return "cloudsql" }
@@ -177,7 +180,11 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	if err != nil {
 		return copyTargetInfo{}, err
 	}
-	if err := checkAllowedDatabases("cloudsql", dbs, cloudSQLAllowedDatabases); err != nil {
+	held := dbs
+	if strings.HasPrefix(t.Instance, t.InstancePrefix) {
+		held = slices.DeleteFunc(slices.Clone(dbs), func(db string) bool { return strings.HasPrefix(db, neighbourDatabasePrefix) })
+	}
+	if err := checkAllowedDatabases("cloudsql", held, cloudSQLAllowedDatabases); err != nil {
 		return copyTargetInfo{}, err
 	}
 
@@ -185,8 +192,9 @@ func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (c
 	if err != nil {
 		return copyTargetInfo{}, err
 	}
-	if curDB != "dispatch" && curDB != copyRankDatabase {
-		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: current_database() is %q, want \"dispatch\" or its ranking copy %q", curDB, copyRankDatabase)
+	emptyScratch := t.RestoreCreate && curDB == "postgres" && !slices.Contains(dbs, "dispatch")
+	if curDB != "dispatch" && curDB != copyRankDatabase && !emptyScratch {
+		return copyTargetInfo{}, fmt.Errorf("refusing Cloud SQL target: current_database() is %q, want \"dispatch\" or its ranking copy %q, or, with -restore-create on an instance holding no dispatch, \"postgres\"", curDB, copyRankDatabase)
 	}
 
 	pgVer, err := probe.serverVersion(ctx)

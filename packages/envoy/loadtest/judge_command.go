@@ -59,14 +59,56 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		"their families says in its reason: the build's commit lacks <name> (<link>): <summary>. Any other answer of git, or a run with no "+
 		"server commit, refuses the run, naming the change and git's words or judge-input.json's run.server_commit_unread (default: none)")
 	repo := fs.String("repo", "", "the git repository holding the -named-changes commits and the run's Dispatch commit (with -named-changes; default: the one the current directory is in)")
+	var limits diskLimits
+	fs.Float64Var(&limits.ReadIOPS, "read-limit-iops", 0, "the read IOPS the shape's disk allows, provisioned or as Cloud SQL documents them for its disk type, size and vCPUs: each read IOPS line gives its highest minute's share of it, and the limiting resource reads the disk's share by it (with -read-limit-mibps; default: none, those shares unmeasured)")
+	fs.Float64Var(&limits.ReadMiBps, "read-limit-mibps", 0, "the read throughput the shape's disk allows, in MiB/s (with -read-limit-iops)")
+	fs.Float64Var(&limits.WriteIOPS, "write-limit-iops", 0, "the regional write IOPS limit of the shape's disk type and vCPUs, from Cloud SQL's storage page: a minute above it, or above -write-limit-mibps, fails "+measureVoidDiskWriteLimit+" and voids the run (with -write-limit-mibps; default: none, "+measureVoidDiskWriteLimit+" unmeasured)")
+	fs.Float64Var(&limits.WriteMiBps, "write-limit-mibps", 0, "the regional write throughput limit of the shape's disk type and vCPUs, in MiB/s, for example 600 for PD-SSD at 32 to 63 vCPU (with -write-limit-iops)")
+	projection := fs.Int64("projection-bytes", 0, "the projection of the database's size at ten times, in bytes, where it exists: "+measureDiskTenfoldGiB+" is the disk that holds the larger of it and the copy's size with 30% free (default: none, the copy's size alone)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-named-changes <file> [-repo <dir>]]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold] [-named-changes <file> [-repo <dir>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-floors tenfold] [-named-changes <file> [-repo <dir>]] [the disk's limits and -projection-bytes as above]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
 		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 all pass, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -job it first reads the Job's files from its log (Cloud Logging), and for a step with no")
-		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU (Cloud Monitoring).")
+		_, _ = fmt.Fprintln(fs.Output(), podCPUFileName+" the Cloud SQL instance's CPU into "+cloudsqlCPUFileName+", and its disk reads and writes, memory's components")
+		_, _ = fmt.Fprintln(fs.Output(), "and data cache into "+cloudsqlIOFileName+" (Cloud Monitoring); the report gives these and pg_stat_io's reads ungated,")
+		_, _ = fmt.Fprintln(fs.Output(), "each unmeasured with its reason where the run has no reading, such as an instance with no data cache:")
+		_, _ = fmt.Fprintln(fs.Output(), "each disk rate ("+measureDiskReadIOPS+", "+measureDiskReadBytes+", "+measureDiskWriteIOPS+", "+measureDiskWriteBytes+") by its")
+		_, _ = fmt.Fprintln(fs.Output(), ".mean, .p95_1m (of its minutes), .max_1m and .max_1m_of_limit (the highest minute over the flag's limit);")
+		_, _ = fmt.Fprintln(fs.Output(), "pg_stat_io's relation reads ("+measureDBIORelationReadMean+", the mean read latency); the search route's statements'")
+		_, _ = fmt.Fprintln(fs.Output(), "time a block read ("+measureSearchReadMean+", pg-statements -search-statements); the hot set's share of the memory")
+		_, _ = fmt.Fprintln(fs.Output(), "and of shared_buffers; "+measureMemoryComponents+".<component>.mean and .max_1m; the disk at ten times ("+measureDiskCopyBytes+",")
+		_, _ = fmt.Fprintln(fs.Output(), measureDiskProjectionBytes+", "+measureDiskTenfoldGiB+", the step's instance.json naming its disk type); the resource that")
+		_, _ = fmt.Fprintln(fs.Output(), "limits the shape ("+measureLimitingCPUMinutes+", "+measureLimitingDiskMinutes+", "+measureBackendsActiveMax+" and")
+		_, _ = fmt.Fprintln(fs.Output(), "db.backends.waiting.<wait_event_type>.max_1m, from pg-statements' activity); run.extension.<name>, each extension and")
+		_, _ = fmt.Fprintln(fs.Output(), "its version; "+measureRunNamedChanges+"; and "+measureSearchFound+", the replay's 2xx search answers that list at least one item.")
+		_, _ = fmt.Fprintln(fs.Output(), "Beside the CPU lines, "+measureQueueCountCalls+" and "+measureQueueCountTime+" give, ungated, the calls and time pg_stat_statements")
+		_, _ = fmt.Fprintln(fs.Output(), "read in the window for "+queueCountQuery+", the harness's count once a second (pg-statements' queue_count_statements),")
+		_, _ = fmt.Fprintln(fs.Output(), "which the CPU lines include and no line subtracts. "+measureQueueCountMax+" and "+measureQueueCountMissed+" give, ungated,")
+		_, _ = fmt.Fprintln(fs.Output(), "that count's largest and the seconds it missed while the count before ran (pg-statements' queue_count), and")
+		_, _ = fmt.Fprintln(fs.Output(), "readings.series "+readingQueueCount+" each minute's largest count; where the count's readings are lost, each says")
+		_, _ = fmt.Fprintln(fs.Output(), "lost and why, and the run's verdict and other readings are as with them.")
+		_, _ = fmt.Fprintln(fs.Output(), "report.json's readings holds the disk's limits, the disk at ten times, each reading's 1-minute series and the")
+		_, _ = fmt.Fprintln(fs.Output(), "resource that limits the shape by minute (the CPU's share, the disk's highest share of its limits, the active")
+		_, _ = fmt.Fprintln(fs.Output(), "backends by wait-event type and the larger share). "+measureVoidDiskWriteLimit+", ungated, counts the minutes whose write IOPS")
+		_, _ = fmt.Fprintln(fs.Output(), "or throughput passed the regional write limit, at most 0 or the run is void, unmeasured without that limit.")
+		_, _ = fmt.Fprintln(fs.Output(), "From judge-input's reading of the search family's request lines in the measured window, each search line's p95 and")
+		_, _ = fmt.Fprintln(fs.Output(), "p99 (the family's and each search route's) count each 2xx answer marked degraded above every limit, whatever its")
+		_, _ = fmt.Fprintln(fs.Output(), "own time, and are unmeasured without that reading; beside each line its <line>.degraded.<class> and")
+		_, _ = fmt.Fprintln(fs.Output(), "<line>.degraded."+searchDegradedMeaningPartial+".<cause> counts are given ungated. It reports, ungated, "+measureSearchDegraded+", the share")
+		_, _ = fmt.Fprintln(fs.Output(), "of the answers that are 2xx answers degraded, "+measureSearchDegraded+".<class>, each of "+strings.Join(searchClasses, ", ")+"'s")
+		_, _ = fmt.Fprintln(fs.Output(), "share, read from "+searchDegradedField+" where a line carries it and else from "+searchShapeField+" and "+searchFallbackField+", and")
+		_, _ = fmt.Fprintln(fs.Output(), measureSearchDegraded+"."+searchDegradedMeaningPartial+".<cause>, each "+searchMeaningPartialField+" cause's, unmeasured with no answer in the window;")
+		_, _ = fmt.Fprintln(fs.Output(), "and "+measureVoidSearchColdGraph+", the answers marked "+searchDegradedMeaningPartial+" for a missing or cold meaning graph")
+		_, _ = fmt.Fprintln(fs.Output(), "("+strings.Join(searchColdGraphCauses, ", ")+"), at most 0 or the run is void, unmeasured, never 0, where the window holds no search")
+		_, _ = fmt.Fprintln(fs.Output(), "answer or none whose line carries "+searchDegradedField+", since such a build writes no mark. "+measureVoidGraphNotWalkable+", from pg-statements.json's")
+		_, _ = fmt.Fprintln(fs.Output(), "meaning_graphs (graph-walkable's reading at each edge of the window), passes where both edges read every")
+		_, _ = fmt.Fprintln(fs.Output(), "meaning graph walkable that is large by its kinds' bounds and comparisons, fails naming each such graph not")
+		_, _ = fmt.Fprintln(fs.Output(), "walkable and its edge, and is unmeasured, naming why, where an edge is missing, unmeasured or holds a kind")
+		_, _ = fmt.Fprintln(fs.Output(), "with no bound. For a judge input of judge-input -base-build it writes neither search void line, "+measureRunBaseBuild)
+		_, _ = fmt.Fprintln(fs.Output(), "in their place, ungated ("+baseBuildNote+"), and holds its degraded answers to the same rule as any run's.")
 		_, _ = fmt.Fprintln(fs.Output(), "With -named-changes it asks git whether the run's Dispatch build holds each named change, names each in the")
 		_, _ = fmt.Fprintln(fs.Output(), "report's header and says on each line of a lacked change's routes and families that the build lacks it.")
 		fs.PrintDefaults()
@@ -81,6 +123,12 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return usage(errors.New("-step is required: the step directory the run wrote its series into"))
 	case *floors != "" && *floors != floorsTenfold:
 		return usage(fmt.Errorf("-floors %q is not %s", *floors, floorsTenfold))
+	case (limits.ReadIOPS > 0) != (limits.ReadMiBps > 0) || limits.ReadIOPS < 0 || limits.ReadMiBps < 0:
+		return usage(fmt.Errorf("-read-limit-iops %g and -read-limit-mibps %g go together, each above 0: the shape's disk's read limit", limits.ReadIOPS, limits.ReadMiBps))
+	case (limits.WriteIOPS > 0) != (limits.WriteMiBps > 0) || limits.WriteIOPS < 0 || limits.WriteMiBps < 0:
+		return usage(fmt.Errorf("-write-limit-iops %g and -write-limit-mibps %g go together, each above 0: the shape's regional write limit", limits.WriteIOPS, limits.WriteMiBps))
+	case *projection < 0:
+		return usage(fmt.Errorf("-projection-bytes must not be below 0, not %d", *projection))
 	}
 	if *out == "" {
 		*out = *step
@@ -126,7 +174,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	if err != nil {
 		return err
 	}
-	in.Floors = *floors
+	in.Floors, in.DiskLimits, in.ProjectionBytes = *floors, limits, *projection
 	if in.NamedChanges, err = namedChangesHeld(ctx, *repo, run2, changes); err != nil {
 		return err
 	}
@@ -142,11 +190,18 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 			return err
 		}
 		in.CPU, in.CPUFile = &cpu, cloudsqlCPUFileName
-		readOps, writeOps, err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To)
+		cio, err := readCloudSQLIOForWindow(ctx, *monitoringAPI, tokens, *project, *instance, run2.Window.From, run2.Window.To, cpu)
 		if err != nil {
 			return err
 		}
-		in.DiskReadOps, in.DiskWriteOps = &readOps, &writeOps
+		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlIOFileName), cio); err != nil {
+			return err
+		}
+		in.CloudSQLIO = &cio
+		if err := writeDiskOpsIntoJudgeInput(*step, cio.ReadOps.Total, cio.WriteOps.Total); err != nil {
+			return err
+		}
+		in.DiskReadOps, in.DiskWriteOps = &cio.ReadOps.Total, &cio.WriteOps.Total
 	}
 	measures := runJudgeMeasures(in)
 	rep := reportOf(in, run2, measures)
@@ -183,7 +238,7 @@ func reportOf(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
 		Layout: in.Layout, Background: in.Background, Rollout: in.Rollout, Minutes: in.Minutes, StandIns: in.StandIns,
-		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation}
+		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation, Readings: reportReadingsOf(in)}
 }
 
 const (
@@ -191,31 +246,18 @@ const (
 	cloudsqlDiskWriteOpsMetric = "cloudsql.googleapis.com/database/disk/write_ops_count"
 )
 
-func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) (float64, float64, error) {
-	databaseID := cloudsqlDatabaseID(project, instance)
-	readPts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskReadOpsMetric, databaseID, ws, we)
-	if err != nil {
-		return 0, 0, err
-	}
-	writePts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskWriteOpsMetric, databaseID, ws, we)
-	if err != nil {
-		return 0, 0, err
-	}
+func writeDiskOpsIntoJudgeInput(step string, readOps, writeOps float64) error {
 	path := filepath.Join(step, judgeInputFile)
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return 0, 0, fmt.Errorf("the run's judge input: %w", err)
+		return fmt.Errorf("the run's judge input: %w", err)
 	}
 	var j judgeInputJSON
 	if err := json.Unmarshal(b, &j); err != nil {
-		return 0, 0, fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
+		return fmt.Errorf("%s is not %s: %w", path, judgeInputFile, err)
 	}
-	readOps, writeOps := sumCloudSQLPoints(readPts), sumCloudSQLPoints(writePts)
 	j.DiskReadOps, j.DiskWriteOps = &readOps, &writeOps
-	if err := writeIndentedJSON(path, j); err != nil {
-		return 0, 0, err
-	}
-	return readOps, writeOps, nil
+	return writeIndentedJSON(path, j)
 }
 
 func sumCloudSQLPoints(points []cloudsqlPoint) float64 {

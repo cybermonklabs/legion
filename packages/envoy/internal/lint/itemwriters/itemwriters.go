@@ -249,6 +249,15 @@ var ItemRowWriters = map[string]map[string]string{
 		"reseedOneDocumentRoomTx": copyScratchException,
 		"scrubTableTextCols":      copyScratchException,
 	},
+	"loadtest/neighbour_fill.go": {
+		"rowsSQL": neighbourException,
+	},
+	"loadtest/neighbour_seed.go": {
+		"applyNeighbourSchema": neighbourException,
+	},
+	"loadtest/neighbour_writes.go": {
+		"neighbourWriteByKey": neighbourException,
+	},
 }
 
 const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a command run from a " +
@@ -291,6 +300,10 @@ const copyScratchException = "none, and none to take: the load test's copy write
 	"rows into a scratch database no Dispatch process serves while its Dispatch runs no replica, " +
 	"so no second writer exists for an owner lock to serialise these against; run against a " +
 	"database a server serves, they would take the owner lock like every serving writer"
+
+const neighbourException = "none, and none to take: the load test's neighbour load writes only " +
+	"the test-owned databases neighbour-seed makes beside Dispatch's from other services' schemas, " +
+	"never Dispatch's database, so no Dispatch writer shares these rows"
 
 type located struct {
 	at        token.Pos

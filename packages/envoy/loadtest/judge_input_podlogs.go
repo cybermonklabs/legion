@@ -36,42 +36,41 @@ type compactionSweepReading struct {
 	Unmeasured string                `json:"unmeasured,omitempty"`
 }
 
-func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, []outboxSentBatch, error) {
+func readStepPodLogs(step string, window reportWindow) (*requestLines, *compactionSweepReading, []outboxSentBatch, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
+	rl := &requestLines{byFamily: map[routeFamily][]int64{}, window: window}
 	if len(logs) == 0 {
-		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil
+		return rl, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil
 	}
-	rl := requestLines{byFamily: map[routeFamily][]int64{}}
 	var unread string
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
+			return nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}
 		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if unread == "" && rl.sweepUnread != "" {
 			unread = filepath.Base(path) + "'s " + rl.sweepUnread
 		}
 	}
-	p95, largest := requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest
 	if unread != "" {
-		return p95, largest, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, nil
+		return rl, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, nil
 	}
 	sweep := &compactionSweepReading{Passes: []compactionSweepPass{}}
 	for _, p := range rl.sweeps {
-		if !p.At.Before(ws) && !p.At.After(we) {
+		if !p.At.Before(window.From) && !p.At.After(window.To) {
 			sweep.Passes = append(sweep.Passes, p)
 		}
 	}
 	slices.SortStableFunc(sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
-	return p95, largest, sweep, rl.sentBatches, nil
+	return rl, sweep, rl.sentBatches, nil
 }
 
 func compactionSweepPassOf(fields []lineField) (compactionSweepPass, bool, error) {

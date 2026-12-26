@@ -133,12 +133,15 @@ stand_in_says() {
 
 stand_in_answer_args() {
   local -n into=$1
-  local key=$2 prefix=$3 local_file=$4 remote=$5
-  if [ "$(state ".$key.answer_time")" = sample ]; then
+  local key=$2 prefix=$3 local_file=$4 remote=$5 values v why
+  values=$(jq -r --arg k "$key" '.[$k] | .answer_time, .latency, .why' "$STATE") || values=""
+  mapfile -t v <<<"$values"
+  if [ "${v[0]}" = sample ]; then
     runner_put "$local_file" "$remote"
     into+=("-${prefix}sample" "$remote")
   else
-    into+=("-${prefix}no-record" "$(state ".$key.why")" "-${prefix}latency" "$(state ".$key.latency")")
+    printf -v why '%s\n' "${v[@]:2}"
+    into+=("-${prefix}no-record" "${why%$'\n'}" "-${prefix}latency" "${v[1]:-}")
   fi
 }
 
@@ -155,7 +158,8 @@ stand_in_wait() {
 
 stand_in_cert() {
   local configmap=$1 cert_dir=$2 attempts=$3 job=$4 who=$5 cert kind
-  kind=${configmap#stub-}
+  kind=${configmap#"$P"}
+  kind=${kind#stub-}
   kind=${kind%-cert}
   stand_in_wait "$kind" https "$attempts" "$job" "$who"
   cert=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$cert_dir/cert.pem") ||
@@ -169,50 +173,62 @@ stand_in_cert() {
 
 stub_chat_start() {
   local job=stub-chat dir=/work/stub-chat secrets answer=()
-  copy_is_ours "the Service stub-chat and ConfigMap stub-chat-cert" ||
+  copy_is_ours "the Service ${P}stub-chat and ConfigMap ${P}stub-chat-cert" ||
     die "up: refusing to start the copy's answerer stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-chat.yaml
   runner_exec mkdir -p "$dir" || die "up: mkdir $dir in the runner failed"
   stand_in_answer_args answer stub_chat "" "$RUN_DIR/tmp/chat-sample.json" "$dir/sample.json"
   stand_in_answer_args answer stub_model_gateway gateway- "$RUN_DIR/tmp/gateway-sample.json" "$dir/gateway-sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -t "$secrets" "$job" /work/loadgen stub-chat -listen "0.0.0.0:$STUB_CHAT_PORT" -host "stub-chat.$NS.svc" \
+  runner_start -t "$secrets" "$job" /work/loadgen stub-chat -listen "0.0.0.0:$STUB_CHAT_PORT" -host "${P}stub-chat.$NS.svc" \
     -cert-out "$dir/cert.pem" "${answer[@]}" -token-file "$secrets/stub-chat-token"
-  stand_in_cert stub-chat-cert "$dir" "$STUB_CHAT_CERT_TRIES" "$job" "up: the answerer's stand-in"
+  stand_in_cert "${P}stub-chat-cert" "$dir" "$STUB_CHAT_CERT_TRIES" "$job" "up: the answerer's stand-in"
   note "the copy's Dispatch answers questions through loadgen stub-chat, its answer time $(stand_in_says "$(state '.stub_chat | tojson')")"
   note "the copy's Dispatch rewrites and defines through loadgen stub-chat's Messages route in place of the model gateway, its answer time $(stand_in_says "$(state '.stub_model_gateway | tojson')")"
 }
 
 sign_in_issuer_place() {
   local ip
-  copy_is_ours "the Service stub-identity" ||
+  copy_is_ours "the Service ${P}stub-identity" ||
     die "up: refusing to place the copy's sign-in stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-identity.yaml
-  ip=$(kube_read get service stub-identity -o 'jsonpath={.spec.clusterIP}') ||
-    die "up: kubectl could not read the cluster IP of Service stub-identity"
-  valid ip "$ip" || die "up: Service stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: '$ip'"
+  ip=$(kube_read get service "${P}stub-identity" -o 'jsonpath={.spec.clusterIP}') ||
+    die "up: kubectl could not read the cluster IP of Service ${P}stub-identity"
+  valid ip "$ip" || die "up: Service ${P}stub-identity has no cluster IP the Dispatch pods can resolve accounts.google.com to: '$ip'"
   # shellcheck disable=SC2016 # $i is jq's variable
   state_set '.sign_in_issuer_ip = $i' --arg i "$ip"
 }
 
+file_store_place() {
+  local ip
+  copy_is_ours "the Service ${P}storage" ||
+    die "up: refusing to place the copy's file store stand-in: the lock does not give this run the copy (above)"
+  apply_manifest stub-file-store.yaml
+  ip=$(kube_read get service "${P}storage" -o 'jsonpath={.spec.clusterIP}') ||
+    die "up: kubectl could not read the cluster IP of Service ${P}storage"
+  valid ip "$ip" || die "up: Service ${P}storage has no cluster IP the Dispatch pods can resolve storage.$NS.svc.cluster.local to: '$ip'"
+  # shellcheck disable=SC2016
+  state_set '.file_store_ip = $i' --arg i "$ip"
+}
+
 stub_identity_start() {
   local job=stub-identity secrets answer=()
-  copy_is_ours "ConfigMap stub-identity-cert" ||
+  copy_is_ours "ConfigMap ${P}stub-identity-cert" ||
     die "up: refusing to start the copy's sign-in stand-in: the lock does not give this run the copy (above)"
   runner_exec mkdir -p "$STUB_IDENTITY_DIR" || die "up: mkdir $STUB_IDENTITY_DIR in the runner failed"
   stand_in_answer_args answer stub_identity "" "$RUN_DIR/tmp/identity-sample.json" "$STUB_IDENTITY_DIR/sample.json"
   secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "stub-identity.$NS.svc" -host 127.0.0.1 \
+  runner_start -i "$secrets" "$job" /work/loadgen stub-identity -listen "0.0.0.0:$STUB_IDENTITY_PORT" -host "${P}stub-identity.$NS.svc" -host 127.0.0.1 \
     -client-id "$SIGN_IN_CLIENT_ID" -domain "$SIGN_IN_DOMAIN" -cert-out "$STUB_IDENTITY_DIR/cert.pem" "${answer[@]}" \
     -client-secret-file "$secrets/sign-in-client-secret"
-  stand_in_cert stub-identity-cert "$STUB_IDENTITY_DIR" "$STUB_CHAT_CERT_TRIES" "$job" "up: the sign-in stand-in"
+  stand_in_cert "${P}stub-identity-cert" "$STUB_IDENTITY_DIR" "$STUB_CHAT_CERT_TRIES" "$job" "up: the sign-in stand-in"
   note "the copy's Dispatch signs people in with Google at loadgen stub-identity ($(state .sign_in_issuer_ip), accounts.google.com in its pods alone), its token endpoint's answer time $(stand_in_says "$(state '.stub_identity | tojson')")"
 }
 
 stub_broker_start() {
   local job=stub-broker dir=/work/stub-broker secrets answer=() introspections=()
   [ -z "${1:-}" ] || introspections=(-introspections "$1")
-  copy_is_ours "the Service stub-broker" ||
+  copy_is_ours "the Service ${P}stub-broker" ||
     die "up: refusing to start the copy's secrets broker stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-broker.yaml
   runner_exec mkdir -p "$dir" || die "up: mkdir $dir in the runner failed"
@@ -243,30 +259,29 @@ legion_file_store_opts() {
 
 stub_file_store_start() {
   local job=stub-file-store answer=()
-  copy_is_ours "the Service storage, Secret stub-file-store-account and ConfigMap stub-file-store-cert" ||
+  copy_is_ours "the Secret ${P}stub-file-store-account and ConfigMap ${P}stub-file-store-cert" ||
     die "up: refusing to start the copy's file store stand-in: the lock does not give this run the copy (above)"
-  apply_manifest stub-file-store.yaml
-  # shellcheck disable=SC2016 # $ns, $l and $r are jq's variables
-  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
-      metadata: {name: "stub-file-store-account", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+  # shellcheck disable=SC2016 # $ns, $l, $r and $p are jq's variables
+  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg p "$P" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
+      metadata: {name: ($p + "stub-file-store-account"), namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
       data: {"account.json": (.secrets.file_store_account | tojson | @base64)}}' "$STATE" | kube "${SSA[@]}" >/dev/null ||
-    die "up: kubectl could not apply Secret stub-file-store-account"
+    die "up: kubectl could not apply Secret ${P}stub-file-store-account"
   runner_exec mkdir -p "$STUB_FILE_STORE_DIR" || die "up: mkdir $STUB_FILE_STORE_DIR in the runner failed"
   stand_in_answer_args answer stub_file_store "" "$RUN_DIR/tmp/file-store-sample.json" "$STUB_FILE_STORE_DIR/sample.json"
   runner_start "$job" /work/loadgen stub-file-store -listen "0.0.0.0:$STUB_FILE_STORE_PORT" -host "storage.$NS.svc.cluster.local" \
     -cert-out "$STUB_FILE_STORE_DIR/cert.pem" -bucket "$STUB_FILE_STORE_BUCKET" -account "$STUB_FILE_STORE_ACCOUNT" \
     -sizes "$STUB_FILE_STORE_DIR/sizes.json" "${answer[@]}"
-  stand_in_cert stub-file-store-cert "$STUB_FILE_STORE_DIR" "$STUB_FILE_STORE_CERT_TRIES" "$job" "up: the file store's stand-in"
+  stand_in_cert "${P}stub-file-store-cert" "$STUB_FILE_STORE_DIR" "$STUB_FILE_STORE_CERT_TRIES" "$job" "up: the file store's stand-in"
   note "the copy's Dispatch keeps its files in loadgen stub-file-store's bucket gs://$STUB_FILE_STORE_BUCKET, its answer time $(stand_in_says "$(state '.stub_file_store | tojson')")"
 }
 
 stub_legion_tokens_apply() {
   [ -n "$(state '.stub_legion // empty | .answer_time')" ] || return 0
-  # shellcheck disable=SC2016 # $ns, $l and $r are jq's variables
-  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
-      metadata: {name: "stub-legion-tokens", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+  # shellcheck disable=SC2016 # $ns, $l, $r and $p are jq's variables
+  jq --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg p "$P" '{apiVersion: "v1", kind: "Secret", type: "Opaque",
+      metadata: {name: ($p + "stub-legion-tokens"), namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
       data: (.secrets.stub_legion_tokens | map_values(@base64))}' "$STATE" | kube "${SSA[@]}" >/dev/null ||
-    die "up: kubectl could not apply Secret stub-legion-tokens"
+    die "up: kubectl could not apply Secret ${P}stub-legion-tokens"
 }
 
 github_fake_start() {
@@ -284,7 +299,7 @@ github_fake_start() {
   # shellcheck disable=SC2016 # $r is jq's variable
   state_set '.github_fake.repos = $r' --arg r "$repos"
   apply_manifest github-fake.yaml
-  kube_for 600 rollout status deployment/github-fake --timeout=540s >/dev/null || die "the GitHub fake (deployment github-fake) was not ready within 9 min"
+  kube_for 600 rollout status "deployment/${P}github-fake" --timeout=540s >/dev/null || die "the GitHub fake (deployment ${P}github-fake) was not ready within 9 min"
   note "github fake: serving the copy's $(tr ',' '\n' <<<"$repos" | wc -l | tr -d ' ') repositories at -latency $(state .github_fake.latency)"
   for r in "${MERGE_WINDOW_REPOS_PRODUCTION[@]}"; do
     if [[ ",${repos,,}," == *",${r,,},"* ]]; then
@@ -314,16 +329,16 @@ github_fake_start() {
   # shellcheck disable=SC2016 # $w, $m and $s are jq's variables
   state_set '.github_fake.merge_window = {repos: $w, bot_modes: $m, bot_group_sizes: $s}' --arg w "$window" --arg m "$modes" --arg s "$sizes"
   if [ "$(state .stub_merge_window.answer_time)" = sample ]; then
-    # shellcheck disable=SC2016 # $ns, $l, $r and $s are jq's variables
-    jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --rawfile s "$RUN_DIR/tmp/merge-window-sample.json" '{
+    # shellcheck disable=SC2016 # $ns, $l, $r, $p and $s are jq's variables
+    jq -n --arg ns "$NS" --arg l "$RUN_LABEL" --arg r "$RUN" --arg p "$P" --rawfile s "$RUN_DIR/tmp/merge-window-sample.json" '{
         apiVersion: "v1", kind: "ConfigMap",
-        metadata: {name: "stub-merge-window-sample", namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
+        metadata: {name: ($p + "stub-merge-window-sample"), namespace: $ns, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r}},
         data: {"sample.json": $s}}' | kube "${SSA[@]}" >/dev/null ||
-      die "merge window: kubectl could not apply ConfigMap stub-merge-window-sample"
+      die "merge window: kubectl could not apply ConfigMap ${P}stub-merge-window-sample"
   fi
   apply_manifest stub-merge-window.yaml
-  kube_for 600 rollout status deployment/stub-merge-window --timeout=540s >/dev/null ||
-    die "the merge window's stand-in worker (deployment stub-merge-window) was not ready within 9 min"
+  kube_for 600 rollout status "deployment/${P}stub-merge-window" --timeout=540s >/dev/null ||
+    die "the merge window's stand-in worker (deployment ${P}stub-merge-window) was not ready within 9 min"
   apply_dispatch
   note "merge window: the copy's Dispatch runs production's merge window for $window (bot ${modes:-off}, sizes ${sizes:-none}, no queue cap), asking loadgen stub-merge-window, which answers each question clean, its answer time $(stand_in_says "$(state '.stub_merge_window | tojson')")"
 }
@@ -345,17 +360,21 @@ replay_stand_ins() {
 }
 
 stand_in_served_rows() {
-  printf '%s %s\n' chat "https://stub-chat.$NS.svc:$STUB_CHAT_PORT" model_gateway "https://stub-chat.$NS.svc:$STUB_CHAT_PORT" \
-    identity "https://stub-identity.$NS.svc:$STUB_IDENTITY_PORT" secrets_broker "http://stub-broker.$NS.svc:$STUB_BROKER_PORT" \
+  local values v
+  printf '%s %s\n' chat "https://${P}stub-chat.$NS.svc:$STUB_CHAT_PORT" model_gateway "https://${P}stub-chat.$NS.svc:$STUB_CHAT_PORT" \
+    identity "https://${P}stub-identity.$NS.svc:$STUB_IDENTITY_PORT" secrets_broker "http://${P}stub-broker.$NS.svc:$STUB_BROKER_PORT" \
     file_store "https://storage.$NS.svc.cluster.local"
-  [ "$(state '.github_fake.merge_window != null')" != true ] || printf 'merge_window http://stub-merge-window.%s.svc:%s\n' "$NS" "$STUB_MERGE_WINDOW_PORT"
-  [ -z "$(state '.stub_embed // empty | .answer_time')" ] ||
-    printf 'embed https://stub-embed.%s.svc:%s\nembed_documents https://stub-embed.%s.svc:%s\n' "$NS" "$STUB_EMBED_PORT" "$NS" "$STUB_EMBED_PORT"
-  [ -z "$(state '.stub_legion // empty | .answer_time')" ] || printf 'legion http://stub-legion.%s.svc:%s\n' "$NS" "$STUB_LEGION_PORT"
+  values=$(jq -r '(.github_fake.merge_window != null), (if .stub_embed then .stub_embed.answer_time else "" end),
+    (if .stub_legion then .stub_legion.answer_time else "" end)' "$STATE") || values=""
+  mapfile -t v <<<"$values"
+  [ "${v[0]}" != true ] || printf 'merge_window http://%sstub-merge-window.%s.svc:%s\n' "$P" "$NS" "$STUB_MERGE_WINDOW_PORT"
+  [ -z "${v[1]:-}" ] ||
+    printf 'embed https://%sstub-embed.%s.svc:%s\nembed_documents https://%sstub-embed.%s.svc:%s\n' "$P" "$NS" "$STUB_EMBED_PORT" "$P" "$NS" "$STUB_EMBED_PORT"
+  [ -z "${v[2]:-}" ] || printf 'legion http://%sstub-legion.%s.svc:%s\n' "$P" "$NS" "$STUB_LEGION_PORT"
 }
 
 stand_in_served() {
-  local name=$1 phase=$2 pod key url rows out='{}'
+  local name=$1 phase=$2 pod key url rows out n=0 filter='{}' args=()
   local -A answers=()
   rows=$(stand_in_served_rows) || {
     note "replay-mix $name: reading the run's stand-ins from $STATE failed, so what they served at the window's $phase is not read"
@@ -367,11 +386,15 @@ stand_in_served() {
       answers[$url]=""
       [ -z "$pod" ] || answers[$url]=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsSk --max-time 5 "$url$STAND_IN_SERVED_ROUTE" </dev/null 2>/dev/null) || answers[$url]=""
     fi
-    # shellcheck disable=SC2016 # $k and $a are jq's variables
-    out=$(jq -c --arg k "$key" --arg a "${answers[$url]}" '. + {($k): (($a | try fromjson catch null) as $s
-        | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes}
-          else {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} end)}' <<<"$out")
+    args+=(--arg "k$n" "$key" --arg "a$n" "${answers[$url]}")
+    # shellcheck disable=SC2016
+    filter+=' + {($k'"$n"'): served($k'"$n"'; $a'"$n"')}'
+    n=$((n + 1))
   done <<<"$rows"
+  # shellcheck disable=SC2016
+  out=$(jq -nc "${args[@]}" 'def served($k; $a): ($a | try fromjson catch null) as $s
+    | if ($s | type) == "object" and ($s[$k] | type) == "object" then $s[$k] | {alive: (.alive == true), answered, refused, abandoned, failed_publishes}
+      else {alive: false, answered: 0, refused: 0, abandoned: 0, failed_publishes: 0} end; '"$filter")
   printf '%s\n' "$out" >"$RUN_DIR/steps/$name/stand-ins-served-$phase.json"
 }
 
@@ -385,23 +408,29 @@ file_store_rewrite() {
 }
 
 stub_legion_start() {
-  local name=$1 rate=$2 job=stub-legion-$1 url secrets pod
-  url=http://stub-legion.$NS.svc:$STUB_LEGION_PORT
-  copy_is_ours "the Service stub-legion and each project's Legion setting" ||
+  local name=$1 rate=$2 url pod
+  url=http://${P}stub-legion.$NS.svc:$STUB_LEGION_PORT
+  copy_is_ours "the Service ${P}stub-legion and each project's Legion setting" ||
     die "replay-mix: refusing to start the Legion daemons' stand-in: the lock does not give this run the copy (above)"
   apply_manifest stub-legion.yaml
   runner_exec mkdir -p "$STUB_LEGION_DIR" || die "replay-mix: mkdir $STUB_LEGION_DIR in the runner failed"
   runner_put "$RUN_DIR/tmp/legion-sample.json" "$STUB_LEGION_DIR/sample.json"
-  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -l "$secrets" "$job" /work/loadgen stub-legion -listen "0.0.0.0:$STUB_LEGION_PORT" -sample "$STUB_LEGION_DIR/sample.json" \
-    -token-file "$secrets/stub-legion-tokens" -nats "nats://nats.$NS.svc:4222" -multiple "$rate" -dispatch-url "http://dispatch.$NS.svc:8766"
+  stub_legion_serve "$name" "$rate" "replay-mix $name: the Legion daemons' stand-in"
   pod=$(find_pod dispatch || true)
   [ -n "$pod" ] || die "replay-mix $name: no running Dispatch pod to name the Legion daemons' stand-in in each project's setting"
-  stand_in_wait legion http "$STUB_LEGION_TRIES" "$job" "replay-mix $name: the Legion daemons' stand-in"
-  runner_exec /work/loadgen legion-settings -dispatch-url "http://dispatch.$NS.svc:8766" -state-url "$url" -person "$STUB_LEGION_ACTOR" \
+  runner_exec /work/loadgen legion-settings -dispatch-url "http://${P}dispatch.$NS.svc:8766" -state-url "$url" -person "$STUB_LEGION_ACTOR" \
     -projects "$(state '[.stub_legion_projects[].project] | join(",")')" ||
     die "replay-mix $name: loadgen legion-settings did not name the Legion daemons' stand-in in each project's Legion setting (above)"
   note "replay-mix $name: each project's Legion daemon is loadgen stub-legion, publishing $rate times each one's day ($(state '[.stub_legion_projects[] | "\(.project): \(.events_per_day) events and \(.whole_reads_per_day) whole reads"] | join("; ")')), its answer time $(stand_in_says "$(state '.stub_legion | tojson')")"
+}
+
+stub_legion_serve() {
+  local name=$1 rate=$2 who=$3 job=stub-legion-$1 secrets
+  shift 3
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  runner_start -l "$secrets" "$job" /work/loadgen stub-legion -listen "0.0.0.0:$STUB_LEGION_PORT" -sample "$STUB_LEGION_DIR/sample.json" \
+    -token-file "$secrets/stub-legion-tokens" -nats "nats://${P}nats.$NS.svc:4222" -multiple "$rate" -dispatch-url "http://${P}dispatch.$NS.svc:8766" "$@"
+  stand_in_wait legion http "$STUB_LEGION_TRIES" "$job" "$who"
 }
 
 stub_embed_check_opts() {
@@ -423,8 +452,8 @@ stub_embed_check_opts() {
 }
 
 stub_embed_start() {
-  local name=$1 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() described i
-  copy_is_ours "the run's Secret and the Service stub-embed" ||
+  local name=$1 described i
+  copy_is_ours "the run's Secret and the Service ${P}stub-embed" ||
     die "replay-mix: refusing to start the stub embedder: the lock does not give this run the copy (above)"
   described=$(stand_in_describe replay-mix "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
     stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency) || exit 1
@@ -437,14 +466,23 @@ stub_embed_start() {
   state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents' --argjson e "$described"
   apply_manifest secrets.yaml.tmpl
   apply_manifest stub-embed.yaml
-  runner_exec mkdir -p "$dir" || die "replay-mix: mkdir $dir in the runner failed"
-  stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
-  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
-  runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "stub-embed.$NS.svc" \
-    -cert-out "$dir/cert.pem" "${answer[@]}" -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
-  stand_in_cert stub-embed-cert "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "replay-mix $name: the stub embedder"
+  stub_embed_serve "$name" "replay-mix $name: the stub embedder"
   for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
   note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(jq -c .embed <<<"$described")"), a document embedding call's $(stand_in_says "$(jq -c .embed_documents <<<"$described")")"
+}
+
+stub_embed_serve() {
+  local who=$2 job=stub-embed-$1 dir=/work/stub-embed/$1 secrets answer=() delays=()
+  runner_exec mkdir -p "$dir" || die "$who: mkdir $dir in the runner failed"
+  stand_in_answer_args answer stub_embed "" "${OPT[embed-sample]:-}" "$dir/sample.json"
+  if [ -n "${OPT[embed-query-delays]:-}" ]; then
+    runner_put "${OPT[embed-query-delays]}" "$dir/query-delays"
+    delays=(-query-delays "$dir/query-delays")
+  fi
+  secrets=$RUNNER_SECRETS/$job.$(random_hex 8)
+  runner_start -k "$secrets" "$job" /work/loadgen stub-embed -listen "0.0.0.0:$STUB_EMBED_PORT" -host "${P}stub-embed.$NS.svc" \
+    -cert-out "$dir/cert.pem" "${answer[@]}" ${delays[@]+"${delays[@]}"} -documents-latency "$(state .stub_embed_documents.latency)" -key-file "$secrets/stub-embed-key"
+  stand_in_cert "${P}stub-embed-cert" "$dir" "$STUB_EMBED_CERT_TRIES" "$job" "$who"
 }
 
 stub_legion_publishing() {
@@ -452,7 +490,7 @@ stub_legion_publishing() {
   pod=$(find_pod dispatch) || die "replay-mix $name: kubectl could not list the Dispatch pods to set the Legion daemons' stand-in's publishing to $mode"
   [ -n "$pod" ] || die "replay-mix $name: no running Dispatch pod to set the Legion daemons' stand-in's publishing to $mode"
   copy_exec "$pod" envoy-dispatch "the Legion daemons' stand-in" curl -fsS -X POST --max-time 10 \
-    "http://stub-legion.$NS.svc:$STUB_LEGION_PORT/loadgen/publishing?mode=$mode" </dev/null >/dev/null ||
+    "http://${P}stub-legion.$NS.svc:$STUB_LEGION_PORT/loadgen/publishing?mode=$mode" </dev/null >/dev/null ||
     die "replay-mix $name: the Legion daemons' stand-in did not take publishing mode $mode (above); its log is /work/logs/stub-legion-$name.log in the runner pod"
 }
 
@@ -482,7 +520,7 @@ delivery_settings_give() {
   local name=$1 said
   [ -n "${OPT[merges-per-day]:-}" ] || return 0
   note "replay-mix $name: giving a copy that holds no delivery settings those the merges driver reads (loadgen delivery-settings)"
-  said=$(runner_exec /work/loadgen delivery-settings -url "http://dispatch.$NS.svc:8766" \
+  said=$(runner_exec /work/loadgen delivery-settings -url "http://${P}dispatch.$NS.svc:8766" \
     -token-file "$REPLAY_CREDENTIAL_DIR/personal-token" -out "$COPY_DIR/delivery-settings.json" 2>&1) ||
     die "replay-mix $name: loadgen delivery-settings gave the copy no delivery settings: $said"
   note "replay-mix $name: $said"

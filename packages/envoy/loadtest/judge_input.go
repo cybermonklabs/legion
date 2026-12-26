@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,11 +41,22 @@ func runJudgeInput(args []string) error {
 	step := fs.String("step", "", "the step directory holding the run's files (required)")
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
+	embedDelays := fs.String("embed-query-delays", "", "the stub embedder's -query-delays file, production's query-embedding answer times in whole microseconds, one a line, which void.embed.query.* hold the step's "+stubEmbedLogFile+" draws to (default: none, those lines unmeasured)")
+	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void lines, since "+baseBuildNote)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-base-build]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts, the disturbed pods and the probe lines) into")
 		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, the one file loadgen judge reads; runs in the run's Job.")
+		_, _ = fmt.Fprintln(fs.Output(), "Its void block holds what a run void for counts for nothing on: the query-embedding answer")
+		_, _ = fmt.Fprintln(fs.Output(), "times the stub embedder drew in the window ("+stubEmbedLogFile+"'s lines ending \", query delay <n>us\")")
+		_, _ = fmt.Fprintln(fs.Output(), "beside -embed-query-delays', each p50, p95 and p99 by nearest rank in microseconds; each Dispatch")
+		_, _ = fmt.Fprintln(fs.Output(), "pod's p95 minute of CPU cores and its CPU limit, from cgroup.jsonl and the pods envoy-processes.jsonl")
+		_, _ = fmt.Fprintln(fs.Output(), "names; and, from the pods' logs, the search family's request lines in the window (its search_degraded:")
+		_, _ = fmt.Fprintln(fs.Output(), "answers, every status; its 2xx answers degraded, by the first class whose line matches ("+searchClassBusy+": "+searchClassMarks(searchClassBusy)+";")
+		_, _ = fmt.Fprintln(fs.Output(), searchClassEmbedderUnavailable+": "+searchClassMarks(searchClassEmbedderUnavailable)+"; "+searchClassMeaningTimeout+": "+searchClassMarks(searchClassMeaningTimeout)+";")
+		_, _ = fmt.Fprintln(fs.Output(), searchClassOther+": any other nonempty "+searchDegradedField+"); those marked "+searchDegradedMeaningPartial+", by the "+searchMeaningPartialField+" cause; and, by")
+		_, _ = fmt.Fprintln(fs.Output(), "route, each degraded answer's time with the counts by class and cause). A reading it cannot take says why in its unmeasured field.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -56,10 +71,11 @@ func runJudgeInput(args []string) error {
 	if *out == "" {
 		*out = *step
 	}
-	j, err := assembleJudgeInput(*step, *mix)
+	j, err := assembleJudgeInput(*step, *mix, *embedDelays)
 	if err != nil {
 		return err
 	}
+	j.BaseBuild = *baseBuild
 	dst := filepath.Join(*out, judgeInputFile)
 	if err := writeIndentedJSON(dst, j); err != nil {
 		return err
@@ -70,7 +86,7 @@ func runJudgeInput(args []string) error {
 	return nil
 }
 
-func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
+func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, error) {
 	meta, err := readStepMeta(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -102,10 +118,8 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 
 	unread := make(map[string]string)
 
-	stmts, partial, lockWaits, err := readStepStatements(step)
-	if !keepOptionalJudgePart(unread, partPGStatements, &stmts, err) {
-		partial, lockWaits = false, nil
-	}
+	stmts, err := readStepStatements(step)
+	keepOptionalJudgePart(unread, partPGStatements, &stmts, err)
 	restarts, err := readStepPodRestarts(step, ws, we)
 	keepOptionalJudgePart(unread, partPodRestarts, &restarts, err)
 	shorts, err := shortEntriesOf(sum.Mix)
@@ -116,7 +130,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	keepOptionalJudgePart(unread, partProbe, &probe, err)
 	effects, err := readStepEffects(step)
 	keepOptionalJudgePart(unread, partEffects, &effects, err)
-	requestLineP95, artifactsLargest, compactionSweep, sentBatches, err := readStepPodLogs(step, ws, we)
+	lines, compactionSweep, sentBatches, err := readStepPodLogs(step, reportWindow{From: ws, To: we})
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -196,16 +210,13 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		CPUMinutesExpected:    int(we.Sub(ws) / cloudsqlAlignment),
 		Restarts:              restarts,
 		Probe:                 probe,
-		Statements:            stmts,
 		Effects:               effects,
-		StatementsPartial:     partial,
 		OutboxOldestUnsentMax: unsent.Max,
 		OutboxBeforeWindow:    unsent.BeforeWindow,
 		OutboxBeforeWindowMax: unsent.BeforeWindowMax,
-		LockWaits:             lockWaits,
 		Entries:               replayEntries(sum),
-		RequestLineP95:        requestLineP95,
-		ArtifactsLargestBytes: artifactsLargest,
+		RequestLineP95:        requestLineP95OfFamilies(lines.byFamily),
+		ArtifactsLargestBytes: lines.artifactsLargest,
 		Fleet:                 fleet,
 		Copy:                  copyFacts,
 		Load:                  load,
@@ -216,8 +227,26 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		StandIns:              standIns,
 		MixDay:                mixDayOf(mixDoc),
 		Sizing:                sizing,
+		SearchMinutes:         lines.searchMinutes(),
+		SearchFound:           searchFoundOf(sum.Mix),
 		DisturbedPods:         disturbed,
 		FixturePreparation:    readStepFixturePreparation(step),
+	}
+	if stmts != nil {
+		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))
+		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
+		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
+		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity, stmts.SearchStatements, stmts.QueueCountStatements
+	}
+	j.QueueCount = queueCountOf(stmts, unread[partPGStatements])
+	if j.MeaningGraphs == nil {
+		note, found, err := readStepFile[stepMeaningGraphsNote](filepath.Join(step, meaningGraphsNoteFile), "meaning graphs", "a meaning-graphs record", true)
+		if err != nil {
+			return judgeInputJSON{}, err
+		}
+		if found {
+			j.MeaningGraphsUnmeasured = note.Unmeasured
+		}
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)
@@ -268,6 +297,15 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		}
 		j.Unwritten = append(j.Unwritten, unwrittenPartLines(part, reason)...)
 	}
+	embed, err := readEmbedQueryReading(step, embedDelays, ws, we)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	podCPU, err := readDispatchPodCPU(step, procs, ws, we)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	j.Void = &voidReadings{EmbedQuery: embed, DispatchCPU: podCPU, SearchDegraded: lines.searchDegraded()}
 	return j, nil
 }
 
@@ -279,6 +317,227 @@ func keepOptionalJudgePart[T any](unread map[string]string, part string, value *
 	var zero T
 	*value = zero
 	return false
+}
+
+type searchMinute struct {
+	Minute    time.Time `json:"minute"`
+	Answers   int       `json:"answers"`
+	P95S      *float64  `json:"p95_s"`
+	Degraded  int       `json:"degraded"`
+	ColdGraph int       `json:"cold_graph"`
+}
+
+type searchFoundReading struct {
+	Unmeasured string `json:"unmeasured,omitempty"`
+	Answers    int64  `json:"answers"`
+	Found      int64  `json:"found"`
+	Unlisted   int64  `json:"unlisted"`
+}
+
+func searchFoundOf(rec *mixRecord) *searchFoundReading {
+	if rec == nil {
+		return nil
+	}
+	r := &searchFoundReading{}
+	entries := 0
+	for _, e := range rec.Entries {
+		if e.Family != familySearch {
+			continue
+		}
+		entries++
+		r.Answers += e.SearchAnswers
+		r.Found += e.SearchFound
+		r.Unlisted += e.SearchUnlisted
+	}
+	if entries == 0 {
+		r.Unmeasured = "the run's mix holds no entry of the search family"
+	}
+	return r
+}
+
+const stubEmbedLogFile = "stub-embed.log"
+
+var stubEmbedDrawnRE = regexp.MustCompile(`, query delay (\d+)us$`)
+
+type voidReadings struct {
+	EmbedQuery     embedQueryReading      `json:"embed_query"`
+	DispatchCPU    []podCPUReading        `json:"dispatch_cpu"`
+	SearchDegraded *searchDegradedReading `json:"search_degraded,omitempty"`
+}
+
+type searchDegradedReading struct {
+	Unmeasured            string                `json:"unmeasured,omitempty"`
+	Answers               int                   `json:"answers"`
+	Marked                int                   `json:"marked"`
+	ByClass               map[string]int        `json:"by_class,omitempty"`
+	MeaningPartialByCause map[string]int        `json:"meaning_partial_by_cause,omitempty"`
+	Routes                []searchRouteDegraded `json:"routes,omitempty"`
+}
+
+type searchRouteDegraded struct {
+	Method    string         `json:"method"`
+	Route     string         `json:"route"`
+	ElapsedMS []int64        `json:"elapsed_ms"`
+	ByClass   map[string]int `json:"by_class"`
+	ByCause   map[string]int `json:"by_cause,omitempty"`
+}
+
+type embedQueryReading struct {
+	Unmeasured string          `json:"unmeasured,omitempty"`
+	Production *delayQuantiles `json:"production,omitempty"`
+	Drawn      *delayQuantiles `json:"drawn,omitempty"`
+}
+
+type delayQuantiles struct {
+	Count int   `json:"count"`
+	P50Us int64 `json:"p50_us"`
+	P95Us int64 `json:"p95_us"`
+	P99Us int64 `json:"p99_us"`
+}
+
+type podCPUReading struct {
+	Pod        string   `json:"pod"`
+	Minutes    int      `json:"minutes"`
+	CoresP95   *float64 `json:"cores_p95_1m"`
+	LimitCores *float64 `json:"limit_cores"`
+	Unmeasured string   `json:"unmeasured,omitempty"`
+}
+
+func quantilesOf(values []int64) *delayQuantiles {
+	slices.Sort(values)
+	return &delayQuantiles{Count: len(values), P50Us: nearestRank(values, 0.5), P95Us: nearestRank(values, 0.95), P99Us: nearestRank(values, 0.99)}
+}
+
+func readEmbedQueryReading(step, delaysFile string, ws, we time.Time) (embedQueryReading, error) {
+	if delaysFile == "" {
+		return embedQueryReading{Unmeasured: "judge-input was given no -embed-query-delays, production's query answer times the stub embedder draws from"}, nil
+	}
+	b, err := os.ReadFile(delaysFile)
+	if err != nil {
+		return embedQueryReading{}, fmt.Errorf("-embed-query-delays: %w", err)
+	}
+	var production []int64
+	for i, line := range strings.Split(string(b), "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		us, err := strconv.ParseInt(line, 10, 64)
+		if err != nil || us < 0 {
+			return embedQueryReading{}, fmt.Errorf("-embed-query-delays %s line %d is %q, not a whole number of microseconds", delaysFile, i+1, line)
+		}
+		production = append(production, us)
+	}
+	if len(production) == 0 {
+		return embedQueryReading{Unmeasured: fmt.Sprintf("-embed-query-delays %s holds no answer time", delaysFile)}, nil
+	}
+	r := embedQueryReading{Production: quantilesOf(production)}
+	logPath := filepath.Join(step, stubEmbedLogFile)
+	f, err := os.Open(logPath)
+	if errors.Is(err, os.ErrNotExist) {
+		r.Unmeasured = "the step holds no " + stubEmbedLogFile + ", the stub embedder's log of its draws"
+		return r, nil
+	}
+	if err != nil {
+		return embedQueryReading{}, err
+	}
+	defer f.Close()
+	var drawn []int64
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		m := stubEmbedDrawnRE.FindStringSubmatch(line)
+		if m == nil || len(line) < len(logTimeLayout) {
+			continue
+		}
+		at, err := time.Parse(logTimeLayout, line[:len(logTimeLayout)])
+		if err != nil || at.Before(ws) || !at.Before(we) {
+			continue
+		}
+		us, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil {
+			return embedQueryReading{}, fmt.Errorf("%s: %q draws no whole number of microseconds", logPath, line)
+		}
+		drawn = append(drawn, us)
+	}
+	if err := sc.Err(); err != nil {
+		return embedQueryReading{}, fmt.Errorf("%s: %w", logPath, err)
+	}
+	if len(drawn) == 0 {
+		r.Unmeasured = fmt.Sprintf("%s holds no query delay the stub embedder drew in the window", stubEmbedLogFile)
+		return r, nil
+	}
+	r.Drawn = quantilesOf(drawn)
+	return r, nil
+}
+
+func readDispatchPodCPU(step string, procs []dispatchProcess, ws, we time.Time) ([]podCPUReading, error) {
+	pods := map[string]*roleSamples{}
+	samplesPath := filepath.Join(step, "cgroup.jsonl")
+	noSamples := ""
+	if _, err := os.Stat(samplesPath); errors.Is(err, os.ErrNotExist) {
+		noSamples = "the step holds no cgroup.jsonl"
+	} else {
+		var err error
+		pods, err = readCgroupSamplesBy(samplesPath, ws, we, we, func(s *cgroupSample) string {
+			if s.Role != "dispatch" || s.Container != cgroupDispatchContainer {
+				return ""
+			}
+			return s.Pod
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	names := map[string]bool{}
+	for pod, rs := range pods {
+		if slices.ContainsFunc(rs.in, func(s cgroupSample) bool { return !s.At.Before(ws) && !s.At.After(we) }) {
+			names[pod] = true
+		}
+	}
+	for _, p := range procs {
+		if p.Pod != "" {
+			names[p.Pod] = true
+		}
+	}
+	out := []podCPUReading{}
+	for _, pod := range slices.Sorted(maps.Keys(names)) {
+		r := podCPUReading{Pod: pod}
+		rs := pods[pod]
+		switch {
+		case noSamples != "":
+			r.Unmeasured = noSamples
+		case rs == nil || len(rs.in) == 0:
+			r.Unmeasured = "cgroup.jsonl holds no sample of its " + cgroupDispatchContainer + " container in the window"
+		}
+		if r.Unmeasured != "" {
+			out = append(out, r)
+			continue
+		}
+		w := rs.window(ws, we)
+		for i := len(w.good) - 1; i >= 0 && r.LimitCores == nil; i-- {
+			r.LimitCores = cpuMaxCores(w.good[i].CPUMax)
+		}
+		var cores []float64
+		for _, m := range cgroupMinutes(w.good, w.cut, ws, we) {
+			if m != nil {
+				cores = append(cores, m.Cores)
+			}
+		}
+		r.Minutes = len(cores)
+		if len(cores) > 0 {
+			slices.Sort(cores)
+			r.CoresP95 = new(nearestRank(cores, 0.95))
+		}
+		switch {
+		case r.CoresP95 == nil:
+			r.Unmeasured = "its samples span no whole minute of the window without a gap"
+		case r.LimitCores == nil:
+			r.Unmeasured = "no sample of its " + cgroupDispatchContainer + " container states a CPU limit (cpu.max)"
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 func mixDayOf(doc mixDocument) *reportWindow {
@@ -567,19 +826,83 @@ func readStepFile[T any](path, readNoun, parseNoun string, optional bool) (v T, 
 	return v, true, nil
 }
 
-func readStepStatements(step string) ([]rankedStatement, bool, *int, error) {
-	f, found, err := readStepFile[struct {
-		Statements        *[]rankedStatement `json:"statements"`
-		StatementsPartial bool               `json:"statements_partial"`
-		LockWaits         *[]pgLockWaitGroup `json:"lock_waits"`
-	}](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
+func readStepStatements(step string) (*stepStatements, error) {
+	f, found, err := readStepFile[stepStatements](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
 	if err != nil || !found {
-		return nil, false, nil, err
+		return nil, err
 	}
 	if f.Statements == nil || f.LockWaits == nil {
-		return nil, false, nil, fmt.Errorf("%s lacks its statements or lock_waits array", pgStatementsFileName)
+		return nil, fmt.Errorf("%s lacks its statements or lock_waits array", pgStatementsFileName)
 	}
-	return *f.Statements, f.StatementsPartial, new(len(*f.LockWaits)), nil
+	return &f, nil
+}
+
+type stepStatements struct {
+	pgStatementsOut
+	MeaningGraphs *judgeMeaningGraphs `json:"meaning_graphs"`
+	QueueCount    json.RawMessage     `json:"queue_count"`
+}
+
+func queueCountOf(stmts *stepStatements, unread string) *pgQueueCount {
+	var why string
+	switch {
+	case stmts == nil && unread != "":
+		why = unread
+	case stmts == nil:
+		why = "the step holds no " + pgStatementsFileName
+	case len(stmts.QueueCount) == 0 || string(stmts.QueueCount) == "null":
+		why = pgStatementsFileName + " holds no queue_count"
+	default:
+		var q pgQueueCount
+		if err := json.Unmarshal(stmts.QueueCount, &q); err != nil {
+			why = fmt.Sprintf("%s's queue_count is unreadable: %v", pgStatementsFileName, err)
+			break
+		}
+		return &q
+	}
+	return &pgQueueCount{Table: queueCountTable, Lost: why}
+}
+
+const meaningGraphsNoteFile = "meaning-graphs.json"
+
+type stepMeaningGraphsNote struct {
+	Unmeasured string `json:"meaning_graphs_unmeasured"`
+}
+
+type judgeMeaningGraphs struct {
+	Start *judgeMeaningGraphsReading `json:"start"`
+	End   *judgeMeaningGraphsReading `json:"end"`
+}
+
+type judgeMeaningGraphsReading struct {
+	Unmeasured string                  `json:"unmeasured,omitempty"`
+	Bounds     map[string]meaningBound `json:"bounds"`
+	Graphs     []judgeMeaningGraph     `json:"graphs"`
+}
+
+type judgeMeaningGraph struct {
+	Graph    string           `json:"graph"`
+	Copies   map[string]int64 `json:"copies"`
+	Walkable bool             `json:"walkable"`
+}
+
+func (r *judgeMeaningGraphsReading) coldLarge() (cold, unbounded []string) {
+	for _, g := range r.Graphs {
+		large := false
+		for _, kind := range sortedKeys(g.Copies) {
+			b, ok := r.Bounds[kind]
+			switch {
+			case !ok && g.Copies[kind] > 0:
+				unbounded = append(unbounded, kind+" ("+g.Graph+")")
+			case ok && b.large(g.Copies[kind]):
+				large = true
+			}
+		}
+		if large && !g.Walkable {
+			cold = append(cold, g.Graph)
+		}
+	}
+	return cold, unbounded
 }
 
 func readStepProbe(step string) ([]measure, error) {

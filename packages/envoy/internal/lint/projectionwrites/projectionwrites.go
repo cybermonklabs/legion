@@ -146,6 +146,10 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"loadtest/copy_scrub.go", "main.keepPrivateRoleNames"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_scrub.go", "main.scrubTableTextCols"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_scrub.go", "main.reseedOneDocumentRoomTx"}, Verb: "delete from", Table: "quoteIdent(table)"},
+	{Function: Function{"loadtest/neighbour_fill.go", "main.*neighbourFill.rowsSQL"}, Verb: "insert into", Table: "t.ident"},
+	{Function: Function{"loadtest/neighbour_seed.go", "main.applyNeighbourSchema"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
+	{Function: Function{"loadtest/neighbour_writes.go", "main.neighbourWriteByKey"}, Verb: "update", Table: "t.ident"},
+	{Function: Function{"loadtest/neighbour_writes.go", "main.neighbourWriteByKey"}, Verb: "delete from", Table: "t.ident"},
 }
 
 // CommentsRowWriters are the functions whose statements make or unmake a comments row or set a

@@ -1,0 +1,383 @@
+# Shape runs on scratch Cloud SQL instances
+
+`scratch.sh` and `shapes.sh` ship beside `cluster.sh`, which sources them in the same shell.
+Each module is linted independently under the unchanged ShellCheck memory bound.
+
+A shape run replays the ten-times mix ([README](README.md#ten-times-run)) on one candidate Cloud SQL shape, on a scratch clone of a prepared copy at ten times.
+`cluster.sh prepare` makes that copy, `derive` a changed clone of it for the shapes of `--shapes` (derive.json), and `shape` one shape's run with its headroom and prewarm steps, recording its `--wave`, `--run-kind` and replay start in run.json; each one Job of `run-job` whose `--help` gives its steps and flags.
+prepare.json records each step of the copy with its time, whether each `--before-multiply-sql` blocks writes, the copy's settings (a hash of `SHOW ALL`) and extensions, and the largest meaning graph's build time; shape.json records the same settings and the measured warm-up, at least 30 minutes, which on a shape with the data cache on ends once the issue pod sees the cache grow by under 1% in 10 minutes, at most 2 hours on.
+A run at the head's build starts its servers with the settings production's deployment sets for its shape, each by production's rule from the shape's table entry, on the first start and on each restart: `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` the smaller of a quarter of the tier's memory R and 7/12 of R less its `shared_buffers` (Cloud SQL's default, taken as a third of R), `DISPATCH_MEANING_GRAPH_BUILD_CPUS` an eighth of its vCPUs (at least 1), `DISPATCH_MEANING_GRAPH_BUILD_WORKERS` 0, `DISPATCH_INDEX_UPKEEP_TABLES` `public.meaning_vectors_p_*`, `DISPATCH_DATABASE_GAUGE` the clone's own connection name, `DISPATCH_MEANING_PREWARM_SCOPE` the shape's scope and `DISPATCH_MEANING_PREWARM_SESSIONS` the largest count whose reads stay within a quarter of the disk's read IOPS and a quarter of its read throughput.
+`shape` sets each only where the build's `envoy-dispatch settings` lists it (`--production-env`, `--database-gauge-project`); shape.json's `production_env` and run.json's `production_settings` record each value, its rule, whether it was set, and why not. A shape's table entry sets none of them itself, and the base's control takes none.
+shape.json's `index_upkeep`, which run.json carries, records what the server's index upkeep did over the whole run, from every step's Dispatch pod logs, each line once (`loadgen upkeep-lines`): the pods whose upkeep loop started, whether its rebuilder started, each statement started and each rebuild ended with the table and graph it names, the refusals by guard with the last one's reading, the pods that had no gauge, and the gauge's last state (read with its reading, failing since when, or never read), with whether the run set the upkeep's tables and its gauge and, where not, why; a build that lists no `DISPATCH_INDEX_UPKEEP_TABLES` is recorded as having no index upkeep. It changes no verdict.
+`loadgen shapes-report` posts beside each run's lines (shapes.json's `index_upkeep`, SHAPES.md's index upkeep table) each rebuild the index upkeep started in the run's measured hour, the judge's window of those lines (report.json's `run.window`, the measured step's meta.json `window_start` to `window_end`), with the table, the graph, the pod and the end that pod logged before it started that graph again, if any; a run that names none says why: no rebuild started in that hour, the build has no index upkeep, the run set no upkeep tables, the record was lost, or shape.json holds none.
+Where the run set the tables, the same text says that the check does not show R20's "at a chosen multiple of today's" for the index upkeep, since no copy starts with the work the upkeep owes: the restore carries no pg_stat counters, and each graph is built fresh at the multiple. None of it changes a verdict, a limit or a price.
+`prepare` stops its fill server, dispatch-fill, only once no search index build runs on dispatch (no session holds the build's advisory lock, no index of search_items builds, and dispatch-fill's log holds the background build's end line after its start), at most `--graph-build-timeout` after the fill, or at the first reading whose log holds the build's third failure line after its last end line with no build running, which ends the wait at once (the server tries again a minute after each failure, so one or two failures followed by the end line are a build that ended); prepare posts each failure line, and prepare.json's `search_index_build` records the outcome (built or failed, with the line that decided it, or none) and `failures`, each failure line, its `search_items_search` that index as `pg_get_indexdef` writes it before the freeze, null where dispatch holds none, and its `search_items_search_next` and `search_items_search_old` whether a swap of definitions left those indexes.
+`shape --prewarm-past-60 ID` runs that prewarm step, a restart or a stop and start with its settings (`--prewarm stop:NAME=VALUE[,…]`), past `--prewarm-duration` until the prewarm's end, its yield file `/work/steps/<step>/yield`, its fix-room file `/work/steps/<step>/fix-room` (a named fix to the recall check would no longer fit after step 5), the cut of the hub's store watch or the instance's life, and records how it ended in `prewarm-end-<id>.json`; its early end skips the prewarm steps after it.
+Every other prewarm step ends its restart window at `/work/steps/<step>/window-end` and within 10 s of its yield or fix-room file; a yield before its restart fires no restart, and a yield or a fix-room end skips every later prewarm step (`yield_at` or `fix_room_at`, `skip_reason`), as does a hub store whose room below the stop line cannot hold the step's warm-up and restart window at the run's growth so far.
+`--hub-claim-bytes N` makes each hub claim N bytes in whole GiB, of which the store watch stops at 80%; without it the claims hold every byte sent (a past-60 step's over `--prewarm-past-60-size D`), and shape.json's `hub_claim` records the basis and its inputs.
+hub-store.json gives each stream's growth an hour within the step's restart window, with its `max_bytes` and `discard`, and the hub's `max_file_store`.
+`--pause-after-measured --pause-max D` writes `/work/steps/paused` once run-measured.json is in the Job's log, and goes on at `/work/steps/resume` or after D (shape.json's `pause`); item 2 below runs inside the pause, whose D counts from its start, so the recall check starts beside item 2 and never waits for it.
+`--after-hour-bound D`, which the campaign gives each run at INFRA-7302's head's build and refuses with `--base-build`, runs item 2 after the measured step's collection, `replay_db_cpu`, judging and the broker's restart, so each judged reading is read as before: `loadgen after-hour` counts `search_items_queue` and `search_term_queue`, the head's servers start again with no load (the stub embedder and the Legion daemons' stand-in, which publishes nothing, `-hold`, up), it counts both again at the first ready pod, then until `search_items_queue` drains and the first related-terms pass that started after the first restarted pod started has ended (its `dispatch: search term statistics refreshed` line's `time` less its `duration`), for at most D from that pod's readiness; at D each count is read as it stands and marked `not_drained` or `read_before_pass_ended`.
+Each restarted pod's log goes to `after-<pod>.log`, apart from the `final-metrics-*.log` that the collection and the judge read. A restart with no ready pod within the start's own bound (900 s) loses item 2 with that cause, stops the servers it started and goes on; the servers stop again either way, so step 3 starts them itself. after-hour.json holds the counts, marks, the counted pass and the times the dry run posts (`collection_s`, `scale_down_s`, `restart_s`, `drain_s`, `pass_s`, `pass_wait_s`), with after-ready.json and queue-count.json beside it.
+Item 4: before down, each run at the head's build keeps from its Dispatch pods' logs the lines `cb-keyword-upkeep` and `cb-create-steps` read, by `msg` with only their fields, and the related-terms end line, for each period of kept-periods.json: the counted hour, the drain to the planned stop and item 2's restart from its planned start (a list, so a later step adds itself as one more period). `loadgen kept-lines` reads each log once, line by line, and writes kept-lines.jsonl.gz and kept-lines.json (the number of lines and their size, raw and compressed, and each pod's coverage of each period: a log that starts or ends more than 2 minutes inside it, a container restart, or, in the counted hour of a pod whose log holds `dispatch: request` lines there, a silence over a minute is a gap; each pod's `request_lines` and longest silence are posted, so a pod that serves no requests may be silent with nothing missed; the planned stop and restart are named as planned), and job-files ships both.
+Item 3, the index swap under load: `--swap-index swap --swap-index-bytes N` (with `--hub-claim-bytes`), which the campaign gives a first or second run of n4-48-inrow at the head's build while the swap is owed, never a control or `--base-build`, runs after the run's last step. Every step before it leaves N bytes of each hub claim free (the store watch's stop line, and its cut of step 4, that much lower), so step 4 never uses them. It writes `/work/steps/swap-index/asked` and waits up to an hour for the campaign's `/work/steps/swap-index/answer`, go, or skip with why, which runs no swap. The head's servers start again with no load (the stub embedder and a holding Legion stand-in up), and the swap goes on only once each is ready and has logged no build; a server not ready within the start's own bound (900 s), or one that logs a build, ends it with that cause before its bound starts. Main's `gin (search)` goes back as `search_items_search` from one SQL file in the SQL pod behind the copy's guard, timed by psql's `\timing`, its read checked against main's definition, valid; the swap's 2 hours count from that file's start. The replay then runs at the measured step's rates with no schedule, `--duration 100m --kill-at 5m --kill dispatch-pod`, and the killed pod's replacement builds the head's index under load. The swap ends at the build's end line, at its first failure line (the server would try again a minute later and start a second build), at its 2 hours, at its yield or fix-room file, at the store watch's cut or at the replay's end; at any end the replay stops first, then the run reads `pg_get_indexdef` of `search_items_search` and whether `search_items_search_next` or `search_items_search_old` is left, and swap-index.json posts the build's start, end or failure line, when main's index went back with psql's times, the reads, the end and its cause, and, for any end but the end line, the build's lower bound from its start line to the stop. Each Dispatch pod's log from the servers' start goes to `swap-<pod>.log`, and item 4 keeps the step as one more period, `swap_index`, the killed pod's stop planned (`planned_kill`), with the swap's own lines. `--swap-index first-commands`, the dry run's, runs the ask, the servers' start, main's index back and the reads with no replay. The instance is then deleted as for every run.
+`shape` and `prepare` read the instance's `track_io_timing` flag from the tool's answer before up, set it on through the tool where it is off, and refuse a flag still off (`track_io_flag`).
+In a `run-job` Job, `prepare`, `derive`, `shape` and `calibrate` give their runner, SQL pods and restore that Job's own deadline; other runs keep 12 and 24 hours.
+Before the clone's delete, `shape` stores the related checks created in the measured hour as related-checks.json.
+`loadgen run` and `neighbour-drive` end that warm-up at the file the issue pod creates (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.
+`cluster.sh instance` runs one verb of the deployment's scratch-instance tool in a Job of `run-job`, for example to delete an instance a failed run left.
+`cluster.sh calibrate --tier TIER --profile-wait D` calibrates the neighbour load alone on a scratch instance of its own: a tier of production's series (32, 48, 64 or 96 vCPUs at 6,656 MiB each), Enterprise, zonal, on PD-SSD that holds the profile's relations with 30% free.
+Behind the target guard on its `postgres`, it seeds the neighbour databases as `prepare` does and drives the writes alone (`neighbour-writes.json`), then waits at `/work/steps/calibrate/paused` until the issue pod copies in `/work/steps/calibrate/profile.json`, the profile made again with `neighbour-profile -writes-work` from those writes, drives the whole load on it (`neighbour.json`), ships both with `calibrate.json`, and deletes the instance unless `--keep-instance`.
+`cluster.sh recall --deadline D --check-commit SHA` runs the recall check on a kept scratch instance in a Job of its own that holds only that instance's DSN, under `--check-dsn-env` (default `DATABASE_URL`), and deletes no instance.
+The check is either the psql reference (`--command-file`, with each `--check-input` beside it under its own name) or a test binary (`--check-binary`), copied into the waiting pod; the binary route runs only outside `run-job`, whose files ride one ConfigMap.
+Each `--check-arg` goes after the script or binary, so the psql reference's options and depths are passed as `--check-arg -v --check-arg <name>=<value>`; each `--check-env NAME=VALUE` is in the check's env, and recall.json records `depths_passed`.
+Go checks pass those depths as `CB_RECALL_<KIND>_L`, `_D`, `_ONE` and `_X` environment variables; the same normalized `depths_passed` map is checked against each `K` reading.
+recall.json's `outcome` comes from the check's one `V|` line: pass, miss, invalid or control_never_falls; it is no_result, with a `reason`, for a cut Job, a non-zero exit, no verdict line, or an `M` or `K` line that does not match the run it was given.
+Before a counted check, the Job waits up to `--ready-max` (default 30m) for the copy's `search_items_fill` and its pass indexes, matched by their key columns, never by name: the check starts only once they are ready, and a copy not ready by then runs no check and is no_result with `not_ready` naming what is missing.
+On a dry run (`--dry-run`), a check that stops at its setup on a head without those indexes (`STOPPED|not_ready|<what>`, exit 4) is `setup_stop`, neither a pass nor a failure of the dry run; on a counted copy the same end is no_result.
+`prepare --mark-sql FILE --guard-sql FILE --neighbour-prefix P` marks each restored copy before anything else connects: the guard, the mark, then the guard again; prepare.json records `mark`, `guard_before`, `guard_after` and `frozen_at`, the copy server's own `now()` taken after VACUUM and CHECKPOINT.
+The sweeper deletes each instance at its `--delete-after` time, at most 36 hours on.
+A copy's build starts at its restore, at most 24 hours after the dump's snapshot, and ends at its freeze, when `prepare` writes copy.json's `ready_at` once (`loadgen copy -mark-ready`; its ranking runs with `-defer-ready`); each run on that copy starts sending load at most 24 hours after it is ready (the run's window).
+`shape` copies the copy's build start and ready time from its `--reuse-copy` copy.json into shape.json beside `--start-by` and the run's start (the replay's warm-up start), and changes no copy.json; a run whose warm-up would begin after its start-by, its measured graph wait included, sends no load, records `late` with cause `own_steps` and exits 75, so its `run-job` Job ends Failed.
+n4-48's Hyperdisk copy is made once on a dump for its runs and is part of their start: their window runs from the prepared copy's ready time, the copy lives 36 hours from its own create, and its death or a failed move makes those runs late from their own steps.
+Run the judge in the issue pod with `-instance`, the clone's name: Cloud SQL's CPU, memory, read IOPS and data cache come from Cloud Monitoring there.
+`loadgen hnsw-count`, `graph-walkable`, `prewarm-rate`, `prewarm-report`, `shape-price` and `campaign-plan` serve these runs, as does a shared run's neighbour load: `neighbour-profile` (from the stored series of the replayed hour and the catalog snapshot pair, `-catalog-snapshots`: each mix scaled to its database's work less its writes', every database's writes at ten times; `-check` recomputes it, and with `-tier` the neighbours' instance tier) and `neighbour-schema` in the issue pod, `neighbour-seed` on the prepared copy, `neighbour-drive` beside the replay (and `-writes-only` first in the calibration), and `neighbour-cpu` in the issue pod, whose `meets` judges the calibration (each group's CPU at least its target and at most 10% above it over the hour and in the minutes where the target is at its p95 and at its highest, both posted with their timestamps; its block accesses within 25%), whose `tier` is the neighbours' own instance, and whose `neighbour-cpu.md` beside its JSON is the comparison each shared run posts; each has `-h`.
+A catalog snapshot, which agent-infra's tenancy CronJob publishes once a run as `snapshots/<start>.json`, is one JSON object: `started`, `ended`, `complete`, the run's `statement_ms` and `databases`.
+Each database holds its `name`, its `state` (`read`, `not_readable` or `missed`), its `reason` where not read (`cloud_sql_own`, `private` or `no_connect` for `not_readable`; `read_failed` for `missed`), its `size`, its `statement_ms` where read, and `sqlstate` and `exit_status` where a read failed.
+A database read holds its `relations` (each table, partitioned table and materialized view by `kind`, with its schema, name, `size`, `inserts`, `updates` and `deletes`, columns with their `format_type` and not-null, and a partitioned table's `partition_key`, a partition's `partition_of` and `partition_bound`), `indexes` (`size` and `pg_get_indexdef`) and `constraints` (`pg_get_constraintdef`); a field the run did not read is absent.
+A snapshot that does not decode, or holds any other field, is not usable and is named with the decode error; so is one with no start or a start in the future, a state, reason or kind outside the form, a database named twice or with no name, a relation or index named twice in one schema, a negative size or counter, or a database holding what its state does not hold; `template0` and `template1` are ignored.
+A snapshot is usable where it is complete, names no database missed, and gives each relation of a database read its size and counters and each index its size; one that names a database as not readable is usable.
+The pair is the newest usable snapshot with a usable one started 50 to 70 minutes before it and no counter fallen between them, and the newest such one: a relation's `inserts`, `updates` or `deletes` lower in the newer snapshot, as after a restart or a statistics reset, passes that pair over for the next, named with the database, the relation and the counter; each snapshot that is not usable is skipped and named with why.
+`neighbour-profile` refuses a pair either of whose snapshots is more than 7 days old when it starts, records each one's start and SHA-256 with its rule (`sizes`), and logs each snapshot's start, end, statement time, completeness, hash and databases, each with its state, reason and statement time; `-check` refuses another pair than the one the profile records, naming both hashes, and never a pair for its age.
+The neighbour databases are the newer snapshot's but `dispatch` and the system databases; a database the series name and the snapshot does not hold is excluded as not in the catalog snapshot.
+A database is idle in the replayed hour where its series count no tuple inserted, updated or deleted and at most 1.1 times `postgres`'s statements, a profile whose series hold no statement of `postgres` being refused: an idle database carries no load and no target, takes no part of any group's targets or of any source's share, and posts its own transactions, statements and blocks read by source at one times in each minute (`idle_series`), and `replayed_series` records whether a database's series exist in the hour at all.
+A database the newer snapshot reads takes its sizes from it (`measured`), a materialized view sized as a table.
+One it names as not readable for want of CONNECT (`no_connect`) and idle in the replayed hour takes none (`empty`, built as an empty database).
+Any other database it names as not readable, for another reason even where idle or for `no_connect` where it is not idle, is held: it takes no relation (`unreadable`, built as an empty database), or the dry run's `-seed-sizes` where they hold it (`seed`), and `held` gives the reason and whether it is idle; the profile is never refused for it, and `-check` compares it.
+With `-seed-sizes` alone, a dry run's, the profile records no pair and carries the databases of the series and the seed sizes.
+`neighbour-schema -catalog-snapshots DIR` gives a database whose schema no repository holds the DDL of the newer snapshot as one migration: its schemas other than `public`, its tables and materialized views with their columns, a materialized view built as a plain table of its columns since the form holds no view's definition, partition keys, each partition after its parent, each constraint, keys and unique constraints before foreign keys, and each index but one a constraint of its table makes.
+A constraint whose table already holds one of its name, as a partition holds its parent's or a column its not-null, is not added again, and a column type the database does not know fails the apply, naming the type.
+A database the snapshot names as not readable takes a set of no migration, which `neighbour-seed` makes as an empty database, records as `empty` and fills with nothing.
+The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
+Stored and live metric intervals go to the minute containing their midpoint, with slot 0 at the replayed hour's start.
+Cumulative counters contribute differences between adjacent sample ends; a reset contributes its new count over its new interval.
+A 60-second Query Insights increment ending 38 seconds past the minute is assigned to the minute holding 38 of those seconds, so its value includes 22 seconds of the preceding minute.
+When an operation has tuples but no statements in a minute, the tuple target is divided across the measured table shares and sent with one synthetic statement per table receiving tuples.
+The profile and run retain the zero production count beside `synthetic_statements`, the additional calls needed only in tuple-only minutes; the comparison names the affected minute without attributing a cause.
+`neighbour-drive -start-minute S -minutes W` measures profile minutes S through S+W−1, with minute m running at window minute m−S; its arrays and `schedule_minutes` keep the replayed hour's minute labels.
+`shape --neighbour-start-minute S` selects that start for the neighbour load, with its measured length taken from the step's duration; the schedule's sent-share check and the CPU and block comparison use only those measured minutes.
+`shape --schedule FILE --schedule-start-minute M` runs that schedule in the measured step alone, from minute M; its headroom, restart, prewarm and past-60 steps run at the hour's mean rate, so a headroom step's multiple means what it says. `shape` refuses before its clone a `--neighbour-start-minute` other than M, and shape.json's `schedule` names the file, M and the steps it ran in.
+The calibration keeps all 60 minutes from minute 0, and a shorter window supplies no instance-tier measurement.
+
+`loadgen campaign` runs the whole campaign from the issue pod: each dump's copies and shape runs as Jobs of `cluster.sh run-job --create`, keeping every Job in its `-state` directory before its create, so that `-resume` after a replaced pod makes none twice.
+With `run-job --own-names`, output-file frames use the Job's name, which `job-files-fetch -run` takes; the generated run ID still labels the workloads for teardown.
+The gzip schema from `neighbour-schema` is mounted byte-for-byte through the Job ConfigMap's `binaryData`; text inputs use `data`, and their combined decoded size stays within one ConfigMap's limit.
+It takes each run's verdict as it comes, once the run's measured step and its copy's recall check are done, and decides then, without waiting for other runs; the first run of a copy at the head's build to pause after its measured step hosts the copy's recall check.
+The dry run (`campaign -dry-run -seed-manifest FILE -seed-issue KEY`) fetches the replay manifest's seed, whose parts are Dispatch file artifacts of KEY, into its state through Dispatch's API with the issue pod's own credential, so no scratch identity reads a production bucket.
+It carries the parts into each copy's restore pod (`cluster.sh seed-carry`, each part copied whole before the restore's `/work/seed/ready`), and the restore, which waits for them up to prepare's `--seed-wait`, checks each part and the joined dump against the manifest's `seed.dump_sha256` again before it loads them; the seed is copied at multiple 1, no copy of it is void for its snapshot, and each run's window from its copy's ready time holds as on a dump.
+A run on a seed's copy stages stored pull requests for delivery reconcile's attribution pass (`replay-mix` on a copy of source kind `seed`), so the dry run on a seed starts only with `--github-fake` in `-up-args` and `--merges-per-day` in `-replay-args`, and each run's shape.json names the fake's latency and image (`github_fake`) and the rate (`merges_per_day`), each null on a run without them.
+The campaign reads `-schedule FILE`, `loadgen mix-fetch -schedule-hours`'s schedule of the hour, once at its start and keeps it under its own name. Every run's measured step replays it from one start minute, which also starts a shared run's neighbour load: the minute that makes the busiest minute the window's eighth, or its last in a shorter window, with the window kept inside the hour. That gives minutes 39 to 53 for a 15-minute window whose busiest minute is 46, and minute 0 for the whole hour. The result posts the schedule's counts beside `-schedule-full-count`, where the hour's full count is posted.
+A dry run with no schedule starts only as a rehearsal (`-rehearsal WHY`, with `-dry-run`). It writes no counted run, and its result and shapes reports say why it is a rehearsal, so none of its records is the dry run's.
+The dry run posts each search route's answers marked degraded, by class and cause, in `degraded-causes.json`, which a campaign takes as `-degraded-causes`; where a cause outside the shape (the stub embedder's timing, or a missing or cold meaning graph) alone spends a route's p99 budget, the campaign makes nothing until `-resume -degraded-ruling REFERENCE` brings the database owner's ruling.
+`loadgen campaign` reads the catalog snapshot pair at its start, from `-catalog-store gs://BUCKET[/PREFIX]` with the issue pod's own Google identity (Cloud Storage's JSON API: the objects `snapshots/<start>.json` under it, read from the newest backwards until the pair is read) or from `-catalog-snapshots DIR`, one of the two, and keeps only the pair's two files, in its state's `inputs/catalog-snapshots`, with the source and each snapshot's time, completeness and hash in state.json; no Job takes a file of the pair, and `neighbour-schema -catalog-snapshots` builds the neighbour schema from it in the issue pod, which only the prepared copy's prepare Job takes.
+A counted campaign with no usable pair, or with a pair either of whose snapshots is more than 7 days old when it starts, makes nothing and keeps no state, posting what the store or directory holds for the campaign's architect; a dry run with no usable pair runs on the profile's seed sizes, and its result says so.
+`-neighbour-profile` must record the pair the campaign holds (`sizes`), or seed sizes in a dry run with none: a profile of another pair, or of seed sizes beside a usable pair, is refused naming both; `-resume` keeps the pair, however old it is by then.
+Outside the dry run, each advance from 165 s after the first dump's snapshot until the read holds reads production's `transaction_count`, `statements_executed_count` and `tuples_processed_count` by database from Cloud Monitoring over the hour that ends at that snapshot, with the issue pod's own identity, and stores each page as it came (`database-*.jsonl`) with `fetch.json` in its `inputs/instance-load`; until it holds, copies are made but no counted run, and a run that waits past its 24 hours is late from its own steps.
+It lists each database of the pair's newer snapshot and each other one the series name, judged by the profile's idle rule: idle where it wrote no tuple and ran at most 1.1 times `postgres`'s statements in that hour, a reading whose series hold no statement of `postgres` being refused and read again.
+A neighbour database that is not idle there and had no series in the replayed hour (the profile records no `replayed_series` for it, or does not hold it), and each database the profile holds (`held`), holds every counted run until `-resume -load-ruling REFERENCE`, one ruling for every such database, which the state records with each database it covers and the result posts with why each was held; a run that wait made late goes to the next dump late for that ruling (`for_load_ruling`), counting toward no stop and no hold as one late for want of a place does, and the dry run and a rehearsal wait for neither.
+The result posts the pair's source and each snapshot's time, completeness and hash, each database the newer snapshot names with its state and reason, each database's sizes and each operation's per-table write shares as the profile took them, each idle database with its series, each database the profile holds with why, and each database of the first dump's hour with its load and whether it is idle, and no column, index or constraint definition; it and `post-database.md` name the stored pages and `fetch.json` to attach to the issue.
+A held shape the database owner sends to the window's ruling (`-held-ruling SHAPE=window:REFERENCE`) posts a question with each step's start and end at multiple 1 (`-dry-run-steps`) and at ten times (`-ten-times-steps`, else the dump's prepared copy's); `-resume -window-ruling SHAPE=first|stop:REFERENCE` answers it.
+The check is bounded at `-recall-time` plus 30 minutes: the psql reference (`-recall-command`, its `-recall-input` files and `-recall-commit`), given COPY_DSN, the copy's address, production's, the head and main commits and the copy's multiple, and as `psql -v` the values `-depth-constant` maps from the server build (each a constant, `PKG.NAME`, or a field of a kind's entry in the store's kinds list, such as `store.MeaningGraphKinds[issue].L`, as `loadgen meaning-bounds -constant` reads it at the dump's server commit), the neighbour and instance prefixes, the copy's `frozen_at` and each `-recall-value`; or a Go test built once per server commit and test-file version and run by `cluster.sh recall --check-binary` from the issue pod, given the same inputs as `CB_RECALL_<NAME>` env; the route is chosen at the campaign's start, and a campaign starts only with a check version whose every input a dry run passed.
+A counted copy's check waits up to `-ready-max` (default 30 minutes, counted in its host's pause and the check's bound) for the copy's fill and pass indexes; a counted copy found not ready is posted to the architect as an order fault on its host and takes the no-result route.
+The campaign takes each copy's ready time from its copy.json, passes each shape run its own copy's copy.json (the A' copy's for its runs, the prepared copy's for every other) and `--start-by`, and stops no campaign on a late dump: a copy whose restore would start past its 24 hours makes nothing and its runs move, and a copy the sweeper deleted before it was ready or before a run's clone moves the runs that depend on it (`-copy-died` to shapes-report); two such dumps in a row for one copy wait for `-resume -copy-ruling KEY@SNAPSHOT=REFERENCE`.
+A copy `prepare` made (the prepared copy, the A' copy or a restore straight onto a disk, each of which runs the fill and the wait above) whose prepare.json shows its search index build failed, a `search_items_search` that does not end with the head's `USING gin (project_key, kind, search) WITH (fastupdate=off)`, or `search_items_search_next` or `search_items_search_old` left makes no clone: the campaign posts it with that read for the head's architect and the database's architect, in its output and its result, and holds its derives and runs, unplaced, until `-resume -search-index-fix COPY@SNAPSHOT=REFERENCE`; a run that wait makes late goes to the next dump late for that fix (`for_search_index_fix`), counting toward no stop and no hold.
+Each `derive` and `shape` takes the prepare.json of the copy it clones from (a derived copy's runs, its prepared copy's) as `--prepare-record` and refuses, naming the copy, one that breaks that rule unless it is given the fix as `--search-index-fix`.
+The result posts each run's `shape.json` steps with both times and each shared run's `neighbour-cpu.md`; `-job-deadline` must outlast an instance's 35-hour life, and `-ten-times-steps` takes only a record whose steps each give `step`, `started_at` and `ended_at`.
+A fix that the check's owner names (`-resume -recall-fix COPY@SNAPSHOT=REFERENCE`) runs after its host's last step, on the instance the host kept for it while its life holds a full bound; a fix that is a later version of the check (`-recall-version-command`, `-recall-version-input` and `-recall-version-commit`, or for the Go test `-recall-version-commit` alone, its own files built into the runs' server commit; with `-server-commit`, a server-code fix) runs from then on, bounded at its own `-recall-version-time`, each record naming its `check_version` and `fix`.
+A version that takes a new input runs no attempt until `-resume -recall-version-dry-run` brings the record of `-dry-run -recall-only`, the dry run's recall part alone.
+A failed recall-part record cannot start a campaign.
+An input refusal in the recall part is emitted for the campaign's architect; a waiting fix remains unproved until the corrected-input dry run passes.
+A no-result check emits its `E` and error diagnostics before the campaign creates its retry.
+Each run's hub claims are sized stream by stream from the dry run's measured growth, and a run starts only where its stores fit the namespace's storage and claim quota as read before each start.
+`loadgen shapes-report` decides the shared and alone cases apart, each with its own ladder, gives each case's second run to its cheapest first-run pass with a verdict (a shape still pending, late or held gets its own once it passes, at no more than the shape holding the case's second run), and breaks a tie at one price on the highest CPU p95 of the counted runs.
+It moves late runs to the next dump and holds a shape late on two dumps in a row, each time not for want of a place.
+A run is late for want of a place only where every place it could take, with room for its store, was held by runs ahead of it in the order until too late for its clone and patch while its own steps would have fitted with a place free; otherwise it is late from its own steps (its verdict wait, n4-48's move, its clone, its patch or its prewarm), whether or not a place was free, except that a second run late only because its case's verdicts wait on a recall check that counts toward no hold counts toward no hold.
+It voids a run that started sending load more than 24 hours after its copy was ready, and a copy whose build (its restore) started more than 24 hours after the dump's snapshot, whose runs move to the next dump with no stop and no hold, as do the runs of a copy the sweeper deleted before it was ready or before their clone.
+It reads both bounds from the judge's `copy.snapshot_to_build_hours` and `run.ready_to_start_hours`, checked against shape.json's times: a run start more than 60 s apart is a harness fault posted for the architect, the run pending until it is resolved, and a seed's unmeasured lines leave the decision to shape.json's times.
+It makes a case wait on any stop until its resolution is posted (a counted rerun, the database owner's `-held-ruling SHAPE=stop|first|window:REFERENCE`, the window's `-window-ruling SHAPE=first|stop:REFERENCE` on a hold the owner sent there, or `-stop-resolution`), and keeps the verdict of a run whose Job ended after its step 2 (`-job-ended`), posting the readings it lost and owing the taken shape one run of that kind on steps 1, 2 and the lost steps (`next_dump`'s `steps`).
+shapes.json and SHAPES.md post what the named shape is worked out from: each case's shapes in the order the choice reads them and its named shape's price, the alone case's with the other databases' own instance, each run's `counted` with its pass or fail, each shape's state with its posted resolution, and each shape's `cpu_p95`, the highest of its counted runs, all unrounded.
+It names the cheaper case's shape and its layout, marks the shape whose runs are the layout and search-load runs (`-taken`), holds each run's verdict until its copy's recall check on its dump passes (`-recall`), moves a copy's runs to the next dump where its check has no result and no host is left (`-host-lost`), and stops a copy's runs, the campaign's for the prepared copy, after no recall pass on two dumps in a row (`copies_stopped`).
+`campaign-plan` clones each run once a place is free and its copy is ready (`-copy`), recording `copy_fits` and `clone_fits`, takes n4-48's move as `-move COPY=NAME[,NAME...]@END` (the move holds no place, and its runs' window runs from the prepared copy's ready time), puts the first runs ahead of other runs among runs that can start (`-wave NAME:KIND`), plans an owed run on its steps alone, and holds each copy's recall check after its host run (`-recall-time`, `-recall-copy`).
+With `-after-hour D` it puts item 2's time between the measured hour and step 3 of each run but the base's control, so the waves and the headroom steps' fit to each later replay's start-by count it. The campaign gives it item 2's bound (`-after-hour-bound`, default 20m, recorded in the state; a higher one needs INFRA-7170's architect) plus the dry run's times of the collection and the restart (`-after-hour-collection`, `-after-hour-restart`, each required but with `-dry-run`), and each run at the head's build `--after-hour-bound`.
+Once a run's files are in, the campaign posts item 2's times and how long the related-terms pass waited after the first restarted pod started, or that item 2 was lost or did not run and why; a dry run fails on a mark at the bound. shapes-result.md posts, for each run, item 1's count (seconds counted, the largest, missed and failed, to its end), item 2's counts before the restart and at the first ready pod, its two reads with any mark and its times, and item 4's lines, size, each pod's coverage and each write taken after a restart with both times, each or that it was lost and why; none of them changes a verdict or the named shape.
+While the index swap is owed (once, and once more for each `-resume -swap-again REFERENCE`, a request of INFRA-7302's architect), a first or second run of n4-48-inrow at the head's build takes the swap's bytes, the hub growth's 2 hours beside its full store, only where the room holds both after the running runs' stores and the waiting runs' least stores, and only then is given `--swap-index swap`; a run that cannot take them is no host, and the dry run's such run is given `--swap-index first-commands`. The campaign answers a host's ask go only where no run waits for a place, the host's own recall attempt is done, no recall result of its copy waits for a fix or a decision, and the host's instance's life less an hour holds the servers' start's 15 minutes and the swap's 2 hours; otherwise skip with why, and the next such run takes it. A started swap's yield and fix-room files end it as they end step 4. shapes-result.md posts each host's swap-index.json, or why it ran none; none of it changes a verdict or the named shape.
+A dry run that ends with no host having run the swap's first commands fails, naming each host and its refusal or end, as it fails on a mark at item 2's bound; since a dry run's checks gate nothing, no recall result of its copy waits for a fix or a decision there, and none refuses its host.
+shapes-report reads `neighbour.json` and `neighbour-cpu.json` strictly as their writers write them: a shared run is short where its lowest minute sent less than its floor of the schedule, and SHAPES.md's neighbour rows give the hour's ratio and the ratios in the target's p95 and highest minutes, with their times.
+It copies each run's summary.json `mix.schedule` (each source minute's factor, offered, dropped and sent, as the replay counted them) and `mix_sha256` into shapes.json, and a run is short where its replay sent under 0.95 of what any minute of its schedule offered, which the judge's whole-window `load.sent_over_offered` lets pass. With `-rehearsal WHY`, shapes.json carries `rehearsal` and SHAPES.md opens with a line saying the report is a rehearsal's.
+`cluster.sh catalog` runs `loadgen catalog-fetch` in a Job whose Google identity the Cloud Billing Catalog API accepts, which writes the Cloud SQL SKUs of us-west1 and us-central1 (`-regions`) to one file; `loadgen shape-price -catalog` prices each shape from that file, regional in us-west1 at 730 hours with the zonal, committed-use and us-central1 prices beside it, and prices the neighbours' own instance at the calibration's tier for a shape that runs Dispatch alone.
+
+## Prepared recall binding and retained claims
+
+`campaign -recall-launcher` explicitly selects the unchanged four-file launcher's `stage`, `build` and `run` operations through the existing command/input and version-fix routes.
+Legacy command and test-package clients keep their existing forms.
+The ordered raw-content version and the campaign's sorted basename/SHA-256 map are separate identities.
+Both measure-tagged Go files keep their runtime names, and the static Linux build takes the target `-recall-goarch` under `-recall-build-lock`.
+The original source directory, recorded absolute stage path, API working directory and executable receipt remain valid in the recall pod.
+The target-image non-database `contract` operation must pass before copy preparation; compilation alone proves no runtime compatibility.
+
+Each attempt owns `<attempt>-evidence`, labelled `app.kubernetes.io/part-of=dispatch-loadtest`, `dispatch-loadtest/role=recall-evidence`, `dispatch-loadtest/run=<attempt>` and `dispatch-loadtest/recall-attempt=<attempt>`.
+The claim has no Job owner reference.
+Its annotations bind the content version, filename-map version, binary hash and head/main commits.
+The tokenless writer keeps `/work/recall-private/output/evidence.jsonl`, the original four files in `source/`, the executable and identity receipts in `executable/`, and private stdout, stderr, exit and timestamp receipts in `outcome/`.
+Early refusals may leave no evidence file; absence is recorded rather than fabricated.
+Only filtered protocol lines and collection receipts enter public output.
+Before deleting the writer Job, `recall` stores an at-most-8-KiB `dispatch-loadtest/recall-terminal` annotation on the claim with the actual Job, pod and container identities, exit and times, and log status, but no protocol or raw output.
+`--recover` rebuilds a provisional no-result receipt from that annotation with no local source, stage or instance file, and creates no second writer.
+After private collection, a local reconstruction reads the collected output, filters the complete protocol without an aggregate size cap, and judges it with the same outcome parser.
+The campaign keeps each attempt's arguments in state, so a replaced issue pod follows the same writer and claim.
+
+The bounded tokenless collector mounts that claim read-only and verifies every existing retained artifact's byte count and SHA-256 before storing a mode-0600 local file.
+The campaign's `recall-private/<attempt>` directory is mode 0700 outside every working copy and is disposable staging, not custody.
+An interrupted collection retries from the same named claim on resume and never repeats recall execution.
+A prepared pass also requires the retained head, main, version and stage-bound binary receipts, ordered RFC3339 start and end receipts, one retained `V|pass`, and one `E` line whose exit and version match the actual run.
+A full claim, an exceeded allowance, missing required evidence or an integrity mismatch permits no pass.
+The claim survives every Job exit and ordinary `down` deletion and wait/list selectors; admission counts its requested bytes and claim count against both quota and the campaign cap after its Job ends.
+An explicit claim or namespace deletion can still reach the storage class's reclaim policy; no automatic claim deletion or upload is implemented.
+The explicit `loadgen recall-dispose` command below is separate from campaign execution, collection and ordinary teardown.
+
+The default unmeasured allowance is 20 GiB for evidence and 1 GiB for source, executable and outcome bytes, with 30% free, rounded up to a 30 GiB claim.
+Storage cost for the claim comes from the campaign's supplied pricing or the issue's evidence, not from this harness.
+No actual A56 output-size or cold-time measurement follows from synthetic controls.
+The existing-reader authorization and review of the disposition route remain prerequisites, and the production campaign path refuses prepared execution without creating a claim or Job.
+The root's recorded all-consumer last use, not a seven-day dump expiry, instance lifetime or producer acceptance, determines when an attempt may be disposed of.
+The code's 35-hour instance life and recall time plus 30-minute fit remain separate from the rehearsal's 30-hour/$1500 disposition.
+
+### Recorded last use and exact-volume disposition
+
+This route applies to every retained attempt, including failed attempts and explicit evidence absence.
+It does not authorize a real deletion or recall, remove the live prepared-execution custody refusal, or establish that the existing worker or readers are authorized.
+An existing authorized worker must first read the exact root last-use decision and every public record version through its existing Dispatch access.
+The root decision must cover testing, review, diagnosis, comparison, collection retry and acceptance for this exact attempt.
+If work stops before last use, preserve the claim and send the preservation-or-destruction question through the root to the person; this command does not implement that decision.
+
+Before deletion, the worker uses the existing Dispatch document/artifact route to durably publish the four original public source files, an identity record, the complete non-private `recall.json` outcome, `recall-evidence.json` collection receipt and the retained-file digest inventory.
+Only names, identities, byte/row counts, SHA-256 values and exact record references belong in these inputs.
+Do not publish private rows, raw stdout/stderr or executable bytes.
+An issue-pod staging copy is not a durable record.
+The worker verifies each stored version's bytes and hash before supplying the attestation; the command checks the declared inventory against local campaign receipts, not the Dispatch server or the root's identity.
+
+The interface is:
+
+```sh
+loadgen recall-dispose \
+  -state /absolute/campaign-state \
+  -attestation /absolute/last-use.json \
+  -operator-state /absolute/persistent-worker/disposition-original-uid
+```
+
+Use one persistent operator directory per original claim UID and keep it through receipt publication.
+It must be on the existing worker's persistent storage, not disposable issue-pod staging.
+The strict attestation object has these fields:
+
+- `schema`: `recall-disposition-attestation-v1`.
+- `identity`: `campaign`, `attempt`, `namespace`, `claim`, `uid`, `resource_version`, `content_version`, `file_version`, `binary_sha256`, `head_commit`, `main_commit`, and `source_files`.
+  `source_files` maps the four original basenames to SHA-256 values; head/main use full commits.
+  The claim UID and resourceVersion come from a fresh exact claim read.
+- `root_issue`: the root issue key the existing worker verified.
+- `root_last_use`: `{"uri":"dispatch://<ROOT-ISSUE>/comment/<record>","content_sha256":"<64 lowercase hex>"}` or an exact root ask reference.
+  The URI must belong to `root_issue`; the digest binds the content the worker read back.
+  Comments and asks do not have artifact version numbers, so a root `version` is refused.
+- `last_use`: `recorded-all-consumers`.
+- `consumers`: an object with exactly `testing`, `review`, `diagnosis`, `comparison`, `collection_retry` and `acceptance`, all `true`.
+  `true` means that use no longer needs this attempt's retained bytes.
+- `stopped_before_last_use`: `false`.
+- `worker_verified_authorization`, `worker_read_root_record`, `worker_verified_public_records`, `worker_verified_no_future_mounts`: all `true`, after the existing worker performs those checks.
+  No JSON boolean authenticates that worker, proves root authority or proves publication.
+- `artifact_inventory`: exactly the 18 retained artifact names below, each mapped to `present` or `absent`.
+  The command checks this inventory against the collected file list and the digest-verified retained `outcome/artifacts` manifest in `-state/recall-private/<attempt>`.
+  A completed or evidence-producing attempt requires every source and executable identity artifact; a completed attempt also requires its stdout, stderr, exit, start, end and free-space artifacts.
+- `public_records`: exactly four source records and one each for `identities`, `outcome`, `collection` and `digests`.
+  Every record has `kind`, `name`, `sha256`, `bytes`, and `record: {"uri":"dispatch://<ISSUE>/artifact/<artifact>","version":1}`.
+  Source records use `kind: "source"` and the original basename as `name`; every other `name` equals its `kind`.
+  Use the exact version and digest of each durable record, never a staging path.
+
+The identity record is compact UTF-8 JSON of `identity`, with fields in the order listed above and `source_files` keys sorted, with no trailing newline.
+The digests record is compact UTF-8 JSON of `{"files": [...], "artifacts": {...}}`.
+Its `files` preserves the collection receipt's array order and each entry's `name`, `bytes`, `sha256` field order; `artifacts` is `artifact_inventory` with sorted keys.
+It has no trailing newline.
+The outcome and collection record digests cover the exact original file bytes, including their trailing newline if present.
+For example, after writing the identity fields and fetching the local receipts, this local-only preparation writes the two canonical public records:
+
+```sh
+python3 - /absolute/last-use.json /absolute/campaign-state/runs/<attempt>/recall-evidence.json /absolute/public-records <<'PY'
+import json, pathlib, sys
+a = json.loads(pathlib.Path(sys.argv[1]).read_text())
+c = json.loads(pathlib.Path(sys.argv[2]).read_text())
+out = pathlib.Path(sys.argv[3])
+out.mkdir(mode=0o700, parents=True, exist_ok=True)
+keys = ("campaign", "attempt", "namespace", "claim", "uid", "resource_version",
+        "content_version", "file_version", "binary_sha256", "head_commit",
+        "main_commit", "source_files")
+i = {k: a["identity"][k] for k in keys}
+i["source_files"] = dict(sorted(i["source_files"].items()))
+files = [{k: f[k] for k in ("name", "bytes", "sha256")} for f in c["files"]]
+digests = {"files": files, "artifacts": dict(sorted(a["artifact_inventory"].items()))}
+for name, value in (("identities", i), ("digests", digests)):
+    (out / (name + ".json")).write_bytes(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
+PY
+```
+
+The worker publishes these public records and the existing source/outcome/collection files through `dispatch artifact --issue <ISSUE> --name <unique-name>.json --path <path>` (keeping original source extensions for source files), reads back their exact versions and fills `public_records`.
+A failed attempt need not have produced every private file; the collection and retained inventories must describe actual presence and explicit absence, not fabricate files.
+The exact `artifact_inventory` keys are:
+
+```text
+source/meaning-recall-check.md
+source/meaning-recall-check.sh
+source/api__meaning_recall_check_test.go
+source/meaning_recall_contract_test.go.txt
+executable/meaning-recall.test
+executable/recall-head.txt
+executable/recall-main.txt
+executable/recall-version.txt
+executable/recall-binary.sha256
+outcome/stdout
+outcome/stderr
+outcome/exit
+outcome/started
+outcome/ended
+outcome/ready.log
+outcome/signal
+outcome/free_bytes
+output/evidence.jsonl
+```
+
+The collector's file list also includes `outcome/artifacts` itself where produced.
+An empty, never-started failed/lost attempt may have no retained manifest; it requires a complete all-absent inventory, successful collection showing no files, and no pod/start/end/exit receipt.
+An uncollected outcome, an inconsistent inventory or a conflicting recorded identity refuses deletion.
+
+The command compares the state-recorded attempt arguments and original source map with the outcome, collection and claim metadata.
+It refuses an incorrect UID/resourceVersion, owner reference, terminal annotation or source/executable annotation.
+It reads all pods and Jobs in the namespace and refuses any reference to the claim, including an idle collector or a Job that could recreate a writer.
+It never deletes a writer or collector to make disposition succeed.
+The existing worker must exclude new or future mounts under the existing authorization boundary; these two inventory reads are not an atomic admission lock.
+Deletion uses the Kubernetes API's `DeleteOptions.preconditions.uid` and `resourceVersion`, not name-only `kubectl delete` or a selector.
+Claim deletion confirmation means the original UID is absent; it does not prove physical disk erasure or that the storage class reclaimed the backing disk.
+
+The persistent `journal.json` records deletion intent before the request, then confirmation before `receipt.json`.
+Deletion refusal, conflict or transport failure returns an error and preserves recovery state.
+Resume with the same command and attestation.
+If Kubernetes still exposes the original UID after an accepted deletion, the command reports pending confirmation and sends no second delete.
+If the original revision changed, it refuses rather than refreshing the precondition.
+If the original UID disappeared after a lost response, resume records that observed absence honestly.
+A same-name replacement is never deleted on resume.
+
+Exit 5 means the confirmed deletion receipt exists locally but still needs durable publication.
+The receipt binds the original UID and attempt, the root record's read-back digest, public artifact versions, terminal identity, file digests, artifact presence/absence and the manual verification boundary.
+Publish only this non-private file through the existing route:
+
+```sh
+dispatch artifact --issue <ISSUE> --name <unique-deletion-receipt>.json \
+  --path /absolute/persistent-worker/disposition-original-uid/receipt.json
+```
+
+Read back the exact stored version and verify its bytes and SHA-256.
+Then write a strict publication attestation with `schema: "recall-disposition-publication-v1"`, `receipt_sha256`, `record: {"uri":"dispatch://<ISSUE>/artifact/<artifact>","version":1}`, and `worker_verified_record: true`.
+Run the same command with `-publication /absolute/publication.json`.
+Exit 0 records the worker's verified-publication assertion, not an independent Dispatch read.
+If publication or writing the local receipt fails, keep the operator directory and resume; confirmation survives in the journal and no replacement is deleted.
+No calendar expiry, new bucket, custodian, reader, token or grant follows from this route.
+
+
+## Measurement-only recall observation
+
+`loadgen recall-observe -state /absolute/persistent-worker/observation -request /absolute/request.json` prepares one standalone observation of an existing frozen ten-times copy.
+It creates no database, clone, replay or campaign run and changes no qualifying recall result.
+The production cluster adapter still returns `errRecallCustody` before staging, building, creating state or calling Kubernetes.
+Source and synthetic support do not authorize a real observation.
+
+The strict request has schema `recall-observe-command-v1`.
+Its source inputs are `repo`, `command` (the original `meaning-recall-check.sh`), its three original `inputs`, `build_lock`, `head`, `main`, `goarch`, `content_version` and `file_version`.
+The ordered four-file content digest and sorted basename map remain distinct.
+The producer's executable receipt is not the executable identity built from this task's server commit for the target image.
+Both `contract` and `observe-contract` must finish on that image and GOARCH; the writer explicitly invokes `observe`, never `run`.
+Original basenames, staged Go names, absolute stage and API paths, and the exclusive shared build lock remain unchanged.
+
+The target inputs are `instance_file`, `copy_file`, `prepare_file`, `derive_file`, `run_file`, `verbs_file` and `table`, each a saved harness/tool record, not a caller-provided shape assertion.
+The table must name `n4-48`: Dispatch alone, layout A, Enterprise N4 48 vCPU/384 GiB, Hyperdisk Balanced and no data cache.
+The actual instance record must match that entry's tier, edition, disk size, provisioned IOPS and throughput.
+An Enterprise Plus cache row with layout A, a baseline tier or layout A′ is not shape A.
+The saved copy must be ready at multiple exactly 10.
+The saved prepare guards, derived-source chain, host clone verb and run source bind its original freeze and instance; `approved_until` cannot outlast the recorded host clone deadline.
+`production_address`, `instance_prefix` and `neighbour_prefix` remain mandatory guards.
+The scratch login is the existing instance Secret, never an extra reader, login or grant.
+
+The remaining inputs are `attempt`, `namespace`, digest-pinned `image`, absolute `cluster_sh` and `loadgen`, `cache`, `claim_bytes`, `evidence_bytes`, `storage_class`, `values` and `bounds`.
+`cache` is `unknown`, `cold_asserted` or `warm_asserted`, never a verified cache measurement.
+`values` supplies all existing production-depth and filtered-search constants under their lower-case names.
+The writer sets `CB_RECALL_OBSERVATION_ATTEMPT`, `CB_RECALL_OBSERVATION_CACHE` and duration-seconds `CB_RECALL_OBSERVE_DEADLINE`, together with the actual saved freeze and multiple.
+
+Every `bounds` field is a positive Go duration string:
+
+| Field | Interval |
+| --- | --- |
+| `staging_build` | Source staging, shared build-lock wait, build and both target-image contracts. |
+| `transfer` | Submission and stage transfer. |
+| `readiness` | The saved copy's fill and pass-index readiness. |
+| `observation_work` | Producer observation work, between 1 ms and 1 hour. |
+| `cooperative_stop` | Producer cancellation and connection/worker closure. |
+| `escalation` | Bounded process-group INT, TERM and KILL when closure does not finish. |
+| `backend_confirmation` | Existing-writer exact-identity activity reads, cancel, terminate and rechecks. |
+| `terminal_persistence` | Private backend receipts and retained public terminal metadata. |
+| `collection` | Existing bounded tokenless read-only collection. |
+| `cleanup` | Writer and ConfigMap cleanup, never claim deletion. |
+
+All rendered intervals must fit before `approved_until`.
+The internal producer deadline precedes the outer Job deadline and reserves the later stop, backend and persistence intervals.
+The five-second Kubernetes termination grace is not the stop protocol.
+Sixty minutes of work and thirty minutes reserved for later operations are scheduling choices, not a measured cold-time prediction or a ninety-minute end-to-end guarantee.
+Receipts distinguish declared limits, actual interval times and intervals that were not observed.
+Each interval has nullable `started_at` and `ended_at`, its `limit`, `status` and observation source.
+Unstarted or lost intervals keep null times; a running interval recovered after manager loss becomes incomplete rather than acquiring an invented end.
+The retained writer interval file supplies writer times after collection; the manager journal keeps its actual waits even when collection fails.
+
+Only the existing tokenless writer confirms PostgreSQL termination, using its already-mounted scratch login.
+It reads its private `backend_identity` and pending `connection_opened` records after the producer stops.
+Before each exact cancel and terminate it matches PID, `backend_start`, database, user and `application_name` in the guarded SQL statement.
+Reused PIDs, pending/unmatched identities and refused activity reads receive no unmatched signal and remain unknown.
+Private per-backend states are persisted as `outcome/monitor.json` on the same claim before writer exit.
+There is no confirmation pod or database credential on the collector.
+Writer or pod loss before confirmation leaves unknown backends, a retained host hold and claim, and no lifetime or mandatory deletion-deadline extension.
+
+`-state` is persistent mode-0700 worker state outside every working copy.
+`loadgen recall-observe -state /absolute/persistent-worker/observation -resume` follows that same attempt.
+It never stages or submits a second observation to recover evidence.
+Once writer terminal metadata is persisted, collection failures retry collection only.
+Bounded collection and Kubernetes receipt/cleanup recovery remain possible after host approval expires; they never start a writer, run database work or authorize host resume.
+The original PVC UID is pinned in the journal before writer submission and checked before terminal persistence, cleanup, collection and recovered reads.
+The private manifest, stdout, stderr and backend records stay on the retained claim until approved all-consumer last use.
+The existing collector may copy to disposable mode-0700 staging and checks every retained file's byte count and SHA-256 at source and destination.
+That staging is not durable custody and authorizes no export.
+
+Public observation, terminal and collection schemas are distinct from qualifying recall receipts.
+Only validated `O|` protocol and non-private receipts are public; no `V` or qualifying `E` line is produced or accepted.
+The public grammar permits only producer unit identifiers and count labels, numeric ranks/counts/finite seconds, fixed phases/states/outcomes, fixed reasons or five-character SQLSTATEs, and exact version hashes.
+Each line is bounded to 4,096 bytes; arbitrary identifiers, reasons and count keys remain private.
+Collected backend receipts must cover the identities parsed from the digest-verified private evidence, whose source map, work duration and cache assertion must match the request.
+Exit 0 means the manifest finished, possibly with unavailable units; 5 means incomplete work, retained-output/cleanup failure or an unresolved host hold; 3 is preread refusal; 2 is identity/output setup failure.
+Absent/null/unknown counts are not zero.
+An `*_ordinary_filter_sample` unit's `rows` counts selected filter cases, not sampled rows and never a forecast row cardinality.
+The grouped reference's timing is conditional on its owner-prewarm, inventory, sampling and forty-search prelude.
+Required-case enumeration, other arm/filter references, worker contention, negative-control depth ladders and the separate four-hour diagnostic remain unmeasured obligations of the full check.
+
+## What the judge adds
+
+The database's reads are reported too: `db.io.*` (the searched relations' reads and mean read time apart), `db.statement.<queryid>.read_ms_per_block`, `db.search.*` (`pg-statements -search-statements`), `db.hot_set.*` beside memory and `shared_buffers`, the resource that limits the shape by minute (`db.limiting.*`, from `pg_stat_activity` by wait-event type), `run.extension.*`, `search.found_share` and, outside the pod, `db.disk.*` (each rate by minute against `-read-limit-*` and `-write-limit-*`, and the disk at ten times with `-projection-bytes`), `db.memory.*` with its components and `db.data_cache.*` (*cloudsql-io.json*).
+*report.json*'s `readings` holds each reading's 1-minute series, and `void.disk.write_limit` voids a run whose writes passed the regional write limit in any minute.
+A search line's p95 and p99, and `prewarm-report`'s, count each 2xx answer marked degraded (by `search_degraded`, else by `search_shape` and `search_fallback`) above every limit, and post the degraded counts by class and cause beside it; `void.search.graph_not_walkable` decides each graph's size by its kind's bound: the `ExactBound` of the kind's entry in `store.MeaningGraphKinds` at the dump's server commit, large at it or above it as the comparison that the store's residency read calls reads the kind exactly below it or up to it (`loadgen meaning-bounds`).
+`pg-statements` counts `search_items_queue` once a second on a harness connection of its own, one count at a time, posting each second's count, the seconds it missed while a count ran, and a database without the table as such (`queue_count`); the judge posts the statement's calls and total time from the window's `pg_stat_statements` right after the CPU lines (`db.search_items_queue.count.*`), subtracting nothing from them, and the largest count, the missed seconds and their minute series, all ungated, with counts that are lost posted as lost.
+With `-queue-count-out FILE`, which a run at the head's build gives its measured step, the first SIGTERM ends the window and pg-statements.json holds the window's counts as before, and the count goes on through the drain, the collection and item 2's restart until a second SIGTERM after item 2's reads, writing every second from the window's start to FILE (queue-count.json, with `window_end` and `ended_at`); the base's control's count ends with its step's load.
+
+## Catalog fixture
+
+[testdata/catalog/](testdata/catalog/) holds two pages of Cloud Billing Catalog SKUs for Cloud SQL in us-west1 and us-central1, which `shape-price`'s tests price the spec's shapes from.
