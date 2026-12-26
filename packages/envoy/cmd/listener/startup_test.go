@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -474,7 +475,7 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 // after a wait of 1 s, 2 s and 4 s, and is live and starting throughout. Its first 30 s of such
 // answers are logged at WARN and every try after at ERROR; the fake clock of
 // TestAStartAnsweredTemporarilyUnavailableWarnsForThirtySecondsThenErrsAtEachTry shows that
-// window, which this row would need more than a minute of wall time to reach.
+// window.
 func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -516,6 +517,40 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready(t *
 		}
 	}
 	requireLiveAndStarting(t, listener, while)
+	if *startWatch > 0 {
+		first := recordTime(t, answers()[0], "ts")
+		watchListenerStart(first, func() { requireLiveAndStarting(t, listener, while) })
+		output := listener.Output.String()
+		where := map[string]any{"stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)}
+		all := linesIn(output, clusterStateLine, where)
+		warned := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "WARN" })
+		erred := slices.DeleteFunc(slices.Clone(all), func(record map[string]any) bool { return record["level"] != "ERROR" })
+		if *startWatch >= clusterUnavailableWarnFor+refusedRetryCap && len(erred) == 0 {
+			t.Fatalf("the listener logged no ERROR answer of 10008 within %s of its first answer, want ERROR after %s:\n%s",
+				*startWatch, clusterUnavailableWarnFor, listener.Output.String())
+		}
+		if total := linesIn(output, clusterStateLine, nil); len(total) != len(warned)+len(erred) {
+			t.Fatalf("the listener logged %d %q lines, %d of them WARN or ERROR answers of 10008 on %s, want each such:\n%s",
+				len(total), clusterStateLine, len(warned)+len(erred), bus.Stream, output)
+		}
+		for index, record := range warned {
+			if since := recordTime(t, record, "ts").Sub(first); since >= clusterUnavailableWarnFor {
+				t.Fatalf("WARN answer %d = %v, %s after the first answer, want less than %s", index+1, record, since, clusterUnavailableWarnFor)
+			}
+		}
+		for index, record := range erred {
+			if since := recordTime(t, record, "ts").Sub(first); since < clusterUnavailableWarnFor || record["retry_in"] != refusedRetryCap.String() {
+				t.Fatalf("ERROR answer %d = %v, %s after the first answer, want retry_in %s and at least %s after it", index+1, record, since, refusedRetryCap, clusterUnavailableWarnFor)
+			}
+		}
+	}
+}
+
+func watchListenerStart(first time.Time, check func()) {
+	testwait.Holds(max(0, time.Until(first.Add(*startWatch))), 200*time.Millisecond, func() bool {
+		check()
+		return false
+	})
 }
 
 func serverSubscriptions(t *testing.T, server *testnats.Server) []string {

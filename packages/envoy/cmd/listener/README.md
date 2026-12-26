@@ -535,3 +535,17 @@ CI's run does not set the variable and skips the row.
 Check `c-oldbinary` in the change's Verification records the run with the released build.
 
 The lease and receive rows that need no second process (`lease_test.go` and the `lease_*_test.go` files beside it, `receive_test.go` and the `receive_*_test.go` files beside it) run with the package's other tests.
+
+The durable-grant-refusal and JetStream-unavailable process tests keep their default observations short.
+To watch both processes until 60 seconds after their first refusal or unavailable answer, run:
+
+```bash
+cd packages/envoy
+go test -count=1 -timeout 15m -run '^(TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready|TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsAndStaysUnready)$' ./cmd/listener -args -startwatch=60s
+```
+
+Both observations require the process to stay alive, `/healthz` to answer 503 and `/livez` to answer 204.
+The JetStream row also requires `starting` and checks the transition from WARN to ERROR after 30 seconds.
+The flag defaults to `0`, which leaves the extended observations off.
+
+`natsgrant.TestTheTestGrantFixturesAreTheRenderedGrants` compares both static test grants with their rendered grants at the machine placeholder, including every publish and subscribe allow and deny list.
