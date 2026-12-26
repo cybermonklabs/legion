@@ -188,6 +188,8 @@ const flowRunsMigration = 20261223063823
 
 const idleReleaseRemovedMigration = 20261225235258
 
+const issueStoppedByMigration = 20261225183748
+
 func withheldWithTheFence(version int) bool {
 	return version == treeFenceMigration || version == sharedReturnReportsFenceMigration ||
 		version == blockerMergeReadsMigration || version == workerEventsFenceMigration || version == flowRunsMigration ||

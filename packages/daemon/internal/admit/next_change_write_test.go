@@ -351,8 +351,10 @@ func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutco
 	return kept
 }
 
-func requestedChange(key string, seq, request int64) changeMoveOutcome {
-	reason := fmt.Sprintf("- %d (request) person set %s to todo (issue.updated, Dispatch sequence %d)", request, key, seq)
+// requestedChange is the outcome of a move to todo that reopens the root for its next change. who
+// is the person the move names, which the architect's notice repeats back.
+func requestedChange(key, who string, seq, request int64) changeMoveOutcome {
+	reason := fmt.Sprintf("- %d (request) person %sset %s to todo (issue.updated, Dispatch sequence %d)", request, who, key, seq)
 	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: "0@0", queued: []string{
 			noticeRow(key, record.Notice{Kind: "next-change", Role: claim.RoleArchitect, Reason: reason}),
@@ -428,10 +430,12 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 			}
 			return r.lastRow()
 		}, move: func(r *ncwRig) {
-			handover := mnwMove(ncwRoot, "", "todo", 3, "")
-			handover.DaemonActor = true
-			apply(r.t, r.pool, r.admission, "root-handed-over", handover, r.admission.engine)
-		}, want: requestedChange(ncwRoot, 3, 2)},
+			// R36: a stopped root resumes only on its own person-authored move to todo. Every
+			// assertion below is the one this case always made; the move's authorship is what
+			// changes, and the architect's notice names the person it now carries. The
+			// daemon-authored move this case used to drive is the refusal row beneath.
+			apply(r.t, r.pool, r.admission, "root-handed-over", mnwMove(ncwRoot, "", "todo", 3, "person"), r.admission.engine)
+		}, want: requestedChange(ncwRoot, "a-person ", 3, 2)},
 	} {
 		for _, identity := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, map[bool]string{false: "no identity", true: "an open identity"}[identity]), func(t *testing.T) {

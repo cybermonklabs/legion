@@ -44,6 +44,8 @@ type Store interface {
 
 	AncestorsOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error)
 
+	RootsBeneath(ctx context.Context, tx pgx.Tx, project, key string) ([]Issue, error)
+
 	QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error)
 
 	QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error)
@@ -60,6 +62,10 @@ type Store interface {
 	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
+
+	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) (int64, error)
+
+	ClearStopped(ctx context.Context, tx pgx.Tx, key string) error
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 

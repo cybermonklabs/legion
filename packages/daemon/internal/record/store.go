@@ -106,7 +106,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), stopped_by`)
 
 var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
 	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
@@ -139,6 +139,14 @@ var ancestorsOfSQL builtSQL = `with recursive chain as (
 				join chain on above.key = chain.parent and above.project = $1
 		)
 		select ` + issueColumns + ` from issues where project = $1 and key in (select key from chain) order by key`
+
+var rootsBeneathSQL builtSQL = `with recursive below as (
+			select key from issues where project = $1 and parent = $2
+			union
+			select under.key from issues under
+				join below on under.parent = below.key and under.project = $1
+		)
+		select ` + issueColumns + ` from issues where project = $1 and key = tree and key in (select key from below) order by key`
 
 var queuedRootsUnderSQL builtSQL = "select " + issueColumns + ` from issues
 		where status = 'todo' and handed_over and key = tree and $1 = any(ancestry)
@@ -288,7 +296,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits, &issue.StoppedBy); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

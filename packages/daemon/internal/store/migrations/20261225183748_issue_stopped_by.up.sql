@@ -1,0 +1,46 @@
+-- 20261225183748_issue_stopped_by.up.sql — which stop holds an issue, and what a claim's launch may
+-- still be serving (record.Issue.StoppedBy, supervise.Claim.StartKind, supervise.Claim.StoppedStartRow).
+--
+-- A person's backlog, icebox or triage of a running issue, or the removal of its legion label, stops
+-- the issue and each open issue beneath it. An issue the stop reaches beneath the stopped one keeps
+-- its Dispatch status, so its status cannot say that its work is stopped. issues.stopped_by holds the
+-- key of the issue whose stop left it: the workflow writes it on each open issue a stop reaches, also
+-- one that waits for its tree at done with Dispatch status todo, and clears it when a person, or the
+-- project's controller for an issue that is not a tree root, moves that issue's own status to todo.
+-- Until then the root's resume does not re-enter it, a done root's linger does not hand it over, the
+-- admission does not take it as a queued root, its parent waits children first on it, and an
+-- architect's rerun does not run it again. '' is an issue no stop holds, which is every row this
+-- migration finds: no release before this one stopped an issue beneath the one a person moved.
+--
+-- claims.start_kind names the class of start a claim serves, so that a relaunch judges the launch as
+-- the outbox judged the row: ordinary work, a production check look, a checker's wait start or a retro
+-- after a close. The last three run on an issue that is out of the workflow on purpose, so without the
+-- kind a relaunch of one of them would be refused. '' reads as ordinary, which every row this
+-- migration finds is.
+--
+-- claims.stopped_start_row holds the outbox row of the stop that released the claim's session, and 0 a
+-- claim no stop released. A launch is refused while claims.last_start_row is at or below it, that is,
+-- while no start has been handed to the claim since the stop; handing a start over raises
+-- last_start_row past it. This is what refuses a launch that a project pause or a pod park held across
+-- a stop, after the issue's own resume has cleared stopped_by.
+--
+-- The release before reads and writes none of these three columns, so it runs over each untouched. It
+-- refuses an outbox payload field it does not know (record.decodeOutboxJSON), and this release's stop
+-- queues end_session rows carrying release: true, which ends the process through the runtime's
+-- release. A rollback past this migration runs its way back first, the last paragraph of this header
+-- (migrations.WayBack), with every daemon of the database stopped: it drops the three columns, takes
+-- release off each queued supervise row, so the release before ends that process with a plain stop,
+-- and deletes this migration's version row, so a roll forward runs this file again. Each issue a stop
+-- held then runs again at its tree's next return, and each claim a stop released may launch again, as
+-- the release before would run them. Each statement runs again with no error.
+--
+-- begin;
+-- alter table issues drop column if exists stopped_by;
+-- alter table claims drop column if exists start_kind;
+-- alter table claims drop column if exists stopped_start_row;
+-- update outbox set payload = payload - 'release' where kind = 'supervise' and payload ? 'release';
+-- delete from schema_version where version = 20261225183748;
+-- commit;
+alter table issues add column stopped_by text not null default '';
+alter table claims add column start_kind text not null default '';
+alter table claims add column stopped_start_row bigint not null default 0;

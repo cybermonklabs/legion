@@ -97,6 +97,8 @@ type Claim struct {
 	ServingCheckLook             CheckLook
 	ServingRetroRun              RetroRun
 	LastStartRow                 int64
+	StartKind                    StartKind
+	StoppedStartRow              int64
 	Start                        StartWork
 	DeliveredRows                []int64
 	Locator                      *runtime.Locator

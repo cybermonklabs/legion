@@ -65,7 +65,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 			"pause", pause, "kind", waiting.kind)
 		return m.letOutHeldLaunch(ctx)
 	}
-	if err := m.endNow(ctx, daemonEnd); err != nil {
+	if err := m.endNow(ctx, daemonEnd, false); err != nil {
 		if m.wake == waiting {
 			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 		}

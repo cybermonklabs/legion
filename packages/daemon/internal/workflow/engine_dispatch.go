@@ -81,6 +81,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	if left, err := e.labelRemoved(ctx, tx, *issue, fact); err != nil || left {
+		return intake.Result{}, err
+	}
+	if resumed, err := e.resumeStopped(ctx, tx, *issue, fact); err != nil {
+		return intake.Result{}, err
+	} else if resumed {
+		issue.StoppedBy = ""
+	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
 	if fact.Status == issue.Status && !closedAgain {
@@ -142,6 +150,45 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
 	}
 	return intake.Result{}, nil
+}
+
+// labelRemoved stops an issue whose legion label a person removed. Dispatch sends the issue with
+// handed_over false where it stood handed over, and the issue is still in the workflow, so the
+// removal is a stop of the same shape as a backlog move: it takes the leave of the labelRemovedLeave
+// status, which reaches the members and the trees beneath and releases each agent's process.
+//
+// A tree root the admission still has in its waiting line is left to the admission, which drops an
+// unlabelled root from the line by itself. A root whose tree has run is stopped here: leaving that
+// one to the admission would leave its running agents going, which is what the stop exists to end.
+func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if !issue.HandedOver || fact.HandedOver || !record.InWorkflow(issue) {
+		return false, nil
+	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		lifecycle, gate, err := record.RootFacts(ctx, e.store, tx, issue, e.cfg.Steps)
+		if err != nil {
+			return false, err
+		}
+		if record.QueuedRoot(issue, lifecycle, gate) {
+			return false, nil
+		}
+	}
+	return true, e.leave(ctx, tx, issue, labelRemovedLeave, movedBy(fact))
+}
+
+// resumeStopped ends the stop that holds this issue, when this issue's own status moves to todo.
+// A tree root resumes only on a person's move, since the authority that stopped a tree is the
+// person's; an issue below one also resumes on its project's controller's move, which is the
+// authority that moves a child. Clearing the mark is all this does: the status the move carries is
+// written by the caller that owns that write, so no second writer of issue status appears here.
+func (e *Engine) resumeStopped(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if issue.StoppedBy == "" || fact.Status != "todo" {
+		return false, nil
+	}
+	if fact.PersonActor == "" && (claim.IsTreeRoot(issue.Key, issue.Tree) || !controllerStatusWrite(fact)) {
+		return false, nil
+	}
+	return true, e.store.ClearStopped(ctx, tx, issue.Key)
 }
 
 func runsNextChange(issue record.Issue) bool {
@@ -219,7 +266,12 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
 		}
-		return true, e.everyClaim(ctx, tx, issue, "end_session", true, fmt.Sprintf("%s is %s", issue.Key, fact.Status))
+		// The park takes the same stop as every other, rather than ending the claims itself: it
+		// releases the processes, and it marks the issue, so a later stop of an issue above this
+		// one finds it already marked and does not reach its checker a second time. What stays the
+		// park's own is above: the queued status writes are dropped, the flow run ends with the
+		// park status, and the status is kept, so the issue still reads as parked, not as left.
+		return true, e.ApplyStop(ctx, tx, issue, record.StopInput{Issue: issue.Key, By: movedBy(fact), Cause: record.StopBacklog})
 	case resumesPark(issue, fact):
 		if fact.Status == "todo" {
 			issue.Status = PhaseStatus(phase.Verifying)
