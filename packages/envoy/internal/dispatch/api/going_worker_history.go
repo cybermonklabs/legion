@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -63,7 +64,58 @@ func (a *AgentListener) priorWorkerTurns(ctx context.Context, run *goingrun.Clai
 		turn.Issue = target.Issue
 		turns = append(turns, turn.Turn)
 	}
+	if a.private != nil && len(turns) != 0 {
+		return a.carryPriorWorkerSources(ctx, run, turns)
+	}
 	return turns, nil
+}
+
+func (a *AgentListener) carryPriorWorkerSources(ctx context.Context, run *goingrun.Claimed, turns []agentwire.Turn) ([]agentwire.Turn, *agentwire.Error) {
+	tx, err := a.s.deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := goingrun.LockLease(ctx, tx, run.ID, run.LeaseToken); err != nil {
+		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+	}
+	caller, refusal := a.authorizeCallOn(ctx, tx, agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken}, true)
+	if refusal != nil {
+		return nil, refusal
+	}
+	kept := turns[:0]
+	for _, turn := range turns {
+		if err := checkReleasedWorkerSources(ctx, tx, caller, turn.Run, turn.Issue); err != nil {
+			var denied *agentwire.Error
+			if errors.As(err, &denied) && denied.Code == agentwire.CodeCallRefused {
+				continue
+			}
+			return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into going_run_sources (run_id, tool, arguments, path)
+			select $1::uuid, tool, arguments, path from going_run_sources where run_id = $2::uuid
+			union all
+			select $1::uuid, $3::text, null::jsonb, $4::text
+			on conflict (run_id, tool, path) do nothing
+		`, run.ID, turn.Run, agentwire.ReadProgress, "/api/v2/issues/"+turn.Issue); err != nil {
+			return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+		}
+		kept = append(kept, turn)
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `select count(*) from (
+		select from going_run_sources where run_id = $1::uuid limit $2
+	) sources`, run.ID, goingSourceLimit+1).Scan(&count); err != nil {
+		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+	}
+	if count > goingSourceLimit {
+		return nil, goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, goingWorkerError(agentwire.CallClaim, run.ID, err)
+	}
+	return kept, nil
 }
 
 func (a *AgentListener) verifyWorkerEvidence(ctx context.Context, run, token string) *agentwire.Error {

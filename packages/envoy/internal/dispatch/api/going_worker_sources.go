@@ -50,6 +50,10 @@ func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx,
 	if refusal != nil {
 		return refusal
 	}
+	return checkReleasedWorkerSources(ctx, tx, caller, run, "")
+}
+
+func checkReleasedWorkerSources(ctx context.Context, tx pgx.Tx, caller resolvedCaller, run, savedIssue string) error {
 	rows, err := tx.Query(ctx, `
 		select tool, path from going_run_sources
 		where run_id = $1::uuid order by released_at limit $2
@@ -72,6 +76,9 @@ func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx,
 		return goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
 	}
 	var issues, projects []string
+	if savedIssue != "" {
+		issues = append(issues, savedIssue)
+	}
 	for _, source := range sources {
 		switch source.tool {
 		case agentwire.ReadRoster:
@@ -118,6 +125,6 @@ func (a *AgentListener) workerPublicationConfirm(run, token string) func(context
 		return nil
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return a.confirmWorkerPublication(ctx, tx, run, token)
+		return a.markDeniedPublication(a.confirmWorkerPublication(ctx, tx, run, token))
 	}
 }

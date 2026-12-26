@@ -541,6 +541,64 @@ func TestS7PrivateWorkerTLSWaitingPlanRequiresGrant(t *testing.T) {
 
 func TestS7PrivateWorkerTLSApprovedWriteRequiresProjectAccess(t *testing.T) {
 	t.Parallel()
+	t.Run("stale_row_refresh", func(t *testing.T) {
+		w := newCommandWitness(t)
+		const original, marker = "Original private dock name", "Private dock name after approval"
+		issue := createTestIssue(t, w.bob, commandWitnessProject, original)
+		s7Exec(t, w.db, `update projects set visibility = 'private', owner = $1 where key = $2`, commandWitnessBob, commandWitnessProject)
+		seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", commandWitnessProject)
+		id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: e4PlanWords}, ""))
+		path := commandBarRuns + "/" + id
+		listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, w.server, nil)
+		client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+		run := s7Claim(t, client, id, "private-tls-stale-row")
+		workerTLSProposeRename(t, client, run, issue, "Approved dock name")
+		plan := w.readPlan(t, path)
+		requireCommandStatus(t, "approve the private rename", w.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+		run, step := claimCommandRows(t, client, id, []int{0})
+		requireCommandStatus(t, "edit the issue after approval", dispatchRequest(t, w.bob, http.MethodPatch,
+			"/api/v2/issues/"+issue, map[string]string{"title": marker}, ""), http.StatusOK)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		holder, err := w.db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback(context.WithoutCancel(ctx))
+		if _, err := holder.Exec(ctx, `select 1 from going_runs where id = $1 for no key update`, id); err != nil {
+			t.Fatal(err)
+		}
+		resolved := make(chan error, 1)
+		row := run.Rows[0]
+		go func() {
+			_, err := client.Call(ctx, agentwire.CallRequest{
+				Run: id, LeaseToken: run.LeaseToken, Step: step, Call: 1, Kind: agentwire.KindRoute,
+				Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments,
+			})
+			resolved <- err
+		}()
+		storetest.WaitForLockWaiters(t, holder, 1)
+		tag, err := holder.Exec(ctx, `delete from project_access
+			where project_key = $1 and principal_kind = 'person' and principal = $2`, commandWitnessProject, commandWitnessAlice)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("revoke the reader's access while refresh waits for the run lock: %s %v", tag, err)
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		callErr := <-resolved
+		var state, shown string
+		err = w.db.Pool.QueryRow(t.Context(), `select state, shown::text from going_plan_rows
+			where run_id = $1 and plan = $2 and row = 0`, id, plan.Number).Scan(&state, &shown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state != "approved" || !strings.Contains(shown, original) || strings.Contains(shown, marker) {
+			t.Errorf("after the reader lost access the row was %s and showed %s, want the original approved observation", state, shown)
+		}
+		workerTLSRequireCode(t, callErr, agentwire.CodeWriteNotApproved)
+	})
 	w := newCommandWitness(t)
 	const original, revised = "Original private ferry label", "Approved private ferry label"
 	issue := createTestIssue(t, w.bob, commandWitnessProject, original)
@@ -658,8 +716,64 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 			t.Fatalf("run after reading the roster = %+v, want one done result", got)
 		}
 	})
+	t.Run("continued_turn_source", func(t *testing.T) {
+		w := newCommandWitness(t)
+		const marker = "Private ferry maintenance journal"
+		private := createTestIssue(t, w.bob, commandWitnessProject, marker)
+		public := createTestIssue(t, w.alice, "OPEN", "Public ferry timetable")
+		s7Exec(t, w.db, `update projects set visibility = 'private', owner = $1 where key = $2`, commandWitnessBob, commandWitnessProject)
+		seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", commandWitnessProject)
+		id := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+			goingRunInput{Words: "Read the ferry timetable"}, ""))
+		listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, w.server, nil)
+		client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+		prior := s7Claim(t, client, id, "continued-turn-source")
+		s7ReadAndSave(t, client, prior, agentwire.CallRequest{
+			Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress,
+			Arguments: commandJSON(t, map[string]string{"issue": public}),
+		}, "Public ferry timetable")
+		answer, err := client.Call(t.Context(), agentwire.CallRequest{
+			Run: id, LeaseToken: prior.LeaseToken, Step: 1, Call: 2, Kind: agentwire.KindRoute, Tool: agentwire.ReadProgress,
+			Arguments: commandJSON(t, map[string]string{"issue": private}),
+		})
+		if err != nil || answer.Status != http.StatusOK || answer.Cut || !bytes.Contains(answer.Body, []byte(marker)) {
+			t.Fatalf("read the private source of the note: status=%d cut=%t err=%v", answer.Status, answer.Cut, err)
+		}
+		if _, err := client.Step(t.Context(), agentwire.StepRequest{
+			Run: id, LeaseToken: prior.LeaseToken, Step: 2, Kind: agentwire.StepModel,
+			Body: json.RawMessage(`{"sourced_prose_used":{}}`), Note: marker,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: prior.LeaseToken, State: agentwire.StateDone}); err != nil {
+			t.Fatal(err)
+		}
+		next := s7CreatedRun(t, dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns,
+			goingRunInput{Words: "Continue with the timetable", Continues: id}, ""))
+		continued := s7Claim(t, client, next, "continued-turn-source")
+		if len(continued.Turns) != 1 || continued.Turns[0].Run != id || !slices.Equal(continued.Turns[0].Notes, []string{marker}) {
+			t.Fatalf("the continued run did not receive the note from the first turn: %+v", continued.Turns)
+		}
+		tag, err := w.db.Pool.Exec(t.Context(), `delete from project_access
+			where project_key = $1 and principal_kind = 'person' and principal = $2`, commandWitnessProject, commandWitnessAlice)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("revoke the note's private source after the claim: %s %v", tag, err)
+		}
+		_, refused := client.Frames(t.Context(), agentwire.FramesRequest{
+			Run: next, LeaseToken: continued.LeaseToken,
+			Frames: []agentwire.Frame{{Name: "text", Data: commandJSON(t, map[string]string{"text": marker})}},
+		})
+		var count int
+		err = w.db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events
+			where run_id = $1 and data->>'text' = $2`, next, marker).Scan(&count)
+		if err != nil || count != 0 {
+			t.Errorf("continued run stored %d events quoting the note after access ended: %v", count, err)
+		}
+		workerTLSRequireCode(t, refused, agentwire.CodeCallRefused)
+	})
 	for _, path := range []string{
 		"frameless_step", "text_frame", "terminal_reason", "reply_without_recorded_read", "plan_summary", "park_grant_race",
+		"denied_worker_not_stuck",
 	} {
 		t.Run(path, func(t *testing.T) {
 			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -710,7 +824,7 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 					Run: id, LeaseToken: run.LeaseToken, Step: 2, Kind: agentwire.StepModel,
 					Body: frameData, Note: marker, Whole: frameData,
 				})
-			case "text_frame", "reply_without_recorded_read":
+			case "text_frame", "reply_without_recorded_read", "denied_worker_not_stuck":
 				name := "text"
 				if path == "reply_without_recorded_read" {
 					name = "reply"
@@ -718,6 +832,20 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 				_, publishErr = client.Frames(t.Context(), agentwire.FramesRequest{
 					Run: id, LeaseToken: run.LeaseToken, Frames: []agentwire.Frame{{Name: name, Data: frameData}},
 				})
+				if path == "denied_worker_not_stuck" {
+					workerTLSRequireCode(t, publishErr, agentwire.CodeCallRefused)
+					got := workerTLSReadRun(t, db, id)
+					if got.state != "failed" || got.ends != 1 || got.endState != "failed" || got.reason != agentwire.CodeCallRefused {
+						t.Errorf("run after publication refusal = %+v, want one server-owned CALL_REFUSED end", got)
+					}
+					retry := client.End(t.Context(), agentwire.EndRequest{
+						Run: id, LeaseToken: run.LeaseToken, State: agentwire.StateFailed, Reason: marker,
+					})
+					workerTLSRequireCode(t, retry, agentwire.CodeStaleLease)
+					if after := workerTLSReadRun(t, db, id); after != got {
+						t.Errorf("worker's fallback changed server-owned result from %+v to %+v", got, after)
+					}
+				}
 			case "terminal_reason":
 				publishErr = client.End(t.Context(), agentwire.EndRequest{
 					Run: id, LeaseToken: run.LeaseToken, State: agentwire.StateFailed, Reason: marker,
@@ -730,8 +858,8 @@ func TestS7PrivateWorkerTLSRevokedPublication(t *testing.T) {
 			case "park_grant_race":
 				workerTLSProposeRename(t, client, run, target, "Renamed public ferry label")
 				publishErr = workerTLSParkAfterGrantRevoked(t, db, client, run, marker)
-				if got := workerTLSReadRun(t, db, id).state; got != "working" {
-					t.Errorf("run with a revoked grant reached %q, want working", got)
+				if got := workerTLSReadRun(t, db, id); got.state != "stopped" || got.ends != 1 || got.reason != agentwire.CodeGrantEnded {
+					t.Errorf("run after the grant was revoked during confirmation = %+v, want one server-owned GRANT_ENDED end", got)
 				}
 			}
 

@@ -192,7 +192,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if !goingplan.SameBefore(row.Observation, before) {
-		return none, a.refreshGoingRow(ctx, request, *plan, row.Number, before)
+		return none, a.refreshGoingRow(ctx, request, *plan, row.Number)
 	}
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return denied("the run's person can no longer make this change")
@@ -275,7 +275,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		var refused goingplan.Refusal
 		switch {
 		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
-			return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
+			return none, a.refreshGoingRow(ctx, request, *plan, row.Number)
 		case err != nil && (!documentConflict || !errors.As(err, &refused)):
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
@@ -333,7 +333,7 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 	return tx.Commit(ctx)
 }
 
-func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, before goingplan.Observation) *agentwire.Error {
+func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int) *agentwire.Error {
 	tx, err := a.s.begin(ctx)
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
@@ -342,8 +342,25 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+	current, refusal := a.authorizeCallOn(ctx, tx, req, true)
+	if refusal != nil {
 		return refusal
+	}
+	reader, err := a.s.goingPlanReader(ctx, tx, current.actor)
+	if err != nil {
+		return goingWorkerError(agentwire.CallCall, req.Run, err)
+	}
+	row := plan.Rows[index]
+	if err := goingplan.CheckVisibility(ctx, reader.lookups, row); err != nil {
+		return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
+	}
+	before, err := reader.Observe(ctx, row.Change())
+	var refused goingplan.Refusal
+	if errors.As(err, &refused) {
+		return goingAgentRefusal(agentwire.CodeWriteNotApproved, "the row's target is no longer available")
+	}
+	if err != nil {
+		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
 	plan.State = "waiting"
 	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
