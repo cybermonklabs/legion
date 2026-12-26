@@ -159,6 +159,9 @@ func oneLine(sql string) string {
 func assertNoPooledSessionLock(t *testing.T, what string, stmts []backendStatement) {
 	t.Helper()
 	for _, s := range stmts {
+		t.Logf("POST %s seq=%d pid=%d pool=%q dedicated=%t sql=%s", what, s.seq, s.pid, s.pool, s.dedicated, oneLine(s.sql))
+	}
+	for _, s := range stmts {
 		if !s.dedicated && isSessionAdvisoryLockSQL(s.sql) {
 			t.Fatalf("%s: pooled connection (pool=%q pid=%d) sent session advisory lock: %s", what, s.pool, s.pid, strings.TrimSpace(s.sql))
 		}
@@ -569,6 +572,9 @@ func waitForAdvisoryLockWaiter(t *testing.T, database *store.Store, what string,
 		`).Scan(&waiting); err != nil {
 			t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
 		}
+		if waiting > 0 {
+			t.Logf("POST %s advisory-waiters=%d", what, waiting)
+		}
 		return waiting, waiting > 0
 	})
 }
@@ -588,6 +594,9 @@ func waitForRoomBatchOnDocumentLock(t *testing.T, database *store.Store, artifac
 			  and l.objid::bigint = (hashtext($1)::bigint & 4294967295)
 		`, artifactID).Scan(&waiting); err != nil {
 			t.Fatalf("read the room-appends sessions waiting on the document's lock: %v", err)
+		}
+		if waiting > 0 {
+			t.Logf("POST room=%s appends waiting on previous-build lock=%d", artifactID, waiting)
 		}
 		return waiting, waiting > 0
 	})

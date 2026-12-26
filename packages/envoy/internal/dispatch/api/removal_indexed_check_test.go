@@ -137,6 +137,7 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from artifacts where id = $1)`, artifactID).Scan(&stands); err != nil {
 		t.Fatalf("read whether the document's row stands: %v", err)
 	}
+	t.Logf("POST artifact=%s present=%t", artifactID, stands)
 	return stands
 }
 

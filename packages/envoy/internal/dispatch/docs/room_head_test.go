@@ -25,11 +25,13 @@ func roomHeadThrough(t *testing.T, ctx context.Context, q store.Queryer, artifac
 	if err != nil {
 		t.Fatalf("%s: read the document's room head: %v", what, err)
 	}
+	t.Logf("POST %s artifact=%s row=%+v", what, artifactID, head)
 	return head
 }
 
 func requireRoomHead(t *testing.T, got, want RoomHead, what string) {
 	t.Helper()
+	t.Logf("POST %s kept=%+v expected=%+v", what, got, want)
 	if got != want {
 		t.Fatalf("%s: the room head reads %+v, want %+v", what, got, want)
 	}
@@ -46,6 +48,7 @@ func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, gene
 
 func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
 	t.Helper()
+	t.Logf("POST %s kept=%+v row=%+v", what, kept, row)
 	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
 		t.Fatalf("%s: the kept room head (%d, %d) stands ahead of the row (%d, %d)",
 			what, kept.Generation, kept.Head, row.Generation, row.Head)
@@ -437,6 +440,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 		if kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID); ok {
 			t.Fatalf("an evicted room answers %+v, want no kept value at all", kept)
 		}
+		t.Logf("POST after eviction artifact=%s resident=false", pair.artifactID)
 
 		if err := pair.taskA.warmLiveDocument(ctx, pair.artifactID); err != nil {
 			t.Fatalf("load the document's room again: %v", err)
@@ -465,6 +469,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 			kept, ok = service.ResidentRoomHead(artifactID)
 			unloaded, loaded = service.ResidentRoomHead(absent)
 		})
+		t.Logf("POST resident reads statements=%d resident=%t kept=%+v absent-resident=%t absent=%+v", made, ok, kept, loaded, unloaded)
 		if made != 0 {
 			t.Fatalf("reading the kept value made %d statements, want none", made)
 		}

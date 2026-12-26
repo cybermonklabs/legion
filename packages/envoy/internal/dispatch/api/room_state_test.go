@@ -137,12 +137,14 @@ func readRoomState(t *testing.T, database *store.Store, artifactID string) roomS
 		where artifact_id = $1
 	`, artifactID).Scan(&row.generation, &row.head, &row.removed, &row.removedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
+		t.Logf("POST row artifact=%s absent", artifactID)
 		return roomStateRow{}
 	}
 	if err != nil {
 		t.Fatalf("read doc_room_state for %s: %v", artifactID, err)
 	}
 	row.exists = true
+	t.Logf("POST row artifact=%s generation=%d head=%d removed=%t removed_at=%v", artifactID, row.generation, row.head, row.removed, row.removedAt)
 	return row
 }
 
@@ -158,6 +160,7 @@ func readHeadVersion(t *testing.T, ctx context.Context, database *store.Store, a
 	`, artifactID).Scan(&head); err != nil {
 		t.Fatalf("read headVersion for %s: %v", artifactID, err)
 	}
+	t.Logf("POST logical head artifact=%s head=%d", artifactID, head)
 	return head
 }
 
@@ -178,6 +181,7 @@ func readCheckpointCeiling(t *testing.T, database *store.Store, artifactID strin
 
 func requireRoomState(t *testing.T, what string, got roomStateRow, wantGen, wantHead int64, wantRemoved bool) {
 	t.Helper()
+	t.Logf("POST %s actual=%+v expected=(%d,%d,%t)", what, got, wantGen, wantHead, wantRemoved)
 	if !got.exists {
 		t.Fatalf("%s: no doc_room_state row written, want (generation=%d, head=%d, removed=%t)", what, wantGen, wantHead, wantRemoved)
 	}
@@ -199,6 +203,7 @@ func requireHeadAnnouncement(t *testing.T, what string, payloads []docHeadPayloa
 	if last.G == nil {
 		t.Fatalf("%s: dispatch_doc_head payload %+v has no g field, want g=%d and v=%d", what, last, wantGen, wantHead)
 	}
+	t.Logf("POST %s payload={r:%s,v:%d,p:%s,g:%d}", what, last.R, last.V, last.P, *last.G)
 	if last.V != wantHead || *last.G != wantGen {
 		t.Fatalf("%s: dispatch_doc_head payload = {r:%s, v:%d, p:%s, g:%d}, want v=%d g=%d",
 			what, last.R, last.V, last.P, *last.G, wantHead, wantGen)
@@ -210,6 +215,7 @@ func clearRoomState(t *testing.T, database *store.Store, artifactID string) {
 	if _, err := database.Pool.Exec(testwait.Context(t), `delete from doc_room_state where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("delete doc_room_state for %s: %v", artifactID, err)
 	}
+	t.Logf("POST cleared row artifact=%s row=%+v logical_head=%d", artifactID, readRoomState(t, database, artifactID), readHeadVersion(t, testwait.Context(t), database, artifactID))
 }
 
 const standingGeneration = 3
@@ -716,6 +722,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 		`, docB.ID); err != nil {
 			t.Fatalf("seed doc_room_state before removal: %v", err)
 		}
+		t.Logf("POST before removal existing row=%+v", readRoomState(t, database, docB.ID))
 		removedDocument(t, handler, docB.ID)
 		notes = listener.collect(t)
 		requireRoomState(t, "removal from existing row (3, 5)", readRoomState(t, database, docB.ID), 3, 5, true)
@@ -849,6 +856,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 	t.Run("rollback", func(t *testing.T) {
 		assertUnchangedAfterRollback := func(t *testing.T, what string, database *store.Store, listener *docNotifyListener, artID string, rowBefore roomStateRow, headBefore int64, countBefore int) {
 			t.Helper()
+			t.Logf("POST %s rollback before row=%+v head=%d updates=%d", what, rowBefore, headBefore, countBefore)
 			if rowAfter := readRoomState(t, database, artID); !rowAfter.same(rowBefore) {
 				t.Fatalf("%s rollback: doc_room_state changed from %+v to %+v", what, rowBefore, rowAfter)
 			}
@@ -868,6 +876,7 @@ func TestEachStoredChangeWritesItsDocumentsRoomStateInItsTransaction(t *testing.
 			if got := removedPayloadsFor(notes, artID); len(got) != 0 {
 				t.Fatalf("%s rollback: heard dispatch_doc_removed %+v, want none", what, got)
 			}
+			t.Logf("POST %s rollback after row=%+v head=%d updates=%d checkpoint=false no-head-or-removal-payload=true", what, readRoomState(t, database, artID), readHeadVersion(t, ctx, database, artID), storedUpdateCount(t, database, artID))
 		}
 
 		causes := []struct {
