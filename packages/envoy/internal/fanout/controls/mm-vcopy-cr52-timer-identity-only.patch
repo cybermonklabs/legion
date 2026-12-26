@@ -1,0 +1,20 @@
+Control mm-vcopy-cr52-timer-identity-only of marks-v-copy (15), CR52, its fourth run: an answered
+key's scheduled delete checks only envoy_session_ends' identity, not that a fresh read still holds
+the answer tuple it was scheduled for, so where the owner key was replaced and answered again it
+purges the replacement's answer once the old sequence reads absent.
+It must fail TestAnEndsOnlyNewIdentityGatesNothing, its fourth-run row, then TestMarksVCopy15CR52:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAnEndsOnlyNewIdentityGatesNothing$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_removals.go
++++ b/packages/envoy/internal/fanout/scan/marks_removals.go
+@@ -266,8 +266,8 @@ func (l *marksLoop) scheduledDelete(ctx context.Context, s MarkStore, akey strin
+ 	if err != nil || !read.Found {
+ 		return
+ 	}
+-	now, err := native.DecodeEndAnswered(read.Value)
+-	if err != nil || !now.AnsweredAt.Equal(a.AnsweredAt) || now.EndSeq != a.EndSeq || now.EndsStreamID != a.EndsStreamID {
++	_, err = native.DecodeEndAnswered(read.Value)
++	if err != nil {
+ 		return
+ 	}
+ 	if s.Identity().Ends != a.EndsStreamID || !l.endsIdentityNamed(ctx, s) {

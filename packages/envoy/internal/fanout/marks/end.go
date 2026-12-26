@@ -218,10 +218,14 @@ func atStanding(cur Current, r native.MarkRecord, in EndInput, e end) EndAct {
 	if mine && e.binding == r.BindingGeneration && e.n >= r.N {
 		return endsRecord(cur, r, in, e)
 	}
+	beside := mine && e.endCase == native.MarkEndCaseB && e.binding < r.BindingGeneration
 	if entry, ok := entryOf(r.PriorEnds, e); ok {
+		if beside {
+			return besideAnswer(r, in, e, entry.Snapshot)
+		}
 		return endedAct(in, e, native.MarkEndReport{Case: entry.Case, N: entry.N}, entry.Snapshot)
 	}
-	if mine && e.endCase == native.MarkEndCaseB && e.binding < r.BindingGeneration {
+	if beside {
 		return besideTake(r, in, e)
 	}
 	stale := e.reply(in.Session)
@@ -244,20 +248,41 @@ func atStanding(cur Current, r native.MarkRecord, in EndInput, e end) EndAct {
 
 // besideTake applies an older binding's end (b) to the standing mark that a take gave a newer
 // binding before that end applied: the mark stands and keeps the end's entry, whose snapshot's
-// contexts it owes the retirement of. A replay whose entry is gone retires nothing.
+// contexts it owes the retirement of, and the end is answered as besideAnswer finds its binding's
+// contexts. A replay whose entry is gone retires nothing.
 func besideTake(r native.MarkRecord, in EndInput, e end) EndAct {
-	report := native.MarkEndReport{Case: e.endCase, N: e.n}
+	act := besideAnswer(r, in, e, in.HeadsAt)
 	if in.Answered {
-		a := e.reply(in.Session)
-		a.Ended = &report
-		return EndAct{Answer: a}
+		act.Requests = nil
+		if act.Answer != nil {
+			act.Held = nil
+		}
+		return act
 	}
 	w := r
 	w.PriorEnds = withEntry(r.PriorEnds, native.MarkPriorEnd{Owner: e.owner, BindingGeneration: e.binding, Case: e.endCase, N: e.n, Snapshot: in.HeadsAt, At: in.At})
 	w.Version, w.Term = r.Version+1, in.Term
-	act := endedAct(in, e, report, in.HeadsAt)
 	act.Write = &w
 	return act
+}
+
+// besideAnswer is the answer of an older binding's end (b) beside a take, which ends no record:
+// ended (b) where a decoded context of its binding stands within snap, with the retirements it owes
+// and its unanswered contexts held; no answer while, with none decoded, an unanswered context could
+// still be one, held on the end's retry list; and stale where neither stands.
+func besideAnswer(r native.MarkRecord, in EndInput, e end, snap native.MarkPosition) EndAct {
+	requests, held := owed(in, e, snap)
+	switch {
+	case len(requests) > 0:
+		a := e.reply(in.Session)
+		a.Ended = &native.MarkEndReport{Case: e.endCase, N: e.n}
+		return EndAct{Answer: a, Requests: requests, Held: held}
+	case len(held) > 0:
+		return EndAct{Held: held, AnswerAfterHeld: true}
+	}
+	a := e.reply(in.Session)
+	a.Stale = &native.MarkStale{StandingN: r.N}
+	return EndAct{Answer: a}
 }
 
 // atEnded decides an end over an ended record: its own end is a replay, an end (b) at or above the

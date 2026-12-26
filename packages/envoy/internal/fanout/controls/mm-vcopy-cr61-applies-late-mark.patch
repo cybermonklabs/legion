@@ -1,0 +1,17 @@
+Control mm-vcopy-cr61-applies-late-mark of marks-v-copy (15), CR61 (Derived): the marks gate takes a
+wake-key standing under a stale none as fan-out's own, so a late mark of an ended binding is decided
+against the tombstones and answered, in place of getting no answer.
+It must fail TestAPlantedKeyIsNeverTakenAsAMark, then TestMarksVCopy15CR61:
+  go -C packages/envoy test -tags natslive -count=1 -parallel 1 -run '^TestAPlantedKeyIsNeverTakenAsAMark$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_zero.go
++++ b/packages/envoy/internal/fanout/scan/marks_zero.go
+@@ -331,7 +331,7 @@ func (l *marksLoop) markState(ctx context.Context) GateAnswer {
+ 	if err != nil {
+ 		return Held{}
+ 	}
+-	if l.ownWake(w) {
++	if w.state == wakeReads {
+ 		if _, err := l.markStore(ctx); err != nil {
+ 			return Held{}
+ 		}

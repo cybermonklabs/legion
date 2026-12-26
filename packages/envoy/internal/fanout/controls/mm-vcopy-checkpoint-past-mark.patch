@@ -5,7 +5,7 @@ held, and a crash or a takeover then leaves no replay at P.
 It must fail TestTheCheckpointNeverPassesAnUnwrittenMark and the replay rows with part (2) bound of
 TestACrashBetweenCopyAndRecordReplaysTheMark, TestACopyNewerThanItsRecordIsWrittenBackAtAPlainStart,
 TestTheAnswerNamesTheLastCopyAfterATakeover and TestATakeoverDuringAMoveBackFencesTheDeposedWrite:
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^(TestTheCheckpointNeverPassesAnUnwrittenMark|TestACrashBetweenCopyAndRecordReplaysTheMark|TestACopyNewerThanItsRecordIsWrittenBackAtAPlainStart|TestTheAnswerNamesTheLastCopyAfterATakeover|TestATakeoverDuringAMoveBackFencesTheDeposedWrite)$/part_\(2\)_bound' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^(TestTheCheckpointNeverPassesAnUnwrittenMark|TestACrashBetweenCopyAndRecordReplaysTheMark|TestACopyNewerThanItsRecordIsWrittenBackAtAPlainStart|TestTheAnswerNamesTheLastCopyAfterATakeover|TestATakeoverDuringAMoveBackFencesTheDeposedWrite.*)$/part_\(2\)_bound' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go

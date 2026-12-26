@@ -1,0 +1,18 @@
+Control mm-vcopy-cr73-fixed-case of marks-v-copy (15), CR73: a reconcile whose tombstone of a
+deleted record always takes case b, the case fan-out reports where it keeps no end, so the tombstone
+of a record its copy shows ended by (a) answers the late mark ended with case b.
+It must fail TestTheReconcileDecisionTable, then TestMarksVCopy15CR73:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^TestTheReconcileDecisionTable$' ./internal/fanout/marks/
+
+--- a/packages/envoy/internal/fanout/marks/reconcile.go
++++ b/packages/envoy/internal/fanout/marks/reconcile.go
+@@ -207,9 +207,6 @@ func writtenBack(rec *native.MarkRecord, c native.MarkCopy, in ReconcileInput) R
+ // case fan-out reports where it keeps none.
+ func deletedAs(rec native.MarkRecord, in ReconcileInput) native.MarkTombstone {
+ 	endCase := unkeptEndCase
+-	if rec.Ended != nil {
+-		endCase = rec.Ended.Case
+-	}
+ 	return native.MarkTombstone{Owner: rec.Owner, Actor: rec.Actor, BindingGeneration: rec.BindingGeneration, Case: endCase, N: rec.N, DeletedAt: in.At, Version: rec.Version + 1, Term: in.Term}
+ }
+ 

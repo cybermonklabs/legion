@@ -1,0 +1,27 @@
+Control mm-vmail-forward-end-unanswered of marks-v-mail (9) (dispatch://INFRA-9512/comment/06f12c9b): a
+build that answers only ends whose own partition write landed: the reconcile's forward write of a copy
+that holds an end its record lacks lands that end and answers nothing, so an end (c) refused full and
+landed after the raise and a restart never reaches its owner's lane.
+It must fail TestTheReconcileDecisionTable and TestAForwardWriteAnswersTheEndItLands, then TestMarksVMail9:
+  go -C packages/envoy test -parallel 1 -count=1 -run '^(TestTheReconcileDecisionTable|TestAForwardWriteAnswersTheEndItLands)$' ./internal/fanout/marks/
+
+--- a/packages/envoy/internal/fanout/marks/reconcile.go
++++ b/packages/envoy/internal/fanout/marks/reconcile.go
+@@ -124,7 +124,7 @@
+ 		return ReconcileAction{}
+ 	}
+ 	if c == nil || c.Pending == nil {
+-		return landing(in.Record, decide(rec, c, changed, keepRecord, in))
++		return decide(rec, c, changed, keepRecord, in)
+ 	}
+ 	p := c.Pending
+ 	if rec != nil && landed(Record{MarkRecord: *rec}, *p) {
+@@ -144,7 +144,7 @@
+ 		act.Copy.Pending = p
+ 	}
+ 	act.Pending = p
+-	return landing(in.Record, act)
++	return act
+ }
+ 
+ func decide(rec *native.MarkRecord, c *native.MarkCopy, changed string, keepRecord bool, in ReconcileInput) ReconcileAction {

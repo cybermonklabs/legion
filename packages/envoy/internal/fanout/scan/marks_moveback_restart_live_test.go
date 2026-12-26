@@ -336,7 +336,10 @@ func TestRetireDecidesAWriteBacksPendingViewAtOnce(t *testing.T) {
 		w.requireEndedM(t, "once the resend settles", unknown, 1, 1)
 		w.requireEndedAt(t, "once the resend settles", unknown, 1, 1, 0)
 	})
+}
 
+func TestRetireDecidesAWriteBacksPendingViewAtOnceAtATakeover(t *testing.T) {
+	t.Parallel()
 	t.Run("a takeover's written-back create", func(t *testing.T) {
 		w := startMarksWorld(t, shortLiveness)
 		first, late := w.sessionIn(t, "ses_wb_takeover_first", 0), w.sessionIn(t, "ses_wb_takeover_late", 0)
@@ -390,7 +393,10 @@ func TestRetireDecidesAWriteBacksPendingViewAtOnce(t *testing.T) {
 			t.Errorf("the deposed create first: the record of %s is at %d, want the hook's write past the deposed create's %d", late, got, landed)
 		}
 	})
+}
 
+func TestRetireDecidesAWriteBacksPendingViewAtOnceSetAgainFromPending(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		restarts int
@@ -523,7 +529,10 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWrite(t *testing.T) {
 		step.AwaitDone(t, "after the retry", sid)
 		w.requireEndedM(t, "after the retry", sid, 1, 1)
 	})
+}
 
+func TestATakeoverDuringAMoveBackFencesTheDeposedWriteOfARetakeOfAKeptEndedRecord(t *testing.T) {
+	t.Parallel()
 	t.Run("a deposed retake of a kept ended record", func(t *testing.T) {
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_fence_retake", 0)
@@ -559,7 +568,10 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWrite(t *testing.T) {
 		step.AwaitDone(t, "after the retry", sid)
 		w.requireEndedM(t, "after the retry", sid, 1, 2)
 	})
+}
 
+func TestATakeoverDuringAMoveBackFencesTheDeposedWriteAtAReplayBeforeTheReconcileReachesTheSession(t *testing.T) {
+	t.Parallel()
 	t.Run("a replay below the mark's source before the reconcile reaches the session", func(t *testing.T) {
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_fence_replay", 0)
@@ -616,7 +628,10 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWrite(t *testing.T) {
 			t.Errorf("the deposed create released after the hook answered done: the record is %+v at %d (found %t), want the ended (a) record at %d", got, now, ok, endedAt)
 		}
 	})
+}
 
+func TestATakeoverDuringAMoveBackFencesTheDeposedWriteThatLandsAfterTheReplay(t *testing.T) {
+	t.Parallel()
 	t.Run("a deposed create landing only after the replay passed the mark's source", func(t *testing.T) {
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_fence_after_replay", 0)
@@ -635,7 +650,10 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWrite(t *testing.T) {
 		step.AwaitDone(t, "after the retry", sid)
 		w.requireEndedM(t, "after the retry", sid, 1, 1)
 	})
+}
 
+func TestATakeoverDuringAMoveBackFencesTheDeposedWriteAtAReplayAtPWithPartTwoBound(t *testing.T) {
+	t.Parallel()
 	t.Run("the replay at P decides a deposed create, part (2) bound as the service binds it", func(t *testing.T) {
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_fence_bound_create", 0)
@@ -673,7 +691,10 @@ func TestATakeoverDuringAMoveBackFencesTheDeposedWrite(t *testing.T) {
 			t.Errorf("the replay at P of a standing record with no live head: the record is at %d, want ended past the standing record's %d", got, standingAt)
 		}
 	})
+}
 
+func TestATakeoverDuringAMoveBackFencesTheDeposedWriteOfARetakeAtAReplayAtPWithPartTwoBound(t *testing.T) {
+	t.Parallel()
 	t.Run("the replay at P decides a deposed retake of a kept ended record, part (2) bound as the service binds it", func(t *testing.T) {
 		w := startMarksWorld(t, shortLiveness)
 		sid := w.sessionIn(t, "ses_fence_bound_retake", 0)

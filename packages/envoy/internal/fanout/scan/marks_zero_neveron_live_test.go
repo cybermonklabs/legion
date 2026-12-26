@@ -99,7 +99,7 @@ func TestNoGateOnANeverOnStack(t *testing.T) {
 			w.plantFanout(t, native.MarkCopyKeyPrefix+"ses_real_0", copyValue(t, "ses_real_0", 1))
 		}},
 		{"a held.* key", func(t *testing.T, w *zeroWorld) {
-			held, err := native.EncodeHeld(native.Held{HeldAt: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)})
+			held, err := native.EncodeHeld(native.Held{})
 			if err != nil {
 				t.Fatalf("encode held: %v", err)
 			}

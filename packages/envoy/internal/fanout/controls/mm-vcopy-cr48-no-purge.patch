@@ -3,7 +3,7 @@ also where the setting names the marks-on object, so wake-key is never created a
 stays held.
 It must fail TestAnUndecodableKeyAppliesNothing, its row "a wake-key that cannot be read, the object
 named":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothing$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothing' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_zero.go
 +++ b/packages/envoy/internal/fanout/scan/marks_zero.go
