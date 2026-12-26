@@ -381,7 +381,7 @@ func checkReviewRangeAfterShallowRepair(t *testing.T, h reviewHistoryFixture, ba
 	t.Helper()
 	trace := &reviewCommandLog{Runner: h.run}
 	listed := &reviewCommitListings{Runner: trace}
-	store, err := openReviewObjectStore(t.Context(), listed, h.ws.Dir)
+	store, err := openReviewObjectStore(t.Context(), listed, h.ws.Dir, reviewSHA1)
 	if err != nil {
 		t.Fatal(err)
 	}

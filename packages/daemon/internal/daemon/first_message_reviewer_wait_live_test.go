@@ -46,7 +46,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		}
 		r.await("the reviewer's claim created and waiting", 3*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer)
-			return found && view.State == string(supervise.StateLaunching) &&
+			return found && claimHeldIn(view, supervise.StateLaunching, func() supervise.ClaimState { return storedClaimState(t, r.st.Pool(), reviewer) }) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
 		waits := func() []loggedRecord {
@@ -84,7 +84,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		}
 		r.await("the second reviewer's claim waiting", 3*time.Minute, func() bool {
 			view, found := r.heldClaim(reviewer2)
-			return found && view.State == string(supervise.StateLaunching) &&
+			return found && claimHeldIn(view, supervise.StateLaunching, func() supervise.ClaimState { return storedClaimState(t, r.st.Pool(), reviewer2) }) &&
 				strings.Contains(view.LastStartFailure, "no pull request is recorded")
 		})
 		r.board.place(issue2, "backlog", "", true)
@@ -97,12 +97,12 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 				"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo,
 			},
 		})
-		r.await("the second reviewer's claim retired", 2*time.Minute, func() bool {
-			return r.d.claim(reviewer2).State == string(supervise.StateRetired)
+		r.await("the second reviewer's claim queued with no process", 2*time.Minute, func() bool {
+			return claimHeldIn(r.d.claim(reviewer2), supervise.StateQueued, nil) && r.rt.current(reviewer2) == nil
 		})
 		time.Sleep(35 * time.Second)
-		if view := r.d.claim(reviewer2); view.State != string(supervise.StateRetired) {
-			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still retired", view)
+		if view := r.d.claim(reviewer2); !claimHeldIn(view, supervise.StateQueued, nil) {
+			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still queued", view)
 		}
 		if pane := r.rt.current(reviewer2); pane != nil {
 			t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)
@@ -111,4 +111,14 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			t.Fatalf("the backlogged issue's reviewer was launched %d times, want none", n)
 		}
 	})
+}
+
+func firstMessageLaunchCount(r *rig, token claim.Token) int {
+	count := 0
+	for _, pane := range r.rt.startedPanes() {
+		if pane.spec.Claim == token {
+			count++
+		}
+	}
+	return count
 }

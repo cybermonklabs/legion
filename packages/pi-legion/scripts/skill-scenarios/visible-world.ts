@@ -24,7 +24,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { runFields } from "./run-names";
+import { runFields } from "./run-names/run-names";
 
 export interface Term {
   readonly kind: string;

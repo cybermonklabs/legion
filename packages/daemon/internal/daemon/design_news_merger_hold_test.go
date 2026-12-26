@@ -22,7 +22,7 @@ func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) 
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Merging)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 	const own = "Merge it."
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger,
 		Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())
@@ -53,7 +53,7 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Merging)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 	answers := false
 	r.client.before = func(string, int) (int, error) {
 		if !answers {
@@ -158,7 +158,7 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Merging)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 	answers := false
 	r.client.before = func(string, int) (int, error) {
 		if !answers {
@@ -250,7 +250,7 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 			r.sup.deps.DesignNews = sends.designNews
 			r.member(reconcileRoot, "", phase.Merging)
 			r.told(reconcileRoot, record.AudienceHolder, -1)
-			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 			answers := false
 			r.client.before = func(string, int) (int, error) {
 				if !answers {
@@ -328,7 +328,7 @@ func TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.client.before = func(string, int) (int, error) { return 0, errors.New("dispatch: 502 BAD_GATEWAY") }
 	question := record.DesignHistoryQuestion{ArtifactID: reconcileDoc, To: 5}
 
