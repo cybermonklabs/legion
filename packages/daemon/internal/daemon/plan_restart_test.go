@@ -162,7 +162,24 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 		t.Fatal(err)
 	}
 	if keyed != 1 {
-		return fmt.Errorf("the record holds %d completions of %s's implementing keyed with task a and pass 0, want 1", keyed, r.key)
+		rows, err := r.st.Pool().Query(context.Background(), `select event_id from processed_events
+			where source = 'api' order by event_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var wrote []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			wrote = append(wrote, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Errorf("the record holds %d completions of %s's implementing keyed with task a and pass 0, want 1; the api keyed %v", keyed, r.key, wrote)
 	}
 	return nil
 }
