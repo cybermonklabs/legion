@@ -210,6 +210,24 @@ type turnNotification struct {
 	Turn     nativeTurn `json:"turn"`
 }
 
+type nativeHookNotification struct {
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	Run      struct {
+		EventName     string `json:"eventName"`
+		HandlerType   string `json:"handlerType"`
+		ExecutionMode string `json:"executionMode"`
+		Scope         string `json:"scope"`
+		Source        string `json:"source"`
+		SourcePath    string `json:"sourcePath"`
+		Status        string `json:"status"`
+		Entries       []struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		} `json:"entries"`
+	} `json:"run"`
+}
+
 type nativeItemNotification struct {
 	ThreadID string `json:"threadId"`
 	TurnID   string `json:"turnId"`

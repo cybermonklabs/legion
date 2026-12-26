@@ -286,8 +286,14 @@ go_tagged_test(
     deadline = 55,
     services = [],
     tag = "codex_child_sandbox",
-    tags = ["requires-userns", "x86_64"],
-    tools = ["codex"],
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "bun",
+        "codex",
+    ],
 )
 
 harness_boundary_tests()  # keep

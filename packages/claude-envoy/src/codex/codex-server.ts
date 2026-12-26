@@ -63,12 +63,13 @@ import {
 } from "../envoy-channel-server"
 import { inboundOffChannelSession } from "../envoy-off"
 import { channelConnectionName, installedPluginVersion } from "../installed-build"
+import { hasConfirmedCodexHookTake } from "../legion/codex-phase-news"
 import { attachCodexEnvoyRole, readCodexThreadMarker } from "../legion/codex-role-binding"
 import { SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv } from "./codex-cli"
+import { askSideQuestion, type CodexCommand, type CodexRelayBinding, codexProcessEnv, prepareCodexRelayDelivery } from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
 import { followRollout } from "./codex-history"
 import { type CodexInboxItem, codexInboxDirectory, discardWaiting } from "./codex-inbox"
@@ -178,8 +179,7 @@ export function codexSessionDispatch(
 }
 
 export function codexCardNotifier(
-  deliver: (item: CodexInboxItem) => Promise<void>,
-  queueRelay?: (item: CodexInboxItem, deliveryKey: string) => Promise<void>,
+  deliver: (item: CodexInboxItem, deliveryKey?: string) => Promise<void>,
 ): ChannelNotifier {
   return {
     notification({ content, eventId, dispatchMessageId, take }, deliveryKey) {
@@ -189,9 +189,7 @@ export function codexCardNotifier(
         ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
         ...(take === undefined ? {} : { take }),
       }
-      return queueRelay !== undefined && deliveryKey !== undefined
-        ? queueRelay(item, deliveryKey)
-        : deliver(item)
+      return deliver(item, deliveryKey)
     },
   }
 }
@@ -1413,11 +1411,14 @@ function startCodexThreadRuntime(
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
     const marker = process.env["LEGION_CODEX_THREAD_FILE"]
+    const managedSession =
+      marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
     const queue = async (item: CodexInboxItem, deliveryKey?: string): Promise<void> => {
       const target = record
       if (legacy === undefined) await requireActive()
       const transcript =
         target.transcript_path ?? (await findTranscript(target.codex_home, target.session_id))
+      let prepared: CodexRelayBinding | undefined
       if (deliveryKey !== undefined && marker !== undefined) {
         const parent = await readCodexThreadMarker(marker)
         if (
@@ -1426,6 +1427,9 @@ function startCodexThreadRuntime(
         ) {
           throw new Error("The Codex relay delivery does not belong to the native parent thread and home")
         }
+        prepared = await prepareCodexRelayDelivery(
+          target.codex_home, target.session_id, marker, Number(process.env["LEGION_GENERATION"]),
+        )
       }
       if (target !== record) {
         throw new Error(
@@ -1440,11 +1444,18 @@ function startCodexThreadRuntime(
         target.session_id,
         item,
         transcript,
-        deliveryKey === undefined ? undefined : { deliveryKey, signal: stopping.signal },
+        deliveryKey === undefined ? undefined : { deliveryKey, signal: stopping.signal, prepared },
       )
     }
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
+      managedHookTaken:
+        managedSession === bound.session_id
+          ? async (sessionId, inbox, entry) =>
+              sessionId === managedSession &&
+              bound.codex_home === process.env["CODEX_HOME"] &&
+              await hasConfirmedCodexHookTake(bound.codex_home, sessionId, inbox, entry)
+          : undefined,
       synchronize: async () => {
         const timer = new AbortController()
         const signal = AbortSignal.any([stopping.signal, timer.signal])
@@ -1589,7 +1600,7 @@ function startCodexThreadRuntime(
         await requireActive()
       }
       const sessionDispatch = codexSessionDispatch(configFile, bound.cwd, () => id.id)
-      const notifier = codexCardNotifier(deliver, marker === undefined ? undefined : deliver)
+      const notifier = codexCardNotifier((item, key) => deliver(item, marker === undefined ? undefined : key))
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,

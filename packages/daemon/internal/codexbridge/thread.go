@@ -400,7 +400,7 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 	}
 	if kept.ThreadID == "" {
 		if cfg.nativeOrigin != "" {
-			if err := writeThreadMarker(root, openingMarker, marker); err != nil {
+			if err := writeNativeState(root, openingMarker, marker); err != nil {
 				return fmt.Errorf("record the opening Codex thread before persisting its rollout: %w", err)
 			}
 		}
@@ -422,17 +422,19 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 		}
 		switch {
 		case origin.ThreadID == "":
-			if err := writeThreadMarker(root, cfg.nativeOrigin, marker); err != nil {
+			if err := writeNativeState(root, cfg.nativeOrigin, marker); err != nil {
 				return fmt.Errorf("write the original Codex thread marker: %w", err)
 			}
 		case origin != marker:
 			return errors.New("the original Codex thread marker names a different native binding")
 		}
 	}
-	if err := writeThreadMarker(root, markerPath, marker); err != nil {
+	if err := writeNativeState(root, markerPath, marker); err != nil {
 		return fmt.Errorf("write the Codex thread marker: %w", err)
 	}
 	b.threadID = marker.ThreadID
+	b.home = home
+	b.updateMarkPath = filepath.Join(markerPath+".update", "update-answered")
 	b.cwd = cfg.Dir
 	b.issueWorkspace = shimwire.EnvValue(cfg.Env, "LEGION_WORKSPACE")
 	if b.issueWorkspace == "" {
@@ -539,16 +541,77 @@ func readThreadMarker(root *os.Root, path, home string) (threadMarker, error) {
 	return marker, nil
 }
 
-func writeThreadMarker(root *os.Root, path string, marker threadMarker) error {
+func (b *bridge) recordRelayConsumption(clientID string) error {
+	if !threadIDPattern.MatchString(clientID) || clientID[14] != '7' {
+		return nil
+	}
+	root, err := os.OpenRoot(b.home)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir := filepath.Join(".legion-phase-news", b.threadID)
+	receipt, err := root.Lstat(filepath.Join(dir, clientID+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !receipt.Mode().IsRegular() || receipt.Mode().Perm() != 0o600 {
+		return errors.New("the Codex relay receipt must be a regular mode-0600 file")
+	}
+	consumed := filepath.Join(dir, clientID+".consumed.json")
+	if _, err := root.Lstat(consumed); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	updateMark, err := readUpdateMark(root, b.updateMarkPath)
+	if err != nil {
+		return err
+	}
+	return writeNativeState(root, consumed, struct {
+		ThreadID   string `json:"threadId"`
+		ClientID   string `json:"clientId"`
+		UpdateMark string `json:"updateMark,omitempty"`
+	}{b.threadID, clientID, updateMark})
+}
+
+func readUpdateMark(root *os.Root, path string) (string, error) {
+	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	const maxMarkSize = 128
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() > maxMarkSize {
+		return "", errors.New("the Codex update acknowledgment must be a small private file")
+	}
+	mark, err := io.ReadAll(io.LimitReader(file, maxMarkSize+1))
+	if len(mark) > maxMarkSize {
+		return "", errors.New("the Codex update acknowledgment is too large")
+	}
+	return string(mark), err
+}
+
+func writeNativeState(root *os.Root, path string, value any) error {
 	dir := filepath.Dir(path)
-	temp := filepath.Join(dir, ".codex-thread-"+rand.Text())
+	temp := filepath.Join(dir, ".codex-state-"+rand.Text())
 	file, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	defer root.Remove(temp)
 	defer file.Close()
-	if err := json.NewEncoder(file).Encode(marker); err != nil {
+	if err := json.NewEncoder(file).Encode(value); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {

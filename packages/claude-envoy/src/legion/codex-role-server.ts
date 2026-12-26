@@ -8,6 +8,7 @@ import {
   callReadyWithRetry,
   createLegionDaemonClient,
   type LegionDaemonClient,
+  LegionDaemonApiError,
 } from "@legion/pi-shared/daemon-client"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { registerWhileDaemonStarts } from "@legion/pi-shared/legion-claim-core"
@@ -24,8 +25,9 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { z } from "zod"
 import pkg from "../../package.json" with { type: "json" }
 import { writeAtomicStateFile } from "../session-state"
-import { markUpdateAnswered } from "../update-answered-marker"
+import { markVersionedUpdateAnswered } from "../update-answered-marker"
 import { runCodexPhaseLifecycle } from "./codex-phase-lifecycle"
+import { confirmCodexWait, prepareCodexWait, refuseCodexWait } from "./codex-phase-news"
 import {
   CodexRoleBinding,
   CodexThreadMarker,
@@ -241,6 +243,7 @@ async function serveRole(config: RoleConfig): Promise<void> {
     { capabilities: { tools: {} } },
   )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [tool] }))
+  let waitDeclaration = Promise.resolve()
   server.setRequestHandler(CallToolRequestSchema, async (request, { signal }) => {
     if (request.params.name !== tool.name) throw new Error("Unknown Legion tool")
     const operation = ToolOp.safeParse(request.params.arguments)
@@ -248,26 +251,46 @@ async function serveRole(config: RoleConfig): Promise<void> {
       throw new Error("This operation is unavailable to the Codex implementer")
     }
     const claim = await authorizedClaim(config, request.params._meta?.["threadId"])
-    const runtime = { daemon: config.daemon, claim, env: process.env, signal }
+    const daemon = config.daemon
+    const phaseSource = { home: config.home, ...claim }
+    const declareWait: LegionDaemonClient["declareWait"] = async (wait) => {
+      const sequence = await prepareCodexWait(phaseSource, wait)
+      const answer = await daemon.declareWait(wait).catch(async (error: unknown) => {
+        if (
+          error instanceof LegionDaemonApiError &&
+          error.refusalShape &&
+          [400, 401, 403, 404, 409, 422].includes(error.status)
+        ) await refuseCodexWait(phaseSource, sequence)
+        throw error
+      })
+      await confirmCodexWait(phaseSource, sequence, answer.wait.id, answer.wait.wakeAt ?? wait.wakeAt)
+      return answer
+    }
+    const runtime = { daemon: { ...daemon, declareWait }, claim, env: process.env, signal }
     const args = request.params.arguments
-    const answer = await (operation.data.op === "prepare_working_copy"
-      ? prepareWorkingCopy(runtime, args)
-      : executePhaseOp(
-          {
-            ...runtime,
-            build: BUILD,
-            handoffReport: paneHandoffReport(process.env),
-            branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-            restart: { signal },
-          },
-          args,
-        )
-    ).catch((error: unknown) => {
+    const execute = () =>
+      operation.data.op === "prepare_working_copy"
+        ? prepareWorkingCopy(runtime, args)
+        : executePhaseOp(
+            {
+              ...runtime,
+              build: BUILD,
+              handoffReport: paneHandoffReport(process.env),
+              branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+              restart: { signal },
+            },
+            args,
+          )
+    const running = operation.data.op === "declare_wait" ? waitDeclaration.then(execute) : execute()
+    if (operation.data.op === "declare_wait") {
+      waitDeclaration = running.then(() => undefined, () => undefined)
+    }
+    const answer = await running.catch((error: unknown) => {
       throw scrubError(error)
     })
     if (operation.data.op === "ready_for_update") {
       try {
-        markUpdateAnswered(config.updateDirectory)
+        await markVersionedUpdateAnswered(config.updateDirectory)
       } catch {
         process.stderr.write("legion: could not mark the Codex update acknowledgment locally\n")
       }

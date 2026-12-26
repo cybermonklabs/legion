@@ -16,6 +16,7 @@ type pluginHook struct {
 	CurrentHash string `json:"currentHash"`
 	PluginID    string `json:"pluginId"`
 	EventName   string `json:"eventName"`
+	SourcePath  string `json:"sourcePath"`
 	Enabled     bool   `json:"enabled"`
 	TrustStatus string `json:"trustStatus"`
 }
@@ -61,19 +62,24 @@ func (b *bridge) installEnvoy(ctx context.Context, root *os.Root, home, marketpl
 			})
 		}
 	}
-	if len(edits) == 0 {
-		return nil
-	}
-	if _, err := b.callStartup(ctx, "config/batchWrite", map[string]any{"edits": edits, "reloadUserConfig": true}); err != nil {
-		return err
-	}
-	hooks, err = b.envoyHooks(ctx, cwd)
-	if err != nil {
-		return err
+	if len(edits) != 0 {
+		if _, err := b.callStartup(ctx, "config/batchWrite", map[string]any{"edits": edits, "reloadUserConfig": true}); err != nil {
+			return err
+		}
+		hooks, err = b.envoyHooks(ctx, cwd)
+		if err != nil {
+			return err
+		}
 	}
 	for _, hook := range hooks {
 		if hook.TrustStatus != "trusted" {
 			return errors.New("Codex did not load trusted hooks for the packaged Envoy plugin")
+		}
+		if hook.EventName == "postToolUse" {
+			if hook.SourcePath == "" || (b.envoyHookSource != "" && b.envoyHookSource != hook.SourcePath) {
+				return errors.New("Codex did not name one source for the packaged Envoy PostToolUse hook")
+			}
+			b.envoyHookSource = hook.SourcePath
 		}
 	}
 	return nil
