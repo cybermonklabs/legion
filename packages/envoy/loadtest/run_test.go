@@ -413,10 +413,12 @@ func writeRunRootFixture(t *testing.T, root, name, content string) {
 	}
 }
 
+//nolint:paralleltest // testRunRootMetadata changes the process environment and working directory with t.Setenv and t.Chdir.
 func TestScheduledRunMetadataUsesTheCommandRoot(t *testing.T) {
 	testRunRootMetadata(t, true)
 }
 
+//nolint:paralleltest // testRunRootMetadata changes the process environment and working directory with t.Setenv and t.Chdir.
 func TestNoRestartRunMetadataUsesTheRawRoot(t *testing.T) {
 	testRunRootMetadata(t, false)
 }
