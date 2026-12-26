@@ -21,15 +21,15 @@ func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 		for _, stale := range []string{"a", "b"} {
 			t.Run(boundary+"/cancelled "+stale, func(t *testing.T) {
 				pool := migratedPool(t)
-				state, source := supervise.StateIdle, supervise.SuspendSource("")
+				state := supervise.StateIdle
 				if boundary == "boot resumes the claim" {
-					state, source = supervise.StateSuspended, supervise.SuspendedByDaemon
+					state = supervise.StateQueued
 				}
-				a, b := twoReviewerSteps(t, pool, state, source, false)
+				a, b := twoReviewerSteps(t, pool, state, false)
 				dead, live, liveToken, entry := a, "b", b, int64(5)
 				if stale == "b" {
 					dead, live, liveToken, entry = b, "a", a, 3
-					if _, err := pool.Exec(t.Context(), `update claims set state = $2, suspended_by = $3 where token = $1`, a, state, source); err != nil {
+					if _, err := pool.Exec(t.Context(), `update claims set state = $2 where token = $1`, a, state); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -107,13 +107,13 @@ func TestBootRepairsTheOpenTerminalWorkerNotTheIssueDisplayPhase(t *testing.T) {
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			pool := migratedPool(t)
-			_, old := twoReviewerSteps(t, pool, supervise.StateIdle, "", false)
+			_, old := twoReviewerSteps(t, pool, supervise.StateIdle, false)
 			project, err := claim.ProjectToken(testProject)
 			if err != nil {
 				t.Fatal(err)
 			}
 			worker := agentToken(t, twoStepsKey, "terminal-worker-b")
-			putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, worker, tc.role, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+			putWorkerClaimAs(t, pool, project, twoStepsRoot, twoStepsKey, worker, tc.role, 1, supervise.StateQueued)
 			const work = "Finish B's terminal step."
 			inTx(t, pool, func(tx pgx.Tx) {
 				ctx, records := t.Context(), record.NewStore()
