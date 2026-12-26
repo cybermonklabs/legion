@@ -1361,7 +1361,11 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	layouts := [][]orderCopy{{{frame: 0}, {frame: 1}}}
-	checkClientChanges(t, layouts, 181_000, 15_500)
+	extras, floor := 2, 181_000
+	if raceEnabled || testing.Short() {
+		extras, floor = 1, 15_500
+	}
+	checkClientChanges(t, layouts, extras, floor)
 	if raceEnabled || testing.Short() {
 		checkOrderScope(t, replacedClient(layouts, nil), 7_100)
 	}
@@ -1370,9 +1374,13 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterTwoWholeCopiesAsTheOra
 // Copies that include a notice must match the oracle through client replacement and reconnect.
 func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticeAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
+	extras, floor := 2, 268_100
+	if raceEnabled || testing.Short() {
+		extras, floor = 1, 22_400
+	}
 	checkClientChanges(t, [][]orderCopy{
 		{{frame: 0}, {frame: 1, notice: true}}, {{frame: 0, notice: true}, {frame: 1}}, {{frame: 0, notice: true}, {frame: 1, notice: true}},
-	}, 268_100, 22_400)
+	}, extras, floor)
 }
 
 // Probe copies must match the oracle when a withheld settlement, sweep or replacement changes
@@ -1389,13 +1397,10 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes(
 	checkOrderScope(t, scope, floor)
 }
 
-func checkClientChanges(t *testing.T, layouts [][]orderCopy, floor, cutFloor int) {
+func checkClientChanges(t *testing.T, layouts [][]orderCopy, extras, floor int) {
 	t.Helper()
-	scope := orderScope{copies: 2, chosen: layouts, plain: true, extras: 2, breaks: 1, features: orderClientChanges | orderClosing,
+	scope := orderScope{copies: 2, chosen: layouts, plain: true, extras: extras, breaks: 1, features: orderClientChanges | orderClosing,
 		roles: []bool{true}, receiptSteps: true, forgets: []orderEventKind{orderRestartAtFloor}}
-	if raceEnabled || testing.Short() {
-		scope.extras, floor = 1, cutFloor
-	}
 	checkOrderScope(t, scope, floor)
 }
 
