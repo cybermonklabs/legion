@@ -78,6 +78,10 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled}, admission.engine)
 	apply(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
 		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C"}, admission.engine)
+	if !labelled {
+		tickWithChildAdmissions(t, pool, admission, "current-child-admission",
+			childAdmissionFixture{bootChild, bootRoot, 7}, childAdmissionFixture{bootGrandchild, bootChild, 8})
+	}
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
 
@@ -111,6 +115,10 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 				}
 			} else {
 				reconcileWithPosition(t, pool, admission, bootListing(tc.labelled), 10, 10, true)
+			}
+			if !tc.labelled {
+				tickWithChildAdmissions(t, pool, admission, "current-child-admission",
+					childAdmissionFixture{bootChild, bootRoot, 7}, childAdmissionFixture{bootGrandchild, bootChild, 8})
 			}
 
 			for key, want := range map[string]record.Issue{bootChild: wantChild, bootGrandchild: wantGrandchild} {

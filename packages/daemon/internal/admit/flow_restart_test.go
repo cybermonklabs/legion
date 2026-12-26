@@ -1,11 +1,17 @@
 package admit
 
 import (
+	"context"
+	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
@@ -32,6 +38,7 @@ func TestFlowGateFirstRestartOpensNewMemberRun(t *testing.T) {
 		t.Fatal("the gate-first path promoted the root; want its registration to restart the member without promotion")
 	}
 	assertMembersBack(t, pool, admission, lines)
+	grantReturningMemberFlow(t, pool)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
 		testProject, rmImplementing).Scan(&restarted); err != nil || restarted == old {
@@ -65,6 +72,7 @@ func TestFlowGateFirstRestartOpensRunForPreRecordMember(t *testing.T) {
 		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
 	}
 	assertMembersBack(t, pool, admission, lines)
+	grantReturningMemberFlow(t, pool)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
 		testProject, rmImplementing).Scan(&restarted); err != nil {
@@ -90,6 +98,7 @@ func TestFlowGateFirstRestartOpensRunForMemberParkedBeforeBoot(t *testing.T) {
 		t.Fatal("the gate-first path promoted the root, want the restart to run without promotion")
 	}
 	assertMembersBack(t, pool, admission, lines)
+	grantReturningMemberFlow(t, pool)
 	var restarted int64
 	if err := pool.QueryRow(ctx, `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
 		testProject, rmImplementing).Scan(&restarted); err != nil {
@@ -107,6 +116,8 @@ func TestFlowUnseededRunStaysUnseededOnNextChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
+	var reads []string
+	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Verifying, "testing", 1))
 	mnwSnapshot(t, pool, mnwRoot)
 	mnwGate(t, pool, mnwRoot)
@@ -130,8 +141,46 @@ func TestFlowUnseededRunStaysUnseededOnNextChange(t *testing.T) {
 	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "controller"))
 	mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, claim.RoleController)
 	tick(t, pool, admission, "promote-next-change")
-	if got := issue(t, pool, mnwRoot); got.Phase != phase.Planning || !holdsSlot(t, pool, mnwRoot) {
-		t.Fatalf("next change did not promote into planning with a slot: %+v", got)
+	if !holdsSlot(t, pool, mnwRoot) || !slices.Contains(reads, mnwRoot) {
+		t.Fatalf("the next change did not get a slot and refresh its selected work: slots = %v, Dispatch reads = %v",
+			slots(t, pool), reads)
 	}
 	assertUnseeded("after promoting generation two")
+}
+
+func grantReturningMemberFlow(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := t.Context()
+	var alreadyOpen bool
+	if err := pool.QueryRow(ctx, `select exists (
+		select 1 from flow_runs where project = $1 and issue = $2 and ended_at is null
+	)`, testProject, rmImplementing).Scan(&alreadyOpen); err != nil || alreadyOpen {
+		t.Fatalf("before capacity returned, the member had an open flow row = %t (%v), want none", alreadyOpen, err)
+	}
+	seedNoRankRoute(t, pool)
+	reader := returningMemberAdmission(t, pool, 3)
+	ctx = reader.ReadTaskAdmission(ctx, append([]string{rmRoot, rmActive}, rmMembers...))
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := reader.Apply(ctx, tx, intake.ControllerTick{})
+		return err
+	}); err != nil {
+		t.Fatalf("grant the returning member's slot: %v", err)
+	}
+	if !holdsSlot(t, pool, rmImplementing) {
+		apply(t, pool, reader, "flow-other-parked", intake.DispatchIssue{
+			Key: rmActive, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "backlog", Title: rmActive, Rank: "A", HandedOver: handed,
+		}, reader.engine)
+		seedNoRankRoute(t, pool)
+		ctx = reader.ReadTaskAdmission(t.Context(), append([]string{rmRoot, rmActive}, rmMembers...))
+		if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := reader.Apply(ctx, tx, intake.ControllerTick{})
+			return err
+		}); err != nil {
+			t.Fatalf("grant the returning member's slot after the competing issue parked: %v", err)
+		}
+	}
+	if !holdsSlot(t, pool, rmImplementing) {
+		t.Fatalf("the returning member did not take a slot once capacity opened; slot holders: %+v", slots(t, pool))
+	}
 }

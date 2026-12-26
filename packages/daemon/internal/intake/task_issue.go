@@ -690,6 +690,15 @@ func ReadUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 
 // TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
 func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	return taskAdmissionSuperseded(ctx, read, issue, after, through, false)
+}
+
+// TaskRootStartSuperseded also permits the daemon's own promotion to in progress.
+func TaskRootStartSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
+	return taskAdmissionSuperseded(ctx, read, issue, after, through, true)
+}
+
+func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, allowPromotion bool) (bool, error) {
 	var superseded bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
@@ -700,7 +709,8 @@ func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 			if err != nil {
 				return err
 			}
-			superseded = superseded || statusChanged(event.Type, payload.Changed) ||
+			promoted := allowPromotion && payload.Status == "in_progress" && event.daemonActor()
+			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !promoted) ||
 				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
 		}
 		return nil

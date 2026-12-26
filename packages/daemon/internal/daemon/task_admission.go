@@ -31,13 +31,22 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	if err != nil {
 		return err
 	}
+	slots, err := store.ReadOnly(ctx, w.pool, "read slot holders before checking current task admission", w.records.Slots)
+	if err != nil {
+		return err
+	}
+	holders := make(map[string]struct{}, len(slots))
+	for _, slot := range slots {
+		holders[slot.Issue] = struct{}{}
+	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
 	var retained []intake.DispatchIssue
 	keys := make(map[string]struct{})
 	for key, issue := range records {
+		_, slotted := holders[key]
 		if issue.Project == w.dispatchProject && !record.OutOfWorkflow(issue.Status) &&
-			(issue.Status == "todo" || issue.Phase == phase.Admitted) {
+			(!slotted || issue.Status == "todo" || issue.Phase == phase.Admitted || issue.Answered()) {
 			keys[key] = struct{}{}
 		}
 	}

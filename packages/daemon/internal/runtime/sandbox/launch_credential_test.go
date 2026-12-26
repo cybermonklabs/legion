@@ -418,3 +418,37 @@ func TestOutsideSpawnKeepsTheSelectedTeamPodAndItsArchitect(t *testing.T) {
 		t.Fatalf("busy slot received another start at generation %d", last.Generation)
 	}
 }
+
+func TestAnArchitectStoppedWhileItsPodPreparesSendsNoStartFrame(t *testing.T) {
+	t.Parallel()
+	stop := errors.New("the architect lost its admission while its pod prepared")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "a stopped issue sends no command", err: stop},
+		{name: "the same eligible issue starts once", want: "start 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := rootSpec(t)
+			g.launcher(spec.Claim)
+			checks := 0
+			spec.CheckProcessStart = func(_ context.Context) error {
+				checks++
+				if len(g.requests()) == 0 || commandsOf(g.sent(spec.Claim)) != "" {
+					t.Error("the check must run after pod provision and before the first launcher command")
+				}
+				return tc.err
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("spawn = %v, want %v", err, tc.err)
+			}
+			if got := commandsOf(g.sent(spec.Claim)); got != tc.want || checks != 1 {
+				t.Fatalf("the architect received %q with %d final checks, want %q and one check", got, checks, tc.want)
+			}
+		})
+	}
+}

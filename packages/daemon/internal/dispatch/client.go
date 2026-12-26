@@ -368,6 +368,31 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	return answered, nil
 }
 
+// CheckIssueAdmission asks Dispatch to verify the issue and its dependencies without changing a field.
+func (c *HTTPClient) CheckIssueAdmission(ctx context.Context, key string, revision int64) (bool, error) {
+	var response struct {
+		issueResponse
+		AdmissionChecked bool `json:"admission_checked"`
+	}
+	err := c.request(ctx, http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), struct {
+		ExpectedSequence int64 `json:"expected_sequence"`
+		CheckAdmission   bool  `json:"check_admission"`
+		Actor            actor `json:"actor"`
+	}{revision, true, c.actor(key)}, &response)
+	var refusal *Error
+	if Missing(err) || errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !response.AdmissionChecked {
+		return false, fmt.Errorf("Dispatch did not confirm admission for %s", key)
+	}
+	issue := response.issue()
+	return issue.Key == key && issue.LastSeq == revision && issue.HandedOver, nil
+}
+
 func (c *HTTPClient) ReleaseClaim(ctx context.Context, key string) error {
 	return c.request(ctx, http.MethodDelete, "/api/v1/issues/"+url.PathEscape(key)+"/claim", daemonWrite{Actor: c.actor(key)}, nil)
 }

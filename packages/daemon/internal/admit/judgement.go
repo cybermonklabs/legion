@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -60,6 +61,7 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 ) (map[string]blockers.Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
 	if a.taskAdmission != nil {
 		facts.TaskIssueWaits = make(map[string][]string, len(issues))
+		facts.ReadyTaskWork = make(map[string]bool)
 		for _, issue := range issues {
 			read, known := knownTaskAdmission(ctx, issue)
 			if known && dispatch.NoRouteAtV2(read.err) {
@@ -68,6 +70,13 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 			var waiting []string
 			if known && read.err == nil {
 				waiting = read.facts.BlockedBy
+				localParent := intake.ParentKey(issue.Parent)
+				root := issue.Key == issue.Tree
+				if read.readyTaskWork && read.facts.Eligible && issue.Status != "todo" &&
+					(root && read.boundParent == "" && issue.HandedOver ||
+						!root && read.boundParent != "" && read.boundParent == localParent) {
+					facts.ReadyTaskWork[issue.Key] = true
+				}
 			}
 			facts.TaskIssueWaits[issue.Key] = waiting
 		}

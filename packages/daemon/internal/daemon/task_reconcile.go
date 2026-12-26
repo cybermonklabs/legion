@@ -759,6 +759,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.Open || !stop && !resume {
 		return false, nil
 	}
+	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
+		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
+		issue, err := store.ReadOnly(ctx, q.work.pool, "distinguish first admission from a retained resume",
+			func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+				return q.work.records.Issue(ctx, tx, snapshot.Issue)
+			})
+		if err != nil || issue == nil {
+			return false, err
+		}
+	}
 	if resume && (change.Reopened || recovered) && snapshot.Parent == nil {
 		if !recovered {
 			if err := q.catchUpTaskClosedPeriod(ctx, snapshot, hint.Revision-1); err != nil {
@@ -1237,15 +1247,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err := w.scheduleTaskWaits(ctx, snapshot, team); err != nil {
 		return err
 	}
-	local, err := store.ReadOnly(ctx, w.pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
-		var local taskIssueFacts
-		err := tx.QueryRow(ctx, `
-			select exists (select 1 from slots where issue = target.key),
-			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null
-			from (values ($1::text)) as target(key)
-			left join issues using (key)`, snapshot.Issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
-		return local, err
-	})
+	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 	if err != nil {
 		return err
 	}
@@ -1255,6 +1257,51 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
+	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team)
+	if w.admission != nil && facts.Runnable && waitingOn != "" {
+		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
+		if err != nil {
+			outsideErr = errors.Join(outsideErr, err)
+		}
+		ctx = admit.WithReleasedOutsideTakes(ctx, snapshot.Issue, cleared)
+	}
+	if err := w.reconcileTaskWaitAdmission(ctx, snapshot, facts, waitingOn, local.releasedForWait); err != nil {
+		return err
+	}
+	var failures []error
+	for _, action := range taskgraph.Decide(facts) {
+		var err error
+		switch action.Kind {
+		case taskgraph.SelectDefault:
+			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
+		case taskgraph.Launch:
+			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
+		case taskgraph.Release:
+			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
+		case taskgraph.RequestClose:
+			err = w.requestSettledTaskClose(ctx, snapshot)
+		}
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(outsideErr, errors.Join(failures...))
+}
+
+func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {
+	return store.ReadOnly(ctx, w.pool, "read task admission and stop source", func(ctx context.Context, tx pgx.Tx) (taskIssueFacts, error) {
+		var local taskIssueFacts
+		err := tx.QueryRow(ctx, `
+			select exists (select 1 from slots where issue = target.key),
+			       coalesce(issues.generation, 1), coalesce(issues.stopped_by, ''), issues.released_for_wait_at is not null
+			from (values ($1::text)) as target(key)
+			left join issues using (key)`, issue).Scan(&local.admitted, &local.generation, &local.stoppedBy, &local.releasedForWait)
+		return local, err
+	})
+}
+
+func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, team string) (taskgraph.Issue, map[string]dispatch.WorkflowTaskSlot, string) {
+	managed := snapshot.Labeled || snapshot.Parent != nil
 	closed := snapshot.Status == "done"
 	stopped := local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && !closed
 	origin := snapshot.OpeningGitHubReference
@@ -1295,34 +1342,23 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		})
 		slots[slot.Key] = slot
 	}
-	if w.admission != nil && facts.Runnable && waitingOn != "" {
-		cleared, err := w.clearedOutsideTakes(ctx, plans, snapshot.Issue, team)
-		if err != nil {
-			outsideErr = errors.Join(outsideErr, err)
-		}
-		ctx = admit.WithReleasedOutsideTakes(ctx, snapshot.Issue, cleared)
+	return facts, slots, waitingOn
+}
+
+func (w *workflowRuntime) taskWorkNeedsSlot(ctx context.Context, snapshot dispatch.WorkflowSnapshot) (bool, error) {
+	local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
+	if err != nil || local.admitted || local.stoppedBy != "" {
+		return false, err
 	}
-	if err := w.reconcileTaskWaitAdmission(ctx, snapshot, facts, waitingOn, local.releasedForWait); err != nil {
-		return err
+	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
+	if err != nil {
+		return false, err
 	}
-	var failures []error
-	for _, action := range taskgraph.Decide(facts) {
-		var err error
-		switch action.Kind {
-		case taskgraph.SelectDefault:
-			err = w.selectDefaultTaskPlan(ctx, plans, snapshot, uint64(max(1, local.generation)), defaults)
-		case taskgraph.Launch:
-			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
-		case taskgraph.Release:
-			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
-		case taskgraph.RequestClose:
-			err = w.requestSettledTaskClose(ctx, snapshot)
-		}
-		if err != nil {
-			failures = append(failures, err)
-		}
-	}
-	return errors.Join(outsideErr, errors.Join(failures...))
+	local.admitted = true
+	facts, _, _ := taskGraphInputs(snapshot, local, team)
+	return slices.ContainsFunc(taskgraph.Decide(facts), func(action taskgraph.Action) bool {
+		return action.Kind == taskgraph.Launch
+	}), nil
 }
 
 func taskPlanAttempt(snapshot dispatch.WorkflowSnapshot) string {

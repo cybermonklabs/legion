@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,8 +57,7 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	if err != nil {
 		return workflowIssueFacts{}, err
 	}
-	facts.Admission.Eligible = workflow.Open && (facts.Labeled || parent != nil) && len(blockedBy) == 0 &&
-		(facts.Status == "todo" || slices.Contains(model.IssueStatusesInFlight, facts.Status))
+	facts.Admission.Eligible = workflowAdmissionEligible(workflow.Open, facts.Labeled, facts.Status, blockedBy)
 	visible, err := seenIssueKeys(ctx, tx, blockedBy)
 	if err != nil {
 		return workflowIssueFacts{}, err
@@ -70,6 +70,30 @@ func readWorkflowIssueFacts(ctx context.Context, tx pgx.Tx, workflow *workflowst
 		return workflowIssueFacts{}, err
 	}
 	return facts, nil
+}
+
+func workflowAdmissionEligible(open, handedOver bool, status string, blockedBy []string) bool {
+	return open && handedOver && len(blockedBy) == 0 &&
+		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
+}
+
+func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writer issueWriter) error {
+	if !writer.provesProjectDaemon(issue.Project) {
+		return errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
+	}
+	ctx = taskDependencyContext(ctx, writer.callerProject)
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	blockedBy, err := workflow.UnresolvedAdmissionBlockers(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !workflowAdmissionEligible(workflow.Open, carriesLegion(issue.Labels), issue.Status, blockedBy) {
+		return errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
+	}
+	return nil
 }
 
 func readWorkflowTaskRoles(ctx context.Context, q store.Queryer, workflow *workflowstore.TaskWorkflow) error {

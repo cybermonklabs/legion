@@ -2927,6 +2927,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
+			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
+				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue)
+				if err != nil {
+					return err
+				}
+				if stopped {
+					return r.owedRowDropped(ctx, issue.Key, payload)
+				}
+			}
 			if record.HeldFor(issue, record.HoldTaskStopped) {
 				var stopped claim.Role
 				if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -3363,6 +3372,41 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 		return named, nil
 	}
 	return store.ClaimAgentFromSteps(ctx, r.pool, issue, token)
+}
+
+func ordinaryFirstArchitectStart(issue record.Issue, payload record.SuperviseRequest) bool {
+	return issue.Phase == phase.Admitted && payload.Role == claim.RoleArchitect && payload.Phase == "" &&
+		payload.Readmission == nil && payload.Awaiting == nil && payload.WakeKind == "" && !payload.News &&
+		!payload.AfterSignOff && payload.RetroRun == 0
+}
+
+func firstArchitectAdmissionStopped(ctx context.Context, client any, issue record.Issue) (stopped, native bool, err error) {
+	reader, ok := client.(interface {
+		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+	})
+	if !ok {
+		return false, false, nil
+	}
+	current, err := reader.WorkflowSnapshot(ctx, issue.Key)
+	switch {
+	case dispatch.NoRouteAtV2(err):
+		return false, false, nil
+	case dispatch.Missing(err):
+		return true, true, nil
+	case err != nil:
+		return false, false, fmt.Errorf("check admission before the first architect starts for %s: %w", issue.Key, err)
+	}
+	if current.Issue != issue.Key || current.Project != issue.Project {
+		return false, false, fmt.Errorf("received workflow %s in %s for the first architect of %s in %s",
+			current.Issue, current.Project, issue.Key, issue.Project)
+	}
+	if !current.Open || !current.Labeled || record.OutOfWorkflow(current.Status) {
+		return true, true, nil
+	}
+	if current.Revision < issue.LastDispatchSeq || current.Status == "todo" || current.Status == "" {
+		return false, true, wait.Routine(wait.Errorf("the first architect of %s is awaiting current Dispatch admission", issue.Key))
+	}
+	return false, true, nil
 }
 
 func childArchitectFirstStart(issue record.Issue, payload record.SuperviseRequest) bool {

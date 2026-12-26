@@ -34,22 +34,23 @@ const IssuePatchApplicationName = "dispatch-issue-patch"
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
 
 type updateIssueInput struct {
-	Title         *string               `json:"title"`
-	Status        *string               `json:"status"`
-	Rank          *rankInput            `json:"rank"`
-	Labels        *[]string             `json:"labels"`
-	LabelsAdd     *[]string             `json:"labels_add"`
-	ExpectedSeq   *int64                `json:"expected_sequence"`
-	Priority      json.RawMessage       `json:"priority"`
-	Route         *string               `json:"route"`
-	ExternalLinks *[]model.ExternalLink `json:"external_links"`
-	Assignee      json.RawMessage       `json:"assignee"`
-	Parent        json.RawMessage       `json:"parent"`
-	Needs         json.RawMessage       `json:"needs"`
-	BlockedBy     json.RawMessage       `json:"blocked_by"`
-	waits         issueWaitsInput
-	NeedsAdd      *[]string `json:"needs_add"`
-	NeedsRemove   *[]string `json:"needs_remove"`
+	Title          *string               `json:"title"`
+	Status         *string               `json:"status"`
+	Rank           *rankInput            `json:"rank"`
+	Labels         *[]string             `json:"labels"`
+	LabelsAdd      *[]string             `json:"labels_add"`
+	ExpectedSeq    *int64                `json:"expected_sequence"`
+	CheckAdmission bool                  `json:"check_admission"`
+	Priority       json.RawMessage       `json:"priority"`
+	Route          *string               `json:"route"`
+	ExternalLinks  *[]model.ExternalLink `json:"external_links"`
+	Assignee       json.RawMessage       `json:"assignee"`
+	Parent         json.RawMessage       `json:"parent"`
+	Needs          json.RawMessage       `json:"needs"`
+	BlockedBy      json.RawMessage       `json:"blocked_by"`
+	waits          issueWaitsInput
+	NeedsAdd       *[]string `json:"needs_add"`
+	NeedsRemove    *[]string `json:"needs_remove"`
 	// may change at most one relation (refuseAdvancesRevision).
 	Advances         *[]string       `json:"advances"`
 	AdvancesRevision *int64          `json:"advances_revision"`
@@ -95,12 +96,14 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		return
 	}
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
-	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
+	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange,
+		AdmissionChecked: call.fields.CheckAdmission}, written.advice))
 }
 
 type issuePatchAnswer struct {
 	model.Issue
-	NeedsChange *issueNeedsChange `json:"needs_change,omitempty"`
+	NeedsChange      *issueNeedsChange `json:"needs_change,omitempty"`
+	AdmissionChecked bool              `json:"admission_checked,omitempty"`
 }
 
 type issueWriteCall struct {
@@ -336,7 +339,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	isolation := pgx.ReadCommitted
+	if input.CheckAdmission {
+		// Linked issues and their delivery evidence may change independently of
+		// this issue. All blockers must be satisfied in the same snapshot.
+		isolation = pgx.RepeatableRead
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
 	if err != nil {
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -478,6 +487,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, errorf(apicode.IssueChanged, "the issue changed since the sequence you read")
 		}
 		return issueWriteResult{}, errIssueChanged()
+	}
+	if input.CheckAdmission {
+		if input.ExpectedSeq == nil {
+			return issueWriteResult{}, errorf(apicode.StatusWriteInput, "expected_sequence is required to check issue admission")
+		}
+		if err := checkIssueAdmission(ctx, tx, before, call.writer); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if step != nil && step.leaves != nil {
 		leaves, err := step.leaves(ctx, tx, before)

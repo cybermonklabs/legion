@@ -537,6 +537,7 @@ type SpawnSpec struct {
 	TaskRepositoryCredential *TaskGitHubRole
 	TaskPodUID               string
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
+	CheckProcessStart        func(context.Context) error          `json:"-"`
 
 	TaskScope         bool
 	Claim             claim.Token

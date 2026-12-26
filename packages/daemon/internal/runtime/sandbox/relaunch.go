@@ -574,6 +574,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		r.forget(spec.Claim)
 	}
+	if spec.CheckProcessStart != nil {
+		if err := spec.CheckProcessStart(starting); err != nil {
+			return fail("check the issue before starting its architect", err)
+		}
+	}
 	if err := r.launchers.start(starting, spec.Claim, session, command); err != nil {
 		return fail("start through its authenticated launcher", errors.Join(err, r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)))
 	}

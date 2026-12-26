@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -348,10 +349,9 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
-		seedSlotted(t, pool, issueKey, "U")
-		stands := issue(t, pool, issueKey)
-		stands.Phase, stands.Status, stands.DispatchStatus, stands.LastDispatchSeq = phase.Testing, "testing", "testing", 1
-		putIssue(t, pool, stands)
+		fixture := architectWakeRoot(issueKey)
+		fixture.given, fixture.task = fixture.entry-1, false
+		seedArchitectWakeRoot(t, pool, fixture)
 		before := movedAt(t, pool, issueKey)
 		if before.IsZero() {
 			t.Fatalf("the record of %s carries no movement before the transition: every row is stamped when it is written", issueKey)
@@ -359,16 +359,20 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 
 		transitioned := before.Add(time.Minute)
 		now = transitioned
-		applyMovement(t, pool, admission, engine, "api", "backward-move-"+issueKey, intake.BackwardMove{Issue: issueKey,
-			Requester: claim.RoleTester, To: phase.Implementing, Reason: "the tests need another round"})
-		entry, work := entryOf(t, pool, issueKey, claim.RoleImplementer)
-		if got := issue(t, pool, issueKey).Phase; got != phase.Implementing || entry == 0 || work == "" {
-			t.Fatalf("%s stands in %s with its implementer's row at entry %d naming %q, want implementing on a raised entry carrying its work: the fact must be the transition that creates the entry",
-				issueKey, got, entry, work)
+		entry, work := entryOf(t, pool, issueKey, claim.RoleArchitect)
+		if entry != fixture.entry || work == "" {
+			t.Fatalf("%s architect entry = %d, %q, want the standing work at entry %d", issueKey, entry, work, fixture.entry)
 		}
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := workflow.StartOrOwe(t.Context(), tx, record.NewStore(), issueKey, record.SuperviseRequest{
+				Op: "start", Tree: issueKey, Role: claim.RoleArchitect, Generation: fixture.generation,
+				Phase: phase.Admitted, Entry: entry, Task: work,
+			}, transitioned); err != nil {
+				t.Fatalf("queue the architect's original entry: %v", err)
+			}
+		})
 		if got := movedAt(t, pool, issueKey); !got.Equal(transitioned) {
-			t.Fatalf("after the transition that raised %s's implementer entry the record says the issue last moved at %s, want %s, the moment of that transition: the fact that creates an entry is the movement",
-				issueKey, got.Format(time.RFC3339Nano), transitioned.Format(time.RFC3339Nano))
+			t.Fatalf("after the original start of %s the record says it last moved at %s, want %s", issueKey, got.Format(time.RFC3339Nano), transitioned.Format(time.RFC3339Nano))
 		}
 
 		runStart(t, pool, issueKey)
@@ -381,16 +385,17 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		var sent bool
 		for _, row := range effects(t, pool) {
 			if payload, ok := row.payload.(record.SuperviseRequest); ok {
-				sent = sent || (row.issue == issueKey && payload.Op == "start" && payload.Role == claim.RoleImplementer &&
-					payload.Entry == entry && payload.Task == work)
+				sent = sent || (row.issue == issueKey && payload.Op == "start" && payload.Role == claim.RoleArchitect &&
+					payload.Generation == fixture.generation && payload.Entry == entry &&
+					strings.Contains(payload.Task, issueKey) && strings.Contains(payload.Task, "register that spec"))
 			}
 		}
 		if !sent {
-			t.Fatalf("the sweep left the outbox %#v, want the start that sends %s's implementer the work of entry %d: the sweep must send the owed entry, or this case proves nothing",
+			t.Fatalf("the sweep left the outbox %#v, want a start carrying %s's architect entry %d",
 				effects(t, pool), issueKey, entry)
 		}
 		if got := movedAt(t, pool, issueKey); !got.Equal(transitioned) {
-			t.Fatalf("after the minute sweep sent %s's implementer the entry it was owed the record says the issue last moved at %s, want %s still: the send is the daemon re-asserting work the record already owes, and marking it would let the sweep reset a stuck tree's quiet time every minute",
+			t.Fatalf("after the minute sweep resent %s's architect entry the last move = %s, want %s still",
 				issueKey, got.Format(time.RFC3339Nano), transitioned.Format(time.RFC3339Nano))
 		}
 	})

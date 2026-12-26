@@ -7,7 +7,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -116,6 +119,180 @@ func TestTaskAdmissionWakesReturningMemberWithoutPositionalStart(t *testing.T) {
 	}
 	if !slices.Contains(wakes, member) || !slices.Contains(wakes, withoutLegacyRun) {
 		t.Fatalf("readmission woke %v, want current issue reads for %s and %s", wakes, member, withoutLegacyRun)
+	}
+	t.Run("only current runnable work in the same tree can return to a slot", testReturnedSlotAuthority)
+}
+
+func testReturnedSlotAuthority(t *testing.T) {
+	const root, member = "LEGION-900", "LEGION-901"
+	for _, tc := range []struct {
+		name, parent    string
+		revision        int64
+		eligible        bool
+		ready           bool
+		stopped         bool
+		unlabelled      bool
+		dispatchChanged bool
+		dispatchParked  bool
+		wantSlot        bool
+		pastReview      bool
+		endedNativeWait bool
+	}{
+		{name: "ready work returns", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true},
+		{name: "ready native work returns from a retained merge with no positional slot binding", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, pastReview: true},
+		{name: "a released native wait ended before its queued deadline", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, endedNativeWait: true},
+		{name: "no ready work", parent: root, revision: 8, eligible: true},
+		{name: "Dispatch blocks the issue", parent: root, revision: 8, ready: true},
+		{name: "the workflow result is stale", parent: root, revision: 7, eligible: true, ready: true},
+		{name: "Dispatch moved the member", parent: "LEGION-902", revision: 8, eligible: true, ready: true},
+		{name: "a bound child with ready work has no current Legion label", parent: root, revision: 8, eligible: true, ready: true, unlabelled: true},
+		{name: "a newer Dispatch edit preserves eligibility but invalidates this grant", parent: root, revision: 8, eligible: true, ready: true, dispatchChanged: true},
+		{name: "Dispatch parks the member after the read while the local record is still active", parent: root, revision: 8, eligible: true, ready: true, dispatchChanged: true, dispatchParked: true},
+		{name: "a stop commits after the Dispatch read", parent: root, revision: 8, eligible: true, ready: true, stopped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedSlotted(t, pool, root, "A")
+			seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "approved-spec", LatestVersion: 1, ApprovedVersion: new(1)})
+			at := phase.Testing
+			if tc.pastReview {
+				at = phase.Merging
+			}
+			midPhaseChild(t, pool, root, member, at, "in_progress")
+			child := issue(t, pool, member)
+			child.LastDispatchSeq = 8
+			putIssue(t, pool, child)
+			if tc.pastReview {
+				if child.LiveSlotBinding() != nil {
+					t.Fatal("the retained child unexpectedly has a positional slot binding")
+				}
+				if _, err := pool.Exec(t.Context(), `insert into task_issue_custody (issue) values ($1)`, member); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.endedNativeWait {
+				deadline, err := record.NewOutboxRow(member, record.WaitDue{ID: "verified-native-wait"}, fixedNow.Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				inTx(t, pool, func(tx pgx.Tx) {
+					records := record.NewStore()
+					if err := records.PutSlot(t.Context(), tx, record.Slot{Issue: member, Index: 1, AdmittedAt: fixedNow}); err != nil {
+						t.Fatal(err)
+					}
+					if err := records.ReleaseSlotForWait(t.Context(), tx, member, fixedNow); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := records.MarkProcessed(t.Context(), tx, "task-wait-deadline", "verified-native-wait"); err != nil {
+						t.Fatal(err)
+					}
+					if err := records.Enqueue(t.Context(), tx, deadline); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if child := issue(t, pool, member); child.ReleasedForWaitAt == nil || holdsSlot(t, pool, member) {
+					t.Fatalf("the native wait must have an inherited slot release, got %+v", child)
+				}
+			}
+			seedNoRankRoute(t, pool)
+			admission := quiet(t, 2)
+			pastAdmissionRead := false
+			admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+				view := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 8, Open: true,
+					Status: "in_progress", Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}
+				if key == member {
+					view.Revision, view.Admission.Eligible = tc.revision, tc.eligible
+					view.Labeled = !tc.unlabelled
+					view.Parent = &dispatch.WorkflowTaskReference{Issue: tc.parent, TaskKey: "parent-task"}
+					view.Tasks = []dispatch.WorkflowTaskSlot{{Key: "check", Ready: tc.ready}}
+					if tc.endedNativeWait {
+						view.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{
+							{TaskWait: &report.TaskWait{ID: "verified-native-wait", EndedAt: new(fixedNow)}},
+						}}
+					}
+					if pastAdmissionRead && tc.dispatchChanged {
+						view.Revision++
+						if tc.dispatchParked {
+							view.Status, view.Admission.Eligible = "backlog", false
+						}
+					}
+				}
+				return view, nil
+			}, func(string) {})
+			admission.UseTaskWorkReadiness(func(_ context.Context, view dispatch.WorkflowSnapshot) (bool, error) {
+				return view.Tasks[0].Ready, nil
+			})
+			admission.UseTaskWaitOwnership(func(_ context.Context, view dispatch.WorkflowSnapshot) (bool, error) {
+				return slices.ContainsFunc(view.TaskWaits(), func(wait report.TaskWait) bool { return wait.EndedAt == nil }), nil
+			})
+			admission.UseTaskGrantFence(func(_ context.Context, key string, revision int64) (bool, error) {
+				if key != member || !pastAdmissionRead {
+					t.Fatalf("the grant fence checked %s before reaching the member’s captured read", key)
+				}
+				expected := tc.revision
+				if tc.dispatchChanged {
+					expected++
+				}
+				return revision == expected && !tc.dispatchParked, nil
+			})
+			ctx := admission.ReadTaskAdmission(t.Context(), []string{root, member})
+			pastAdmissionRead = true
+			if tc.stopped {
+				if _, err := pool.Exec(t.Context(), `update issues set stopped_by = $1 where key = $2`, root, member); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := holdsSlot(t, pool, member); got != tc.wantSlot {
+				t.Fatalf("the returning member holds a slot = %t, want %t", got, tc.wantSlot)
+			}
+			if tc.pastReview {
+				withoutReady := quiet(t, 2)
+				tick(t, pool, withoutReady, "the new native attempt has taken the merge work")
+				assertRowHolders(t, pool, root, member)
+			}
+			if tc.endedNativeWait && issue(t, pool, member).ReleasedForWaitAt != nil {
+				t.Fatal("the member kept the release-for-wait mark after receiving a slot from the ended wait")
+			}
+			if starts := workerStartsOf(t, pool, member); len(starts) != 0 {
+				t.Fatalf("admission queued positional workers for a native return: %+v", starts)
+			}
+		})
+	}
+}
+
+func TestAdmissionReleasesADurablyStoppedIssueBeforePromotingTheQueue(t *testing.T) {
+	t.Parallel()
+	const stopped, next = "LEGION-900", "LEGION-901"
+	pool := migratedPool(t)
+	slo := slottedRoot(t, pool, stopped, phase.Testing, "testing", "A", 0)
+	seedWaiting(t, pool, next, "B")
+	admission := quiet(t, 1)
+	tick(t, pool, admission, "the first issue is still active")
+	assertSlots(t, pool, []record.Slot{slo})
+	inTx(t, pool, func(tx pgx.Tx) {
+		marked, err := record.NewStore().MarkStopped(t.Context(), tx, []string{stopped}, stopped)
+		if err != nil || len(marked) != 1 || marked[0] != stopped {
+			t.Fatalf("record the stop source of the active issue: marked %v, error %v", marked, err)
+		}
+	})
+	tick(t, pool, admission, "the committed stop owes capacity")
+	assertRowHolders(t, pool, next)
+	if status := issue(t, pool, stopped).Status; status != "testing" {
+		t.Fatalf("admission rewrote the stopped issue's lifecycle status to %q", status)
+	}
+	if starts := architectStarts(t, pool, stopped); starts != 0 {
+		t.Fatalf("admission gave the stopped issue %d starts", starts)
+	}
+	tick(t, pool, admission, "recheck the same durable stop")
+	assertRowHolders(t, pool, next)
+	if starts := architectStarts(t, pool, next); starts != 1 {
+		t.Fatalf("the next issue has %d first starts, want one", starts)
 	}
 }
 

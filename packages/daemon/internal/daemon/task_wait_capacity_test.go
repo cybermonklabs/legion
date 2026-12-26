@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,12 +28,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -40,12 +43,647 @@ import (
 
 func TestATaskWaitKeepsAdmissionForAnotherRunningOrReadyTask(t *testing.T) {
 	t.Parallel()
-	t.Run("retained-positional-wait", func(t *testing.T) { runTaskWaitCapacity(t, true) })
-	t.Run("current-task-wait", func(t *testing.T) { runTaskWaitCapacity(t, false) })
+	runTaskWaitCapacity(t, "backlog", false)
 }
 
-func runTaskWaitCapacity(t *testing.T, retained bool) {
+func TestAdmissionKeepsADispatchWaitBeforeItsLocalDeadlineExists(t *testing.T) {
+	runTaskWaitCapacity(t, "backlog", true)
+}
+
+func TestRetainedPositionalTaskWaitKeepsAdmission(t *testing.T) {
+	runTaskWaitCapacity(t, "", false)
+}
+
+func TestClosingAWaitingIssueReleasesItsAdmissionSlot(t *testing.T) {
+	runTaskWaitCapacity(t, record.DoneStatus, false)
+}
+
+func TestNativeReturnWithEarlierRankWinsAdmission(t *testing.T) {
+	testReturnedTaskCapacity(t, returnBeforeFresh)
+}
+
+func TestHigherRankedFreshChildWinsAdmission(t *testing.T) {
+	testReturnedTaskCapacity(t, freshRankedHigher)
+}
+
+func TestNativeReturnWinsAnEqualCommittedAdmissionRank(t *testing.T) {
+	testReturnedTaskCapacity(t, activeWinsTie)
+}
+
+func TestStaleReturningGrantLeavesTheSlotForTheNextIssue(t *testing.T) {
+	testReturnedTaskCapacity(t, returnEditedBeforeGrant)
+}
+
+func TestStopBeforeReturningGrantLeavesTheSlotForTheNextIssue(t *testing.T) {
+	testReturnedTaskCapacity(t, returnParkedBeforeGrant)
+}
+
+func TestStopAfterReturningRevisionCheckPreventsTheFirstTaskLaunch(t *testing.T) {
+	testReturnedTaskCapacity(t, returnParkedAfterCheck)
+}
+
+func TestNativeMergerGetsCapacityForAnUnboundRetainedMerge(t *testing.T) {
+	testReturnedTaskCapacity(t, nativeMergerReturns)
+}
+
+func TestReopenedDependencyInvalidatesAdmissionAtTheSameIssueRevision(t *testing.T) {
+	testFreshGrantAfterDispatchChange(t, reopenBeforeGrant)
+}
+
+func TestStopAfterFreshRevisionCheckPreventsTheFirstArchitectStart(t *testing.T) {
+	testFreshGrantAfterDispatchChange(t, parkBeforeGrantReply)
+}
+
+func TestStopAtTheFirstArchitectProcessGateRefusesSpawn(t *testing.T) {
+	testFreshGrantAfterDispatchChange(t, parkBeforeProcess)
+}
+
+func TestRevokedNativeSlotRefusesTheQueuedArchitectAtProcessStart(t *testing.T) {
+	testFreshGrantAfterDispatchChange(t, revokeBeforeProcess)
+}
+
+func TestSlottedArchitectKeepsItsOwedStartWithAnIssueBlocker(t *testing.T) {
+	testFreshGrantAfterDispatchChange(t, owedStartWithBlocker)
+}
+
+type freshGrantCase int
+
+const (
+	reopenBeforeGrant freshGrantCase = iota
+	parkBeforeGrantReply
+	parkBeforeProcess
+	revokeBeforeProcess
+	owedStartWithBlocker
+)
+
+func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 	t.Helper()
+	natsURL := testnats.URL(t)
+	github := blockersGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
+	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
+	cfg.AdmissionCap = 1
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": cfg.Project, "name": "Changed grant dependency"}, nil)
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
+		map[string]string{"repo": "acme/widgets"}, nil)
+	blocker := createBlockersIssue(t, board.base, cfg.Project, "An issue dependency", "", nil)
+	setDispatchStatus(t, board.base, blocker, "done")
+	dependencies := []string{blocker}
+	atProcessGate := probe == parkBeforeProcess || probe == revokeBeforeProcess
+	if atProcessGate || probe == owedStartWithBlocker {
+		dependencies = nil
+	}
+	candidate := createBlockersIssue(t, board.base, cfg.Project, "First competing issue", "", dependencies)
+	setDispatchStatus(t, board.base, candidate, "todo")
+	next := createBlockersIssue(t, board.base, cfg.Project, "Next competing issue", "", nil)
+	if !atProcessGate {
+		setDispatchStatus(t, board.base, next, "todo")
+	} else {
+		setDispatchStatus(t, board.base, next, "triage")
+	}
+	client := typedPlanDispatchClient(t, cfg)
+	before := readTypedPlan(t, client, candidate)
+	rankedAfter := readTypedPlan(t, client, next)
+	if !before.Admission.Eligible || !atProcessGate && (!rankedAfter.Admission.Eligible || before.Admission.Rank == nil ||
+		rankedAfter.Admission.Rank == nil || *before.Admission.Rank >= *rankedAfter.Admission.Rank) {
+		t.Fatalf("the candidate must be eligible and rank before the competitor: %+v and %+v", before.Admission, rankedAfter.Admission)
+	}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, board.base+"/api/v1/issues/"+candidate,
+		strings.NewReader(fmt.Sprintf(`{"expected_sequence":%d,"check_admission":true}`, before.Revision)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "smoke")
+	personCheck, err := scratchDispatchClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer personCheck.Body.Close()
+	if personCheck.StatusCode != http.StatusForbidden {
+		detail, _ := io.ReadAll(personCheck.Body)
+		t.Fatalf("a person checked the daemon's admission authority: %s %s", personCheck.Status, detail)
+	}
+	changeIssue, change, wantAnswer := blocker, `{"status":"in_progress"}`, http.StatusConflict
+	if probe == parkBeforeGrantReply {
+		changeIssue, change, wantAnswer = candidate, `{"status":"backlog"}`, http.StatusOK
+	}
+	var checked <-chan int
+	if probe == reopenBeforeGrant || probe == parkBeforeGrantReply {
+		checked = interceptReturnedGrant(t, &cfg, board, candidate, changeIssue, change, probe == parkBeforeGrantReply)
+	}
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	built := &built{}
+	o := fakeRuntime(rt, built)
+	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
+	o.outboxSweep = 100 * time.Millisecond
+	gateResult := make(chan error, 1)
+	if atProcessGate {
+		apply := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
+		o.supervising = func(_ *supervisor, fact func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+			apply <- fact
+		}
+		o.dropConsumedEvent = func(fact intake.Fact) bool {
+			issue, ok := fact.(intake.DispatchIssue)
+			return ok && issue.Key == candidate && issue.Status == "backlog"
+		}
+		o.bootSupervisor = func(s *supervisor) {
+			check := s.deps.CheckProcessStart
+			var entered atomic.Bool
+			s.deps.CheckProcessStart = func(ctx context.Context, c supervise.Claim) error {
+				if c.Issue != candidate || c.Role != claim.RoleArchitect || !entered.CompareAndSwap(false, true) {
+					return check(ctx, c)
+				}
+				beforePark := readTypedPlan(t, client, candidate)
+				if beforePark.Status != "in_progress" {
+					t.Errorf("at the candidate's process gate Dispatch has %s, want in_progress", beforePark.Status)
+				}
+				parked := probe == parkBeforeProcess
+				if parked {
+					setDispatchStatus(t, board.base, candidate, "backlog")
+				} else {
+					if err := store.Transact(ctx, built.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+						_, err := record.NewStore().MarkStopped(ctx, tx, []string{candidate}, candidate)
+						return err
+					}); err != nil {
+						t.Errorf("record the stop before the process starts: %v", err)
+						return err
+					}
+					pay := testwait.ReceiveWithin(t, taskCutoverObservation, "the admission writer", "pay the committed stop", apply)
+					if _, err := pay(ctx, "controller", "test-revoke-architect-slot", intake.ControllerTick{}); err != nil {
+						t.Errorf("release the stopped issue through admission: %v", err)
+						return err
+					}
+				}
+				stillSlotted, err := store.ReadOnly(ctx, built.store.Pool(), "read the slot before launching its architect",
+					func(ctx context.Context, tx pgx.Tx) (bool, error) {
+						var held bool
+						err := tx.QueryRow(ctx, `select exists (select 1 from slots join issues on issues.key = slots.issue
+							where slots.issue = $1 and issues.status = 'in_progress')`, candidate).Scan(&held)
+						return held, err
+					})
+				if err != nil || stillSlotted != parked {
+					t.Errorf("at the final process gate, a stop in Dispatch alone leaves the local slot and a committed local stop revokes it: held=%t, remote-only=%t, err=%v",
+						stillSlotted, parked, err)
+				}
+				err = check(ctx, c)
+				gateResult <- err
+				return err
+			}
+		}
+	}
+	heldStart := make(chan struct{}, 1)
+	var releaseStart atomic.Bool
+	if probe == owedStartWithBlocker {
+		o.holdOutbox = func(row record.OutboxRow) bool {
+			if releaseStart.Load() || row.Issue != candidate || row.Kind != record.OutboxKindSupervise {
+				return false
+			}
+			var start record.SuperviseRequest
+			if err := json.Unmarshal(row.Payload, &start); err != nil || start.Op != "start" || start.Role != claim.RoleArchitect {
+				return false
+			}
+			select {
+			case heldStart <- struct{}{}:
+			default:
+			}
+			return true
+		}
+		o.dropConsumedEvent = func(fact intake.Fact) bool {
+			issue, ok := fact.(intake.DispatchIssue)
+			return ok && issue.Key == candidate && slices.Contains(issue.Blockers, blocker)
+		}
+	}
+	startDaemon(t, cfg, o)
+	if probe == owedStartWithBlocker {
+		testwait.ReceiveWithin(t, taskCutoverObservation, "the slotted issue's owed architect", "hold its start until the issue has a blocker", heldStart)
+		slot := func() time.Time {
+			t.Helper()
+			at, err := store.ReadOnly(t.Context(), built.store.Pool(), "read the owed architect's slot", func(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+				var at time.Time
+				err := tx.QueryRow(ctx, `select admitted_at from slots where issue = $1`, candidate).Scan(&at)
+				return at, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return at
+		}
+		original := slot()
+		testwait.Eventually(t, "the accepted in-progress status before the owed start", func() bool {
+			current, err := client.WorkflowSnapshot(t.Context(), candidate)
+			return err == nil && current.Status == "in_progress"
+		})
+		setDispatchStatus(t, board.base, blocker, "in_progress")
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+candidate, map[string]any{"blocked_by": []string{blocker}}, nil)
+		if current := readTypedPlan(t, client, candidate); current.Status != "in_progress" || current.Admission.Eligible ||
+			!slices.Contains(current.Admission.BlockedBy, blocker) {
+			t.Fatalf("the held slot's active issue must be blocked from new admission: %+v", current.Admission)
+		}
+		releaseStart.Store(true)
+		testwait.Eventually(t, "the already-admitted issue to launch its owed architect", func() bool {
+			return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool {
+				return call.Spec.Issue == candidate && call.Spec.Role == claim.RoleArchitect
+			})
+		})
+		if at := slot(); !at.Equal(original) {
+			t.Fatalf("the owed start changed its existing slot from %s to %s", original, at)
+		}
+		return
+	}
+	if atProcessGate {
+		err := testwait.ReceiveWithin(t, 20*time.Second, "the first architect's final launch check", "stop after the ordinary preflight", gateResult)
+		architectSpawned := func() bool {
+			return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool {
+				return call.Spec.Issue == candidate && call.Spec.Role == claim.RoleArchitect
+			})
+		}
+		if err == nil {
+			testwait.Eventually(t, "the unsafe architect spawn when the gate allows it", architectSpawned)
+			t.Fatalf("the final launch check allowed a first architect for the parked issue %s", candidate)
+		}
+		if !errors.Is(err, supervise.ErrLaunchWaits) || architectSpawned() {
+			t.Fatalf("the final launch check returned %v, want a refusal before any spawn", err)
+		}
+		return
+	}
+	answer := testwait.ReceiveWithin(t, 20*time.Second, "the issue admission check", "the original issue revision had been read", checked)
+	after := readTypedPlan(t, client, candidate)
+	if probe == parkBeforeGrantReply {
+		if after.Revision <= before.Revision || after.Status != "backlog" || after.Admission.Eligible {
+			t.Fatalf("the later stop did not park the candidate at its new revision: %+v", after)
+		}
+	} else if after.Revision != before.Revision || after.Admission.Eligible || !slices.Contains(after.Admission.BlockedBy, blocker) {
+		t.Fatalf("reopening the dependency must change only eligibility: wanted revision %d and blocker %s, got revision %d and %+v",
+			before.Revision, blocker, after.Revision, after.Admission)
+	}
+	if answer != wantAnswer {
+		t.Fatalf("Dispatch answered the earlier grant for revision %d with %d, want %d", before.Revision, answer, wantAnswer)
+	}
+	testwait.Eventually(t, "the eligible competitor to take the only slot", func() bool {
+		return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool {
+			return call.Spec.Issue == next && call.Spec.Role == claim.RoleArchitect
+		})
+	})
+	if slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Issue == candidate }) {
+		t.Fatalf("the blocked candidate %s started after the admission refusal", candidate)
+	}
+}
+
+type capacityRankCase int
+
+const (
+	returnBeforeFresh capacityRankCase = iota
+	freshRankedHigher
+	activeWinsTie
+	returnEditedBeforeGrant
+	returnParkedBeforeGrant
+	returnParkedAfterCheck
+	nativeMergerReturns
+)
+
+func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
+	ctx := t.Context()
+	natsURL := testnats.URL(t)
+	github := blockersGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
+	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
+	cfg.AdmissionCap = 3
+	if rankCase != returnBeforeFresh {
+		cfg.AdmissionCap = 2
+	}
+	cfg.Gates.Design = config.DesignGateOff.Steps()
+	listener := httptest.NewServer(newNoticeListener())
+	t.Cleanup(listener.Close)
+	cfg.EnvoyURL = listener.URL
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": cfg.Project, "name": "Returned task capacity"}, nil)
+	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
+		map[string]string{"repo": "acme/widgets"}, nil)
+	create := func(title, parent, status string) string {
+		t.Helper()
+		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		var made scratchIssue
+		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", body, &made)
+		setDispatchStatus(t, board.base, made.Key, status)
+		return made.Key
+	}
+	root := create("Retained root", "", "in_progress")
+	var returned, fresh string
+	if rankCase == activeWinsTie {
+		fresh = create("Older todo tester at equal rank", root, "todo")
+		returned = create("Newer active tester at equal rank", root, "in_progress")
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		if _, err := conn.Exec(ctx, `update issues set rank = (select rank from issues where key = $1) where key = $2`,
+			fresh, returned); err != nil {
+			t.Fatalf("seed the committed tie: %v", err)
+		}
+	} else {
+		returned = create("Returning test task", root, "in_progress")
+		fresh = create("Fresh test task", root, "todo")
+	}
+	if rankCase == freshRankedHigher {
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+fresh,
+			map[string]any{"rank": map[string]string{"before": returned}}, nil)
+	}
+	parked := create("Parked test task", root, "backlog")
+	idle := create("No selected work", root, "in_progress")
+	client := typedPlanDispatchClient(t, cfg)
+	plan := func(issue string, tasks ...dispatch.WorkflowTask) {
+		t.Helper()
+		if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: tasks,
+		}); err != nil {
+			t.Fatalf("select plan for %s: %v", issue, err)
+		}
+	}
+	at, returningRole := phase.Testing, claim.RoleTester
+	for _, key := range []string{returned, fresh, parked} {
+		task := dispatch.WorkflowTask{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)}
+		if rankCase == nativeMergerReturns && key == returned {
+			at, returningRole = phase.Merging, claim.RoleMerger
+			task.Role, task.Type, task.Agent = string(returningRole), "merge", "merger"
+		}
+		plan(key, task)
+	}
+	var delegates []dispatch.WorkflowTask
+	for i, key := range []string{returned, fresh, parked, idle} {
+		delegates = append(delegates, dispatch.WorkflowTask{ID: "child-" + string(rune('a'+i)), ChildIssue: key,
+			Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)})
+	}
+	plan(root, delegates...)
+	retained := func(key, status string, stands phase.Phase) record.Issue {
+		t.Helper()
+		row, err := client.IssueRow(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parent *string
+		if key != root {
+			parent = &root
+		}
+		return record.Issue{Key: key, Project: cfg.Project, Tree: root, Parent: parent, Repo: "acme/widgets",
+			GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: row.Title, Generation: 1, Phase: stands,
+			Status: status, DispatchStatus: status, Rank: row.Rank, LastDispatchSeq: row.LastSeq, HandedOver: true}
+	}
+	before := readTypedPlan(t, client, returned)
+	if !before.Admission.Eligible || !typedPlanSlot(t, before, "check").Ready {
+		t.Fatalf("the returning member has no eligible ready Dispatch task: %+v", before)
+	}
+	if before.Parent == nil || before.Parent.Issue != root || before.Parent.TaskKey == "" {
+		t.Fatalf("the returning member's canonical parent = %+v, want its binding under %s", before.Parent, root)
+	}
+	if before := readTypedPlan(t, client, fresh); !before.Admission.Eligible || before.Status != "todo" ||
+		before.Parent == nil || before.Parent.Issue != root || before.Parent.TaskKey == "" {
+		t.Fatalf("the fresh child has no current first-work grant: %+v", before)
+	}
+	wantLaunches := []string{returned, fresh}
+	switch rankCase {
+	case freshRankedHigher:
+		freshRead := readTypedPlan(t, client, fresh)
+		if freshRead.Admission.Rank == nil || before.Admission.Rank == nil || *freshRead.Admission.Rank >= *before.Admission.Rank {
+			t.Fatalf("Dispatch ranks fresh %v and returning %v, want the fresh child committed ahead", freshRead.Admission.Rank, before.Admission.Rank)
+		}
+		wantLaunches = []string{fresh}
+	case activeWinsTie:
+		older, err := client.IssueRow(ctx, fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newer, err := client.IssueRow(ctx, returned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if older.Rank == "" || older.Rank != newer.Rank || !older.CreatedAt.Before(newer.CreatedAt) {
+			t.Fatalf("want older todo against newer active at the same committed rank, got %+v and %+v", older, newer)
+		}
+		wantLaunches = []string{returned}
+	case returnEditedBeforeGrant, returnParkedBeforeGrant, returnParkedAfterCheck:
+		wantLaunches = []string{fresh}
+	case nativeMergerReturns:
+		wantLaunches = []string{returned}
+	}
+	if before := readTypedPlan(t, client, idle); !before.Admission.Eligible || len(before.Tasks) != 0 {
+		t.Fatalf("the no-work control did not have an eligible issue with zero ready tasks: %+v", before)
+	}
+	putPreviousRun(t, cfg, previousRun{
+		issues: []record.Issue{retained(root, "in_progress", phase.Admitted), retained(returned, "in_progress", at),
+			retained(fresh, "todo", phase.Admitted), retained(parked, "in_progress", phase.Testing), retained(idle, "in_progress", phase.Testing)},
+		slots: []string{root}, claims: []supervise.Claim{previousClaim(t, cfg, root, root, claim.RoleArchitect, supervise.StateQueued)},
+	})
+	previous, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(previous.Close)
+	if err := store.Transact(ctx, previous.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "previously-approved-spec",
+			LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rankCase == nativeMergerReturns {
+		if _, err := previous.Pool().Exec(ctx, `insert into task_issue_custody (issue) values ($1)`, returned); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var refused <-chan int
+	if rankCase == returnEditedBeforeGrant || rankCase == returnParkedBeforeGrant || rankCase == returnParkedAfterCheck {
+		if _, err := previous.Pool().Exec(ctx, `
+			create table tested_slot_reservations (issue text not null);
+			create function observe_tested_slot_reservation() returns trigger language plpgsql as $$
+			begin
+				insert into tested_slot_reservations values (new.issue);
+				return null;
+			end $$;
+			create trigger observe_tested_slot_reservation after insert on slots
+				for each row execute function observe_tested_slot_reservation()`); err != nil {
+			t.Fatal(err)
+		}
+		var edit string
+		if rankCase != returnEditedBeforeGrant {
+			edit = `{"status":"backlog"}`
+		} else {
+			edit = `{"title":"The retained issue changed before its grant"}`
+		}
+		refused = interceptReturnedGrant(t, &cfg, board, returned, returned, edit, rankCase == returnParkedAfterCheck)
+	}
+	rt := fake.NewRuntime()
+	rt.InPod = true
+	built := &built{}
+	o := fakeRuntime(rt, built)
+	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
+	o.outboxSweep = 100 * time.Millisecond
+	startDaemon(t, cfg, o)
+	launched := func(key string) bool {
+		role := claim.RoleTester
+		if key == returned {
+			role = returningRole
+		}
+		return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool {
+			return call.Spec.Issue == key && call.Spec.Role == role
+		})
+	}
+	readSlots := func() []string {
+		t.Helper()
+		keys, err := store.ReadOnly(ctx, built.store.Pool(), "read slot order after the typed launches",
+			func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+				var keys []string
+				err := tx.QueryRow(ctx, `select array_agg(issue order by index) from slots`).Scan(&keys)
+				return keys, err
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	if refused != nil {
+		want := http.StatusConflict
+		if rankCase == returnParkedAfterCheck {
+			want = http.StatusOK
+		}
+		select {
+		case got := <-refused:
+			if got != want {
+				t.Fatalf("Dispatch answered the grant revision check with %d, want %d", got, want)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("the retained grant did not reach the authoritative Dispatch revision check; current slot holders %v", readSlots())
+		}
+	}
+	for _, key := range wantLaunches {
+		if !testwait.Holds(25*time.Second, 25*time.Millisecond, func() bool { return launched(key) }) {
+			current := readTypedPlan(t, client, key)
+			adapter := workflowRuntime{pool: built.store.Pool(), bootStore: built.store}
+			ready, readyErr := adapter.taskWorkNeedsSlot(ctx, current)
+			stored, err := store.ReadOnly(ctx, built.store.Pool(), "read the issue missing its typed launch",
+				func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+					return record.NewStore().Issue(ctx, tx, key)
+				})
+			t.Fatalf("%s did not launch. Dispatch status=%s revision=%d admission=%+v parent=%+v slots=%+v. "+
+				"Readiness=%t (%v). Local issue=%+v (%v)", key, current.Status, current.Revision, current.Admission,
+				current.Parent, current.Tasks, ready, readyErr, stored, err)
+		}
+	}
+	indexes := readSlots()
+	if want := append([]string{root}, wantLaunches...); !slices.Equal(indexes, want) {
+		t.Fatalf("slot holders in order = %v, want %v", indexes, want)
+	}
+	if launched(parked) || launched(idle) || !slices.Contains(wantLaunches, returned) && launched(returned) ||
+		!slices.Contains(wantLaunches, fresh) && launched(fresh) {
+		t.Fatal("a parked issue, issue without ready work, or issue waiting behind a higher ranked grant launched its worker")
+	}
+	if refused != nil {
+		// Count inserts that committed even when a later stop removed the slot.
+		reservations, err := store.ReadOnly(ctx, built.store.Pool(), "read committed test reservations",
+			func(ctx context.Context, tx pgx.Tx) ([2]int, error) {
+				var counts [2]int
+				err := tx.QueryRow(ctx, `select count(*) filter (where issue = $1),
+					count(*) filter (where issue = $2) from tested_slot_reservations`, returned, fresh).
+					Scan(&counts[0], &counts[1])
+				return counts, err
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+		returningReservations, freshReservations := reservations[0], reservations[1]
+		t.Logf("committed slot reservations after the race: returning %d, fresh %d", returningReservations, freshReservations)
+		if freshReservations != 1 || rankCase != returnParkedAfterCheck && returningReservations != 0 {
+			t.Fatalf("unexpected slot reservations: returning %d, fresh %d", returningReservations, freshReservations)
+		}
+		if got := readTypedPlan(t, client, returned); len(got.Attempts) != 0 {
+			t.Fatalf("the superseded grant wrote a Dispatch task attempt: %+v", got.Attempts)
+		}
+	}
+	for _, key := range wantLaunches {
+		view := readTypedPlan(t, client, key)
+		slot := typedPlanSlot(t, view, "check")
+		if slot.Attempt == "" || len(view.Attempts) != 1 {
+			t.Fatalf("%s after promotion has attempts %+v, want one Dispatch attempt for its tester", key, view.Attempts)
+		}
+	}
+}
+
+func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDispatch, issue, changeKey, edit string, afterCheck bool) <-chan int {
+	t.Helper()
+	results := make(chan int, 1)
+	endpoint, err := url.Parse(board.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(endpoint)
+	path := "/api/v1/issues/" + issue
+	var intercepted atomic.Bool
+	changeIssue := func(ctx context.Context) error {
+		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+changeKey, strings.NewReader(edit))
+		if err != nil {
+			return err
+		}
+		change.Header.Set("Content-Type", "application/json")
+		change.Header.Set("X-Dispatch-User", "smoke")
+		edited, err := scratchDispatchClient.Do(change)
+		if err != nil {
+			return err
+		}
+		defer edited.Body.Close()
+		if edited.StatusCode != http.StatusOK {
+			detail, _ := io.ReadAll(edited.Body)
+			return fmt.Errorf("the intervening issue change returned %s: %s", edited.Status, detail)
+		}
+		return nil
+	}
+	proxy.ModifyResponse = func(response *http.Response) error {
+		if response.Request.Header.Get("X-Test-Observe-Grant") == "1" {
+			if afterCheck {
+				if err := changeIssue(response.Request.Context()); err != nil {
+					return err
+				}
+			}
+			results <- response.StatusCode
+		}
+		return nil
+	}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodPatch && request.URL.Path == path && intercepted.CompareAndSwap(false, true) {
+			if !afterCheck {
+				if err := changeIssue(request.Context()); err != nil {
+					t.Errorf("write the intervening issue change: %v", err)
+					http.Error(w, "could not write issue change", http.StatusInternalServerError)
+					return
+				}
+			}
+			request.Header.Set("X-Test-Observe-Grant", "1")
+		}
+		proxy.ServeHTTP(w, request)
+	}))
+	t.Cleanup(front.Close)
+	board.acceptProofsAt(front.URL)
+	cfg.DispatchURL = front.URL
+	return results
+}
+
+func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bool) {
+	t.Helper()
+	retained := terminalStatus == ""
 	ctx := t.Context()
 	natsURL := testnats.URL(t)
 	github := blockersGitHub(t)
@@ -210,6 +848,22 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 		t.Fatal(err)
 	}
 	t.Logf("initial slot row = index %d, admitted %s, transaction %s", original.index, original.admitted.Format(time.RFC3339Nano), original.writer)
+	var competitor scratchIssue
+	var blocker scratchIssue
+	if terminalStatus == "backlog" {
+		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": cfg.Project, "title": "An unfinished ordinary issue dependency"}, &blocker)
+		setDispatchStatus(t, board.base, blocker.Key, "in_progress")
+	}
+	if !retained {
+		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": cfg.Project, "title": "Compete for the only slot", "labels": []string{"legion"}}, &competitor)
+		setDispatchStatus(t, board.base, competitor.Key, "todo")
+		view := readTypedPlan(t, client, competitor.Key)
+		if view.Status != "todo" || !view.Admission.Eligible {
+			t.Fatalf("the competing issue is not eligible for the slot: %+v", view.Admission)
+		}
+	}
 
 	slotOf := func(id string) dispatch.WorkflowTaskSlot {
 		t.Helper()
@@ -393,24 +1047,33 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 		t.Fatalf("ending B while C is working changed the slot from %+v to %+v (%v)", original, held, err)
 	}
 	finishWork(third)
-	testwait.Eventually(t, "the in-progress issue to release its slot when only its wait remains", func() bool {
-		released, err := store.ReadOnly(ctx, built.store.Pool(), "read the waiting issue's admission", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			var released bool
-			err := tx.QueryRow(ctx, `select status = 'in_progress' and not exists (select 1 from slots where issue = $1)
-				from issues where key = $1`, issue.Key).Scan(&released)
-			return released, err
-		})
+	slotOfCompetitor := func() bool {
+		t.Helper()
+		slotted, err := store.ReadOnly(ctx, built.store.Pool(), "read the competing issue's admission",
+			func(ctx context.Context, tx pgx.Tx) (bool, error) {
+				var slotted bool
+				err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, competitor.Key).Scan(&slotted)
+				return slotted, err
+			})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return released
-	})
+		return slotted
+	}
+	assertWaitKeepsSlot := func(when string) {
+		t.Helper()
+		if held, err := readSlot(); err != nil || held != original || slotOfCompetitor() {
+			t.Fatalf("%s: waiting issue has slot %+v (%v), competitor has slot %t, want the original slot %+v held through the wait",
+				when, held, err, slotOfCompetitor(), original)
+		}
+	}
+	assertWaitKeepsSlot("after all other current tasks reported")
 	for _, id := range []string{"b", "c"} {
 		if slot := slotOf(id); slot.Ready || slot.LaunchReady {
 			t.Fatalf("the idle issue still has due work for %s: %+v", id, slot)
 		}
 	}
-	t.Logf("the admission pass released slot %d after B and C reported and ended their turns", original.index)
+	t.Logf("the admitted issue kept slot %d after B and C reported", original.index)
 
 	type wakeRow struct {
 		id int64
@@ -434,10 +1097,55 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 		t.Fatal("the deadline arrived before the daemon could be restarted")
 	}
 	d.stop()
+	if blocker.Key != "" {
+		stopped, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stopped.Close)
+		tag, err := stopped.Pool().Exec(ctx, `update issues set phase = $2 where key = $1 and phase = $3`,
+			issue.Key, phase.Testing, phase.Admitted)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("retain the earlier testing phase beside the native wait: updated %d issues, error %v", tag.RowsAffected(), err)
+		}
+		if missingDeadline {
+			if err := store.Transact(ctx, stopped.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				// Recreate the crash boundary after the remote wait committed and before this local transaction.
+				tag, err := tx.Exec(ctx, `delete from outbox where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`, issue.Key, waitID)
+				if err != nil || tag.RowsAffected() != 1 {
+					return fmt.Errorf("remove the test's persisted deadline: deleted %d rows, error %v", tag.RowsAffected(), err)
+				}
+				tag, err = tx.Exec(ctx, `delete from processed_events where source = 'task-wait-deadline' and event_id = $1`, waitID)
+				if err != nil || tag.RowsAffected() != 1 {
+					return fmt.Errorf("remove the test's persisted deadline identity: deleted %d rows, error %v", tag.RowsAffected(), err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+			map[string]any{"blocked_by": []string{blocker.Key}}, nil)
+		view := readTypedPlan(t, client, issue.Key)
+		if !slices.Contains(view.Admission.BlockedBy, blocker.Key) ||
+			!slices.ContainsFunc(view.TaskWaits(), func(wait report.TaskWait) bool {
+				return wait.ID == waitID && wait.EndedAt == nil && wait.Attempt == a.launch.Attempt && wait.Launch == a.launch.Launch
+			}) {
+			t.Fatalf("cold boot requires both the exact unended native wait %s and Dispatch blocker %s, got %+v and %+v",
+				waitID, blocker.Key, view.TaskWaits(), view.Admission)
+		}
+	}
 	rebindHeldPorts(t, &cfg)
 	d = startDaemon(t, cfg, o)
-	if afterRestart := readWake(); afterRestart.id != beforeRestart.id {
-		t.Fatalf("restart changed the original deadline row from %d to %d", beforeRestart.id, afterRestart.id)
+	if !missingDeadline {
+		if afterRestart := readWake(); afterRestart.id != beforeRestart.id {
+			t.Fatalf("restart changed the original deadline row from %d to %d", beforeRestart.id, afterRestart.id)
+		}
+	}
+	assertWaitKeepsSlot("after restarting the daemon during the wait")
+	if blocker.Key != "" {
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
+			map[string]any{"blocked_by": []string{}}, nil)
 	}
 	select {
 	case message := <-sent:
@@ -458,22 +1166,20 @@ func runTaskWaitCapacity(t *testing.T, retained bool) {
 			return wait.ID == waitID && wait.EndedAt != nil && !wait.Current
 		})
 	})
-	testwait.Eventually(t, "the issue to regain its slot when the current task's wait ends", func() bool {
-		returned, err := readSlot()
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		return returned.writer != original.writer
-	})
+	assertWaitKeepsSlot("after the current task's wait ended")
 	select {
 	case duplicate := <-sent:
 		t.Fatalf("the deadline was delivered again: %+v", duplicate)
 	default:
 	}
-	t.Logf("daemon restart kept deadline row %d for wait %s and delivered the original deadline to %s", beforeRestart.id, waitID, a.launch.Session)
+	setDispatchStatus(t, board.base, issue.Key, terminalStatus)
+	testwait.Eventually(t, "the issue moving to "+terminalStatus+" to release capacity to the competing issue", func() bool {
+		_, err := readSlot()
+		return errors.Is(err, pgx.ErrNoRows) && slotOfCompetitor() && slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool {
+			return call.Spec.Issue == competitor.Key && call.Spec.Role == claim.RoleArchitect
+		})
+	})
+	t.Logf("daemon restart preserved the admitted issue's slot and delivered deadline %s to %s", waitID, a.launch.Session)
 }
 
 func declareRetainedWait(t *testing.T, pool *store.Pool, apply func(context.Context, string, string, intake.Fact) (intake.Result, error),
