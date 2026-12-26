@@ -1,0 +1,358 @@
+[
+  {
+    "name": "loads a literal skill URI from the read path",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill\"}" },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "skill-uri",
+        "file": null,
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "loads a named Skill tool call",
+    "row": { "tool": "Skill", "command": "{\"skill\":\"example-skill\"}" },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "skill-uri",
+        "file": null,
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "loads the explicit skill URI file with a raw selector",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill/SKILL.md:raw\"}" },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "skill-uri",
+        "file": null,
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "loads a direct cat invocation recorded by the shell tool",
+    "row": { "tool": "shell", "command": "cat skills/example-skill/SKILL.md", "exit_code": 0 },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "bundled-shell",
+        "file": "skills/example-skill/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "preserves the name of a namespaced skill",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://pi-envoy/example-skill\"}" },
+    "expected": [
+      {
+        "name": "pi-envoy/example-skill",
+        "method": "skill-uri",
+        "file": null,
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "loads a direct SKILL.md path from a Read call",
+    "row": {
+      "tool": "Read",
+      "command": "{\"file_path\":\"/repo/.claude/skills/example-skill/SKILL.md\",\"offset\":1}"
+    },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "file-path",
+        "file": "/repo/.claude/skills/example-skill/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "preserves the file while removing its read line selector",
+    "row": { "tool": "read", "command": "{\"path\":\"skills/example-skill/SKILL.md:1-20\"}" },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "file-path",
+        "file": "skills/example-skill/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "expands the two literal operands of a completed cat call",
+    "row": { "tool": "bash", "command": "cat a/{x,y}/SKILL.md", "exit_code": 0 },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      },
+      {
+        "name": "y",
+        "method": "bundled-shell",
+        "file": "a/y/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "attributes a successful cd-and-cat to files in the named directory",
+    "row": {
+      "tool": "exec_command",
+      "command": "cd /repo && cat a/{x,y}/SKILL.md",
+      "exit_code": 0
+    },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "/repo/a/x/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      },
+      {
+        "name": "y",
+        "method": "bundled-shell",
+        "file": "/repo/a/y/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "keeps a failed cd-and-cat unknown because cd could have failed",
+    "row": { "tool": "exec_command", "command": "cd /repo && cat a/x/SKILL.md", "exit_code": 1 },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "/repo/a/x/SKILL.md",
+        "state": "unknown",
+        "reason": "setup-result-unattributed"
+      }
+    ]
+  },
+  {
+    "name": "rejects a conditional OR that can succeed without reading",
+    "row": { "tool": "exec_command", "command": "cd /repo || cat a/x/SKILL.md", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "reads the shell command field and handles a literal companion operand",
+    "row": {
+      "tool": "exec_command",
+      "command": "{\"cmd\":\"/usr/bin/cat -- a/x/SKILL.md a/README.md\",\"workdir\":\"/repo\"}",
+      "exit_code": 0
+    },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "loaded",
+        "reason": null
+      }
+    ]
+  },
+  {
+    "name": "reports a completed read tool error",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill\"}", "is_error": true },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "skill-uri",
+        "file": null,
+        "state": "failed",
+        "reason": "tool-error"
+      }
+    ]
+  },
+  {
+    "name": "reports a nonzero exit even when the tool error flag is false",
+    "row": { "tool": "exec_command", "command": "cat a/x/SKILL.md", "exit_code": 1 },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "failed",
+        "reason": "nonzero-exit"
+      }
+    ]
+  },
+  {
+    "name": "ignores the successful enclosing code cell",
+    "row": { "tool": "exec", "command": "cat a/{x,y}/SKILL.md", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "cannot attribute individual reads when a cat bundle exits nonzero",
+    "row": { "tool": "bash", "command": "cat a/{x,y}/SKILL.md", "exit_code": 1 },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "unknown",
+        "reason": "bundle-result-unattributed"
+      },
+      {
+        "name": "y",
+        "method": "bundled-shell",
+        "file": "a/y/SKILL.md",
+        "state": "unknown",
+        "reason": "bundle-result-unattributed"
+      }
+    ]
+  },
+  {
+    "name": "reports a shell tool error even with a zero exit",
+    "row": { "tool": "bash", "command": "cat a/x/SKILL.md", "is_error": true, "exit_code": 0 },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "failed",
+        "reason": "tool-error"
+      }
+    ]
+  },
+  {
+    "name": "cannot confirm a shell reader without an exit status",
+    "row": { "tool": "bash", "command": "cat a/x/SKILL.md" },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "unknown",
+        "reason": "exit-status-missing"
+      }
+    ]
+  },
+  {
+    "name": "keeps a completed read with a null error flag unknown",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill\"}", "is_error": null },
+    "expected": [
+      {
+        "name": "example-skill",
+        "method": "skill-uri",
+        "file": null,
+        "state": "unknown",
+        "reason": "result-missing"
+      }
+    ]
+  },
+  {
+    "name": "keeps an open call with null completion unknown",
+    "row": { "tool": "bash", "command": "cat a/x/SKILL.md", "ended_at": null, "is_error": null },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "unknown",
+        "reason": "completion-missing"
+      }
+    ]
+  },
+  {
+    "name": "does not count skill mentions in prose arguments",
+    "row": {
+      "tool": "read",
+      "command": "{\"path\":\"notes.md\",\"i\":\"See skill://example-skill\"}"
+    },
+    "expected": []
+  },
+  {
+    "name": "does not count a shell path check",
+    "row": { "tool": "bash", "command": "test -f a/x/SKILL.md", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "keeps a partial reader with zero exit unknown",
+    "row": { "tool": "bash", "command": "head a/x/SKILL.md", "exit_code": 0 },
+    "expected": [
+      {
+        "name": "x",
+        "method": "bundled-shell",
+        "file": "a/x/SKILL.md",
+        "state": "unknown",
+        "reason": "reader-not-supported"
+      }
+    ]
+  },
+  {
+    "name": "rejects an unterminated brace",
+    "row": { "tool": "bash", "command": "cat a/{x,y/SKILL.md", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "rejects a nested brace",
+    "row": { "tool": "bash", "command": "cat a/{x,{y,z}}/SKILL.md", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "rejects a quoted shell example in another tool's argument",
+    "row": {
+      "tool": "write",
+      "command": "{\"path\":\"example.md\",\"content\":\"The example is 'cat a/{x,y}/SKILL.md'\"}",
+      "exit_code": 0
+    },
+    "expected": []
+  },
+  {
+    "name": "rejects a printed shell example",
+    "row": { "tool": "bash", "command": "echo 'cat a/{x,y}/SKILL.md'", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "rejects a compound command whose final exit masks a failed read",
+    "row": { "tool": "bash", "command": "cat a/x/SKILL.md; true", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "rejects a quoted brace expression which the shell would not expand",
+    "row": { "tool": "bash", "command": "cat 'a/{x,y}/SKILL.md'", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "rejects substitutions inside cat operands",
+    "row": { "tool": "bash", "command": "cat $(echo a/x)/SKILL.md", "exit_code": 0 },
+    "expected": []
+  },
+  {
+    "name": "rejects companion documents reached through a skill URI",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill/reference.md\"}" },
+    "expected": []
+  },
+  {
+    "name": "rejects an unidentified SKILL.md in the working directory",
+    "row": { "tool": "read", "command": "{\"path\":\"SKILL.md\"}" },
+    "expected": []
+  },
+  {
+    "name": "rejects malformed read arguments",
+    "row": { "tool": "read", "command": "{\"path\":\"skill://example-skill\"" },
+    "expected": []
+  }
+]

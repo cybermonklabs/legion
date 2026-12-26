@@ -1,13 +1,15 @@
 import { expect, mock, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
+import type { SessionSkills, SkillRead } from "../../../../shared/skills";
 import type { IssueRow, RoleRow, SessionRow } from "../../../../shared/timeline";
 import { registerDom } from "../../../test/dom";
 import type { Target } from "./inspector";
 
 const { fireEvent, render, within } = await registerDom("http://activity.test/");
-// The inspector imports React DOM, which must load after the DOM registration above.
+// These components import React DOM, which must load after the DOM registration above.
 const { Inspector, transcriptPages } = await import("./inspector");
+const { SkillsPanel } = await import("./skills");
 
 const selection: Selection = {
   scope: { kind: "project", project: "DEMO" },
@@ -167,4 +169,91 @@ test("Ask about this session opens the experiment selection with a host-qualifie
       "What did session session-1 on host-a do?",
     ],
   ]);
+});
+
+test("distinguishes listed, empty and missing offer inventories without hiding confirmed reads", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const { host, sessionId } = session;
+  const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
+  const read: SkillRead = {
+    id: "confirmed-read",
+    at: session.startedAt,
+    name: "comparison-guide",
+    file: null,
+    method: "skill-uri",
+    state: "loaded",
+    reason: null,
+  };
+  const data: SessionSkills = {
+    receipt,
+    treeObserved: true,
+    sessions: [
+      {
+        sessionId,
+        parentSession: null,
+        role: role.role,
+        workerRole: role.role,
+        depth: 0,
+        callsObserved: 1,
+        reads: [read],
+        offered: ["explicitly-offered-guide"],
+      },
+      {
+        sessionId: "known-empty",
+        parentSession: sessionId,
+        role: "subagent",
+        workerRole: role.role,
+        depth: 1,
+        callsObserved: 1,
+        reads: [read],
+        offered: [],
+      },
+      {
+        sessionId: "missing-inventory",
+        parentSession: sessionId,
+        role: "subagent",
+        workerRole: role.role,
+        depth: 1,
+        callsObserved: 1,
+        reads: [
+          {
+            ...read,
+            name: "directly-read-guide",
+            file: "skills/directly-read-guide/SKILL.md",
+            method: "file-path",
+          },
+        ],
+        offered: null,
+      },
+    ],
+  };
+  client.setQueryData(["/api/timeline/skills", selection, params], data);
+  render(
+    <QueryClientProvider client={client}>
+      <SkillsPanel
+        group={{ kind: "issue", key: issue.key }}
+        selection={selection}
+        receipt={receipt}
+        host={host}
+        session={sessionId}
+        reload={() => undefined}
+      />
+    </QueryClientProvider>
+  );
+  const page = within(document.body);
+  const inventory = page.getByText("Captured offer inventory (1)").parentElement;
+  expect(inventory?.querySelector("li")?.textContent).toBe("explicitly-offered-guide");
+  expect(inventory?.textContent).not.toContain("comparison-guide");
+  const unobserved = page.getByText(
+    "Not observed · offered with no recorded read (1)"
+  ).parentElement;
+  expect(Array.from(unobserved?.querySelectorAll("li") ?? [], (item) => item.textContent)).toEqual([
+    "explicitly-offered-guide",
+  ]);
+  expect(page.getByText("The captured inventory listed no skills.")).toBeDefined();
+  expect(
+    page.getByText("Unknown which skills were offered. No usable skill list was captured.")
+  ).toBeDefined();
+  expect(page.getByText("skills/directly-read-guide/SKILL.md")).toBeDefined();
+  expect(page.getAllByText("Loaded")).toHaveLength(3);
 });

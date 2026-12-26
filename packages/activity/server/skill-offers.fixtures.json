@@ -1,0 +1,47 @@
+[
+  {
+    "name": "collects only skill names in the delimited catalog",
+    "payload": "\"- outside: prose\\n<skills>\\n- plain-words: Write clearly.\\n- agent-infra/example-skill: Use for examples.\\n</skills>\\n- other: Outside the catalog.\"",
+    "expected": ["agent-infra/example-skill", "plain-words"]
+  },
+  {
+    "name": "deduplicates repeated names",
+    "payload": "\"<skills>\\n- example-skill: Description.\\n- example-skill: Description.\\n</skills>\"",
+    "expected": ["example-skill"]
+  },
+  {
+    "name": "distinguishes an explicitly empty catalog from a digest",
+    "payload": "\"<skills>\\n</skills>\"",
+    "expected": []
+  },
+  {
+    "name": "treats a digest-only payload as unobserved",
+    "payload": "null",
+    "expected": null
+  },
+  {
+    "name": "rejects a prose mention of the tags",
+    "payload": "\"Write <skills> and </skills> around a list.\\n- example-skill: A prose example.\"",
+    "expected": null
+  },
+  {
+    "name": "rejects an unterminated listing",
+    "payload": "\"<skills>\\n- example-skill: Description.\"",
+    "expected": null
+  },
+  {
+    "name": "rejects nested or repeated catalog delimiters",
+    "payload": "\"<skills>\\n<skills>\\n- example-skill: Description.\\n</skills>\\n</skills>\"",
+    "expected": null
+  },
+  {
+    "name": "keeps a malformed list unknown",
+    "payload": "\"<skills>\\n- example-skill: Description.\\n * truncated\\n</skills>\"",
+    "expected": null
+  },
+  {
+    "name": "rejects invalid JSON",
+    "payload": "\"<skills>broken",
+    "expected": null
+  }
+]

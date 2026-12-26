@@ -1,0 +1,76 @@
+import { z } from "zod";
+import { receiptSchema, timestampSchema } from "./contract";
+
+const readFields = {
+  id: z.string().min(1),
+  at: timestampSchema,
+  name: z.string().min(1),
+  file: z.string().nullable(),
+  method: z.enum(["skill-uri", "file-path", "bundled-shell"]),
+};
+
+const skillReadSchema = z.discriminatedUnion("state", [
+  z.strictObject({ ...readFields, state: z.literal("loaded"), reason: z.null() }),
+  z.strictObject({
+    ...readFields,
+    state: z.literal("failed"),
+    reason: z.enum(["tool-error", "nonzero-exit"]),
+  }),
+  z.strictObject({
+    ...readFields,
+    state: z.literal("unknown"),
+    reason: z.enum([
+      "completion-missing",
+      "result-missing",
+      "exit-status-missing",
+      "bundle-result-unattributed",
+      "setup-result-unattributed",
+      "reader-not-supported",
+      "async-completion-unproven",
+      "shell-output-unverified",
+    ]),
+  }),
+]);
+
+const sessionSkillReadsSchema = z.strictObject({
+  sessionId: z.string().min(1),
+  offered: z.array(z.string()).nullable(),
+  parentSession: z.string().nullable(),
+  role: z.string().nullable(),
+  workerRole: z.string().nullable(),
+  depth: z.int().nonnegative().nullable(),
+  callsObserved: z.int().nonnegative().nullable(),
+  reads: z.array(skillReadSchema),
+});
+
+export const sessionSkillsSchema = z.strictObject({
+  receipt: receiptSchema,
+  treeObserved: z.boolean(),
+  sessions: z.array(sessionSkillReadsSchema),
+});
+
+export const workflowSkillSessionSchema = z.strictObject({
+  host: z.string().min(1),
+  sessionId: z.string().min(1),
+  role: z.string().nullable(),
+});
+
+export const workflowSkillSessionsSchema = z.strictObject({
+  receipt: receiptSchema,
+  sessions: z.array(workflowSkillSessionSchema),
+  truncated: z.boolean(),
+});
+
+export type SkillRead = z.infer<typeof skillReadSchema>;
+export type SessionSkills = z.infer<typeof sessionSkillsSchema>;
+
+export function unmatchedSkillOffers(
+  offered: readonly string[],
+  reads: readonly Pick<SkillRead, "name" | "state">[]
+): { name: string; state: "not_observed" | "unknown" }[] {
+  const seen = new Set(reads.map(({ name }) => name));
+  const state = reads.some((read) => read.state === "loaded") ? "not_observed" : "unknown";
+  return offered
+    .filter((name) => !seen.has(name) && !seen.has(name.slice(name.lastIndexOf("/") + 1)))
+    .map((name) => ({ name, state }));
+}

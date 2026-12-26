@@ -1,0 +1,165 @@
+import { expect, test } from "bun:test";
+import type { StoreReader } from "../../sources/store";
+import { readSessionSkills, skillCallsQuery, skillTreeQuery } from "./skills";
+
+const start = Date.parse("2025-01-01T00:00:00Z");
+const target = {
+  host: "example-host",
+  session: "worker",
+  issue: "DEMO-1",
+  from: start,
+  to: start + 60_000,
+  observedAt: start + 90_000,
+};
+
+// The store double stops at the SQL boundary. The reader still decodes, parses and attributes the returned rows.
+const store: StoreReader = async function* (sql, params, decode) {
+  if (sql === skillTreeQuery) {
+    expect(params).toEqual(target);
+    yield decode({
+      sessionId: "worker",
+      parentSession: null,
+      role: "implementer",
+      workerRole: "implementer",
+      depth: 0,
+      inWindow: 1,
+    });
+    yield decode({
+      sessionId: "child",
+      parentSession: "worker",
+      role: "docs",
+      workerRole: "implementer",
+      depth: 1,
+      inWindow: 1,
+    });
+    yield decode({
+      sessionId: "historical-child",
+      parentSession: "worker",
+      role: null,
+      workerRole: null,
+      depth: null,
+      inWindow: 0,
+    });
+    return;
+  }
+  expect(sql).toBe(skillCallsQuery);
+  expect(params.sessions).toEqual(["worker", "child", "historical-child"]);
+  yield decode({
+    sessionId: "child",
+    callsObserved: "1",
+    changed: 0,
+    payload: null,
+    candidates: [
+      [
+        "child-call",
+        start + 2,
+        "exec_command",
+        "cat skills/example/SKILL.md",
+        null,
+        null,
+        null,
+        true,
+        null,
+        null,
+      ],
+    ],
+  });
+  yield decode({
+    sessionId: "worker",
+    callsObserved: "2",
+    changed: 0,
+    payload: null,
+    candidates: [
+      [
+        "worker-call",
+        start + 1,
+        "read",
+        '{"path":"skill://example"}',
+        start + 2,
+        false,
+        null,
+        false,
+        start + 2,
+        "output",
+      ],
+    ],
+  });
+  yield decode({
+    sessionId: "worker",
+    callsObserved: "0",
+    changed: 0,
+    candidates: [],
+    payload: JSON.stringify("<skills>\n- example: An example.\n- other: Another offer.\n</skills>"),
+  });
+};
+
+test("keeps read outcomes, captured offers and roles on the sessions that supplied them", async () => {
+  const result = await readSessionSkills(store, target, new AbortController().signal);
+  expect(result).toEqual({
+    treeObserved: true,
+    sessions: [
+      {
+        sessionId: "worker",
+        parentSession: null,
+        role: "implementer",
+        workerRole: "implementer",
+        depth: 0,
+        callsObserved: 2,
+        offered: ["example", "other"],
+        reads: [
+          {
+            id: "worker-call:0",
+            at: "2025-01-01T00:00:00.001Z",
+            name: "example",
+            file: null,
+            method: "skill-uri",
+            state: "loaded",
+            reason: null,
+          },
+        ],
+      },
+      {
+        sessionId: "child",
+        parentSession: "worker",
+        role: "docs",
+        workerRole: "implementer",
+        depth: 1,
+        callsObserved: 1,
+        offered: null,
+        reads: [
+          {
+            id: "child-call:0",
+            at: "2025-01-01T00:00:00.002Z",
+            name: "example",
+            file: "skills/example/SKILL.md",
+            method: "bundled-shell",
+            state: "unknown",
+            reason: "completion-missing",
+          },
+        ],
+      },
+    ],
+  });
+});
+
+test("keeps confirmed worker reads when a subagent changes after the cut", async () => {
+  const changedChild: StoreReader = async function* (sql, params, decode, signal) {
+    yield* store(sql, params, decode, signal);
+    if (sql === skillCallsQuery) {
+      yield decode({
+        sessionId: "child",
+        changed: 1,
+        callsObserved: 0,
+        candidates: [],
+        payload: null,
+      });
+    }
+  };
+  const { sessions } = await readSessionSkills(changedChild, target, new AbortController().signal);
+  expect(sessions.find(({ sessionId }) => sessionId === "worker")?.reads[0]?.state).toBe("loaded");
+  expect(sessions.find(({ sessionId }) => sessionId === "child")).toMatchObject({
+    callsObserved: null,
+    reads: [],
+    offered: null,
+  });
+});

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
+import { sessionSkillsSchema, workflowSkillSessionsSchema } from "../../../shared/skills";
 import {
   laneMarks,
   markersSchema,
@@ -13,10 +14,11 @@ import {
 import type { Parameter, Route, RouteContext } from "../../http";
 import { defineRoute, HttpError } from "../../http";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
-import { iso, staleGeneration, withSelection } from "../../selection";
+import { iso, type SelectionRead, staleGeneration, withSelection } from "../../selection";
 import { TranscriptObservationError } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
+import { readSessionSkills, readWorkflowSkillSessions } from "./skills";
 import { timelineSurface } from "./storage";
 
 export { migrations, refresh } from "./storage";
@@ -49,12 +51,12 @@ const issueParameters = [
   generationParameter,
 ];
 const markerParameters = [...issueParameters, hostParameter, sessionParameter, cursorParameter];
-const transcriptParameters: Parameter[] = [
+const sessionParameters: Parameter[] = [
   ...issueParameters,
   { ...hostParameter, required: true },
   { ...sessionParameter, required: true },
-  cursorParameter,
 ];
+const transcriptParameters = [...sessionParameters, cursorParameter];
 
 function groupKey(context: RouteContext): string {
   if (context.selection.scope.kind === "experiments") {
@@ -67,29 +69,162 @@ function groupKey(context: RouteContext): string {
   return param(context.url, "issue", issueKeySchema, true);
 }
 
+type SessionTarget = { issue: string; host: string; session: string };
+
+function sessionTarget(context: RouteContext): SessionTarget {
+  return {
+    issue: groupKey(context),
+    host: param(context.url, "host", identifier, true),
+    session: param(context.url, "session", identifier, true),
+  };
+}
+
+function checkSession(
+  model: SurfaceDependencies["model"],
+  selection: SelectionRead,
+  { issue, host, session }: SessionTarget
+) {
+  const read = new TimelineRead(model, selection);
+  read.checkIssue(issue);
+  read.checkSession(issue, host, session);
+  return read.coverage({ issue, host, sessionId: session });
+}
+
+function skillsRoute(model: SurfaceDependencies["model"], store: SurfaceDependencies["store"]) {
+  return defineRoute({
+    path: "/api/timeline/skills",
+    experiments: true,
+    readsStore: true,
+    schema: sessionSkillsSchema,
+    summary: "Read observed skill loads for a scoped session and its subagents.",
+    parameters: sessionParameters,
+    async handle(context) {
+      const target = sessionTarget(context);
+      const isIssue = context.selection.scope.kind !== "experiments";
+      const { from, to, observedAt, receipt, mapped } = withSelection(
+        model,
+        context.selection,
+        (selection) => {
+          const read = new TimelineRead(model, selection);
+          read.checkIssue(target.issue);
+          let mapped = true;
+          try {
+            read.checkSession(target.issue, target.host, target.session);
+          } catch (error) {
+            if (!isIssue || !(error instanceof HttpError) || error.code !== "session_not_in_scope")
+              throw error;
+            mapped = false;
+          }
+          return {
+            from: selection.from,
+            to: selection.to,
+            observedAt: selection.observedAt,
+            mapped,
+            receipt: read.coverage(
+              mapped
+                ? { issue: target.issue, host: target.host, sessionId: target.session }
+                : { issue: target.issue }
+            ),
+          };
+        },
+        param(context.url, "generation", identifier, true)
+      );
+      const cut = {
+        from,
+        to,
+        observedAt,
+        host: target.host,
+        session: target.session,
+        issue: isIssue ? target.issue : "",
+      };
+      const [visit] = mapped ? [] : await readWorkflowSkillSessions(store, cut, 1, context.signal);
+      if (!mapped && !visit)
+        throw new HttpError(
+          404,
+          "session_not_in_scope",
+          "The session is not in this row and window."
+        );
+      const result = await readSessionSkills(store, cut, context.signal).catch((error: unknown) => {
+        if (error instanceof TranscriptObservationError)
+          throw new HttpError(409, "stale_generation", error.message);
+        throw error;
+      });
+      if (model.current()?.id !== receipt.generation) throw staleGeneration();
+      if (visit) {
+        const selected = result.sessions.find((session) => session.sessionId === visit.sessionId);
+        if (selected) {
+          selected.workerRole ??= visit.role;
+        }
+      }
+      return { receipt, ...result };
+    },
+  });
+}
+
+function workflowSkillsRoute(
+  model: SurfaceDependencies["model"],
+  store: SurfaceDependencies["store"]
+) {
+  return defineRoute({
+    path: "/api/timeline/workflow-skill-sessions",
+    readsStore: true,
+    schema: workflowSkillSessionsSchema,
+    summary: "Find sessions named by an issue's workflow visits that have no mapped issue link.",
+    parameters: [issueParameter, generationParameter],
+    async handle(context) {
+      const issue = groupKey(context);
+      const cut = withSelection(
+        model,
+        context.selection,
+        (selection) => {
+          const read = new TimelineRead(model, selection);
+          read.checkIssue(issue);
+          return {
+            receipt: read.coverage({ issue }),
+            from: selection.from,
+            to: selection.to,
+            observedAt: selection.observedAt,
+          };
+        },
+        param(context.url, "generation", identifier, true)
+      );
+      const limit = 100;
+      const rows = await readWorkflowSkillSessions(
+        store,
+        { from: cut.from, to: cut.to, observedAt: cut.observedAt, issue, host: "", session: "" },
+        limit + 1,
+        context.signal
+      );
+      if (model.current()?.id !== cut.receipt.generation) throw staleGeneration();
+      return {
+        receipt: cut.receipt,
+        sessions: rows.slice(0, limit),
+        truncated: rows.length > limit,
+      };
+    },
+  });
+}
+
 export function routes({
   model,
   sources,
   dispatchOrigin,
-}: Omit<SurfaceDependencies, "store">): Route[] {
+  store,
+}: Omit<SurfaceDependencies, "store"> & Partial<Pick<SurfaceDependencies, "store">>): Route[] {
   function transcriptRequest(context: RouteContext) {
-    const issue = groupKey(context);
-    const host = param(context.url, "host", identifier, true);
-    const session = param(context.url, "session", identifier, true);
+    const target = sessionTarget(context);
+    const { issue, host, session } = target;
     return withPage(
       model,
       context,
       timePosition,
       [issue, host, session],
       ({ read: selection, after, page }) => {
-        const read = new TimelineRead(model, selection);
-        read.checkIssue(issue);
-        read.checkSession(issue, host, session);
         const { from, to, observedAt } = selection;
         return {
           host,
           session,
-          receipt: read.coverage({ issue, host, sessionId: session }),
+          receipt: checkSession(model, selection, target),
           from,
           to,
           observedAt,
@@ -371,5 +506,6 @@ export function routes({
         };
       },
     }),
+    ...(store ? [skillsRoute(model, store), workflowSkillsRoute(model, store)] : []),
   ];
 }

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { parseSkillLoads } from "../skill-loads";
+import { skillCallsQuery, workflowSkillSessionsQuery } from "../surfaces/timeline/skills";
 import { experimentMembershipQuery } from "./experiments";
 import { createSources } from "./index";
 import { queries } from "./queries";
@@ -155,12 +157,12 @@ const tables: Record<string, string> = {
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayjoin arraymap arraymax arraymin arraypushback arrayzip
-   as assumenotnull cast coalesce concat count countif distinct empty extract from
+  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
+   as assumenotnull cast char coalesce concat count countif distinct empty extract from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in isnull join jsonextract jsonextractstring
-   least length match max maxornull min minornull multiif not nullif on or over qualify row_number select sha256 startswith substring substringutf8
+   least length match max maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tuple
-   tupleelement upper prewhere where with`.split(/\s+/)
+   tupleelement upper using nullable prewhere where with`.split(/\s+/)
 );
 
 export function fixtureQuery(
@@ -171,6 +173,13 @@ export function fixtureQuery(
   const resetFixture =
     (sql === queries.recoverableWork || sql === queries.recoverableWorkProofs) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
+  const skillFixture = sql === skillCallsQuery;
+  if (skillFixture) {
+    sql = sql.replace(
+      "FROM transcripts.system_prompts AS p FINAL",
+      "FROM (SELECT * FROM transcripts.system_prompts FINAL) AS p"
+    );
+  }
   const relations: Record<string, string> = {
     ...tables,
     ...(resetFixture ? recoveryResetRelations : {}),
@@ -224,7 +233,10 @@ export function fixtureQuery(
     const [, name, final] = source;
     assert(name !== undefined, "Missing synthetic fixture relation");
     const end = start + source[0].length;
-    assert(relationEnd.test(masked.slice(end)), "Unexpected synthetic fixture relation suffix");
+    assert(
+      relationEnd.test(masked.slice(end)),
+      `Unexpected synthetic fixture suffix after ${name}: ${masked.slice(end, end + 60)}`
+    );
     const cte = ctes.get(name);
     if (cte !== undefined && !final) {
       edits.push({ start, end, replacement: cte });
@@ -251,6 +263,15 @@ export function fixtureQuery(
   if (sql.includes(" PREWHERE ")) {
     assert.equal((sql.match(/\bPREWHERE\b/g) ?? []).length, 1);
     sql = sql.replace(" PREWHERE (host, session_id) IN ", " WHERE (host, session_id) IN ");
+    if (skillFixture) {
+      sql = sql
+        .replace("PREWHERE host = ", "WHERE host = ")
+        .replace("WHERE tool = 'Skill'", "AND (tool = 'Skill'")
+        .replace(
+          "OR position(command, concat(char(92), 'u')) > 0",
+          "OR position(command, concat(char(92), 'u')) > 0)"
+        );
+    }
     sql = sql.replace(/( AND outcome = 'ok')\s+WHERE /, "$1 AND ");
     assert(!/\bPREWHERE\b/.test(sql), "Unexpected synthetic prefilter");
   }
@@ -423,6 +444,148 @@ if (import.meta.main) {
   ]);
   console.log(
     "raw membership control: contradictory live revisions, a tombstone, a malformed key and a hostless claim"
+  );
+
+  const visitRelations = {
+    "events.stage_visits_public": `values('issue_key String, vid String, stage String, started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3)), session String, sessions Array(String)',
+      ('DEMO-1','step/visit','reviewer',${time(10)},${time(700)},'visit-only',['${s}','missing-host']),
+      ('DEMO-1','check/test','tester',${time(10)},${time(700)},'check-only',[]),
+      ('DEMO-2','step/other','planner',${time(10)},${time(700)},'check-only',[]))`,
+    "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
+      ('${h}','visit-only',1,'Visit only',NULL,NULL,NULL,${time(10)},${time(700)}),
+      ('${other}','visit-only',2,'Same ID on another host',NULL,NULL,NULL,${time(10)},${time(700)}),
+      ('${h}','check-only',1,'Check only',NULL,NULL,NULL,${time(10)},${time(700)}),
+      ('${h}','${s}',1,'Mapped',NULL,NULL,NULL,${time(10)},${time(700)}))`,
+  };
+  const visitMembers = readClickHouse(
+    tq,
+    fixtureQuery(
+      workflowSkillSessionsQuery,
+      [
+        ["issue", "DEMO-1"],
+        ["host", ""],
+        ["session", ""],
+        ["limit", "10"],
+        ["from", String(sqlCut.from)],
+        ["to", String(sqlCut.to)],
+        ["observedAt", String(sqlCut.observedAt)],
+      ],
+      visitRelations
+    )
+  )
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.deepEqual(
+    visitMembers
+      .filter((row) => row.sessionId === "visit-only")
+      .map(({ host, role }) => [host, role]),
+    [
+      [h, "reviewer"],
+      [other, "reviewer"],
+    ].sort(([a], [b]) => String(a).localeCompare(String(b)))
+  );
+  assert(!visitMembers.some((row) => row.sessionId === s));
+  assert(
+    !visitMembers.some((row) => row.sessionId === "check-only" || row.sessionId === "missing-host")
+  );
+  console.log("workflow visit control: two host-qualified transcripts without mapped rows");
+
+  const evidenceFields =
+    "host String, session_id String, call_id String, raw_file String, tool Nullable(String), command Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3)), is_error Nullable(Bool), exit_code Nullable(Int32), is_async Nullable(Bool), result_line Nullable(Int64), batch Int32, rev Int64";
+  const evidenceCalls = [
+    ["launch", "cat skills/launch/SKILL.md", 20, true, 1],
+    ["completed", "cat skills/completed/SKILL.md", 30, true, 2],
+    ["missing", "cat skills/missing/SKILL.md", 20, false, 3],
+    ["bundle", "cat skills/{a,b}/SKILL.md", 20, false, 4],
+    ["uncaptured", "cat skills/{a,b}/SKILL.md", 20, false, 5],
+    ["clean", "cat skills/clean/SKILL.md", 20, false, 6],
+    ["unknown-line", "cat skills/missing/SKILL.md", 20, false, null],
+  ] as const;
+  const callValues = `values(${quote(evidenceFields)},${evidenceCalls
+    .map(
+      ([id, command, end, background, line]) =>
+        `('${h}','${s}','${id}','fixture.jsonl','exec_command',${quote(command)},${time(10)},${time(end)},false,0,${background},${line ?? "NULL"},1,1)`
+    )
+    .join(",")})`;
+  const resultValues = `values('host String, session_id String, tool_call_id Nullable(String), raw_file String, raw_line Int64, ts Nullable(DateTime64(3)), kind String, text String, batch Int32',
+    ('${h}','${s}','launch','fixture.jsonl',1,${time(20)},'tool_result','Backgrounded as job bg_1',1),
+    ('${h}','${s}','completed','fixture.jsonl',2,${time(20)},'tool_result','Backgrounded as job bg_2',1),
+    ('${h}','${s}','missing','fixture.jsonl',3,${time(20)},'tool_result','cat: skills/missing/SKILL.md: No such file or directory',1),
+    ('${h}','${s}','bundle','fixture.jsonl',4,${time(20)},'tool_result',${quote("# First file\ncat: skills/b/SKILL.md: No such file or directory")},1),
+    ('${other}','${s}','uncaptured','fixture.jsonl',5,${time(20)},'tool_result','# Wrong host',2),
+    ('${h}','${s}','uncaptured','other-file.jsonl',5,${time(20)},'tool_result','# Wrong file',1),
+    ('${h}','${s}','uncaptured','fixture.jsonl',12,${time(20)},'tool_result','# Wrong line',1),
+    ('${h}','${s}','clean','fixture.jsonl',6,${time(20)},'tool_result',${quote("# Skill\nExample: Error: ENOENT: no such file or directory")},1),
+    ('${h}','${s}','unknown-line','fixture.jsonl',7,${time(20)},'tool_result','Error: ENOENT: no such file or directory',1))`;
+  const evidenceRows = readClickHouse(
+    tq,
+    fixtureQuery(
+      skillCallsQuery,
+      [
+        ["host", h],
+        ["sessions", `['${s}']`],
+        ["from", String(sqlCut.from)],
+        ["to", String(sqlCut.to)],
+        ["observedAt", String(sqlCut.observedAt)],
+      ],
+      {
+        "transcripts.calls": callValues,
+        "transcripts.tool_calls": callValues,
+        "transcripts.messages": resultValues,
+        "transcripts.resets":
+          "values('host String, batch Int32, session_id String, scope Nullable(String), raw_file String', ('unselected',1,'other',NULL,'other.jsonl'))",
+        "transcripts.system_prompts":
+          "values('host String, session_id String, raw_file String, ts Nullable(DateTime64(3)), kind String, block_index Int32, payload String, batch Int32', ('unselected','other','other.jsonl',NULL,'none',0,'',1))",
+      }
+    )
+  )
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(evidenceRows.length, 1);
+  const evidenceStates = Object.fromEntries(
+    evidenceRows[0].candidates.map(
+      ([id, _at, tool, command, ended, is_error, exit_code, isAsync, resultAt, resultKind]: [
+        string,
+        string,
+        string,
+        string,
+        string | null,
+        boolean | null,
+        number | null,
+        boolean | null,
+        string | null,
+        "output" | "file-error" | "launch" | null,
+      ]) => [
+        id,
+        parseSkillLoads({
+          tool,
+          command,
+          ended_at: ended === null ? null : new Date(Number(ended)).toISOString(),
+          is_error,
+          exit_code,
+          isAsync,
+          resultAt: resultAt === null ? null : Number(resultAt),
+          resultKind,
+        }).map(({ state }) => state),
+      ]
+    )
+  );
+  assert.deepEqual(evidenceStates, {
+    launch: ["unknown"],
+    completed: ["loaded"],
+    missing: ["failed"],
+    bundle: ["unknown", "unknown"],
+    uncaptured: ["unknown", "unknown"],
+    clean: ["loaded"],
+    "unknown-line": ["failed"],
+  });
+  assert(!JSON.stringify(evidenceRows).includes("No such file or directory"));
+  console.log(
+    "skill result control: original async receipts, false success flags, and wrong host, file and line"
   );
 
   // The claim-period read on ClickHouse, with the columns the store adds: a root claim row

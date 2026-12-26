@@ -33,6 +33,7 @@ import {
   words,
   workCoverageLabel,
 } from "./present";
+import { SkillsPanel, WorkflowSkillsPanel } from "./skills";
 
 type IssueGroup = { kind: "issue"; key: string; row: IssueRow };
 export type Group = IssueGroup | { kind: "experiment"; key: string; row: ExperimentRow };
@@ -382,6 +383,8 @@ export function Inspector({
           <Tab value="time">Time split</Tab>
           {group.kind === "issue" && <Tab value="events">Events</Tab>}
           {target.kind === "session" && <Tab value="transcript">Transcript</Tab>}
+          {target.kind === "session" && <Tab value="skills">Skills</Tab>}
+          {target.kind === "group" && issue && <Tab value="workflow-skills">Workflow skills</Tab>}
         </TabList>
         <TabPanel value="summary" className="ins-body">
           <dl className="ins-facts">
@@ -452,6 +455,28 @@ export function Inspector({
         {target.kind === "session" && (
           <TabPanel value="transcript" className="ins-body">
             <TranscriptPanel query={transcript} reload={reload} />
+          </TabPanel>
+        )}
+        {target.kind === "session" && (
+          <TabPanel value="skills" className="ins-body">
+            <SkillsPanel
+              selection={selection}
+              receipt={receipt}
+              group={group}
+              host={target.session.host}
+              session={target.session.sessionId}
+              reload={reload}
+            />
+          </TabPanel>
+        )}
+        {target.kind === "group" && issue && (
+          <TabPanel value="workflow-skills" className="ins-body">
+            <WorkflowSkillsPanel
+              issue={issue.key}
+              selection={selection}
+              receipt={receipt}
+              reload={reload}
+            />
           </TabPanel>
         )}
       </Tabs>
