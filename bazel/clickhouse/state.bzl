@@ -42,7 +42,7 @@ def _clickhouse_state_impl(ctx):
         execution_requirements = {"block-network": "1"},
         resource_set = _SERVER_RESOURCES[ctx.attr.memory],
         mnemonic = "ClickHouseState",
-        progress_message = "Migrating the event store for %{label}",
+        progress_message = "Backing up the migrated event store for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
 

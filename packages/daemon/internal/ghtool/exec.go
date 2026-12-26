@@ -154,7 +154,7 @@ func (a *Answer) runGH(ctx context.Context, argv []string, configDir string, bou
 }
 
 func RunCapped(ctx context.Context, cmd *exec.Cmd, name string, bounds config.AnswerBounds) Result {
-	procgroup.Configure(cmd)
+	killed := procgroup.Configure(cmd)
 	out := NewCappedOutput(bounds.GHOutputChars)
 	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
@@ -164,7 +164,7 @@ func RunCapped(ctx context.Context, cmd *exec.Cmd, name string, bounds config.An
 	}
 	output := out.String()
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+	case killed() && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		output += fmt.Sprintf("\n[stopped: %s ran past its %s bound (answers.bounds.gh_seconds)]", name, bounds.GHCall)
 	case end.Signal != "":
 		output += fmt.Sprintf("\n[%s was ended by %s]", name, end.Signal)
