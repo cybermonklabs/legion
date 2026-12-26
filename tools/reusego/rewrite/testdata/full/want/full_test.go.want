@@ -23,7 +23,7 @@ func TestTable(t *testing.T) {__legionrectest.Start(__legionRec_full, t); __legi
 		{name: "one", add: 1, want: 3},
 		{name: "two", add: 2, want: 4},
 	} {
-		__legionrectest.Run(t, tc.name, func(t *testing.T) {
+		__legionrectest.Run(t, tc.name, func(t *testing.T) {__legionRec_full.F(13); 
 			c := New(2)
 			c.Add(tc.add)
 			if got := c.Value(); got != tc.want {
@@ -39,13 +39,13 @@ func TestBlank(__legionTesting *testing.T) {__legionrectest.Start(__legionRec_fu
 
 func BenchmarkValue(b *testing.B) {__legionRec_full.F(16); 
 	for b.Loop() {
-		b.Run("value", func(b *testing.B) { New(2).Value() })
+		b.Run("value", func(b *testing.B) {__legionRec_full.F(16);  New(2).Value() })
 	}
 }
 
 func FuzzAdd(f *testing.F) {__legionrectest.Start(__legionRec_full, f); __legionRec_full.F(17); 
 	f.Add(1)
-	f.Fuzz(func(t *testing.T, n int) {
+	f.Fuzz(func(t *testing.T, n int) {__legionRec_full.F(17); 
 		c := New(0)
 		c.Add(n)
 		if c.Value() != n {

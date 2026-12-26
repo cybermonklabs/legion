@@ -139,6 +139,55 @@
           "hash": "b2d7781064993596988e359b2b226dddb7d051a7fce5db32b724a18106082173",
           "file": "full_test.go",
           "line": 57
+        },
+        {
+          "index": 19,
+          "id": "example.com/legion/full.Handler",
+          "hash": "37f0aef04dd1286c4152aaf8aeb91fe8ac28e1db8e61892d3e950c3993f5c4eb",
+          "file": "literals.go",
+          "line": 6
+        },
+        {
+          "index": 20,
+          "id": "example.com/legion/full.first",
+          "hash": "d3e9f577c344c4c6e9924554e7cad899208d03f9c7c9dca0d3d4b7ced22602e9",
+          "file": "literals.go",
+          "line": 14
+        },
+        {
+          "index": 21,
+          "id": "example.com/legion/full.second",
+          "hash": "8a281f007074750bd2a139a3962993cc7bd14046d5b520ffc778c7aa824ec624",
+          "file": "literals.go",
+          "line": 14
+        },
+        {
+          "index": 22,
+          "id": "example.com/legion/full.paired",
+          "hash": "23586ba61b6c3a828716cadd4966f98d1c4e63eef16b385a7bf183218fc09ce9",
+          "file": "literals.go",
+          "line": 16
+        },
+        {
+          "index": 23,
+          "id": "example.com/legion/full._#literals.go#0",
+          "hash": "649f55112798726b7dda7f337048921a7f3eceb670a4903649ab1812dda554b9",
+          "file": "literals.go",
+          "line": 17
+        },
+        {
+          "index": 24,
+          "id": "example.com/legion/full.pair",
+          "hash": "ecd278ec29639b4e9684bd0cddc044f202f5808e0cccd06d8344a2e605dfb16a",
+          "file": "literals.go",
+          "line": 20
+        },
+        {
+          "index": 25,
+          "id": "example.com/legion/full.Sort",
+          "hash": "9096ea6db1c92ed080313ad607734e135765107b2dc5fb10a7380a06e0c19b5d",
+          "file": "literals.go",
+          "line": 29
         }
       ]
     },
@@ -239,6 +288,12 @@
       "file": "full_test.go",
       "line": 57,
       "reason": "example"
+    },
+    {
+      "name": "tight",
+      "file": "literals.go",
+      "line": 35,
+      "reason": "//go:nosplit"
     }
   ],
   "unintercepted": [

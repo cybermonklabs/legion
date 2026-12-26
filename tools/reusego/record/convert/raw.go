@@ -102,14 +102,14 @@ func readFile(path string) (*rawFile, error) {
 func (f *rawFile) take(line []byte, number int) {
 	var raw rawLine
 	if err := json.Unmarshal(line, &raw); err != nil {
-		f.lose("line %d does not parse (%v)", number, err)
+		f.lose("line %d does not parse", number)
 		return
 	}
 	ids, err := decodeIDs(raw.IDs)
 	switch raw.Kind {
 	case "pkg":
 		if len(raw.Decls) != len(raw.Hashes) {
-			f.fault("line %d gives %s %d declarations and %d hashes", number, raw.Path, len(raw.Decls), len(raw.Hashes))
+			f.fault("line %d gives a package %d declarations and %d hashes", number, len(raw.Decls), len(raw.Hashes))
 			return
 		}
 		if raw.Skipped > 0 {
@@ -120,8 +120,15 @@ func (f *rawFile) take(line []byte, number int) {
 		}
 	case "test":
 		result, known := results[raw.Result]
-		if len(raw.Parts) == 0 || slices.Contains(raw.Parts, "") || !known {
-			f.lose("line %d gives the test %q the result %q", number, raw.Parts, raw.Result)
+		switch {
+		case len(raw.Parts) == 0:
+			f.lose("line %d gives a test no name", number)
+			return
+		case slices.Contains(raw.Parts, ""):
+			f.lose("line %d gives a test a name with an empty part", number)
+			return
+		case !known:
+			f.lose("line %d gives a test an unknown result", number)
 			return
 		}
 		test := testLine{test: testName{pkg: raw.Package, key: strings.Join(raw.Parts, "\x00")}, parts: raw.Parts, result: result, ids: ids}
@@ -135,7 +142,7 @@ func (f *rawFile) take(line []byte, number int) {
 		}
 		f.shared = append(f.shared, ids...)
 	default:
-		f.lose("line %d is of the unknown kind %q", number, raw.Kind)
+		f.lose("line %d is of an unknown kind", number)
 	}
 }
 

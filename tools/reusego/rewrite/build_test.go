@@ -5,6 +5,9 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,8 +69,12 @@ func fixtureModule(t *testing.T) string {
 	write(t, module, "go.mod", "module example.com/legion\n\ngo 1.27\n\nrequire github.com/sjawhar/legion/tools v0.0.0\n\nreplace github.com/sjawhar/legion/tools => ./hooks\n")
 
 	out := filepath.Join(module, "run")
-	library := Options{ImportPath: runPath, Var: "lib", Out: out, Files: []string{filepath.Join("testdata", "run", "run.go")}}
+	library := Options{ImportPath: runPath, Var: "lib", Out: out, Files: []string{
+		filepath.Join("testdata", "run", "literals.go"),
+		filepath.Join("testdata", "run", "run.go"),
+	}}
 	test := Options{ImportPath: runPath, Var: "test", Out: out, External: true, Files: []string{
+		filepath.Join("testdata", "run", "literals_test.go"),
 		filepath.Join("testdata", "run", "run_test.go"),
 		filepath.Join("testdata", "run", "run_x_test.go"),
 	}}
@@ -175,6 +182,54 @@ func goTool(t *testing.T, module, raw string, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+// The rewriter marks the body of each function declaration and of each function literal. Those are
+// all the code there is while no other node of go/ast holds a statement and is none itself, which a
+// release of Go can change.
+func TestOnlyAFunctionAndALiteralHoldStatementsAndAreNone(t *testing.T) {
+	root, err := goTool(t, t.TempDir(), "", "env", "GOROOT")
+	if err != nil {
+		t.Fatalf("go env GOROOT: %v\n%s", err, root)
+	}
+	nodes, err := parser.ParseFile(token.NewFileSet(), filepath.Join(strings.TrimSpace(string(root)), "src", "go", "ast", "ast.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement, structs := map[string]bool{"Stmt": true}, map[string]*ast.StructType{}
+	for _, d := range nodes.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			if d.Name.Name == "stmtNode" {
+				statement[receiverName(d.Recv)] = true
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if spec, ok := spec.(*ast.TypeSpec); ok {
+					if held, ok := spec.Type.(*ast.StructType); ok {
+						structs[spec.Name.Name] = held
+					}
+				}
+			}
+		}
+	}
+	var holders []string
+	for name, held := range structs {
+		holds := false
+		ast.Inspect(held, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && statement[id.Name] {
+				holds = true
+			}
+			return true
+		})
+		if holds && !statement[name] {
+			holders = append(holders, name)
+		}
+	}
+	slices.Sort(holders)
+	if want := []string{"FuncDecl", "FuncLit"}; !slices.Equal(holders, want) {
+		t.Fatalf("the nodes that hold a statement and are none are %q, and the rewriter marks %q", holders, want)
+	}
+}
+
 var elapsed = regexp.MustCompile(`\d+\.\d+s\b`)
 
 func TestARecordedRunReportsWhatTheSourcesAsWrittenReport(t *testing.T) {
@@ -225,6 +280,15 @@ func TestTheRewrittenFixtureBuildsRunsAndRecordsWhatItExecuted(t *testing.T) {
 		"TestMapped":     {runPath + ".Map", runPath + "_test.TestMapped", runPath + "_test.each"},
 		"TestMapped/one": {runPath + ".Map", runPath + "_test.TestMapped", runPath + "_test.each"},
 		"TestOrder":      {runPath + ".Order", runPath + ".Started", runPath + "_test.TestOrder"},
+
+		"TestLiteral":                      {runPath + ".Handler", runPath + ".TestLiteral", runPath + ".want"},
+		"TestLiteralInALiteral":            {runPath + ".Handlers", runPath + ".TestLiteralInALiteral", runPath + ".want"},
+		"TestLiteralOfTheSecondOfTwo":      {runPath + ".TestLiteralOfTheSecondOfTwo", runPath + ".first", runPath + ".second", runPath + ".want"},
+		"TestLiteralOfTheSecondOfTwoAlone": {runPath + ".TestLiteralOfTheSecondOfTwoAlone", runPath + ".second", runPath + ".want"},
+		"TestLiteralOfOneCallForTwo":       {runPath + ".TestLiteralOfOneCallForTwo", runPath + ".paired", runPath + ".want"},
+		"TestLiteralOfABlankVariable":      {runPath + ".TestLiteralOfABlankVariable", runPath + "._#literals.go#0", runPath + ".want"},
+		"TestInstalls":                     {runPath + ".Install", runPath + ".TestInstalls"},
+		"TestRunsWhatAnotherTestInstalled": {runPath + ".Install", runPath + ".Installed", runPath + ".TestRunsWhatAnotherTestInstalled", runPath + ".want"},
 	}
 	for name, ids := range want {
 		if got := tests[name]; !slices.Equal(got, ids) {

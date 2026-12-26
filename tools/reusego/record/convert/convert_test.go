@@ -268,13 +268,13 @@ func TestAFaultOfAFileLeavesEachOfItsRecordsIncomplete(t *testing.T) {
 	}{
 		"it ends mid-line":              {strings.TrimSuffix(testJSON(t, "TestCut", "pass", 1), "\"}\n"), "ends mid-line, at line 4", true},
 		"a line that does not parse":    {"{]\n", "line 4 does not parse", true},
-		"an unknown kind":               {"{\"kind\":\"bench\"}\n", `line 4 is of the unknown kind "bench"`, true},
-		"an unknown result":             {testJSON(t, "TestOdd", "odd", 1), `line 4 gives the test ["TestOdd"] the result "odd"`, true},
-		"a test with no name":           {testJSON(t, "", "pass", 1), `line 4 gives the test [] the result "pass"`, true},
-		"a test with an empty part":     {partsJSON(t, pkgPath, []string{"TestFoo", ""}, "pass", 1), `line 4 gives the test ["TestFoo" ""] the result "pass"`, true},
+		"an unknown kind":               {"{\"kind\":\"bench\"}\n", "line 4 is of an unknown kind", true},
+		"an unknown result":             {testJSON(t, "TestOdd", "odd", 1), "line 4 gives a test an unknown result", true},
+		"a test with no name":           {testJSON(t, "", "pass", 1), "line 4 gives a test no name", true},
+		"a test with an empty part":     {partsJSON(t, pkgPath, []string{"TestFoo", ""}, "pass", 1), "line 4 gives a test a name with an empty part", true},
 		"a package that holds a hole":   {holesJSON(t, 9, "example.com/holes", 2), "runs 2 declarations of example.com/holes that carry no mark", false},
 		"two packages at one index":     {pkgJSON(t, 1, "example.com/other", start), "gives declaration 1 to both " + pkgPath + " and example.com/other", false},
-		"fewer hashes than names":       {rawJSON(t, map[string]any{"kind": "pkg", "base": 9, "path": "p", "decls": []string{"p.F"}}), "line 4 gives p 1 declarations and 0 hashes", false},
+		"fewer hashes than names":       {rawJSON(t, map[string]any{"kind": "pkg", "base": 9, "path": "p", "decls": []string{"p.F"}}), "line 4 gives a package 1 declarations and 0 hashes", false},
 		"an unnamed mark outside tests": {unattributedJSON(t, 7), "marks declaration 7 outside every test, and no package line names it", false},
 		"undecodable marks outside tests": {
 			rawJSON(t, map[string]any{"kind": "unattributed", "ids": "!"}), "line 4 holds marks that do not decode", false,
@@ -296,6 +296,35 @@ func TestAFaultOfAFileLeavesEachOfItsRecordsIncomplete(t *testing.T) {
 			}
 			wantRecord(t, store, unitIn(pkgPath, "TestFoo"), false, combine)
 			wantRecord(t, store, unitIn(pkgPath, "TestBar"), true, readAll)
+		})
+	}
+}
+
+// What the converter says goes to the log and the summary of a public run, and a damaged raw file can
+// hold anything, so a fault names the line and what is wrong with it.
+func TestNoFaultQuotesWhatTheRawFileHolds(t *testing.T) {
+	t.Parallel()
+	const planted = "5319008"
+	for name, line := range map[string]string{
+		"text that does not parse":    planted + "x\n",
+		"a number of the wrong type":  `{"kind":"pkg","base":` + planted + `.5}` + "\n",
+		"an unknown kind":             `{"kind":"` + planted + `"}` + "\n",
+		"an unknown result":           testJSON(t, "TestFoo", planted, 0),
+		"a name with an empty part":   partsJSON(t, pkgPath, []string{planted, ""}, "pass", 0),
+		"fewer hashes than names":     rawJSON(t, map[string]any{"kind": "pkg", "base": 9, "path": planted, "decls": []string{planted}}),
+		"marks that do not decode":    rawJSON(t, map[string]any{"kind": "unattributed", "ids": planted + "!"}),
+		"a line that is cut mid-text": `{"kind":"` + planted,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeRaw(t, t.TempDir(), "1.jsonl", twoPackages(t), testJSON(t, "TestBar", "pass", 0), line)
+			_, said, err := convertWith(t, options(), everyKindCloses, path)
+			if err != nil {
+				said += err.Error()
+			}
+			said = strings.ReplaceAll(said, path, "")
+			if !strings.Contains(said, "line 4") || strings.Contains(said, planted) {
+				t.Fatalf("the conversion said %q, want it to name line 4 and quote nothing of it", said)
+			}
 		})
 	}
 }

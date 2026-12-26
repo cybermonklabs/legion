@@ -10,7 +10,8 @@
 // No record this converter writes today can be reused, by design. A record is complete only where
 // it names every input that affects the run, and the answers of today do not: each is the hash of
 // a declaration's own syntax, which stays as it is when a constant, a type or a struct field the
-// declaration refers to moves. ClosesOverReferences holds that rule. Under it a record is complete
+// declaration refers to moves, and none says what the initializers that ran before any test hold.
+// ClosesOverReferences holds that rule. Under it a record is complete
 // where its raw file was read whole, each mark names a declaration of a package line, the test
 // line names its package, and the run holds one test line of the test. A record that misses one of
 // those is written with Complete false, and the notes name the cause; they do not repeat the rule

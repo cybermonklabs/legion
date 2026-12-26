@@ -1,7 +1,8 @@
 // Package rechook records which declarations each test of a process ran.
 //
 // A rewritten package registers its declaration table with [Package] and calls [Pkg.F] at the
-// start of every declaration the table names. A test wrapper opens a record around each test and
+// start of each body of every declaration the table names: the function's own, and that of each
+// function literal written in it. A test wrapper opens a record around each test and
 // subtest with [Enter]. A mark lands in the record the goroutine's profile label holds, and the
 // runtime gives a new goroutine the label of the goroutine that started it, so work a test starts
 // is in the test's record and work started before it is not.
