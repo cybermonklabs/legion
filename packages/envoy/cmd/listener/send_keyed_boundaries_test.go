@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -257,17 +259,167 @@ func TestStoredCopyFailuresKeepTheirDiagnosticsServerSide(t *testing.T) {
 		}
 	}
 	t.Run("control_late_forward_preserves_its_diagnostic", func(t *testing.T) {
-		const cause = "the late forward's withdrawal could not be read"
+		const role = "late-frame-diagnostic"
+		frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "late-frame-key")
+		frame.IssuedAt = time.Unix(1_800_000_000, 0).UnixMilli()
+		stored := bus.StoredMessage{Sequence: 11, Time: time.Unix(1_800_000_000, 0).Add(time.Hour)}
+		withdrawn, err := lateFrameWithdrawn(t.Context(), listenerDeliveryHandlerConfig{edge: &edgeGrant{}}, frame, stored, role)
+		if withdrawn || !errors.Is(err, errLateFrameUnsettled) || errors.Is(err, errStoredCopyUnread) {
+			t.Fatalf("settle the edge listener's late frame = (%t, %v); want a late-frame settlement refusal, not a stored-copy read failure", withdrawn, err)
+		}
+		var logs strings.Builder
+		record := &requestRecord{logger: logging.NewWithWriter("test", &logs), line: "listener publish", laneKey: "topic", item: &frame}
 		response := httptest.NewRecorder()
-		writeBusUnavailable(response, fmt.Errorf("%w: %s", errLateFrameUnsettled, cause))
+		record.refuseBusUnavailable(response, err)
 		var refusal listenerwire.APIError
 		if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
 			t.Fatal(err)
 		}
-		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" || refusal.Code != listenerwire.CodeMaybeStored || !strings.Contains(refusal.Error, cause) {
-			t.Errorf("late-forward refusal lost its distinct diagnostic or uncertainty: %d %s, Retry-After %q", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
+		if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" || refusal.Code != listenerwire.CodeMaybeStored ||
+			!strings.HasPrefix(refusal.Error, lateFrameUnsettledPrefix+": ") || strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix+": ") ||
+			!strings.Contains(refusal.Error, "sequence 11") || !strings.Contains(refusal.Error, role) {
+			t.Errorf("late-frame settlement refusal lost its branch-specific diagnostic or uncertainty: %d %s, Retry-After %q", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
+		}
+		if lines := linesIn(logs.String(), "listener publish", nil); len(lines) != 1 || lines[0]["outcome"] != string(outcomeLateFrameUnsettled) || lines[0]["sender"] != nil {
+			t.Errorf("late-frame settlement refusal wrote request records %v; want one uncharged forward_unsettled outcome", lines)
 		}
 	})
+}
+
+func TestALateForwardStoredCopyMismatchKeepsItsDiagnosticServerSide(t *testing.T) {
+	for _, visibility := range []string{"shown_holder", "hidden_holder"} {
+		for _, row := range []struct {
+			name      string
+			different bool
+			late      bool
+		}{
+			{name: "same_raw_key_late_ack_control", late: true},
+			{name: "different_raw_key_timely_ack_control", different: true},
+			{name: "different_raw_key_late_ack", different: true, late: true},
+		} {
+			t.Run(visibility+"/"+row.name, func(t *testing.T) {
+				rig, _ := newLateForwardRig(t)
+				const role = "stored-copy-late-forward"
+				const holder = "ses_stored_copy_late_holder"
+				const storedKey = "late-forward:another-senders private-key"
+				const payload = "the earlier sender's private role message"
+				subject := contracts.LegacyAgentSubject(holder)
+				item := newEnvelope("agent", contracts.RoleTopicPrefix+role, "the current sender's role message")
+				item.SourceSession = "ses_stored_copy_late_current_sender"
+				item.DedupeKey = storedKey
+				if row.different {
+					item.DedupeKey = "late-forward:another-senders\nprivate-key"
+				}
+				response := httptest.NewRecorder()
+				record := &requestRecord{
+					logger: rig.cfg().logger, line: "listener publish", route: publishRoute,
+					requestID: row.name, laneKey: "topic", lane: item.Topic, item: &item,
+					charge: &senderCharge{sender: item.SourceSession},
+				}
+				shown := roles.Resolution{State: roles.Live, Holder: holder}
+				if visibility == "hidden_holder" {
+					shown = roles.Resolution{State: roles.Unclaimed}
+				}
+				send := &roleSend{
+					w: response, record: record, d: rig.deps, ctx: t.Context(), item: item,
+					role: role, holder: holder, shown: shown, arrived: time.Now(), attempts: 1,
+				}
+				forwarded := send.forwarded()
+				earlier := newEnvelope("agent", item.Topic, payload)
+				earlier.SourceSession = "ses_stored_copy_late_earlier_sender"
+				earlier.DedupeKey = roleForwardDedupePrefix + storedKey
+				if earlier.EventID == forwarded.EventID || earlier.SourceSession == forwarded.SourceSession {
+					t.Fatal("the stored and requested frames must belong to different events and senders")
+				}
+				resolvedAt := rig.clock.Now()
+				first, err := rig.harness.client.PublishStoredAck(rig.ctx, subject, earlier, bus.KeyedMsgID(earlier, subject))
+				if err != nil || first.Duplicate || first.Sequence == 0 {
+					t.Fatalf("store the earlier sender's frame = (%+v, %v); want a new stored sequence", first, err)
+				}
+				msgID := bus.KeyedMsgID(forwarded, subject)
+				duplicate, err := rig.harness.client.PublishStoredAck(rig.ctx, subject, forwarded, msgID)
+				if err != nil || !duplicate.Duplicate || duplicate.Sequence != first.Sequence {
+					t.Fatalf("publish the current sender's frame = (%+v, %v); want the stream's duplicate at sequence %d", duplicate, err, first.Sequence)
+				}
+				before, err := rig.harness.client.NextStoredMessage(rig.ctx, subject, first.Sequence)
+				if err != nil {
+					t.Fatalf("read the earlier sender's stored frame: %v", err)
+				}
+				var held contracts.Envelope
+				if err := json.Unmarshal(before.Data, &held); err != nil {
+					t.Fatalf("decode the earlier sender's stored frame: %v", err)
+				}
+				if before.Sequence != first.Sequence || before.Subject != subject || held.DedupeKey != earlier.DedupeKey ||
+					held.EventID != earlier.EventID || held.SourceSession != earlier.SourceSession || held.Payload != payload || held.PayloadSummary != payload {
+					t.Fatalf("the duplicate did not preserve the earlier sender's raw frame: stored %+v, envelope %+v", before, held)
+				}
+				if different := held.DedupeKey != forwarded.DedupeKey; different != row.different {
+					t.Fatalf("stored and requested raw keys differ = %t; want %t", different, row.different)
+				}
+				if row.late {
+					rig.clock.advance(56 * time.Minute)
+				}
+				if late := roles.ForwardStoredTooLate(resolvedAt, rig.cfg().now(), listenerSendRequestBudget); late != row.late {
+					t.Fatalf("acknowledgement past the forward fence = %t; want %t", late, row.late)
+				}
+				ack := bus.StoredAck{Sequence: duplicate.Sequence, Duplicate: duplicate.Duplicate, Resent: true}
+				record.charge.stored()
+				t.Logf("boundary inputs: NATS returned %+v; answeredLateForward receives %+v with supplied Resent and rig-clock lateness %t; no reconnect or HTTP ingress is driven", duplicate, ack, row.late)
+				answered, past := send.answeredLateForward(t.Context(), resolvedAt, forwarded, msgID, ack)
+				wantAnswered := row.different && row.late
+				if answered != wantAnswered || past != nil {
+					t.Fatalf("late-forward boundary = (answered %t, past %+v); want answered %t and no withdrawal", answered, past, wantAnswered)
+				}
+				lines := linesIn(rig.harness.logs.String(), "listener publish", map[string]any{"request_id": row.name})
+				deliveries := linesIn(rig.harness.logs.String(), "listener publish role send", map[string]any{"event_id": item.EventID})
+				if !wantAnswered {
+					if record.logged || response.Body.Len() != 0 || len(lines) != 0 || len(deliveries) != 0 {
+						t.Errorf("control wrote a boundary refusal or outcome: body %q, records %v, deliveries %v", response.Body.String(), lines, deliveries)
+					}
+				} else {
+					var refusal listenerwire.APIError
+					if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
+						t.Fatalf("decode the late-forward refusal %q: %v", response.Body.String(), err)
+					}
+					if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != "1" ||
+						refusal.Code != listenerwire.CodeMaybeStored || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix+": ") {
+						t.Errorf("late-forward stored-copy refusal = %d %s, Retry-After %q; want generic stored-copy text, 503, maybe_stored and Retry-After 1", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
+					}
+					for _, private := range []string{earlier.DedupeKey, subject, payload, earlier.EventID, earlier.SourceSession} {
+						if strings.Contains(response.Body.String(), private) {
+							t.Errorf("late-forward stored-copy refusal exposes %q: %s", private, response.Body.String())
+						}
+					}
+					if len(lines) != 1 || lines[0]["status"] != float64(http.StatusServiceUnavailable) ||
+						lines[0]["outcome"] != string(outcomeStoredCopyUnreadable) || lines[0]["sender"] != item.SourceSession {
+						t.Errorf("late-forward stored-copy refusal changed request accounting: %v; want one charged stored_copy_unreadable 503", lines)
+					}
+					diagnosed := false
+					for raw := range strings.SplitSeq(rig.harness.logs.String(), "\n") {
+						var line map[string]any
+						if json.Unmarshal([]byte(raw), &line) != nil {
+							continue
+						}
+						cause, _ := line["error"].(string)
+						diagnosed = diagnosed || strings.Contains(cause, subject) && strings.Contains(cause, earlier.DedupeKey) && strings.Contains(cause, "holds dedupe key")
+					}
+					if !diagnosed {
+						t.Errorf("the server lost the stored subject and raw-key mismatch diagnostic:\n%s", rig.harness.logs.String())
+					}
+					if len(deliveries) != 1 || deliveries[0]["reason"] != string(sendDeliveryFailed) || deliveries[0]["attempts"] != float64(1) {
+						t.Errorf("late-forward refusal changed delivery accounting: %v; want one failed delivery after one attempt", deliveries)
+					}
+				}
+				after, err := rig.harness.client.NextStoredMessage(rig.ctx, subject, first.Sequence)
+				if err != nil || after.Sequence != before.Sequence || after.Subject != before.Subject || !after.Time.Equal(before.Time) || !bytes.Equal(after.Data, before.Data) {
+					t.Errorf("late-forward boundary changed the stored frame: before %+v, after %+v, error %v", before, after, err)
+				}
+				if after := rig.stored(subject); len(after) != 1 {
+					t.Errorf("late-forward boundary left %d frames on %s; want the earlier sender's one unchanged frame", len(after), subject)
+				}
+			})
+		}
+	}
 }
 
 func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {

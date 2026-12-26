@@ -67,7 +67,11 @@ type inProcessRig struct {
 
 func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 	t.Helper()
-	cluster := testnats.StartCluster(t, 3)
+	return newInProcessRigOn(t, testnats.StartCluster(t, 3), options...)
+}
+
+func newInProcessRigOn(t *testing.T, cluster *testnats.Cluster, options ...bus.ConnectOption) *inProcessRig {
+	t.Helper()
 	owner, err := bus.ConnectOwningStream(cluster.URLs(), append([]bus.ConnectOption{bus.WithReplicas(3)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener that creates the three-copy stream: %v", err)
@@ -670,6 +674,236 @@ func TestAKeyedHandoffLookupRetainsAnEarlierBuildsInProcessUncertainty(t *testin
 				}
 				if count, _, err := heard.Pending(); err != nil || count != 0 {
 					t.Errorf("the resend made %d additional handoff publishes (%v); want none", count, err)
+				}
+			})
+		}
+	}
+}
+
+func TestAKeyedLookupKeepsEarlierInProcessEvidenceAfterItsGrantIsRevoked(t *testing.T) {
+	for _, path := range []string{"current_keyed_lookup", "compatibility_handoff_lookup"} {
+		for _, positive := range []bool{false, true} {
+			mode := "initial_denial_control"
+			if positive {
+				mode = "positive_then_denied"
+			}
+			t.Run(path+"/"+mode, func(t *testing.T) {
+				const target = handoffAgent
+				const sender = "ses_keyed_grant_resender"
+				const key = "keyed-grant-revoked"
+				const inbox = "_INBOX.keyed_grant_resender"
+				subject := contracts.LegacyAgentSubject(target)
+				lane := bus.ExceptionTopicPrefix + subject
+				seed, user := testnats.User(t)
+				_, admin := testnats.User(t)
+				config := func(denied bool) string {
+					permissions := ""
+					if denied {
+						permissions = fmt.Sprintf(", permissions: {publish: {deny: [%q]}}", lane)
+					}
+					return "trace: true\n" + nkeyAuthorization(t, admin, fmt.Sprintf("{nkey: %q%s}", user, permissions))
+				}
+				cluster := testnats.StartClusterConfig(t, 3, config(false))
+				rig := newInProcessRigOn(t, cluster)
+				client, err := bus.ConnectOwningStream([]string{cluster.Servers[rig.leader].URL()},
+					bus.WithReplicas(3), bus.WithEnvironment(testnats.SeedOnly(seed)),
+					bus.WithInboxPrefix(inbox), bus.WithPublishAcknowledgementClock(heldSendClock{}))
+				if err != nil {
+					t.Fatalf("connect the resender under its standing grant: %v", err)
+				}
+				t.Cleanup(client.Close)
+				cid, err := client.Conn.GetClientID()
+				if err != nil {
+					t.Fatalf("read the standing connection's id: %v", err)
+				}
+				resender := *rig
+				deps := *rig.d
+				deps.client = client
+				resender.d = &deps
+				useDispatchPrincipal(resender.d, rigDispatchPrincipal)
+				resender.d.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
+				item := contracts.AgentSendEnvelope(target, key, contracts.Message{
+					Source: "agent", SourceSession: sender, Text: "the earlier pending proposal",
+				})
+				pendingSubject, pendingID := subject, keyedSendMsgID(item, key)
+				pendingData, err := json.Marshal(item)
+				if err != nil {
+					t.Fatalf("encode the earlier proposal: %v", err)
+				}
+				lookupNumber := int32(1)
+				if path == "compatibility_handoff_lookup" {
+					handoff := rig.stoppedAgentHandoff(t)
+					handoff.client = client
+					resender.d.handoff = handoff
+					pendingSubject = listenerwire.LegionHandoffSubject("infra", target)
+					pendingID = "legion.handoff." + bus.MsgIDKey(item).String() + ":" + pendingSubject
+					lookupNumber = 2
+					handoffData, err := json.Marshal(listenerwire.LegionHandoff{
+						OriginalTopic: item.Topic, TargetSession: target, RoleToken: "legion-infra-infra-204-implementer",
+						Project: "infra", Envelope: item,
+					})
+					if err != nil {
+						t.Fatalf("encode the earlier build's handoff: %v", err)
+					}
+					pendingData = handoffData
+				} else if err := rig.harness.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+					t.Fatalf("register the current lookup's target: %v", err)
+				}
+				revoke := func() {
+					t.Helper()
+					if err := cluster.ReloadMember(t, rig.leader, config(true)); err != nil {
+						t.Fatalf("revoke the standing connection's lookup grant: %v", err)
+					}
+				}
+				hold := &sendHold{clock: clocktest.New(time.Now())}
+				lookupAnswered := make(chan struct{}, 1)
+				resume := make(chan struct{}, 1)
+				defer close(resume)
+				gateCtx := testwait.Context(t)
+				hold.ended = func(n int32) {
+					if positive && n == lookupNumber {
+						lookupAnswered <- struct{}{}
+					}
+					if !positive && path == "compatibility_handoff_lookup" && n == 1 {
+						lookupAnswered <- struct{}{}
+						select {
+						case <-resume:
+						case <-gateCtx.Done():
+						}
+					}
+				}
+				if !positive && path == "current_keyed_lookup" {
+					revoke()
+				}
+				heard := rig.hear(t, pendingSubject)
+				lookups := rig.hear(t, lane)
+				replies := rig.hear(t, inbox+".>")
+				var earlier <-chan error
+				thaw := func() {}
+				if positive {
+					rig.requireLeader(t)
+					thaw = cluster.FreezeRoutes(t)
+					defer thaw()
+					finished := make(chan error, 1)
+					earlier = finished
+					earlierCtx := context.WithValue(testwait.Context(t), sendHoldKey{}, &sendHold{clock: clocktest.New(time.Now())})
+					go func() {
+						_, err := rig.d.client.PublishRetained(earlierCtx, pendingSubject, pendingData, pendingID)
+						finished <- err
+					}()
+					first := awaitHanded(t, heard, 1)[0]
+					if first.Header.Get(natsgo.MsgIdHdr) != pendingID {
+						t.Fatalf("earlier proposal id = %q; want %q", first.Header.Get(natsgo.MsgIdHdr), pendingID)
+					}
+				}
+				ctx, cancel := hold.clock.WithTimeout(testwait.Context(t), listenerSendRequestBudget)
+				defer cancel()
+				ctx = context.WithValue(ctx, sendHoldKey{}, hold)
+				request := readingKeyTaken(postJSON(sendRoute, sendBody(map[string]any{
+					"target_session": target, "source": "agent", "source_session": sender,
+					"message": "retry the pending key without publishing again", "idempotency_key": key,
+				}))).WithContext(withVerifiedPrincipal(ctx, rigDispatchPrincipal))
+				answers := make(chan *httptest.ResponseRecorder, 1)
+				go func() { answers <- keyedBoundaryServe(sendHandler(resender.d, resender.logger), request) }()
+				if !positive && path == "compatibility_handoff_lookup" {
+					testwait.Receive(t, "the current-id lookup to answer before the first compatibility lookup", lookupAnswered)
+					revoke()
+					resume <- struct{}{}
+				}
+				if positive {
+					for n := int32(1); n <= lookupNumber; n++ {
+						lookup := awaitHanded(t, lookups, 1)[0]
+						wantID := keyedSendMsgID(item, key)
+						if n == lookupNumber {
+							wantID = pendingID
+						}
+						if lookup.Header.Get(natsgo.MsgIdHdr) != wantID || len(lookup.Data) != 0 || lookup.Header.Get(natsgo.MsgRollup) == "" {
+							t.Fatalf("lookup %d = id %q, body %q, rollup %q; want body-free lookup of %q", n, lookup.Header.Get(natsgo.MsgIdHdr), lookup.Data, lookup.Header.Get(natsgo.MsgRollup), wantID)
+						}
+						reply := nextInProcessMessage(t, replies, "the stream's lookup verdict")
+						for reply.Subject != lookup.Reply {
+							reply = nextInProcessMessage(t, replies, "the verdict on the lookup's exact reply subject "+lookup.Reply)
+						}
+						var verdict struct {
+							Error *natsgo.APIError `json:"error"`
+						}
+						if err := json.Unmarshal(reply.Data, &verdict); err != nil {
+							t.Fatalf("decode lookup %d verdict %q: %v", n, reply.Data, err)
+						}
+						if n == lookupNumber && (verdict.Error == nil || verdict.Error.ErrorCode != 10158) {
+							t.Fatalf("the pending lookup verdict = %s; want the stream's duplicate-in-process error 10158", reply.Data)
+						}
+						if n < lookupNumber && (verdict.Error == nil || verdict.Error.ErrorCode != 10111) {
+							t.Fatalf("the current-id lookup verdict = %s; want absent-id rollup refusal 10111 before the compatibility lookup", reply.Data)
+						}
+					}
+					testwait.Receive(t, "the resender to consume the positive in-process verdict", lookupAnswered)
+					revoke()
+				}
+				response := testwait.Receive(t, "the keyed resend to answer after its grant is denied", answers)
+				newCID, err := client.Conn.GetClientID()
+				if err != nil || newCID != cid {
+					t.Errorf("connection after revocation = %d (%v); want the original standing connection %d", newCID, err, cid)
+				}
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
+					t.Fatalf("decode the keyed lookup refusal %q: %v", response.Body.String(), err)
+				}
+				wantStatus, wantOutcome := http.StatusForbidden, "publish_denied free"
+				if positive {
+					wantStatus, wantOutcome = http.StatusServiceUnavailable, "earlier_attempt_in_process free"
+					if response.Header().Get("Retry-After") != "1" || refusal.Code != listenerwire.CodeMaybeStored || !strings.HasPrefix(refusal.Error, earlierAttemptInProcessPrefix+": ") {
+						t.Errorf("positive-then-denied lookup = %d %s, Retry-After %q; want earlier-attempt uncertainty, maybe_stored and Retry-After 1", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
+					}
+				} else if response.Header().Get("Retry-After") != "" || refusal.Code != "" || !strings.HasPrefix(refusal.Error, listenerwire.PublishDeniedPrefix+": ") {
+					t.Errorf("initial denial = %d %s, Retry-After %q; want the unchanged publish-denied refusal without uncertainty or a retry header", response.Code, response.Body.String(), response.Header().Get("Retry-After"))
+				}
+				if response.Code != wantStatus {
+					t.Errorf("keyed lookup status = %d %s; want %d", response.Code, response.Body.String(), wantStatus)
+				}
+				rig.requireOutcomes(t, inProcessPath{route: sendRoute}, sender, wantOutcome)
+				refund, limited := resender.d.senderLimit.take(httptest.NewRequest(http.MethodPost, sendRoute, nil), item)
+				if limited != nil {
+					t.Errorf("the lookup consumed its sender's one publication charge: %+v", limited)
+				} else {
+					refund.settle()
+				}
+				if !strings.Contains(refusal.Error, bus.ErrPublishDenied.Error()) {
+					t.Errorf("the terminal lookup did not retain its actual publish denial: %s", response.Body.String())
+				}
+				connection := fmt.Sprintf(" cid:%d ", cid)
+				violation := fmt.Sprintf(`->> [-ERR Permissions Violation for Publish to %q]`, lane)
+				refused := false
+				for raw := range strings.SplitSeq(cluster.Servers[rig.leader].Log(), "\n") {
+					refused = refused || strings.Contains(raw, connection) && strings.Contains(raw, violation)
+				}
+				if !refused {
+					t.Errorf("the server trace has no denial of %s on standing connection %d", lane, cid)
+				}
+				thaw()
+				wantCopies := uint64(0)
+				if positive {
+					if err := testwait.Receive(t, "the earlier proposal to store after thaw", earlier); err != nil {
+						t.Fatalf("the earlier proposal failed after thaw: %v", err)
+					}
+					wantCopies = 1
+				}
+				if count := rig.copies(t, testwait.Context(t), pendingSubject); count != wantCopies {
+					t.Errorf("the stream holds %d copies on %s; want %d", count, pendingSubject, wantCopies)
+				}
+				if path == "compatibility_handoff_lookup" {
+					if count := rig.copies(t, testwait.Context(t), subject); count != 0 {
+						t.Errorf("the resend stored %d session copies beside its compatibility lookup; want none", count)
+					}
+				}
+				if count := rig.copies(t, testwait.Context(t), lane); count != 0 {
+					t.Errorf("the lookups stored %d exception-lane copies; want none", count)
+				}
+				if err := rig.watch.FlushWithContext(testwait.Context(t)); err != nil {
+					t.Fatalf("flush the publish observer: %v", err)
+				}
+				if count, _, err := heard.Pending(); err != nil || count != 0 {
+					t.Errorf("the resend made %d additional message publishes (%v); want none", count, err)
 				}
 			})
 		}

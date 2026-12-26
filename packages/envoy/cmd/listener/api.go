@@ -216,12 +216,13 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	case errors.Is(err, errStoredCopyUnread):
 		return writeRetryableStoredError(w, storedCopyUnreadablePrefix+": try the same request again", mayHaveStored(err))
 	}
-	if errors.Is(err, bus.ErrPublishDenied) {
+	inProcess := earlierAttemptInProcess(err)
+	if errors.Is(err, bus.ErrPublishDenied) && !inProcess {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
 	lookupFailed := errors.Is(err, errKeyedLookupFailed)
-	stored, full, inProcess := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull), earlierAttemptInProcess(err)
+	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull)
 	prefix := busUnansweredPrefix
 	switch {
 	case full:

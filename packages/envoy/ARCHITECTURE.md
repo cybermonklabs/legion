@@ -161,12 +161,13 @@ The three share one module, which pins their dependency versions, and one image;
   While the lane is not captured, a keyed send makes no lookup and its hand-off takes the earlier build's subject-specific id in that namespace, so the key is deduplicated as an earlier build using that namespace deduplicates it.
   A retry stores a second hand-off on the same subject in two cases alone: an earlier build serves the retry of a key this build handed off, during the rollout that first brings this build or a rollback below it, though not in the other order; or a narrowing of the deployed stream takes the lane after this build handed the key off (`docs/architecture.md`, "Session state").
   A rollout between two builds that both carry this rule stores none, and the daemon's answer loop, the reader of a hand-off subject, records a question once for its project, identity and role token, where an Envoy message's identity is its envelope's dedupe key and a Dispatch message's is Dispatch's own, so a second hand-off stored for a key delivers once.
-  Both keyed-ID lookups retry only `bus.ErrDuplicateInProcess` through `publishPastInProcess`, every 50 ms within the existing request deadline.
+  Both keyed-ID lookups retry only `bus.ErrDuplicateInProcess` within the existing request deadline.
   The retries remain body-free lookups and acquire no publication charge or new budget.
-  A lookup that cannot settle after that positive earlier-attempt evidence answers `503` with `maybe_stored` and the earlier-attempt prefix and outcome.
-  An unanswered lookup without that evidence remains not-sent, and a denied lookup keeps its `403`.
-  An unreadable stored copy returns generic client text under its existing prefix, status and uncertainty code, with the full cause on its single server request record.
-  Late-forward errors keep their separate diagnostic text.
+  A lookup that cannot settle after that positive earlier-attempt evidence answers `503` with `maybe_stored` and the earlier-attempt prefix and outcome, even when a later lookup is denied.
+  Without that evidence, an unanswered lookup remains not-sent and a denied lookup keeps its `403`.
+  An unreadable stored copy returns generic client text under its existing prefix, status and uncertainty code, with the full cause in the server log.
+  When the answer hides a holder, a separate warning retains the full cause and the request record keeps safe text.
+  Late-frame settlement errors keep their separate diagnostic text.
 
 - A session's interest row is deleted only once the session is gone, save a row this build cannot decode, which a removal of every topic deletes: a removal that empties a row stores it with no topics.
   Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.

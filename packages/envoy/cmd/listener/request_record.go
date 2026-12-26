@@ -187,10 +187,10 @@ func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error)
 		outcome = outcomeTooLarge
 	case status == http.StatusBadRequest:
 		outcome = outcomeInvalidRequest
-	case status == http.StatusForbidden:
-		outcome = outcomePublishDenied
 	case earlierAttemptInProcess(err):
 		outcome = outcomeEarlierAttemptInProcess
+	case status == http.StatusForbidden:
+		outcome = outcomePublishDenied
 	case notSent(err):
 		outcome = outcomeSubjectNotDeployed
 	}
