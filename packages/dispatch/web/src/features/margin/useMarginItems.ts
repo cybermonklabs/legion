@@ -33,6 +33,7 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
+import { useIssuePageChoice } from "../issue-page/choice";
 import { parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
@@ -54,7 +55,9 @@ export function composerOwner(owner: MarginOwner): ComposerOwner {
 
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
-  const issueRoute = parseIssuePath(pathname, search);
+  const newPage = useIssuePageChoice()[0] === "outline";
+  const addressRoute = parseIssuePath(pathname, search);
+  const issueRoute = !newPage && addressRoute?.kind === "threads" ? undefined : addressRoute;
   const projectRoute = parseProjectPath(pathname, search);
   const document = projectRoute?.kind === "document" ? projectRoute : undefined;
   const artifact = useProjectArtifact(document);

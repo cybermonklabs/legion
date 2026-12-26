@@ -19,6 +19,7 @@ declare global {
     __conversationPressedAt?: number;
     __conversationDraw?: {
       every?: number;
+      inBound?: { at: number; ids: string[] };
       last?: string[];
       done?: boolean;
     };
@@ -166,11 +167,16 @@ async function pressConversation(page: Page, expected: readonly string[] = []): 
             const ids = turns();
             if (ids.length !== want.size || new Set(ids).size !== want.size) return;
             if (!ids.every((id) => want.has(id))) return;
-            record.every = performance.now() - at;
+            const every = performance.now() - at;
+            record.every = every;
+            record.inBound ??= { at: every, ids };
             record.last = ids;
             observer.disconnect();
           });
           observer.observe(document, { childList: true, subtree: true });
+          setTimeout(() => {
+            record.inBound ??= { at: performance.now() - at, ids: turns() };
+          }, bound);
           setTimeout(() => {
             observer.disconnect();
             record.last ??= turns();
@@ -324,6 +330,7 @@ function byKind(ids: readonly string[]): string {
 
 interface Drawn {
   readonly every: number | undefined;
+  readonly inBound: { readonly at: number; readonly ids: readonly string[] };
   readonly last: readonly string[];
 }
 
@@ -341,6 +348,7 @@ async function drawnInPage(page: Page): Promise<Drawn> {
   const record = (await finished.jsonValue()) as NonNullable<Window["__conversationDraw"]>;
   return {
     every: record.every,
+    inBound: record.inBound ?? { at: 0, ids: [] },
     last: record.last ?? [],
   };
 }
