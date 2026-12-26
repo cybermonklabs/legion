@@ -220,7 +220,7 @@ for (const layout of ORACLE_LAYOUTS) {
       } finally {
         restore();
       }
-    }, 60_000);
+    });
   }
 }
 
@@ -363,7 +363,7 @@ for (const layout of [
     expect(called.exitCode, called.stderr.toString()).toBe(0);
     expect(called.stdout.toString()).toBe("");
     expect(called.stderr.toString()).toBe(`${layout.name}\n`);
-  }, 60_000);
+  });
 }
 
 test("the served parser repository action refuses a present broken workspace", () => {
@@ -380,7 +380,7 @@ test("the served parser repository action refuses a present broken workspace", (
   const result = fixture.run("repository");
   expect(result.exitCode).toBe(1);
   expect(readdirSync(path.join(fixture.checkout, "out"))).toEqual([]);
-}, 60_000);
+});
 
 test("the served parser action builds matching historical module bytes without a workspace", () => {
   const fixture = servedShellFixture();
@@ -404,7 +404,7 @@ test("the served parser action builds matching historical module bytes without a
   );
   expect(called.exitCode, called.stderr.toString()).toBe(0);
   expect(called.stderr.toString()).toBe("served module\n");
-}, 60_000);
+});
 
 for (const mismatched of ["go.mod", "go.sum"]) {
   test(`served parser builds refuse changed historical ${mismatched} bytes`, () => {
@@ -423,7 +423,7 @@ for (const mismatched of ["go.mod", "go.sum"]) {
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).toBe("");
     expect(readdirSync(path.join(fixture.checkout, "out"))).toEqual([]);
-  }, 60_000);
+  });
 }
 
 function apiModule(...declarations: string[]): string {

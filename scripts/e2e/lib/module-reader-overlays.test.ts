@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -7,8 +7,6 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
-
-setDefaultTimeout(60_000);
 
 const repository = join(import.meta.dir, "..", "..", "..");
 const scratch = temporaryDirectories("module-reader-overlays");
