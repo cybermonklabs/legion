@@ -17,7 +17,8 @@ const (
 )
 
 type conditionalKey struct {
-	route, path, person string
+	route, path string
+	reader      who
 }
 
 type conditionalReads struct {
@@ -52,7 +53,7 @@ func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who)
 	if !rt.Conditional {
 		return a.call(ctx, http.MethodGet, path, reader, nil), false
 	}
-	key := conditionalKey{route: rt.Name, path: path, person: reader.person}
+	key := conditionalKey{route: rt.Name, path: path, reader: reader}
 	headers := callHeaders{userAgent: conditionalUnvalidatedAgent}
 	if etag := a.conditional.validator(key); etag != "" {
 		headers = callHeaders{ifNoneMatch: etag, userAgent: conditionalAgent}
@@ -101,7 +102,7 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 		plan := ratePlan(p.requests, start, ws, st.cfg.schedule)
 		openLoopPlan(st.cfg.rngSeed, p.requestStream, plan, ws, we, func(r *rand.Rand, _ time.Time, _ bool) bool {
 			rt, path, reader := st.requestRead(p, r)
-			if k := (conditionalKey{route: rt.Name, path: path, person: reader.person}); rt.Conditional && !seen[k] {
+			if k := (conditionalKey{route: rt.Name, path: path, reader: reader}); rt.Conditional && !seen[k] {
 				seen[k] = true
 				keys = append(keys, key{rt: rt, k: k})
 			}
@@ -113,9 +114,12 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 	}
 	out := conditionalPrime{Keys: len(keys), Reads: make([]conditionalPrimeRead, len(keys))}
 	for i, kk := range keys {
-		reader := kk.k.person
+		reader := kk.k.reader.person
 		if reader == "" {
 			reader = "agent"
+			if kk.k.reader.token != "" {
+				reader = "token"
+			}
 		}
 		out.Reads[i] = conditionalPrimeRead{Route: kk.rt.Name, Path: kk.k.path, Reader: reader}
 	}
@@ -127,7 +131,7 @@ func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 		for range min(8, len(keys)) {
 			wg.Go(func() {
 				for i := range work {
-					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, who{person: keys[i].k.person})
+					res, validated := a.sendRoute(ctx, keys[i].rt, keys[i].k.path, keys[i].k.reader)
 					rec := &out.Reads[i]
 					rec.Status[pass], rec.SentValidator[pass] = res.status, validated
 					if res.err != nil {

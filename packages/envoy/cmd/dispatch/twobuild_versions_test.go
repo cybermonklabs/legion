@@ -375,7 +375,7 @@ func readThrough(t *testing.T, p *dispatchProcess) func(versionRead) versionAnsw
 		default:
 			t.Fatalf("GET %s: the answer says Content-Encoding %q, which the read-back does not decode", read.target, encoding)
 		}
-		return versionAnswer{status: response.StatusCode, header: response.Header, body: body}
+		return versionAnswer{status: response.StatusCode, header: response.Header, body: body, signedIn: true}
 	}
 }
 

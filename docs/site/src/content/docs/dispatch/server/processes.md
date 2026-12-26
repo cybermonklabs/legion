@@ -178,10 +178,17 @@ What the two processes share, and what each keeps to itself:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
 
 - Route status and the agents list come from one stored listener answer.
-  Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list, and `GET /api/v1/agents` lists that row's sessions, so both processes read a route the same way, list the same agents, and a `route_status` page read on either is cut from the same answer.
+  Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list; `GET /api/v1/agents` lists that row's sessions, and `GET /api/v2/agents` pages `agent_roster`, which a trigger on `route_roster` keeps equal to the newest answered roster (`20261223201205`), so both processes read a route the same way, list the same agents, and a `route_status` or agents page read on either is cut from the same answer.
   A process that finds the row older than five seconds by the database's clock asks the listener once, however many of its reads wait, and stores the answer, unless the other process stored one from a later call;
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
+  Where the listener answered and the database refused to store that answer, `GET /api/v1/agents` still lists the accepted roster, while `GET /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` rather than paging an older `agent_roster`.
+  A missing `route_roster` row is a cache miss even in a warm process, unless a successful publication after that read began supersedes its observation.
+  An early fetch answers an expired reader only while its send-based expiry is still in the future on that reader's database clock; a newer send alone does not make the answer fresh.
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
+  `GET /api/v2/agents` pages by position, newest heartbeat first.
+  With an unchanged roster, forward `after` and reverse `before` walks neither repeat nor skip sessions.
+  A heartbeat moves a session toward the first page, so a forward `after` walk does not repeat it; a session not yet read that heartbeats past the cursor waits until the next walk from the first page.
+  A reverse `before` walk can repeat a session whose heartbeat moves it across the cursor.
 
 - GitHub's rate limits hold every process.
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.

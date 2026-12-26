@@ -62,6 +62,8 @@ type runConfig struct {
 	grace                            time.Duration
 	mix                              eventMix
 	routes                           routeMix
+	tokens                           personTokens
+	eventHead                        string
 	human                            float64
 	live                             int
 	liveResume                       bool
@@ -132,6 +134,7 @@ func runLoad(args []string) error {
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
+	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes); read only when a route mix holds such a route")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
@@ -370,6 +373,15 @@ func runLoad(args []string) error {
 			sf = loop.seedFile()
 		}
 	}
+	var tokens personTokens
+	if routesAny(func(rt route) bool { return rt.Identity == identityToken }, routes, baselineRoutes) {
+		if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
+			return err
+		}
+		if tokens, err = readTokens(*tokensPath); err != nil {
+			return err
+		}
+	}
 	if *editors > 0 && *editorDocs > len(sf.Issues) {
 		return fmt.Errorf("-editor-docs %d is more than the seed's %d specs", *editorDocs, len(sf.Issues))
 	}
@@ -397,7 +409,7 @@ func runLoad(args []string) error {
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
+		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes, tokens: tokens,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
@@ -412,6 +424,39 @@ func runLoad(args []string) error {
 		copyMeta:     copyMeta,
 		replay:       rs,
 	}, sf)
+}
+
+func personalTokenPath(ep endpoints, foreign bool, path, flagName string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	if !foreign {
+		root, err := filepath.EvalSymlinks(loadtestRoot())
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the default stack root: %w", flagName, err)
+		}
+		stack, err := filepath.EvalSymlinks(ep.stack)
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the selected stack: %w", flagName, err)
+		}
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return "", err
+		}
+		stack, err = filepath.Abs(stack)
+		if err != nil {
+			return "", err
+		}
+		relative, err := filepath.Rel(root, stack)
+		if err != nil {
+			return "", err
+		}
+		foreign = relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
+	}
+	if foreign {
+		return "", fmt.Errorf("%s is required for another stack: personal tokens must be selected explicitly", flagName)
+	}
+	return filepath.Join(loadtestRoot(), tokensFileName), nil
 }
 
 func scheduleWindow(s schedule, duration time.Duration, durationSet bool) (time.Duration, error) {
@@ -682,6 +727,12 @@ func execute(cfg runConfig, sf seedFile) error {
 	if err := gomaxprocsRefusal(meta); err != nil {
 		lg.Print(err)
 		return err
+	}
+	if routesAny(func(rt route) bool { return slices.Contains(rt.holes, eventHeadHole) }, cfg.routes, cfg.baselineRoutes) {
+		if cfg.eventHead, err = readEventHead(ctx, cfg.ep.pg); err != nil {
+			return err
+		}
+		lg.Printf("event head: {%s} is event id %s, the newest when the run began", eventHeadHole, cfg.eventHead)
 	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
@@ -975,7 +1026,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		st.lg.Printf("live: sockets resume; a reconnect whose subscription does not replay in full refetches %d dashboard routes: %s", len(d.refetch), strings.Join(names, ", "))
 		if len(d.refetch) > 0 {
 			p := st.pops[0]
-			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active]}.do
+			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active], eventHead: st.cfg.eventHead}.do
 		}
 	}
 	client := &http.Client{}
@@ -1114,22 +1165,18 @@ func routeRecord(rt *route, res callResult) reqRec {
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	rt := p.routes.pick(r.Float64())
 	if p.loop != nil {
-		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r)
+		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r, st.cfg.eventHead)
 	}
 	is, project := p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))]
 	if rt.usesPolls() {
-		return rt, rt.renderPolls(is, project, p.polls, r)
+		return rt, rt.renderPolls(is, project, p.polls, r, st.cfg.eventHead)
 	}
-	return rt, rt.render(is, project)
+	return rt, rt.render(is, project, st.cfg.eventHead)
 }
 
 func (st *step) requestRead(p *population, r *rand.Rand) (*route, string, who) {
 	rt, path := st.requestPath(p, r)
-	reader := who{}
-	if rt.Person {
-		reader.person = fmt.Sprintf("person-%d", r.IntN(7))
-	}
-	return rt, path, reader
+	return rt, path, st.cfg.requestIdentity(rt, r)
 }
 
 type probes struct {

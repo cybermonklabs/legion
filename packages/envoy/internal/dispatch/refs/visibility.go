@@ -313,12 +313,16 @@ func VisibilityArg(who model.Actor) any {
 //
 // It panics when rendered before init has filled the registry (registered).
 func VisibleKind(kind, address, param string) string {
+	return visibleKindAt(kind, address, param, "visible_node")
+}
+
+func visibleKindAt(kind, address, param, alias string) string {
 	entry, held := registered(kind)
 	if !held {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */(` +
-		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node`, param)) +
+		visibleWhereAt(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(alias, param), alias) +
 		` and ` + notStaleOfLiteralKind(kind, address) + `)`
 }
 
@@ -645,8 +649,12 @@ func visibleHeldRow(alias, authorIs string) string {
 // table: every read that binds this is keyed on an index of its own, and a count that gained a
 // sequential scan of the store would be paid on every list.
 func visibleWhere(kindExpr, address, authorIs string) string {
-	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
-		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
+	return visibleWhereAt(kindExpr, address, authorIs, "visible_node")
+}
+
+func visibleWhereAt(kindExpr, address, authorIs, alias string) string {
+	return `coalesce((select ` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
+		from graph_nodes ` + alias + ` where ` + alias + `.kind = ` + kindExpr + ` and ` + alias + `.id = ` + address + `), true)`
 }
 
 func visibilityEvidence(kind, address string) string {

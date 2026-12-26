@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Dispatch keeps results-only credentials' configured person out of public caller metadata,
+  preserves the admitted socket caller across background credential checks, and revalidates
+  caller-bearing HTTP responses privately across credential and scope changes. GitHub-link
+  failures after sign-in retain the caller, and lookup diagnostics omit backend credential-like
+  details. Warm roster reads recover after their stored source is deleted and reject already
+  expired speculative answers. Comment pages use source-maintained scope and quote facts instead
+  of off-page ancestry reads and preserve legacy message-pointer display and scope identities.
+  Project-document comment pages omit unrelated approval-reply reads when resolving their owner.
+  Deferred source invalidation and ordered settlement keep list marks consistent with older
+  writers and block-only changes. Release fills retry whole source batches without blocking
+  serving writes, and step-off startup fills comment scope facts before serving. Unresolved
+  reply IDs synchronize with their publication inside the existing unread guard bound.
+time: 2026-12-26T06:19:55Z
+custom:
+  Issue: INFRA-7293

@@ -144,6 +144,10 @@ func (startup *startupState) openDatabase() {
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{taskRunStartsReleasePass, "dispatch: fill task run starts for stored document versions"},
 			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
+			{agentProjectionReleasePass, "dispatch: fill the agents projection for the events, asks and roster stored before this release"},
+			{userAgentUnreadReleasePass, "dispatch: fill user_agent_unread for the direct conversations stored before this release"},
+			{commentAnchorArtifactsReleasePass, "dispatch: fill comment_anchor_artifacts for the comments stored before this release"},
+			{commentScopeFactsReleasePass, "dispatch: fill comment_scope_facts for the comments stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {

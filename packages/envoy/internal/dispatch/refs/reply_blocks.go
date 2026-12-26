@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -291,12 +292,26 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
 func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool) (string, *model.ReplyBlock, error) {
+	return scanReplyBlock(row, kind, seesStatusProject, false)
+}
+
+func scanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool, storedProjects bool) (string, *model.ReplyBlock, error) {
 	var replyID, itemID, project, slug string
 	var issueKey, quote, generatedBody *string
+	var projects []string
+	var status any = &generatedBody
+	if storedProjects {
+		status = &projects
+	}
 	var occurrence *int
 	var marks postMarks
 	block := model.ReplyBlock{}
-	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
+	targets := append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, status}, marks.targets()...)
+	var document *string
+	if storedProjects {
+		targets = append(targets, &document)
+	}
+	if err := row.Scan(targets...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
 	var err error
@@ -308,10 +323,146 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 			block.Text, quote, occurrence = "", nil, nil
 		}
 	}
+	if seesStatusProject != nil {
+		for _, project := range projects {
+			if !seesStatusProject(project) {
+				block.Text, quote, occurrence = "", nil, nil
+				break
+			}
+		}
+	}
 	if block.DeletedAt == nil {
 		block.Quote, block.Occurrence = quote, occurrence
+	}
+	if storedProjects {
+		block.Scope = model.ScopeNamed(document)
 	}
 	block.EditedAt = marks.editedAt
 	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
 	return replyID, &block, nil
+}
+
+// PageReplyBlocks reuses selected reply fields except where legacy message pointers use a coincident message reply.
+func PageReplyBlocks(ctx context.Context, q store.Queryer, who, scopeFor model.Actor, kind ItemKind, comments []model.Comment, quotes []*string, occurrences []*int, document *model.Artifact, seesStatusProject func(string) bool) (map[string]*model.ReplyBlock, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return nil, err
+	}
+	var ids, nodes []string
+	var issues, selectedQuotes []*string
+	var selectedOccurrences []*int
+	for index := range comments {
+		comment := &comments[index]
+		if comment.RepliesToBlock == nil || !strings.HasPrefix(*comment.RepliesToBlock, string(kind)+"/") {
+			continue
+		}
+		ids, nodes = append(ids, comment.ID), append(nodes, *comment.RepliesToBlock)
+		issues = append(issues, comment.IssueKey)
+		selectedQuotes, selectedOccurrences = append(selectedQuotes, quotes[index]), append(selectedOccurrences, occurrences[index])
+	}
+	blocks := make(map[string]*model.ReplyBlock, len(ids))
+	if len(ids) == 0 {
+		return blocks, nil
+	}
+	project, slug := "", ""
+	if document != nil && kind != ItemMessage {
+		project, slug = document.Project, document.Slug
+	}
+	postJoin, marks, projects := "", kind.postMarkColumns("post"), "'{}'::text[]"
+	scope, beforeBlock := `null::text`, ""
+	blockNode, issueKey, quote, occurrence := "r.node_id", "r.issue_key", "r.quote", "r.occurrence"
+	arguments := []any{ids, issues, nodes, selectedQuotes, selectedOccurrences, VisibilityArg(who), VisibilityArg(scopeFor), project, slug}
+	if kind == ItemComment {
+		postJoin = keyedCommentFactJoin("post", "b.comment_id")
+		projects = `post.status_projects`
+		scope = keyedCommentFactScope("post", "$7")
+	} else {
+		_, sourceID := replyBlockHolder("r.node_id")
+		beforeBlock = `cross join lateral (select ` + sourceID + ` as source_id offset 0) original `
+		scopePost := "post"
+		if kind == ItemMessage {
+			beforeBlock += `join lateral (
+				select page_legacy_reply.* from messages page_legacy_reply
+				where page_legacy_reply.id >= r.id order by page_legacy_reply.id limit 1
+			) legacy on legacy.id = r.id `
+			blockNode, issueKey = "legacy.replies_to_block", "legacy.issue_key"
+			quote, occurrence = "legacy.replies_to_quote", "legacy.replies_to_occurrence"
+			postJoin = `join lateral (
+				select legacy.* where legacy.id = b.message_id
+				union all
+				select picked.* from (
+					select page_legacy_post.* from messages page_legacy_post
+					where page_legacy_post.id >= b.message_id and legacy.id <> b.message_id
+					order by page_legacy_post.id limit 1
+				) picked where picked.id = b.message_id
+			) post on true
+			left join lateral (
+				select legacy.* where legacy.id = original.source_id
+				union all
+				select post.* where post.id = original.source_id and legacy.id <> original.source_id
+				union all
+				select picked.* from (
+					select page_direct_scope.* from messages page_direct_scope
+					where page_direct_scope.id >= original.source_id
+					  and legacy.id <> original.source_id and post.id <> original.source_id
+					order by page_direct_scope.id limit 1
+				) picked where picked.id = original.source_id
+			) scope_post on true`
+			scopePost = "scope_post"
+		} else {
+			postJoin = `join lateral (
+				select page_direct_scope.* from asks page_direct_scope
+				where page_direct_scope.id >= original.source_id order by page_direct_scope.id limit 1
+			) post on post.id = original.source_id`
+		}
+		var scopeDocument string
+		postJoin, scopeDocument = pageQuoteDocumentJoin(postJoin, kind, scopePost)
+		scope = `case when ` + visibleKindAt(string(kind), scopePost+".id::text", "$7", "page_quote_scope") +
+			` and ` + visibleKindAt("artifact", "scope_document.ref_key", "$7", "page_artifact_visibility") +
+			` then ` + scopeDocument + `::text end`
+	}
+	statement := `
+		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
+		       ` + issueKey + `, $8::text, $9::text, ` + quote + `, ` + occurrence + `, ` + projects + `, ` + marks + `, ` + scope + `
+		from unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::integer[])
+		     r(id, issue_key, node_id, quote, occurrence)
+		` + beforeBlock + `
+		join lateral (
+			select selected_block.* from ` + tables.blocks + ` selected_block
+			where selected_block.node_id = ` + blockNode + ` offset 0
+		) b on true
+		` + postJoin + `
+		where ` + visibleKindAt(string(kind), "b."+tables.item+"::text", "$6", "page_quote_admission")
+	rows, err := q.Query(ctx, statement, arguments...)
+	if err != nil {
+		return nil, fmt.Errorf("read a page's quoted %s blocks: %w", kind, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		id, block, err := scanReplyBlock(rows, kind, seesStatusProject, true)
+		if err != nil {
+			return nil, err
+		}
+		blocks[id] = block
+	}
+	return blocks, rows.Err()
+}
+
+func pageQuoteDocumentJoin(postJoin string, kind ItemKind, source string) (string, string) {
+	primary := `select a.id, a.ref_key from (
+		select a.id, a.ref_key, a.issue_key from artifacts a
+		where a.is_primary and a.issue_key >= ` + source + `.issue_key order by a.issue_key limit 1
+	) a where a.issue_key = ` + source + `.issue_key`
+	if kind == ItemMessage {
+		return postJoin + ` left join lateral (` + primary + `) scope_document on true`, "scope_document.id"
+	}
+	named := `coalesce(` + askDocuments(source) + `)`
+	return postJoin + ` left join lateral (
+		select a.id, a.ref_key from (
+			select a.id, a.ref_key from artifacts a where a.id >= ` + named + ` order by a.id limit 1
+		) a where ` + named + ` is not null and a.id = ` + named + `
+		union all
+		select primary_document.id, primary_document.ref_key from (` + primary + `) primary_document
+		where ` + named + ` is null
+	) scope_document on true`, `coalesce(` + named + `, scope_document.id)`
 }

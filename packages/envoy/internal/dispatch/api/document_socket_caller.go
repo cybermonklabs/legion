@@ -3,19 +3,20 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
-// a document holds it to the projects that credential reads (withinSeenDocument).
 type pageCaller struct {
 	caller model.Actor
 	human  bool
@@ -40,7 +41,6 @@ func (page pageCaller) person() model.Actor {
 	return personActor(page.caller, page.caller.Credential.Session)
 }
 
-// refuses on a read of the present (refuseLimitedToken): an approve-only token 403
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
 	page, err := s.pageCallerOf(r)
 	switch {
@@ -49,6 +49,10 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
 		identity.WriteErrorWithFields(w, err, map[string]any{"former": true, "origins": formerHostOrigins})
 	case err != nil:
+		closed := accesslog.ClosedByClient(w, err)
+		if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
+			slog.Warn("dispatch: caller lookup failed", "route", accesslog.RouteOf(r.Context()), "code", code.V1Name(), "error", docs.LoggedFault(err))
+		}
 		identity.WriteError(w, err)
 	case page.caller.Credential.ApproveOnly:
 		writeError(w, r, apicode.ApproveOnlyToken, s.approveRefusal)

@@ -543,6 +543,16 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	family("PageReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
+			node := string(kind) + "/00000000-0000-4000-8000-000000000003#b1"
+			comments := []model.Comment{{ID: "00000000-0000-4000-8000-000000000002", RepliesToBlock: &node}}
+			record("PageReplyBlocks", "PageReplyBlocks of kind "+string(kind), func() error {
+				_, err := PageReplyBlocks(ctx, recorder, who, who, kind, comments, []*string{nil}, []*int{nil}, nil, nil)
+				return err
+			})
+		}
+	})
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {

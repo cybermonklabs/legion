@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -208,6 +210,117 @@ func TestConditionalRouteSendsItsLastETag(t *testing.T) {
 			t.Errorf("priming started the load's clock (%s)", st.start)
 		}
 	})
+}
+
+func TestConditionalTokenReadersKeepTheirOwnPrimedETags(t *testing.T) {
+	t.Parallel()
+	type sent struct{ person, ifNoneMatch, agent string }
+	tokens := personTokens{}
+	etags := map[string]string{}
+	for n := range routePeople {
+		token := fmt.Sprintf("synthetic-person-token-%d", n)
+		tokens[fmt.Sprintf("person-%d", n)] = token
+		etags["Bearer "+token] = fmt.Sprintf(`"reader-%d-primed"`, n)
+	}
+	var mu sync.Mutex
+	reads := map[string][]sent{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		auth := r.Header.Get("Authorization")
+		reads[auth] = append(reads[auth], sent{r.Header.Get("X-Dispatch-User"), r.Header.Get("If-None-Match"), r.UserAgent()})
+		etag, ok := etags[auth]
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		_, _ = fmt.Fprint(w, `{}`)
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "synthetic-shared-token", 8)
+	defer a.client.CloseIdleConnections()
+	routes, err := parseRouteMix("test", "1 cli token GET-IF /api/v1/projects\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := runConfig{out: t.TempDir(), sessions: 4, requests: 1000, warmup: time.Second, duration: time.Second, rngSeed: 1, routes: routes, tokens: tokens}
+	st := newStep(cfg, conditionalFixtureSeed(), log.New(io.Discard, "", 0), 1)
+	if err := a.primeConditionalRoutes(context.Background(), st); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(cfg.out, "conditional-prime.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report conditionalPrime
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Keys != routePeople || report.MissingValidators != 0 ||
+		report.Passes[0].Statuses["200"] != routePeople || report.Passes[0].WithValidator != 0 ||
+		report.Passes[1].Statuses["304"] != routePeople || report.Passes[1].WithValidator != routePeople {
+		t.Fatalf("priming report %+v, want one unvalidated 200 and one validated 304 for each token reader", report)
+	}
+	for _, rec := range report.Reads {
+		if rec.Reader != "token" || rec.Status != [2]int{200, 304} || rec.SentValidator != [2]bool{false, true} || !rec.Retained {
+			t.Errorf("priming record %+v does not describe a token reader's two reads", rec)
+		}
+	}
+	for _, token := range tokens {
+		if strings.Contains(string(raw), token) {
+			t.Fatal("conditional-prime.json contains a person's bearer token")
+		}
+	}
+	if strings.Contains(string(raw), a.token) {
+		t.Fatal("conditional-prime.json contains the shared bearer token")
+	}
+	mu.Lock()
+	for n := range routePeople {
+		token := tokens[fmt.Sprintf("person-%d", n)]
+		etags["Bearer "+token] = fmt.Sprintf(`"reader-%d-runtime"`, n)
+	}
+	mu.Unlock()
+	for pass := range 2 {
+		for n := range routePeople {
+			reader := who{token: tokens[fmt.Sprintf("person-%d", n)]}
+			res, validated := a.sendRoute(context.Background(), &routes.Routes[0], "/api/v1/projects", reader)
+			wantStatus := http.StatusOK
+			if pass == 1 {
+				wantStatus = http.StatusNotModified
+			}
+			if res.err != nil || res.status != wantStatus || !validated {
+				t.Errorf("reader %d runtime pass %d: status %d err %v validated %t, want %d with its retained ETag", n, pass, res.status, res.err, validated, wantStatus)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reads) != routePeople {
+		t.Fatalf("the server saw %d authorization identities, want the %d personal tokens and no shared bearer", len(reads), routePeople)
+	}
+	for n := range routePeople {
+		token := tokens[fmt.Sprintf("person-%d", n)]
+		rs := reads["Bearer "+token]
+		if len(rs) != 4 {
+			t.Errorf("reader %d received %d requests, want its two priming reads and two runtime reads", n, len(rs))
+			continue
+		}
+		wantETags := []string{"", fmt.Sprintf(`"reader-%d-primed"`, n), fmt.Sprintf(`"reader-%d-primed"`, n), fmt.Sprintf(`"reader-%d-runtime"`, n)}
+		for i, s := range rs {
+			wantAgent := conditionalAgent
+			if i == 0 {
+				wantAgent = conditionalUnvalidatedAgent
+			}
+			if s.person != "" || s.ifNoneMatch != wantETags[i] || s.agent != wantAgent {
+				t.Errorf("reader %d request %d: sent %+v, want no person header, ETag %q and User-Agent %q", n, i, s, wantETags[i], wantAgent)
+			}
+		}
+	}
 }
 
 func conditionalFixtureSeed() seedFile {
