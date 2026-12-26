@@ -1,60 +1,114 @@
-name: Probe worker BuildKit cache
+name: Probe worker OCI inline cache
 on:
   push:
     branches: [INFRA-10139/worker-cache-proof]
-permissions: {}
+permissions:
+  contents: read
 cache-mode: read
 
 env:
   DOCKER_BUILD_SUMMARY: 'false'
-
+  SOURCE: b0de60a26fc27cd16c3e384c06fdbbe22988b95b
+  PI_ENVOY: '32.0.6'
+  PI_LEGION: '34.0.5'
+  IMAGE: '127.0.0.1:5081/worker:probe'
 jobs:
-  cold:
-    name: Build worker base and export cache
+  verify:
+    name: Build and import the full worker by digest
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    cache-mode: write
+    timeout-minutes: 40
     steps:
-      - &source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.SOURCE }}
+          fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - &builder
+      - uses: ./.github/actions/worker-notice-sources
+      - name: Compute the official worker build arguments
+        id: pins
+        run: |
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$SOURCE")
+          omp_pin=$(<.omp-pin)
+          printf 'stamp=%s\nomp_version=%s\n' "$stamp" "${omp_pin##*@}" >> "$GITHUB_OUTPUT"
+      - name: Create the cold BuildKit builder
+        id: cold
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
         with:
           driver-opts: |
             provenance-add-gha=false
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+      - name: Read the compiled daemon's API range
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: .
           file: packages/daemon/docker/worker.Dockerfile
-          target: worker-base
+          target: worker-contract
           platforms: linux/amd64
           provenance: false
-          cache-to: type=gha,scope=worker-cache-proof-${{ github.run_id }},mode=max
-      - &tripwire
+          outputs: type=local,dest=${{ runner.temp }}/worker-contract
+          build-args: &args |
+            LEGION_REVISION=${{ env.SOURCE }}
+            LEGION_CONTRACT_ORDER=${{ steps.pins.outputs.stamp }}
+            PI_LEGION_VERSION=${{ env.PI_LEGION }}
+            PI_ENVOY_VERSION=${{ env.PI_ENVOY }}
+      - name: Validate the supported range
+        id: api
+        run: |
+          range=$(<"$RUNNER_TEMP/worker-contract/contract-range")
+          [[ $range =~ ^([1-9][0-9]*)\ ([1-9][0-9]*)$ ]]
+          test "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}"
+          printf 'floor=%s\nversion=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
+      - name: Build the full worker and export inline cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          build-contexts: worker-notice-sources=${{ runner.temp }}/worker-notice-sources
+          platforms: linux/amd64
+          provenance: false
+          cache-to: type=inline
+          outputs: type=oci,dest=${{ runner.temp }}/worker.oci.tar
+          labels: |
+            org.opencontainers.image.revision=${{ env.SOURCE }}
+            org.opencontainers.image.version=probe
+            dev.legion.omp-version=${{ steps.pins.outputs.omp_version }}
+            dev.legion.daemon-api-floor=${{ steps.api.outputs.floor }}
+            dev.legion.daemon-api-version=${{ steps.api.outputs.version }}
+          build-args: *args
+      - name: Publish the archive to the disposable registry
+        id: published
+        env:
+          COLD_BUILDER: ${{ steps.cold.outputs.name }}
+        run: |
+          docker buildx rm "$COLD_BUILDER"
+          docker run --detach --name worker-cache-registry --publish 127.0.0.1:5081:5000 registry:3
+          digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json | jq -er '.manifests | select(length == 1) | .[0].digest')
+          /usr/bin/time -f 'archive publication seconds: %e' skopeo copy --all --preserve-digests --dest-tls-verify=false "oci-archive:$RUNNER_TEMP/worker.oci.tar" "docker://$IMAGE"
+          rm "$RUNNER_TEMP/worker.oci.tar"
+          immutable="${IMAGE%:*}@$digest"
+          /usr/bin/time -f 'manifest configuration read seconds: %e' skopeo inspect --tls-verify=false --config "docker://$immutable" |
+            jq -e '{inline_cache_bytes: (."moby.buildkit.cache.v0" | length), labels: .config.Labels} | select(.inline_cache_bytes > 0)'
+          printf 'immutable=%s\n' "$immutable" >> "$GITHUB_OUTPUT"
+      - name: Create a fresh BuildKit builder
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            network=host
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."127.0.0.1:5081"]
+              http = true
+      - name: Reuse the published image's inline cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          build-contexts: worker-notice-sources=${{ runner.temp }}/worker-notice-sources
+          platforms: linux/amd64
+          provenance: false
+          cache-from: type=registry,ref=${{ steps.published.outputs.immutable }}
+          build-args: *args
+      - name: Check this job holds no publishing credential
         run: .github/scripts/release-push.sh no-credential
-  warm:
-    name: Import cache into a fresh worker builder
-    needs: cold
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - *source
-      - *builder
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          file: packages/daemon/docker/worker.Dockerfile
-          target: worker-base
-          platforms: linux/amd64
-          provenance: false
-          cache-from: type=gha,scope=worker-cache-proof-${{ github.run_id }}
-      - *tripwire
