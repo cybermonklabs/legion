@@ -285,9 +285,19 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 
 	between := int((roomReadInterval - 1) / check)
 	started := rig.served.roomReadsStarted.Load()
-	reaching := checkedThrough(t, rig.served, fake, opened.Add(check), between, check, 1)
-	if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
-		t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, roomReadInterval, reads)
+	reaching := opened.Add(check)
+	awaitArmedCountAt(t, fake, "the socket's first check", reaching, 1)
+	for range between {
+		checked := rig.served.heartbeatChecks.Load()
+		fake.Set(reaching)
+		waitUntil(t, "the socket's check at "+reaching.Format(time.RFC3339Nano)+" to return", func() bool {
+			return rig.served.heartbeatChecks.Load() > checked
+		})
+		if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
+			t.Fatalf("the %d checks before %s had passed since the upgrade started %d project reads, want none: a socket reads its project once each roomReadInterval", between, roomReadInterval, reads)
+		}
+		reaching = reaching.Add(check)
+		awaitArmedCountAt(t, fake, "the socket's next check", reaching, 1)
 	}
 	select {
 	case <-peer.Ended:

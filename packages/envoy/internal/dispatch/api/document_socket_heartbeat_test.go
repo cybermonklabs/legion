@@ -209,13 +209,11 @@ func resolvedThrough(t *testing.T, fake *clocktest.Fake, first time.Time, n int,
 	return next
 }
 
-func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, logins *countedLogins, what string, ended <-chan struct{}, how func() string, awaitClosed func()) {
+func closesAtTheNextLookup(t *testing.T, fake *clocktest.Fake, next time.Time, logins *countedLogins, what string, open func() (bool, string), awaitClosed func()) {
 	t.Helper()
 	logins.end()
-	select {
-	case <-ended:
-		t.Fatalf("%s ended (%s) with the server's clock at the last check before its caller's end, short of the check after, want it open until that check", what, how())
-	default:
+	if isOpen, how := open(); !isOpen {
+		t.Fatalf("%s ended (%s) with the server's clock at the last check before its caller's end, short of the check after, want it open until that check", what, how)
 	}
 	looked, refused := logins.looked.Load(), logins.refused.Load()
 	fake.Set(next)
@@ -401,11 +399,9 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 	if err := rig.sessions.RevokeSessions(t.Context(), documentSocketPerson); err != nil {
 		t.Fatal(err)
 	}
-	closesAtTheNextLookup(t, fake, next, rig.logins, "the cookie's document socket", peer.connection().Ended,
-		func() string { return fmt.Sprintf("close frame %d", peer.connection().CloseFrame()) },
-		func() {
-			testwait.Receive(t, "the first credential check after sign-out to close the socket", peer.connection().Ended)
-		})
+	closesAtTheNextLookup(t, fake, next, rig.logins, "the cookie's document socket", documentSocketOpen(peer), func() {
+		testwait.Receive(t, "the first credential check after sign-out to close the socket", peer.connection().Ended)
+	})
 	if dropped, err := peer.connection().DroppedWithoutCloseFrame(); !dropped {
 		t.Fatalf("the revoked cookie's socket did not disconnect without a close frame: %v", err)
 	}
@@ -598,66 +594,17 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	peer.barrier(t)
 }
 
-// A socket admitted by a broker-issued token resolves that token again on each heartbeat
-// (callerStillResolves), and never the cookie that may ride beside it: GET /ws/live opened with the
-// token and no cookie at all, and GET /ws/doc/{room} opened with a person's token beside a cookie
-// whose session ended before the upgrade, which the token admitted (decideDocumentSocketCaller) and
-// which its heartbeats never look up (documentSocketStillResolves). The socket outlives several
-// heartbeats while the broker holds the token live, and closes once the broker stops holding it
-// live and the answer the verifier remembered from the upgrade's introspection has run out
-// (`valid_for`). At the first heartbeat at or past that deadline, the verifier asks the broker.
-// The live socket closes with 1008, and the document socket is dropped with
-// no close frame. The heartbeats and the remembered answer's life run on one fake the row moves a
-// heartbeat at a time (newDocumentSocketTokenRig), and the order is read off it.
-//
-// Each heartbeat resolves the token: the verifier reads its clock first on every Live call
-// heartbeat after the row's three armed (driveHeartbeats), and still serves its page.
-// fails, and it closes once the reads are let go with the fake standing at that heartbeat, so a
-// verifier that keeps the answer past its life, or a product that waits on the server's clock
-// before it closes a refused socket, leaves it open there. The broker is asked once after the
-// upgrade, by that heartbeat: the ones before it were answered from the remembered answer, and the
-// one at its end asked the broker no more than once. A live socket's pings and read deadline run on
-// fakes no one moves (newDocumentSocketTokenRig), so no ping goes out and no pong the runner holds
-// back ends the socket first.
 func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing.T) {
 	t.Parallel()
 	for _, socket := range []struct {
-		name string
-		open func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (open func() (bool, string), serves func(t *testing.T), refused func(t *testing.T))
+		name       string
+		document   bool
+		withCookie bool
+		liveChecks int
 	}{
-		{"GET /ws/live", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() (bool, string), func(*testing.T), func(*testing.T)) {
-			rig.broker.Says(token, answer)
-			presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
-			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
-			return liveSocketOpen(client),
-				func(t *testing.T) { client.sentNothingUnread(t, "a live socket whose token the broker holds live") },
-				func(t *testing.T) {
-					if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
-						t.Fatalf("the live socket closed with %d %q once the broker stopped holding its token live, want 1008", closed.Code, closed.Text)
-					}
-				}
-		}},
-		{"GET /ws/doc/{room}, beside a cookie that ended before the upgrade", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() (bool, string), func(*testing.T), func(*testing.T)) {
-			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
-			rig.broker.Says(token, answer)
-			rig.createSpec(t)
-			if err := rig.sessions.RevokeSessions(context.Background(), documentSocketPerson); err != nil {
-				t.Fatalf("sign out: %v", err)
-			}
-			peer := rig.openDocument(t, rig.artifactID, true, presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/doc/"+rig.artifactID, token, nil)))
-			return documentSocketOpen(peer),
-				peer.barrier,
-				func(t *testing.T) {
-					connection := peer.connection()
-					testwait.Receive(t, "the document socket to close once the broker stopped holding its token live", connection.Ended)
-					if dropped, err := connection.DroppedWithoutCloseFrame(); connection.CloseFrame() != 0 || !dropped {
-						t.Fatalf("the document socket ended with close frame %d (its last read: %v), want the server dropping it with none", connection.CloseFrame(), err)
-					}
-					if lookups := rig.logins.looked.Load(); lookups != 0 {
-						t.Fatalf("the document socket's heartbeats looked the cookie beside its token up %d times, want none: the token admitted it", lookups)
-					}
-				}
-		}},
+		{"GET /ws/live", false, false, 3},
+		{"GET /ws/doc/{room}, beside a cookie that ended before the upgrade", true, true, 3},
+		{"GET /ws/doc/{room}, token alone", true, false, 0},
 	} {
 		t.Run(socket.name, func(t *testing.T) {
 			t.Parallel()
@@ -668,12 +615,51 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			caller := newBrokerCaller(t)
 			const token = "a-token-holding-the-socket-open"
 			answer := liveNamedTokenAt(caller.jkt, opened)
-			open, serves, refused := socket.open(t, rig, caller, token, answer)
+			var open func() (bool, string)
+			var serves, refused func(*testing.T)
+			if socket.document {
+				rig.createSpec(t)
+				if socket.withCookie {
+					answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+					if err := rig.sessions.RevokeSessions(context.Background(), documentSocketPerson); err != nil {
+						t.Fatalf("sign out: %v", err)
+					}
+				}
+				rig.broker.Says(token, answer)
+				peer := rig.openDocument(t, rig.artifactID, socket.withCookie, presentingAt(t, caller, rig.artifactID, token))
+				open, serves = documentSocketOpen(peer), peer.barrier
+				refused = func(t *testing.T) {
+					t.Helper()
+					connection := peer.connection()
+					testwait.Receive(t, "the document socket to close once the broker stopped holding its token live", connection.Ended)
+					dropped, err := connection.DroppedWithoutCloseFrame()
+					if code := connection.CloseFrame(); code != 0 {
+						t.Fatalf("the document socket whose token the broker revoked closed with a close frame of %d (its last read: %v), want none: the server dropping it", code, err)
+					}
+					if !dropped {
+						t.Fatalf("the document socket whose token the broker revoked did not end in a transport disconnect: last read: %v", err)
+					}
+					if lookups := rig.logins.looked.Load(); lookups != 0 {
+						t.Fatalf("the document socket's checks looked for a cookie %d times, want none: the token admitted it", lookups)
+					}
+				}
+			} else {
+				rig.broker.Says(token, answer)
+				client := rig.openLiveSocket(t, caller, token)
+				open = liveSocketOpen(client)
+				serves = func(t *testing.T) { client.sentNothingUnread(t, "a live socket whose token the broker holds live") }
+				refused = func(t *testing.T) {
+					t.Helper()
+					if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
+						t.Fatalf("the live socket closed with %d %q once the broker stopped holding its token live, want 1008", closed.Code, closed.Text)
+					}
+				}
+			}
 			asked := rig.broker.Count()
 			lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 			rig.logins.looked.Store(0)
 
-			next := opened.Add(4 * heartbeat)
+			next := opened.Add(time.Duration(socket.liveChecks+1) * heartbeat)
 			socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(heartbeat), next, heartbeat)
 			serves(t)
 
@@ -706,46 +692,9 @@ func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 	const token = "a-token-whose-upgrade-spent-its-proof"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-	reads := rig.verifierClock.reads.Load()
 
-	driveHeartbeats(t, fake, opened.Add(heartbeat), 4, heartbeat, 1)
+	socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(heartbeat), opened.Add(5*heartbeat), heartbeat)
 	peer.barrier(t)
-	if asked := rig.verifierClock.reads.Load() - reads; asked < 4 {
-		t.Fatalf("over four checks the socket asked the verifier %d times, want once each: the check does not ask after the token", asked)
-	}
-}
-
-func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
-	t.Parallel()
-	const heartbeat = time.Second
-	fake := clocktest.New(time.Now())
-	opened := fake.Now()
-	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
-	rig.createSpec(t)
-	caller := newBrokerCaller(t)
-	const token = "a-token-the-broker-revokes"
-	answer := liveNamedToken(caller.jkt)
-	rig.broker.Says(token, answer)
-	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-	asked := rig.broker.Count()
-	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
-
-	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(heartbeat), lapsed, heartbeat)
-	ended := peer.connection().Ended
-	socketClosesAtNext(t, rig.verifierClock, lapsed, "the document socket", documentSocketOpen(peer))
-	testwait.Receive(t, "the document socket whose token the broker revoked to close at the first check at or past its remembered answer's end", ended)
-	connection := peer.connection()
-	dropped, err := connection.DroppedWithoutCloseFrame()
-	if code := connection.CloseFrame(); code != 0 {
-		t.Fatalf("the document socket whose token the broker revoked closed with a close frame of %d (its last read: %v), want none: the server dropping it", code, err)
-	}
-	if !dropped {
-		t.Fatalf("the document socket whose token the broker revoked did not end in a transport disconnect: last read: %v", err)
-	}
-	if introspections := rig.broker.Count() - asked; introspections != 1 {
-		t.Fatalf("the document socket closed after %d introspections since its upgrade, want 1, the check's at the remembered answer's end", introspections)
-	}
 }
 
 func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {

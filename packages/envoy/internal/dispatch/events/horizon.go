@@ -240,10 +240,11 @@
 // So H trails the longest event write open in Dispatch's database. That delays live readers only;
 // it blocks no writer. A pending observation older than five seconds logs a warning naming the
 // oldest event writer, so a stall can be found. An observation that fails logs its error, and an
-// Await whose every observation has failed for ten seconds returns that error to its caller
+// Await whose received observations have all failed for ten seconds returns the last error
 // rather than wait on. One whose statements have run ten seconds without an answer
 // (horizonObservationBound) is passed over: its callers start another beside it, with a warning
-// that names it, and send it no cancel, and what it observes when it ends is dropped.
+// that names it, and send it no cancel. Its eventual result is dropped and counts as neither a
+// success nor a failure for Await's failure interval.
 //
 // Each observation consumes one transaction id, which brings anti-wraparound vacuum sooner. Its
 // read of the event writers (oldestEventWriterSQL) first reads pg_stat_activity, one row per
@@ -423,9 +424,13 @@ type HorizonConn interface {
 // connection is acquired has sent nothing and leaves no wait behind, and one that leaves after
 // cancels no statement.
 type HorizonDB[C HorizonConn] interface {
+	horizonQueries
 	Acquire(ctx context.Context) (C, error)
-	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults  // the persist write
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row // the stall diagnosis, WriterFloor and Persisted
+}
+
+type horizonQueries interface {
+	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // Horizon tracks the safe horizon of the event log (see the package documentation's "Safe
@@ -435,13 +440,7 @@ type HorizonDB[C HorizonConn] interface {
 // Mark), and its callers pass over an observation whose statements have run past
 // horizonObservationBound, which runs on beside the one they start and records nothing.
 type Horizon struct {
-	// db runs the statements that need no connection of their own past one call: the persist
-	// write and the reads beside the observations. acquire takes the connection an observation or
-	// a mark sends its batch on. NewHorizon sets both from the one HorizonDB it is given.
-	db interface {
-		SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
-		QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-	}
+	db      horizonQueries
 	acquire func(ctx context.Context) (HorizonConn, error)
 
 	// clock is what Await waits on between observations (its backoff, horizonBackoff) and measures
@@ -676,7 +675,7 @@ func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 
 // Await returns H once an observation taken during this call is proven safe, so H is at or
 // above every id committed before the call. It returns early with ctx's error, or with an
-// observation's error once every observation has failed for horizonAwaitFailFor.
+// observation's error once every observation it received has failed for horizonAwaitFailFor.
 //
 // It re-observes on the reader's cadence (see the package documentation's "Cadence" section),
 // which it runs only for an observation its own read of the event writers did not prove: one that
@@ -695,9 +694,11 @@ func (h *Horizon) safeOf(ctx context.Context, own *ownRuns) (int64, error) {
 // them; it may be one another caller ran meanwhile. An observation error is retried after the
 // backoff, like a held observation, until observations have failed for horizonAwaitFailFor with
 // no success between, measured from the first failure since the last success, and is then
-// returned; if ctx ends first, the last one is reported with ctx's error. No observation fails
-// because ctx ended: the error observe returns then is ctx's own, which counts for neither, and the
-// observation it waited on runs on to its end (observe).
+// returned; if ctx ends first, the last one is reported with ctx's error. An observation passed
+// over after horizonObservationBound counts as neither a success nor a failure, even if it later
+// fails: its error is logged but does not reach Await. If every observation is passed over,
+// Await waits until ctx ends. No observation fails because ctx ended: the error observe returns
+// then is ctx's own, which counts for neither, and the observation runs on to its end (observe).
 func (h *Horizon) Await(ctx context.Context) (int64, error) {
 	return h.awaitOf(ctx, &ownRuns{})
 }
