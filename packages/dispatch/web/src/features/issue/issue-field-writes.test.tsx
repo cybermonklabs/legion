@@ -4185,7 +4185,7 @@ test("the saved look of a page holding both issue reads comes from the shape the
   const newer = { ...details, priority: 0, updated_at: "2026-09-09T00:05:00Z" };
   const narrowKey = ["issue", issue.key] as const;
   const wholeKey = ["issue", issue.key, "full"] as const;
-  const pick = { field: "priority" as const, issueKey: issue.key };
+  const pick = { field: "priority" as const, issueKey: issue.key, value: 1 as IssuePriority };
   const both = signedInHolding([narrowKey, older], [wholeKey, newer]);
   const whole = signedInHolding([wholeKey, newer]);
   const narrow = signedInHolding([narrowKey, older]);

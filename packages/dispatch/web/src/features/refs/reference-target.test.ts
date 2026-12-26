@@ -21,7 +21,13 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { Agent, DispatchEvent, GraphReferences, IssueReferenceSummary } from "../../api/types";
+import type {
+  Agent,
+  DispatchEvent,
+  GraphReferences,
+  IssueDetails,
+  IssueReferenceSummary,
+} from "../../api/types";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
 import { namesValues } from "./agent-registry";
