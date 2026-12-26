@@ -19,6 +19,10 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
     label: "Browser sign-in only",
     meaning: "a signed-in human's browser session; a bearer token is refused.",
   },
+  "sign-in": {
+    label: "Current sign-in only",
+    meaning: "a person's own current sign-in; an agent token is refused, whatever scopes it holds.",
+  },
 };
 
 const SCOPES = {
