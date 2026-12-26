@@ -1,6 +1,7 @@
 import type { DocumentJSON, DocumentMarkJSON } from "@legion/proof-editor/document-json";
 import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 
+import { type ClientClockRange, carriesClocks, updateClocks } from "../document-frames";
 import { sql } from "../psql";
 import { updateOf, type WireFrame } from "./doc-wire";
 
@@ -37,6 +38,35 @@ function nodesOf(child: unknown): DocumentJSON[] {
 
 export function treeOf(doc: Y.Doc): DocumentJSON {
   return { content: doc.getXmlFragment(FRAGMENT).toArray().flatMap(nodesOf), type: "doc" };
+}
+
+export function documentText(doc: Y.Doc): string {
+  const textOf = (node: unknown): string => {
+    if (node instanceof Y.XmlText) {
+      const runs: { readonly insert: unknown }[] = node.toDelta();
+      return runs.map(({ insert }) => (typeof insert === "string" ? insert : "")).join("");
+    }
+    if (node instanceof Y.XmlElement) return node.toArray().map(textOf).join("");
+    return "";
+  };
+  return doc.getXmlFragment(FRAGMENT).toArray().map(textOf).join("\n");
+}
+
+export function documentTextWithUpdates(doc: Y.Doc, updates: readonly Uint8Array[]): string {
+  const merged = new Y.Doc();
+  try {
+    Y.applyUpdate(merged, Y.encodeStateAsUpdate(doc));
+    for (const update of updates) Y.applyUpdate(merged, update);
+    return documentText(merged);
+  } finally {
+    merged.destroy();
+  }
+}
+
+export function clocksIn(doc: Y.Doc, wanted: readonly ClientClockRange[]): ClientClockRange[] {
+  // Encoding the full state includes pending updates that contribute no rendered text.
+  const stored = updateClocks(Y.encodeStateAsUpdate(doc));
+  return wanted.filter((clock) => carriesClocks(stored, clock));
 }
 
 export function pendingIn(doc: Y.Doc): boolean {
@@ -85,8 +115,13 @@ export function contentUpdates(baseline: Uint8Array, frames: readonly WireFrame[
   }
 }
 
+export function updateMembership(doc: Y.Doc): (update: Uint8Array) => boolean {
+  const snapshot = Y.snapshot(doc);
+  return (update) => Y.snapshotContainsUpdate(snapshot, update);
+}
+
 export function containsUpdate(doc: Y.Doc, update: Uint8Array): boolean {
-  return Y.snapshotContainsUpdate(Y.snapshot(doc), update);
+  return updateMembership(doc)(update);
 }
 
 export interface ElementChange {

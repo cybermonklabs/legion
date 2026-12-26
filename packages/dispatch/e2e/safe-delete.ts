@@ -1,57 +1,80 @@
-import { Y } from "@legion/proof-editor/sync-wire";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import type { Y } from "@legion/proof-editor/sync-wire";
 
 import type { Artifact } from "../web/src/api/types";
-import type { DispatchProcess } from "./harness-processes";
+import { baseUrl, userHeaders } from "./api";
+import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { containsUpdate, FRAGMENT, readStored } from "./witness/shadow";
+import { containsUpdate, documentText, readStored } from "./witness/shadow";
 import { processHook } from "./witness/surfaces";
 
 export interface DocumentApi {
   readonly process: DispatchProcess;
 }
 
-async function hookAnswered(
+async function expectHookNoContent(
   what: string,
   process: DispatchProcess,
-  want: number,
   answer: Promise<{ readonly status: number; readonly body: unknown }>
-): Promise<unknown> {
+): Promise<void> {
   const { body, status } = await answer;
-  if (status !== want) {
+  if (status !== 204) {
     throw new Error(`${what} on ${process} answered ${status}: ${JSON.stringify(body)}`);
   }
-  return body;
 }
 
-async function writeDeleteMark(api: DocumentApi, id: string, action: "mark" | "clear") {
-  await hookAnswered(
-    `the delete mark's ${action} of ${id}`,
-    api.process,
-    204,
-    processHook(api.process, "POST", `/api/v1/artifacts/${id}/_test/delete-mark`, {
-      body: { action },
+export async function setDocumentDeleteFlag(
+  process: DispatchProcess,
+  value: "off" | "on" | `project:${string}`
+): Promise<void> {
+  await expectHookNoContent(
+    `setting the document delete flag to ${value}`,
+    process,
+    processHook(process, "PUT", "/api/v1/artifacts/_test/document-delete-flag", {
+      body: { value },
     })
   );
 }
 
-export function deleteDocument(api: DocumentApi, id: string): Promise<void> {
-  return writeDeleteMark(api, id, "mark");
+export async function documentRemovalRequest(
+  { process }: DocumentApi,
+  id: string,
+  action: "delete" | "restore"
+): Promise<Response> {
+  const url = `/api/v1/artifacts/${encodeURIComponent(id)}${action === "restore" ? "/restores" : ""}`;
+  return fetch(new URL(url, baseUrl), {
+    headers: { ...(await userHeaders("alice", process)), ...pinnedTo(process) },
+    method: action === "delete" ? "DELETE" : "POST",
+  });
 }
 
-export function restoreDocument(api: DocumentApi, id: string): Promise<void> {
-  return writeDeleteMark(api, id, "clear");
+async function removeWrittenDocument(
+  api: DocumentApi,
+  id: string,
+  action: "delete" | "restore",
+  want: number
+): Promise<void> {
+  const answer = await documentRemovalRequest(api, id, action);
+  const body = await answer.text();
+  if (answer.status !== want) {
+    throw new Error(`${action} of ${id} on ${api.process} answered ${answer.status}: ${body}`);
+  }
+}
+
+export function deleteWrittenDocument(api: DocumentApi, id: string): Promise<void> {
+  return removeWrittenDocument(api, id, "delete", 204);
+}
+
+export function restoreWrittenDocument(api: DocumentApi, id: string): Promise<void> {
+  return removeWrittenDocument(api, id, "restore", 200);
 }
 
 export interface IssueDocument {
   readonly artifact: Artifact;
   readonly id: string;
   readonly key: string;
-}
-
-export async function restoreAnnounced(api: DocumentApi, document: IssueDocument): Promise<void> {
-  await restoreDocument(api, document.id);
-  await appendIssueEvent(document.key, "artifact.restored", { artifact: document.artifact });
 }
 
 export interface SafeDeleteSwitches {
@@ -68,10 +91,9 @@ export async function setSafeDeleteSwitches(
   process: DispatchProcess,
   switches: SafeDeleteSwitches
 ): Promise<void> {
-  await hookAnswered(
+  await expectHookNoContent(
     `the safe-delete switches ${JSON.stringify(switches)}`,
     process,
-    204,
     processHook(process, "PUT", "/api/v1/artifacts/_test/safe-delete", { body: switches })
   );
 }
@@ -81,20 +103,6 @@ export async function servesSafeDelete(process: DispatchProcess): Promise<boolea
     body: {},
   });
   return status === 204;
-}
-
-export async function appendIssueEvent(
-  key: string,
-  type: string,
-  payload: Record<string, unknown>
-): Promise<string> {
-  const event = (await hookAnswered(
-    `the event ${type} on ${key}`,
-    "a",
-    201,
-    processHook("a", "POST", `/api/v1/issues/${key}/_test/events`, { body: { payload, type } })
-  )) as { readonly id: string };
-  return event.id;
 }
 
 export async function seedUnknownIssueEvent(
@@ -118,34 +126,46 @@ export async function seedUnknownIssueEvent(
   return eventId;
 }
 
-export function documentText(doc: Y.Doc): string {
-  const textOf = (node: unknown): string => {
-    if (node instanceof Y.XmlText) {
-      const runs: { readonly insert: unknown }[] = node.toDelta();
-      return runs.map(({ insert }) => (typeof insert === "string" ? insert : "")).join("");
-    }
-    if (node instanceof Y.XmlElement) return node.toArray().map(textOf).join("");
-    return "";
-  };
-  return doc.getXmlFragment(FRAGMENT).toArray().map(textOf).join("\n");
+async function readCompleteStoredDocument(id: string): Promise<Y.Doc> {
+  const { above, doc, rows } = await readStored(id);
+  if (above !== 0) {
+    doc.destroy();
+    throw new Error(`UNKNOWN: ${id} has ${above} stored updates above the checkpoint ceiling`);
+  }
+  if (rows.length === 0) {
+    doc.destroy();
+    throw new Error(`UNKNOWN: doc_updates returned no stored rows for ${id}`);
+  }
+  return doc;
 }
 
-export async function storedText(id: string): Promise<string> {
-  const { doc } = await readStored(id);
+export async function withStoredDocument<T>(id: string, read: (doc: Y.Doc) => T): Promise<T> {
+  const doc = await readCompleteStoredDocument(id);
   try {
-    return documentText(doc);
+    return read(doc);
   } finally {
     doc.destroy();
   }
 }
 
-export async function storedHolds(id: string, update: Uint8Array): Promise<boolean> {
-  const { doc } = await readStored(id);
-  try {
-    return containsUpdate(doc, update);
-  } finally {
-    doc.destroy();
+export function storedText(id: string): Promise<string> {
+  return withStoredDocument(id, documentText);
+}
+
+export async function observeStoredText(
+  id: string,
+  found: (text: string) => boolean
+): Promise<string> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const text = await storedText(id);
+    if (found(text) || Date.now() >= deadline) return text;
+    await sleep(100);
   }
+}
+
+export function storedHolds(id: string, update: Uint8Array): Promise<boolean> {
+  return withStoredDocument(id, (doc) => containsUpdate(doc, update));
 }
 
 export async function newestVersionMarkdown(id: string): Promise<string> {

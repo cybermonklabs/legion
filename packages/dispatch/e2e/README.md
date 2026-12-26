@@ -577,6 +577,11 @@ It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E
 The Bazel comparison runs in the test sandbox. Chromium preloads `e2e/chromium-netlink.c` so
 address changes do not interrupt page requests.
 
+The `safe delete: rollback` and `safe delete: pages` rows require the commit of the release a revert would restore in `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE`.
+The Bazel target supplies it; for a direct run, use the selected release build's `COMMIT`.
+To check that an older executable refuses the migrated database, set `DISPATCH_E2E_VERSIONS_BINARY` to its absolute path and select only `safe delete: rollback`.
+The row runs both executables' `versions` against the same database before any process restarts.
+
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
 served by this tree's server. To supply B's web app outside Bazel:
 
