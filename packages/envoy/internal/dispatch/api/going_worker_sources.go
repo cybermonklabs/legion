@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // goingSourceLimit bounds the sources one run's publication is rechecked against, as the saved
@@ -40,10 +43,7 @@ func argumentsOrNull(args json.RawMessage) any {
 	return []byte(args)
 }
 
-// confirmWorkerPublication is what a private worker's publication passes before it commits: the
-// person's grant, held from here to the commit, and every source the server released to the run,
-// read again as the person reads it now. It runs inside the publishing transaction, under the
-// lease lock, so an access change either precedes it or follows the commit.
+// confirmWorkerPublication checks the live grant and released sources on the publishing transaction.
 func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx, run, token string) error {
 	request := agentwire.CallRequest{Run: run, LeaseToken: token}
 	caller, refusal := a.authorizeCallOn(ctx, tx, request, true)
@@ -51,7 +51,7 @@ func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx,
 		return refusal
 	}
 	rows, err := tx.Query(ctx, `
-		select tool, arguments, path from going_run_sources
+		select tool, path from going_run_sources
 		where run_id = $1::uuid order by released_at limit $2
 	`, run, goingSourceLimit+1)
 	if err != nil {
@@ -59,11 +59,10 @@ func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx,
 	}
 	type released struct {
 		tool, path string
-		args       json.RawMessage
 	}
 	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (released, error) {
 		var s released
-		err := row.Scan(&s.tool, &s.args, &s.path)
+		err := row.Scan(&s.tool, &s.path)
 		return s, err
 	})
 	if err != nil {
@@ -72,17 +71,42 @@ func (a *AgentListener) confirmWorkerPublication(ctx context.Context, tx pgx.Tx,
 	if len(sources) > goingSourceLimit {
 		return goingAgentRefusal(agentwire.CodeCallRefused, "too many released sources to recheck")
 	}
-	checked := make(map[string]bool)
+	var issues, projects []string
 	for _, source := range sources {
-		// The roster read is compared against the body the run saved, which only the saved
-		// evidence check holds; rechecking it from this record alone would refuse every
-		// publication of a run that ever read the roster.
-		if source.tool == agentwire.ReadRoster {
+		switch source.tool {
+		case agentwire.ReadRoster:
+			// The roster projection is compared separately when there is saved roster evidence.
 			continue
+		case "dispatch_whoami", "dispatch_limits", "dispatch_priorities":
+			continue
+		case agentwire.ReadProgress, agentwire.ReadArchitecture:
+			if issue, ok := strings.CutPrefix(source.path, "/api/v2/issues/"); ok &&
+				source.tool == agentwire.ReadProgress && text.IsIssueKey(issue) {
+				issues = append(issues, issue)
+				continue
+			}
+			suffix := "/issues"
+			if source.tool == agentwire.ReadArchitecture {
+				suffix = "/architecture"
+			}
+			remainder, isProject := strings.CutPrefix(source.path, "/api/v2/projects/")
+			project, hasSuffix := strings.CutSuffix(remainder, suffix)
+			if isProject && hasSuffix && projectKeyPattern.MatchString(project) {
+				projects = append(projects, project)
+				continue
+			}
 		}
-		if refusal := a.checkSavedRead(ctx, caller, run, source.tool, source.args, nil, checked); refusal != nil {
-			return refusal
-		}
+		return goingAgentRefusal(agentwire.CodeCallRefused, "a released source has no supported read target")
+	}
+	if len(issues)+len(projects) == 0 {
+		return nil
+	}
+	visible, err := access.IssueAndProjectSourcesVisible(ctx, tx, goingReadCaller(caller).actor, issues, projects)
+	if err != nil {
+		return err
+	}
+	if !visible {
+		return goingAgentRefusal(agentwire.CodeCallRefused, "a saved evidence source is no longer readable")
 	}
 	return nil
 }

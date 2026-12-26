@@ -1,9 +1,35 @@
 package access
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
+}
+
+// IssueAndProjectSourcesVisible checks both the source identities and the actor's visibility in the same statement.
+func IssueAndProjectSourcesVisible(ctx context.Context, q store.Queryer, actor model.Actor, issues, projects []string) (bool, error) {
+	credential, err := CredentialArgument(actor)
+	if err != nil {
+		return false, err
+	}
+	var visible bool
+	err = q.QueryRow(ctx, `
+		with viewer as materialized (select `+ResolveArgumentSQL("$1")+` as argument)
+		select not exists (
+			select from unnest($2::text[]) source(key), viewer
+			where not `+IssueProjectClause("source.key", "viewer.argument")+`
+			union all
+			select from unnest($3::text[]) source(key), viewer
+			where not `+ProjectClause("source.key", "viewer.argument")+`
+		)
+	`, credential, issues, projects).Scan(&visible)
+	return visible, err
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
