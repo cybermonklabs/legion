@@ -968,10 +968,11 @@ type Set struct {
 	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
 	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal
-	// groups is the group reader of the Current that published the set (Loader.Groups), which
-	// every decision on the set asks who is a member of a group, and nil for a set no Current
-	// published. It is in neither Version nor any digest: who is a member changes with no change
-	// of the policy's tags.
+	// groups is the group reader every decision on the set asks who is a member of a group: the
+	// Loader stamps its own on each set it loads (loadListed) and Current re-stamps the same
+	// reader on each set it publishes, so a set a Loader made carries it with no Current. It is
+	// in neither Version nor any digest: who is a member changes with no change of the policy's
+	// tags.
 	groups record.Directory
 	// rules is ProxyRules, built once with the set (setOf, apply), since the proxy reads it on
 	// every request and the release on every use of a grant.

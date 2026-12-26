@@ -514,9 +514,10 @@ type Loader struct {
 	// all the same. In production: NewStoreReads on the registry the metrics port serves. A nil
 	// counter counts nothing, which is every Loader a test builds that is not about the count.
 	StoreReads *metrics.Counter
-	// Groups is the broker's group reader (groups.Reader): Current stamps it on every set it
-	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
-	// directory admits nobody to any group.
+	// Groups is the broker's group reader (groups.Reader): the load stamps it on every set it
+	// returns and Current re-stamps it on every set it makes live (Set.Groups), so each decision
+	// asks it who is a member of a group, and the gate asks the same reader on both sides of its
+	// comparison. A nil directory admits nobody to any group.
 	Groups record.Directory
 	// Rosters are groups no secret need name that every full load names to Groups beside the
 	// policy's own: the roster groups of BROKER_PERSON_ROSTER_GROUPS
