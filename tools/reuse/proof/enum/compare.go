@@ -103,7 +103,7 @@ func (w *Walker) Compare(known map[string]Outcome, prove func(lines []string) ([
 	close(queue)
 	deciding.Wait()
 	seen := Comparison{Requests: requests, Reasons: reasons}
-	if err := errors.Join(err, fault); err != nil {
+	if err := errors.Join(err, w.failure(), fault); err != nil {
 		return seen, err
 	}
 	lines := map[string]bool{}
