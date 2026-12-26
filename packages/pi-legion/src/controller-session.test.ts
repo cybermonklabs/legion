@@ -17,10 +17,7 @@ import { settledInRealTime } from "../test/settled-in-real-time";
 import type { ControllerSession } from "./controller-session";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
 
 const { createControllerSession } = await import("./controller-session");
 

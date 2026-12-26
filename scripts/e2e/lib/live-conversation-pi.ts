@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent";
+import { type AgentRef, AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import type { PiApi } from "../../../packages/pi-shared/src/pi-types";
 import { claimEnvoyRole } from "../../../packages/pi-shared/src/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "../../../packages/pi-shared/src/startup-turn";

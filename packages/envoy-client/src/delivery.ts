@@ -19,7 +19,7 @@ import {
   DispatchTargetedCommentPayloadSchema,
   DispatchTargetedMessagePayloadSchema,
   dedupeKeyNamesItsEvent,
-  EnvelopeSchema,
+  ENVELOPE_SOURCES,
   EXPECTS_REPLY_VALUES,
   type ExpectsReply,
   IssueEventPayloadSchema as IssuePayloadSchema,
@@ -36,6 +36,7 @@ import {
   ThreadFollowerEventPayloadSchema as ThreadFollowerPayloadSchema,
   topicForms,
 } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { encode, encodeLines, escapeString } from "@toon-format/toon";
 import { z } from "zod";
 import { deletedMark, editedMark } from "./actor-text";
@@ -50,44 +51,54 @@ import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
-const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
+const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
-const AskAuthorPayloadSchema = z.object({
-  author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
-});
-
-const InboundSenderSchema = z.object({
-  session_id: z.string().optional(),
-  machine: z.string().optional(),
-  cwd: z.string().optional(),
-  title: z.string().optional(),
-  roles: z.array(z.string()).optional(),
-});
-
-export const InboundExpectsReplySchema = z
-  .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
-  .transform((value): ExpectsReply => (value === "none" ? false : value));
-
-const InboundEnvelopeSchema = z
-  .object({
-    event_id: z.string().optional(),
-    source: z.string(),
-    source_event_id: z.string().optional(),
-    source_session: z.string().optional(),
-    topic: z.string().optional(),
-    dedupe_key: z.string().optional(),
-    issued_at: z.number().int().optional(),
-    expires_at: z.number().int().optional(),
-    kept_at: z.number().int().optional(),
-    payload_summary: z.string().optional(),
-    payload: z.string().optional(),
-    sender: InboundSenderSchema.optional(),
-    in_reply_to: z.string().optional(),
-    supersedes: z.string().optional(),
-    urgency: z.string().optional(),
-    expects_reply: InboundExpectsReplySchema.optional(),
+const AskAuthorPayloadSchema = /* @__PURE__ */ lazySchema("AskAuthorPayloadSchema", () =>
+  z.object({
+    author: z.object({ kind: z.string(), id: z.string() }).passthrough(),
   })
-  .passthrough();
+);
+
+const InboundSenderSchema = /* @__PURE__ */ lazySchema("InboundSenderSchema", () =>
+  z.object({
+    session_id: z.string().optional(),
+    machine: z.string().optional(),
+    cwd: z.string().optional(),
+    title: z.string().optional(),
+    roles: z.array(z.string()).optional(),
+  })
+);
+
+export const InboundExpectsReplySchema = /* @__PURE__ */ lazySchema(
+  "InboundExpectsReplySchema",
+  () =>
+    z
+      .literal([...EXPECTS_REPLY_VALUES, "none"] as const)
+      .transform((value): ExpectsReply => (value === "none" ? false : value))
+);
+
+const InboundEnvelopeSchema = /* @__PURE__ */ lazySchema("InboundEnvelopeSchema", () =>
+  z
+    .object({
+      event_id: z.string().optional(),
+      source: z.string(),
+      source_event_id: z.string().optional(),
+      source_session: z.string().optional(),
+      topic: z.string().optional(),
+      dedupe_key: z.string().optional(),
+      issued_at: z.number().int().optional(),
+      expires_at: z.number().int().optional(),
+      kept_at: z.number().int().optional(),
+      payload_summary: z.string().optional(),
+      payload: z.string().optional(),
+      sender: InboundSenderSchema.optional(),
+      in_reply_to: z.string().optional(),
+      supersedes: z.string().optional(),
+      urgency: z.string().optional(),
+      expects_reply: InboundExpectsReplySchema.optional(),
+    })
+    .passthrough()
+);
 
 function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   return Object.fromEntries(
@@ -95,13 +106,17 @@ function tolerantShape(shape: z.ZodRawShape): z.ZodRawShape {
   );
 }
 
-const TolerantInboundEnvelopeSchema = z
-  .object({
-    ...tolerantShape(InboundEnvelopeSchema.shape),
-    source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
-    sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
-  })
-  .passthrough();
+const TolerantInboundEnvelopeSchema = /* @__PURE__ */ lazySchema(
+  "TolerantInboundEnvelopeSchema",
+  () =>
+    z
+      .object({
+        ...tolerantShape(InboundEnvelopeSchema.shape),
+        source: InboundEnvelopeSchema.shape.source.optional().catch(undefined),
+        sender: z.object(tolerantShape(InboundSenderSchema.shape)).optional().catch(undefined),
+      })
+      .passthrough()
+);
 
 export type InboundEnvelope = z.infer<typeof InboundEnvelopeSchema>;
 
@@ -1345,7 +1360,7 @@ export function renderInbound(
   const wantsNoReply = envelope.expects_reply === false;
   const reply = wantsNoReply ? undefined : (dispatchReply ?? replyWith(envelope));
   const sourceIssue =
-    parseIssues.includes("source") || KNOWN_SOURCES[envelope.source] !== undefined
+    parseIssues.includes("source") || KNOWN_SOURCES.has(envelope.source)
       ? undefined
       : `source=${envelope.source}`;
   const unrecognised =

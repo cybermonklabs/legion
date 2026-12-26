@@ -3,6 +3,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_sc
 load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_case_cap")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load(":plugin_pack.bzl", "plugin_pack")
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
 
@@ -73,6 +74,8 @@ _SUITE_GO = [
 
 _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
+_IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' \"$(git write-tree --missing-ok)\")\""
+
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
@@ -126,6 +129,15 @@ _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
+plugin_pack(name = "rig_plugins")
+
+_CONTROLLER_P0_DATA = _RIG_DATA + [
+    "//packages/daemon/internal/api:rig_test_files",
+    "//packages/daemon/internal/daemon:rig_test_files",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/workflow:rig_test_files",
+]
+
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
@@ -133,6 +145,7 @@ _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+    "SKILL_SCENARIOS_PREBUILT_PLUGINS": ":rig_plugins",
 }
 
 _RIG_ENV = dict(
@@ -328,12 +341,12 @@ bun_test(
     name = "bun_test_controller_p0",
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _IDS_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
+    data = _CONTROLLER_P0_DATA + _RIG_BINARIES.values(),
     deadline = 60,
     env = _RIG_ENV,
-    git_index = "objects",
+    git_index = "ids",
     overlay = API_GENERATED,
     script = None,
     services = [

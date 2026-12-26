@@ -1,10 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
-import * as host from "@oh-my-pi/pi-coding-agent";
+import type { AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { logger } from "@oh-my-pi/pi-utils";
 import { envoyPluginInterface } from "./interface";
 import type { CommandContext, SessionContext } from "./pi-types";
+
+// Static import would fail plugin loading on hosts without this optional registry module.
+const agentRegistry = await import("@oh-my-pi/pi-coding-agent/registry/agent-registry").then(
+  (module) => module.AgentRegistry,
+  () => undefined
+);
 
 export type SessionIdentityContext = Pick<SessionContext | CommandContext, "sessionManager">;
 
@@ -44,33 +50,30 @@ function transcriptSaysSubagent(context: SessionIdentityContext): boolean {
 }
 
 function registeredSubagent(context: SessionIdentityContext): boolean | undefined {
-  const registry = host.AgentRegistry?.global();
-  if (registry === undefined) return undefined;
+  const roster = agentRegistry?.global().list();
+  if (roster === undefined) return undefined;
   const sessionID = context.sessionManager.getSessionId();
   const sessionFile = context.sessionManager.getSessionFile();
-  const own = registry
-    .list()
-    .filter((ref) =>
-      ref.session === null
-        ? sessionFile !== undefined && ref.sessionFile === sessionFile
-        : ref.session.sessionManager.getSessionId() === sessionID
-    );
+  const own = roster.filter((ref) =>
+    ref.session === null
+      ? sessionFile !== undefined && ref.sessionFile === sessionFile
+      : ref.session.sessionManager.getSessionId() === sessionID
+  );
   if (own.length === 0) return undefined;
   return own.some((ref) => ref.kind !== "main");
 }
 
-export type LiveAgentSession = NonNullable<host.AgentRef["session"]>;
+export type LiveAgentSession = NonNullable<AgentRef["session"]>;
 
 export function liveAgentSession(session: string): LiveAgentSession | undefined {
   return (
-    host.AgentRegistry?.global()
-      .list()
-      .find((ref) => ref.session?.sessionManager.getSessionId() === session)?.session ?? undefined
+    hostAgentRoster()?.find((ref) => ref.session?.sessionManager.getSessionId() === session)
+      ?.session ?? undefined
   );
 }
 
-export function hostAgentRoster(): readonly host.AgentRef[] {
-  return host.AgentRegistry?.global().list() ?? [];
+export function hostAgentRoster(): readonly AgentRef[] {
+  return agentRegistry?.global().list() ?? [];
 }
 
 export function liveSessionCompacting(session: string): boolean {

@@ -173,6 +173,14 @@ go_srcs(
 )
 
 # keep
+filegroup(
+    name = "rig_test_files",
+    testonly = True,
+    srcs = ["rig_world_test.go"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# keep
 exports_files(
     ["engine_dispatch.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],

@@ -1,3 +1,4 @@
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
@@ -49,11 +50,13 @@ export function isUserTurnCandidate(
   );
 }
 
-const AcceptedDeliverySchema = z.object({
-  message_id: z.string(),
-  body: z.string(),
-  delivery: z.enum(["aside", "steer"]),
-});
+const AcceptedDeliverySchema = /* @__PURE__ */ lazySchema("AcceptedDeliverySchema", () =>
+  z.object({
+    message_id: z.string(),
+    body: z.string(),
+    delivery: z.enum(["aside", "steer"]),
+  })
+);
 
 function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
   const parsed = AcceptedDeliverySchema.safeParse(accepted);

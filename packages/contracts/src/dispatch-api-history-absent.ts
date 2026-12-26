@@ -5,6 +5,7 @@ import {
   HistoricalIssueTreeReadSchema,
   type HistoricalTreeMemberClass,
 } from "./dispatch-api-history";
+import { lazySchema } from "./lazy-schema";
 
 export type HistoricalTreeMemberRule = {
   readonly class: HistoricalTreeMemberClass;
@@ -615,16 +616,20 @@ export function historicalTreeAbsentProblems(
   return problems;
 }
 
-export const HistoricalIssueTreeAnswerSchema = z
-  .strictObject({
-    body: HistoricalIssueTreeReadSchema,
-    absent: z.array(z.string()).readonly(),
-  })
-  .superRefine(({ body, absent }, context) => {
-    for (const message of historicalTreeAbsentProblems(body, absent)) {
-      context.addIssue({ code: "custom", path: ["absent"], message });
-    }
-  })
-  .readonly();
+export const HistoricalIssueTreeAnswerSchema = /* @__PURE__ */ lazySchema(
+  "HistoricalIssueTreeAnswerSchema",
+  () =>
+    z
+      .strictObject({
+        body: HistoricalIssueTreeReadSchema,
+        absent: z.array(z.string()).readonly(),
+      })
+      .superRefine(({ body, absent }, context) => {
+        for (const message of historicalTreeAbsentProblems(body, absent)) {
+          context.addIssue({ code: "custom", path: ["absent"], message });
+        }
+      })
+      .readonly()
+);
 
 export type HistoricalIssueTreeAnswer = z.output<typeof HistoricalIssueTreeAnswerSchema>;

@@ -23,12 +23,14 @@ import {
   OPEN_BLOCK_ASK_THE_HUMAN,
   OPEN_BLOCK_SETTLES,
   OPEN_BLOCK_WAIVED,
-  parseDispatchRef,
   refuseOpenDecisionBlocks,
+} from "@legion/envoy-client/dispatch-commands/decision-blocks";
+import {
   resolveIssueDocument,
   resolveIssueDocumentId,
-} from "@legion/envoy-client/dispatch-execute";
+} from "@legion/envoy-client/dispatch-commands/document-targets";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
@@ -729,18 +731,17 @@ async function lookUpDocument<T>(
   }
 }
 
-const DOCUMENT_ID = {
-  register_gate: LegionGateRegisterRequest.shape.artifactId,
-  register_plan: LegionPlanRegisterRequest.shape.artifactId,
-} as const;
-
 async function documentIdOf(
-  operation: keyof typeof DOCUMENT_ID,
+  operation: "register_gate" | "register_plan",
   dispatch: () => Promise<DispatchClient | undefined>,
   issue: string,
   reference: string
 ): Promise<string> {
-  if (DOCUMENT_ID[operation].safeParse(reference).success) return reference;
+  // The document id as the operation's own request to the daemon takes it. Only that request is
+  // read, so a call builds its own operation's lazy schema and never the other's.
+  const request =
+    operation === "register_gate" ? LegionGateRegisterRequest : LegionPlanRegisterRequest;
+  if (request.shape.artifactId.safeParse(reference).success) return reference;
   const board = await dispatch();
   if (board === undefined) {
     throw new Error(
