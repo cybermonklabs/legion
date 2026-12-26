@@ -60,6 +60,7 @@
 -- create trigger blocker_merge_acceptances_truncate_fence before truncate on blocker_merge_acceptances
 --   for each statement execute function legion_tree_fence();
 -- alter table pull_requests add column if not exists forward_read jsonb;
+-- alter table submitted_reviews drop column if exists assigned;
 -- delete from schema_version where version = 20261225235820;
 -- commit;
 
@@ -77,3 +78,5 @@ drop table if exists blocker_merge_acceptances;
 drop table if exists blocker_merge_reads;
 
 alter table pull_requests drop column if exists forward_read;
+
+alter table submitted_reviews add column assigned boolean not null default false;

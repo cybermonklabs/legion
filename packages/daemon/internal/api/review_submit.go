@@ -209,6 +209,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	submitted.ReviewID, submitted.SubmittedAt = review.ID, review.SubmittedAt
+	submitted.Assigned = target.assignment != nil
 	if err := store.TransactScoped(ctx, s.pool, "finish a review submission", treelock.ForIssues(submitted.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.records.PutSubmittedReview(ctx, tx, submitted); err != nil || target.assignment == nil {
 			return err

@@ -29,6 +29,7 @@ type SubmittedReview struct {
 	RecordedAt  time.Time
 	Before      []int64
 	AttemptedAt *time.Time
+	Assigned    bool
 }
 
 func (s SubmittedReview) check() error {
@@ -117,12 +118,13 @@ func (s *Postgres) PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted 
 	if submitted.ReviewID == 0 {
 		return fmt.Errorf("record the submitted review of %s: it names no review of GitHub's", submitted.Issue)
 	}
-	tag, err := tx.Exec(ctx, `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, review_id, submitted_at, recorded_at, before_reviews)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-		on conflict (request) do update set review_id = excluded.review_id, submitted_at = excluded.submitted_at
+	tag, err := tx.Exec(ctx, `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, review_id, submitted_at, recorded_at, before_reviews, assigned)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		on conflict (request) do update set review_id = excluded.review_id, submitted_at = excluded.submitted_at,
+			assigned = submitted_reviews.assigned or excluded.assigned
 		where submitted_reviews.review_id is null or submitted_reviews.review_id = excluded.review_id`,
 		submitted.Request, submitted.Issue, submitted.Repo, submitted.Number, submitted.Head, submitted.Event, string(submitted.Claim),
-		submitted.Session, submitted.Entry, submitted.ReviewID, nullTime(submitted.SubmittedAt), submitted.RecordedAt.UTC(), submitted.Before)
+		submitted.Session, submitted.Entry, submitted.ReviewID, nullTime(submitted.SubmittedAt), submitted.RecordedAt.UTC(), submitted.Before, submitted.Assigned)
 	if err != nil {
 		return fmt.Errorf("record the submitted review %d of %s: %w", submitted.ReviewID, submitted.Issue, err)
 	}

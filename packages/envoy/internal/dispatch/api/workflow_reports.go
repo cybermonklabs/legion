@@ -505,6 +505,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if refused := blockBoundError(itemblocks.Check("summary", input.Summary)); refused != nil {
 		return nil, refused
 	}
+	if handled, receipt, err := s.retainAssignedSideReview(write, launch, input, afterReceipt, author); handled || err != nil {
+		return receipt, err
+	}
 	var taskReport *taskReportWrite
 	var role string
 	var legacyRetro bool
@@ -611,6 +614,54 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	write.events = events
 	return receipt, nil
+}
+
+func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, afterReceipt string, author model.Actor) (bool, any, error) {
+	pull, place := input.PullRequest, launch.Placement
+	if pull == nil || place == nil || place.PullRequest <= 0 || pull.Number == place.PullRequest ||
+		!strings.EqualFold(pull.Repository, place.Repository) || !write.writer.provesProjectDaemon(write.executingProject()) {
+		return false, nil, nil
+	}
+	ctx := write.request.Context()
+	var imported bool
+	err := write.tx.QueryRow(ctx, `select exists (
+		select 1 from workflow_task_imports i cross join lateral jsonb_array_elements(i.contents->'attempts') a
+		join lateral jsonb_array_elements(a->'launches') l on true
+		where i.issue_key = $1 and a->>'id' = $2 and a->>'legacy_task' <> ''
+		  and a->>'legacy_place' <> '0' and coalesce(a->>'role', '') in ('', 'reviewer')
+		  and l->>'binding_id' = $3 and l->>'session' = $4 and l->'placement' = $5::jsonb
+		  and exists (select 1 from jsonb_array_elements(i.contents->'plan'->'tasks') t
+		    where t->>'id' = a->>'task' and t->>'role' = 'reviewer')
+	)`, write.issue, write.run, launch.BindingID, launch.Session, place).Scan(&imported)
+	if err != nil || !imported {
+		return false, nil, err
+	}
+	if afterReceipt != "" || launch.Retired || input.ReturnTo != nil || len(input.FailedTasks) != 0 || pull.MergeCommit != "" ||
+		(input.Verdict != "" && input.Verdict != "pass" && input.Verdict != "fail") {
+		return true, nil, errorf(apicode.RunReportInput, "an imported side review records its verdict without correcting the report or deciding the task's inputs")
+	}
+	facts := input.Facts
+	facts.Verdict = ""
+	if refusal := report.Validate("reviewer", false, facts); refusal != nil {
+		return true, nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
+	}
+	if refusal := report.ValidateRating(false, facts); refusal != nil {
+		return true, nil, errorf(apicode.RunReportInput, "%s", refusal.Message)
+	}
+	receipt := report.Receipt{Issue: write.issue, Run: write.run, Launch: input.Launch, Session: launch.Session, Status: report.Historical, Facts: input.Facts}
+	receipt.ID, err = workflowstore.InsertHistoricalRunReport(ctx, write.tx, receipt, "")
+	if err != nil {
+		return true, nil, err
+	}
+	if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.issue, write.run, launch.Number, ""); err != nil {
+		return true, nil, err
+	}
+	event, err := s.appendEvent(ctx, write.tx, issueOwner(write.issue).event(report.Event, author, report.Wake{Run: write.run, Receipt: receipt.ID}))
+	if err != nil {
+		return true, nil, err
+	}
+	write.events = []model.Event{event}
+	return true, receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
 }
 
 func (s *server) getRunReport(w http.ResponseWriter, r *http.Request) {
