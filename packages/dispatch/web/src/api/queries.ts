@@ -148,10 +148,10 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     },
   });
 
-export const issueCoverageQuery = (key: string, trees = true) =>
+export const issueCoverageQuery = (key: string) =>
   queryOptions({
-    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
-    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
+    queryKey: ["issue", key, "coverage"],
+    queryFn: () => api.getIssueCoverage(key),
   });
 
 export const issueResultsQuery = (key: string) =>

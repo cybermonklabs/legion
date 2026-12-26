@@ -1,6 +1,6 @@
 /** @stack real sends a BTW message and asserts the exchange; Clear is a write re-read after a
  *  reload; needs a session reply delivered live */
-import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import type { CreateBroadcastInput, Message, MessageRead } from "../web/src/api/types";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
   agentFilter,
@@ -315,8 +315,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
   }
 });
 
-// SLOW(>=2s): the Agents page's load and an opened card, then a send Dispatch answers only after
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): load Agents, send through the relay and await the page's queued-delivery read.
 test("a message to an agent no store knows any more is queued for it, and its card says so", async ({
   browser,
 }) => {
@@ -338,6 +337,11 @@ test("a message to an agent no store knows any more is queued for it, and its ca
         response.request().method() === "POST" &&
         response.url().endsWith(`/api/v1/agents/${planner.session_id}/messages`)
     );
+    const read = page.waitForResponse(
+      (answer) =>
+        answer.request().method() === "GET" &&
+        /^\/api\/v1\/messages\/[^/]+$/.test(new URL(answer.url()).pathname)
+    );
     await composer.fill(body);
     await composer.press("Control+Enter");
     const response = await sent;
@@ -346,11 +350,13 @@ test("a message to an agent no store knows any more is queued for it, and its ca
       input: { body, delivery: "steer" },
       key: expect.any(String),
     });
-    const message = (await response.json()) as {
-      deliveries: { delivery: string; state: string }[];
-      id: string;
-    };
-    expect(message.deliveries).toEqual([
+    const message = (await response.json()) as Message;
+    const readResponse = await read;
+    expect(readResponse.status()).toBe(200);
+    expect(new URL(readResponse.url()).pathname).toBe(`/api/v1/messages/${message.id}`);
+    const outcome = (await readResponse.json()) as MessageRead;
+    expect(outcome.message.id).toBe(message.id);
+    expect(outcome.message.deliveries).toEqual([
       expect.objectContaining({ delivery: "steer", state: "queued" }),
     ]);
 

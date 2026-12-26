@@ -1562,8 +1562,8 @@ export class DispatchApiClient {
     return this.get("/api/v1/issues/{key}/results", { key }, query, { trees });
   }
 
-  getIssueCoverage(key: string, trees = true) {
-    return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
+  getIssueCoverage(key: string) {
+    return this.get("/api/v1/issues/{key}/coverage", { key });
   }
 
   listPriorities(query: Query<"/api/v1/priorities", "get"> = {}) {
