@@ -269,7 +269,8 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 	}
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice ||
-		notice.Kind == record.ClosedCheckFailedNotice || notice.Kind == record.MergeUnreadNotice || notice.Kind == record.ProductionCheckHeldNotice {
+		notice.Kind == record.ClosedCheckFailedNotice || notice.Kind == record.MergeUnreadNotice ||
+		notice.Kind == record.ProductionCheckHeldNotice || notice.Kind == record.PostMergeCheckOverdueNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)

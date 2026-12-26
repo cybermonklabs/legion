@@ -120,28 +120,29 @@ type CheckResult struct {
 // absent where no repository resolves for the issue, where the resolve did not answer, and in a
 // read at a cut.
 type CheckBlock struct {
-	BlockID         string             `json:"block_id"`
-	Ref             string             `json:"ref"`
-	IssueKey        string             `json:"issue_key"`
-	Repo            string             `json:"repo,omitempty"`
-	ArtifactID      string             `json:"artifact_id"`
-	Text            string             `json:"text"`
-	TextTree        DisplayTree        `json:"text_tree,omitempty"`
-	When            string             `json:"when"`
-	Surface         string             `json:"surface"`
-	Run             string             `json:"run"`
-	NegativeControl string             `json:"negative_control"`
-	Serves          []string           `json:"serves,omitempty"`
-	Branches        []string           `json:"branches,omitempty"`
-	CICheck         string             `json:"ci_check,omitempty"`
-	CIRepo          string             `json:"ci_repo,omitempty"`
-	Subject         string             `json:"subject,omitempty" enum:"code,production,graph"`
-	Program         string             `json:"program,omitempty"`
-	CI              *model.CheckCI     `json:"ci,omitempty"`
-	Version         int                `json:"version"`
-	SHA256          string             `json:"sha256"`
-	Results         []CheckResult      `json:"results"`
-	ComparedWith    []model.CheckBasis `json:"compared_with"`
-	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
-	PassStands      CheckPassStands    `json:"pass_stands"`
+	BlockID                     string             `json:"block_id"`
+	Ref                         string             `json:"ref"`
+	IssueKey                    string             `json:"issue_key"`
+	Repo                        string             `json:"repo,omitempty"`
+	ArtifactID                  string             `json:"artifact_id"`
+	Text                        string             `json:"text"`
+	TextTree                    DisplayTree        `json:"text_tree,omitempty"`
+	When                        string             `json:"when"`
+	Surface                     string             `json:"surface"`
+	Run                         string             `json:"run"`
+	NegativeControl             string             `json:"negative_control"`
+	Serves                      []string           `json:"serves,omitempty"`
+	Branches                    []string           `json:"branches,omitempty"`
+	CICheck                     string             `json:"ci_check,omitempty"`
+	CIRepo                      string             `json:"ci_repo,omitempty"`
+	Subject                     string             `json:"subject,omitempty" enum:"code,production,graph"`
+	Program                     string             `json:"program,omitempty"`
+	CI                          *model.CheckCI     `json:"ci,omitempty"`
+	Version                     int                `json:"version"`
+	SHA256                      string             `json:"sha256"`
+	ApprovedVerificationVersion int                `json:"approved_verification_version,omitempty"`
+	Results                     []CheckResult      `json:"results"`
+	ComparedWith                []model.CheckBasis `json:"compared_with"`
+	ComparedNothing             string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
+	PassStands                  CheckPassStands    `json:"pass_stands"`
 }

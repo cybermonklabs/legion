@@ -1,5 +1,8 @@
 {
   "properties": {
+    "approved_verification_version": {
+      "type": "integer"
+    },
     "artifact_id": {
       "type": "string"
     },

@@ -19,12 +19,13 @@ import (
 )
 
 type closeView struct {
-	facts    record.CloseFacts
-	wait     record.CloseWait
-	answer   *record.CheckReadAnswer
-	assessed []record.ProductionCheck
-	members  []record.Issue
-	holds    []heldLink
+	facts       record.CloseFacts
+	wait        record.CloseWait
+	answer      *record.CheckReadAnswer
+	priorChecks []record.WaitCheck
+	assessed    []record.ProductionCheck
+	members     []record.Issue
+	holds       []heldLink
 }
 
 func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (closeView, error) {
@@ -67,7 +68,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
 	}
-	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds}
+	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds, priorChecks: readTermsOf(stored).Checks}
 	if read != nil && read.Failure == "" {
 		if answer, ok := record.DecodeCheckAnswer(read.Answer); ok {
 			view.answer = &answer
@@ -1041,6 +1042,9 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 		return e.WriteIssue(ctx, tx, issue)
 	}
+	if err := e.tellOverduePostMergeCheck(ctx, tx, issue, view); err != nil {
+		return err
+	}
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err
 	}
@@ -1049,6 +1053,91 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	_, err = e.startChangeIfDue(ctx, tx, issue.Key)
 	return err
+}
+
+func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
+	if len(view.wait.Checks) == 0 || !strings.EqualFold(issue.Project, e.cfg.Project) {
+		return nil
+	}
+	type mergeID struct {
+		repo, sha string
+		number    int
+	}
+	type mergeChecks struct {
+		id     mergeID
+		merge  record.Merge
+		checks []*record.CheckWait
+	}
+	var overdue []mergeChecks
+	for _, check := range view.answer.Results.Checks {
+		if check.ApprovedVerificationVersion < 1 || check.When != dispatch.CheckAfterMerge && check.When != dispatch.CheckDefaultBranch {
+			continue
+		}
+		i := slices.IndexFunc(view.wait.Checks, func(wait record.CheckWait) bool { return wait.Check == check.BlockID })
+		if i < 0 {
+			continue
+		}
+		wait := &view.wait.Checks[i]
+		switch wait.State {
+		case record.CheckStateNoResult, record.CheckStateFail:
+		case record.CheckStateUnknown:
+			if wait.Reason != dispatch.PassStandsReasonPassAndFail {
+				continue
+			}
+		default:
+			continue
+		}
+		merge, known := view.facts.CheckMerge(check)
+		if !known || !merge.Merged() || merge.MergedAt.IsZero() || view.facts.Read.ReadAt.Before(merge.MergedAt.Add(24*time.Hour)) {
+			continue
+		}
+		repo := merge.Repo
+		if partner, ok := view.facts.Renames.Partner(repo); ok {
+			if _, moved := view.facts.Renames.MovedTo(partner); moved {
+				repo = partner.String()
+			}
+		}
+		id := mergeID{repo: strings.ToLower(repo), sha: strings.ToLower(merge.SHA), number: merge.Number}
+		at := slices.IndexFunc(overdue, func(group mergeChecks) bool { return group.id == id })
+		if at < 0 {
+			at = len(overdue)
+			overdue = append(overdue, mergeChecks{id: id, merge: merge})
+		}
+		overdue[at].checks = append(overdue[at].checks, wait)
+	}
+	if len(overdue) == 0 {
+		return nil
+	}
+	source := string(record.PostMergeCheckOverdueNotice) + ":" + strings.ToUpper(issue.Project)
+	for _, group := range overdue {
+		merge := group.merge
+		fresh, err := e.store.MarkProcessed(ctx, tx, source, issue.Key+":"+prName(group.id.repo, group.id.number)+":"+group.id.sha)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			continue
+		}
+		var reason strings.Builder
+		fmt.Fprintf(&reason, "Agreed checks of %s still have no pass 24 hours after the merge of %s.", issue.Key, prName(merge.Repo, merge.Number))
+		for _, check := range group.checks {
+			since := view.facts.Read.ReadAt
+			for _, prior := range view.priorChecks {
+				if prior.ID == check.Check && prior.Answer == check.Answer && prior.Reason == check.Reason &&
+					!prior.Since.Before(merge.MergedAt) && prior.Since.Before(since) {
+					since = prior.Since
+				}
+			}
+			fmt.Fprintf(&reason, "\n- %s: %s (%s), since %s.", check.Check, check.Answer, check.Reason, since.UTC().Format(time.RFC3339))
+		}
+		reason.WriteString("\nRead their results in Dispatch.")
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{
+			Kind: record.PostMergeCheckOverdueNotice, Role: claim.RoleArchitect, Reason: reason.String(),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {

@@ -165,6 +165,8 @@ const CloseWaitStandingNotice NoticeKind = "close-wait-standing"
 
 const CloseWaitNoResultNotice NoticeKind = "close-wait-no-result"
 
+const PostMergeCheckOverdueNotice NoticeKind = "post-merge-check-overdue"
+
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 
 const VolumeNearFullNotice NoticeKind = "volume-near-full"

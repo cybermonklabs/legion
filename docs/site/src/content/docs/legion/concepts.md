@@ -1009,7 +1009,8 @@ What the close waits for is in the issue's document `close-wait.md`, and in `leg
 Legion writes the document again whole at each change of the wait, and posts no comment for such
 a change.
 The document's versions are the history, and its last version says that the issue closed and when.
-The daemon sends no notice for this wait.
+For each merge, if a read made at least 24 hours later still finds agreed post-merge checks without a pass, the daemon sends one notice listing them to the issue's architect, not to the controller.
+If the daemon is down at the 24-hour mark, it uses the first qualifying read after it returns.
 The daemon still tells the architect about other terms that hold the close, such as a changed check that needs a person's approval.
 While an agreed check has no pass, that notice does not name the production check, open or closed, and names a production fail only as the reason that fail recorded.
 

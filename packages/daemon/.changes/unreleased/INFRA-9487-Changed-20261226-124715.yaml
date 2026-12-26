@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  For each merge, the issue's architect gets one notice listing the agreed checks
+  that still have no pass when the daemon reads them at least 24 hours later. The controller gets no copy.
+time: 2026-12-26T12:47:15Z
+custom:
+  Issue: INFRA-9487

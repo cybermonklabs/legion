@@ -82,9 +82,26 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			{title: "Widgets wait for their check", verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
 			{title: "Gadgets wait for their check", verification: doneByChecksVerification, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
 		},
-		beforeBoot: func(r *doneByChecksRig, _ []madeIssue) {
+		beforeBoot: func(r *doneByChecksRig, issues []madeIssue) {
 			rig = r
 			r.clock = clock
+			for _, issue := range issues {
+				var documents []struct{ ID, Slug string }
+				r.person(http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, http.StatusOK, &documents)
+				idx := slices.IndexFunc(documents, func(doc struct{ ID, Slug string }) bool { return doc.Slug == "verification-md" })
+				if idx < 0 || documents[idx].ID == "" {
+					t.Fatalf("%s has no Verification document to approve", issue.Key)
+				}
+				var review struct {
+					State   string
+					Version int
+				}
+				r.person(http.MethodPost, "/api/v1/artifacts/"+documents[idx].ID+"/reviews",
+					map[string]string{"state": "approved"}, http.StatusCreated, &review)
+				if review.State != "approved" || review.Version != 1 {
+					t.Fatalf("%s's Verification review = %+v, want approved at version 1", issue.Key, review)
+				}
+			}
 			r.cfg.Runtime = kubernetesConfig(t, r.cfg.EnvoyURL).Runtime
 			r.cfg.ProductionCheckBound = 90 * time.Minute
 			if open {
@@ -101,6 +118,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			o.runtime = fakeRuntime(pods, rig.built).runtime
 			o.podLoadSettle = tasksRigLoadSettle
 			o.controllerTicks, o.idleTick, o.outboxSweep = ticks, 250*time.Millisecond, 100*time.Millisecond
+			o.entrySweep = time.Hour
 		},
 	})
 	ctx := testwait.Context(t)
@@ -235,6 +253,9 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		t.Fatalf("%s's production-check-end notices = %+v, want %d", m, got, ended)
 	}
 	noticeMark := len(writtenNotices(t, pool, m, ""))
+	if got := writtenNotices(t, pool, m, record.PostMergeCheckOverdueNotice); len(got) != 0 {
+		t.Fatalf("%s got an overdue check notice before the boundary: %+v", m, got)
+	}
 	queuedFor := func() (starts, controller, role, dispatch int) {
 		if err := pool.QueryRow(ctx, `select count(*) filter (where kind = $2 and payload->>'op' = 'start'),
 			count(*) filter (where kind = $3), count(*) filter (where kind = $4), count(*) filter (where kind = $5)
@@ -271,6 +292,10 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 		return (live == 0) == unowned
 	})
+	candidates, err := r.st.UnownedPods(ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
+	if err != nil || slices.Contains(candidates, m) != unowned {
+		t.Fatalf("before the notice can resume the architect: unowned release candidates = %v, %v; want %s included: %t", candidates, err, m, unowned)
+	}
 	pod, known := r.rt.IssuePod(m)
 	if !known || pod == "" {
 		t.Fatalf("%s has no pod after the owner ended: %q (read %t)", m, pod, known)
@@ -301,27 +326,51 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	}
 	waitKinds := map[string]bool{string(record.OutboxKindCloseRead): true, string(record.OutboxKindCloseWaitPublish): true,
 		string(record.OutboxKindDispatchStatus): true}
+	waitKinds[string(record.OutboxKindNotice)] = true
 	kindsMark := writtenKinds()
 	var statusMark int64
 	if err := pool.QueryRow(ctx, `select coalesce(max(id), 0) from outbox_written where issue = $1`, m).Scan(&statusMark); err != nil {
 		t.Fatal(err)
 	}
-	silent := func(when string) {
+	classifyWrites := func(resumes int) (int, map[string]int) {
+		rejected := make(map[string]int)
+		observed := 0
+		for kind, count := range writtenKinds() {
+			extra := count - kindsMark[kind]
+			if extra <= 0 {
+				continue
+			}
+			observed += extra
+			if waitKinds[kind] || kind == string(record.OutboxKindRoleHoldersPublish) && extra == 1 && resumes == 1 {
+				continue
+			}
+			rejected[kind] = extra
+		}
+		return observed, rejected
+	}
+	architect := r.tokenOf(m, claim.RoleArchitect)
+	architectTopic := notify.RoleTopicPrefix + string(architect)
+	overdueMessage := noticeSummary(record.PostMergeCheckOverdueNotice, m)
+	checkWait := func(when string) int {
 		t.Helper()
 		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
 			t.Errorf("%s: daemon scheduled obligation points while %s waited: %d new rows", when, m, got-points)
 		}
+		overdue := 0
 		for _, notice := range writtenNotices(t, pool, m, "")[noticeMark:] {
-			t.Errorf("%s: daemon queued a notice for %s after its owner's exit: %s: %s", when, m, notice.Kind, notice.Reason)
+			if notice.Kind == record.PostMergeCheckOverdueNotice && notice.Role == claim.RoleArchitect &&
+				strings.Contains(notice.Reason, doneByChecksCheck) {
+				overdue++
+				continue
+			}
+			t.Errorf("%s: unexpected notice for %s: %s: %s", when, m, notice.Kind, notice.Reason)
+		}
+		if overdue != 1 {
+			t.Errorf("%s: %s crossed its 24-hour boundary once and queued %d overdue notices, want one", when, m, overdue)
 		}
 		if starts, controller, role, dispatch := queuedFor(); starts != startsMark || controller != controllerMark || role != roleMark || dispatch != dispatchMark {
 			t.Errorf("%s: after its owner's exit the daemon queued for %s %d session starts, %d controller notices, %d role messages and %d Dispatch comments",
 				when, m, starts-startsMark, controller-controllerMark, role-roleMark, dispatch-dispatchMark)
-		}
-		for kind, count := range writtenKinds() {
-			if count > kindsMark[kind] && !waitKinds[kind] {
-				t.Errorf("%s: the daemon wrote %d %s rows under %s's key while it waited", when, count-kindsMark[kind], kind, m)
-			}
 		}
 		rows, err := pool.Query(ctx, `select payload->>'status' from outbox_written where issue = $1 and kind = $2 and id > $3 order by id`,
 			m, string(record.OutboxKindDispatchStatus), statusMark)
@@ -341,23 +390,47 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		messages := slices.Clone(r.notices.accepted[messageMark:])
 		r.notices.mu.Unlock()
 		stateTopic, workerTopic := notify.StateTopic(r.project), notify.WorkerTopic(r.project)
+		var sentOverdue, reportedOverdue int
 		for _, message := range messages {
 			if message.Topic == stateTopic || !strings.Contains(message.Message+message.Payload, m) {
 				continue
 			}
-			if message.Topic == workerTopic && onlyEndsOf(message.Payload, m) {
+			if message.Topic == workerTopic {
+				if reports, ok := closeWaitWorkerReports(message.Payload, m); ok {
+					reportedOverdue += reports
+					continue
+				}
+			}
+			if message.Topic == architectTopic && message.Message == overdueMessage {
+				sentOverdue++
 				continue
 			}
 			t.Errorf("%s: Envoy got a message about the passive wait for %s: %+v", when, m, message)
 		}
+		if sentOverdue != 1 {
+			t.Errorf("%s: Envoy accepted %d overdue messages to %s, want exactly one", when, sentOverdue, architect)
+		}
+		if reportedOverdue > 1 {
+			t.Errorf("%s: the worker stream reported %d overdue notices for %s, want at most one", when, reportedOverdue, m)
+		}
 		if got := daemonNoticeCount(m); got != dispatchNotices {
 			t.Errorf("%s: Dispatch recorded %d daemon comments for %s, want unchanged at %d", when, got, m, dispatchNotices)
 		}
+		var resumes int
 		for _, call := range r.rt.Calls()[launchMark:] {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == m {
+				if call.Method == "Resume" && call.Spec.Claim == architect && resumes == 0 {
+					resumes++
+					continue
+				}
 				t.Errorf("%s: the runtime was asked to %s %s while its check waited", when, call.Method, call.Spec.Claim)
 			}
 		}
+		_, rejected := classifyWrites(resumes)
+		for kind, count := range rejected {
+			t.Errorf("%s: the daemon wrote %d %s rows under %s's key while it waited", when, count, kind, m)
+		}
+		return resumes
 	}
 
 	for day := 1; day <= 3; day++ {
@@ -371,12 +444,24 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Fatal("the running daemon did not take its reconciliation tick")
 		}
 		testwait.Eventually(t, "the daemon to commit the reconciliation tick", func() bool { return controllerTicks(t, pool) > before })
-		bringDue(m, "close_read", "notice", "dispatch_message")
-		candidates, err := r.st.UnownedPods(ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
-		if err != nil || slices.Contains(candidates, m) != unowned {
-			t.Errorf("day %d: unowned release candidates = %v, %v; want %s included: %t", day, candidates, err, m, unowned)
-		}
+		bringDue(m, "close_read", "dispatch_message")
 		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), at, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
+		if day == 1 && unowned {
+			testwait.Eventually(t, "the unowned pod to hold for the pending notice", func() bool {
+				hold := r.d.state().Issues[m].PodHold
+				return hold != nil && hold.Reason == workflow.IdleHoldUnownedDelivery.String() && !hold.At.Before(at)
+			})
+			t.Logf("day 1: %s held as %s before the overdue notice was made due", m, workflow.IdleHoldUnownedDelivery)
+		}
+		bringDue(m, "notice")
+		if day == 1 {
+			testwait.Eventually(t, "the listener to accept the overdue notice for "+m+"'s architect", func() bool {
+				return slices.ContainsFunc(r.notices.acceptedOn(architectTopic), func(message listenerPublish) bool {
+					return message.Message == overdueMessage
+				})
+			})
+			t.Logf("day 1: the listener accepted the overdue notice for %s's architect", m)
+		}
 		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
 			t.Errorf("day %d: Dispatch status of %s = %q, %v; want testing", day, m, status, err)
 		}
@@ -399,7 +484,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if obligations != 0 {
 			t.Errorf("day %d: %s has %d live obligations while waiting", day, m, obligations)
 		}
-		silent(fmt.Sprintf("day %d", day))
+		checkWait(fmt.Sprintf("day %d", day))
 		if open {
 			if c := readProductionCheck(t, pool, r.records, m); !c.Open() || c.LookOpen || c.Looks != 1 || c.WakeAt == nil || !c.WakeAt.Equal(wake) {
 				t.Errorf("day %d: %s's production check = %+v, want open between looks after look 1, its next look at %s", day, m, c, wake)
@@ -445,23 +530,38 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	}) {
 		t.Fatalf("after day 3: %s's due outbox rows did not finish within %s", m, stepRecordsWait)
 	}
-	silent("after day 3")
+	resumes := checkWait("after day 3")
+	if t.Failed() {
+		return
+	}
+	captured := mustOutboxRow(t, m, record.MessagePost{Body: "Unexpected outbox write control."}, clock.Now().Add(time.Hour))
+	enqueueOutbox(t, pool, r.records, captured)
+	observed, rejected := classifyWrites(resumes)
+	if len(rejected) != 1 || rejected[string(record.OutboxKindDispatchMessage)] != 1 {
+		t.Fatalf("injected outbox write: observed %d rows, want exactly the injected Dispatch message rejected, got %v", observed, rejected)
+	}
+	t.Logf("injected outbox write: %d rows observed, %d allowed, 1 rejected (%s)", observed, observed-1, record.OutboxKindDispatchMessage)
 }
 
-func onlyEndsOf(payload, issue string) bool {
+func closeWaitWorkerReports(payload, issue string) (int, bool) {
 	var message record.WorkerEvent
 	if json.Unmarshal([]byte(payload), &message) != nil {
-		return false
+		return 0, false
 	}
-	ends := 0
+	seen, overdue := false, 0
 	for _, event := range message.Events {
 		if event.Issue != issue {
 			continue
 		}
-		if event.Kind != workerevent.End {
-			return false
+		seen = true
+		switch {
+		case event.Kind == workerevent.End:
+		case event.Kind == workerevent.Notice && event.Role == string(claim.RoleArchitect) &&
+			event.Notice == string(record.PostMergeCheckOverdueNotice):
+			overdue++
+		default:
+			return 0, false
 		}
-		ends++
 	}
-	return ends > 0
+	return overdue, seen
 }
