@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  A ready phase task now goes to its worker at once. The daemon no longer holds it while another
+  role of the issue is in a turn or has a send in flight, while any role of the issue, the worker
+  itself included, reports background work, or while a turn that ended seconds ago still owes its
+  report. With that hold gone, its `worker-background-stalled` notice to the architect about a held
+  task, and its log lines, are gone too. A task sent into a turn of its agent's own is answered
+  busy and sent again at that turn's end. `worker_background_hours` now bounds only a worker's own
+  report of background work, which the silence sweep reads.
+time: 2026-12-14T07:10:33Z
+custom:
+  Issue: INFRA-3570

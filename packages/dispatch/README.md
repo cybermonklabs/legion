@@ -372,7 +372,12 @@ CI checks the same four programs as four Bazel targets that run at once
 (`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and
 the scripts). To check the scripts locally, run `bun run typecheck:declarations`
 and then `bun x --no-install tsgo -p web/tsconfig.scripts.json --noEmit`.
+The Bazel declaration build uses the generated API files declared by `//packages/contracts:api_generated` and runs only declaration emission.
 For the app, web tests, and browser tests, use `bun x --bun tsc -p <program> --noEmit`.
+
+Shared list marks import no issue-page vocabulary.
+Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
+The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
@@ -496,8 +501,8 @@ container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
 comparisons and any newly captured baselines under its test outputs.
 
 `bun run e2e:layout` checks that issue tabs remain reachable and open their panels at narrow and
-wide widths, and that resizing an open Inbox approval raises no browser error. The Delivery and
-machine sign-in specs check their real pages for columns that exceed the available room.
+wide widths, and that resizing an open Inbox approval raises no browser error. The machine
+sign-in spec checks its real page for columns that exceed the available room.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a

@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  `DeliveryRunDetail`, `DeliveryRunJobDetail`, `CreateDeliverySessionGroupInput` and
+  `UpdateDeliverySessionGroupInput` go with the delivery run and session group routes, which Dispatch
+  no longer serves, and the `/api/v2` document declares no delivery timeline, measures, pipeline or
+  session group schema. `DeliveryTimelineWithMeasures`, `DeliveryMeasuresResponse` and
+  `DeliveryPipelineResponse` stay as the bodies of the live socket's views.
+time: 2026-12-25T16:52:00Z
+custom:
+    Issue: INFRA-979

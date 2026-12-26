@@ -88,6 +88,7 @@ type issueCreateArm struct {
 	front                     *issueCreateDispatchFront
 	controllerOnly            bool
 	selectionOnly             bool
+	controllerSessionMaxAge   time.Duration
 }
 
 type issueCreateLive struct {
@@ -228,6 +229,9 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	}
 	configureKindPodModel(t, r, client, standin.url, "issue-create", arm.modelFiles...)
 
+	if arm.controllerSessionMaxAge > 0 {
+		r.cfg.ControllerSessionMaxAge = arm.controllerSessionMaxAge
+	}
 	o := r.overrides()
 	o.workflowTokens = &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.environ = issueCreateDaemonIdentity(o.environment(), in.broker.URL, in.exchangeTokenFile)
