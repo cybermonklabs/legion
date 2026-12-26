@@ -485,18 +485,26 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", apiBudget))
 }
 
+func rolloutArgs() *gcp.DispatchArgs {
+	args := dispatchRoleArgs()
+	args.MigrateStep, args.MergeWindowImage = true, dispatchMergeWindowImage
+	args.Roles[0].Replicas, args.Roles[0].Autoscaler = nil, &gcp.DispatchAutoscalerArgs{MinReplicas: 2, MaxReplicas: 4, TargetCpuUtilization: 70}
+	args.Roles[1].Replicas, args.Roles[1].Autoscaler = pulumi.IntRef(2), nil
+	return args
+}
+
 func TestWithRolesEveryDeploymentWaitsForTheMigrateJob(t *testing.T) {
 	t.Parallel()
 	render := func(entries []gcp.DispatchRoleArgs, step bool) *pulumitest.Mocks {
 		t.Helper()
-		args := dispatchRoleArgs()
-		args.Roles, args.MigrateStep, args.MergeWindowImage = entries, step, dispatchMergeWindowImage
+		args := rolloutArgs()
+		args.Roles, args.MigrateStep = entries, step
 		return renderDispatchRoles(t, args)
 	}
 	jobURN := "urn:pulumi:s::p::" + dispatchType + "$" + dispatchMigrateJobType + "::migrate-" + roleDispatchName
 	outside := []string{"dispatch-listener", "dispatch-tailnet", "dispatch-merge-window"}
 
-	entries := dispatchRoleArgs().Roles
+	entries := rolloutArgs().Roles
 	stepped := render(entries, true)
 	deployments := registrationsOf(stepped, deploymentType)
 	require.ElementsMatch(t, append([]string{roleDispatchName, roleDispatchWorker}, outside...), registrationNames(deployments))
@@ -521,12 +529,11 @@ func TestWithRolesAFailedMigrateJobRegistersNoDeployment(t *testing.T) {
 		}
 		return nil
 	}
-	args := dispatchRoleArgs()
-	args.MigrateStep, args.MergeWindowImage = true, dispatchMergeWindowImage
-	err := runDispatchOnMocks(t, m, roleDispatchName, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+	err := runDispatchOnMocks(t, m, roleDispatchName, rolloutArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
 	require.ErrorContains(t, err, "migrate job failed")
 	m.One(t, dispatchMigrateJobType)
 	require.Empty(t, registrationNames(registrationsOf(m, deploymentType)))
+	require.Empty(t, registrationNames(registrationsOf(m, dispatchAutoscalerType)))
 }
 
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {

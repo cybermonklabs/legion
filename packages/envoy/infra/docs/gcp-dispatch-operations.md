@@ -152,6 +152,7 @@ updates the Job waits for it first, up to the Job's Create and Update timeouts, 
 `activeDeadlineSeconds` (`migrateDeadlineSeconds`, 1,800 seconds by default), and only then for
 the app's rollout. The two waits add up: 2,795 seconds with the default grace period and deadline.
 The Job's wait is not part of the app's `customTimeouts`, which would count it twice.
+With `roles` and `migrateStep`, the component does not roll the listener before the servers: both wait for the Job and take the same `envoyImage`, so one apply cannot give the listener-first order that some releases ask for ([merge window](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md)).
 
 A consumer's apply job must budget for those waits: its deadline must exceed the app's wait, with
 `migrateStep` the migrate Job's wait too, plus the job's Preview, its other work and the reserves
