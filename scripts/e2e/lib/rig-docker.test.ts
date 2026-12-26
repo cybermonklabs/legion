@@ -59,12 +59,15 @@ function expectPrompt(name: string, elapsedMs: number, limitMs: number) {
   expect(elapsedMs).toBeLessThan(limitMs);
 }
 
-for (const [end, script, how, complete, bound] of [
-  ["exit", "exit 137", "exit", "yes", "5"],
-  ["signal", '(kill -KILL "$$")', "signal", "no", "5"],
-  ["deadline", "exec sleep 600", "deadline", "no", "2"],
+for (const [end, script, how, complete] of [
+  ["exit", "exit 137", "exit", "yes"],
+  ["signal", '(kill -KILL "$$")', "signal", "no"],
+  ["deadline", "exec 1>&- 2>&-; exec sleep 600", "deadline", "no"],
 ] as const) {
   test(`the adapter distinguishes status 137 from ${end}`, () => {
+    const window = end === "deadline" ? probeWindow("status 137 at the deadline") : undefined;
+    const bound = window?.bound ?? 5;
+    const notice = window ? `docker inspect did not end within ${bound} s` : "";
     const dir = scene(`printf 'same output'
 printf 'same diagnostic\\n' >&2
 printf 'client-wrote %s\\n' "$$" >>"$LOG"
@@ -73,7 +76,7 @@ ${script}`);
       dir,
       `
 status=0
-docker_call ${bound} '' docker inspect >"$STATE/output" || status=$?
+docker_call ${bound} ${shellQuote(notice)} docker inspect >"$STATE/output" || status=$?
 printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
 `
     );
@@ -81,10 +84,14 @@ printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output
     expect(client).toMatch(/^client-wrote [1-9][0-9]*$/);
     expect(ran.lines).toEqual(["docker inspect", client, `result 137 ${how} complete ${complete}`]);
     expect(readFileSync(path.join(dir, "state/output"), "utf8")).toBe("same output");
-    const diagnostic = "same diagnostic\n";
+    const diagnostic = `same diagnostic\n${notice ? `${notice}\n` : ""}`;
     expect(ran.stderr.startsWith(diagnostic)).toBe(true);
     const extra = ran.stderr.slice(diagnostic.length);
-    if (end !== "deadline" || !extra) {
+    if (window) {
+      expect(ran.seconds).toBeGreaterThanOrEqual(bound);
+      expectPrompt("status 137 at the deadline", ran.seconds * 1000, window.finishMs);
+    }
+    if (!window || !extra) {
       expect(ran.stderr).toBe(diagnostic);
     } else {
       const warning = extra.trimEnd();
@@ -114,46 +121,60 @@ until_true 30 mixed sample`
 test("a wait receives one record for each successful and ordinary failing call", () => {
   const ran = run(
     scene('[ "$1" = ps ] || exit 7'),
-    `rig_docker_reason_file=$STATE/results
-docker_call 5 '' docker ps
-docker_call 5 '' docker inspect
-while read -r _ id how output status complete rest; do
-  printf 'seen %s %s %s %s %s\\n' "$id" "$how" "$output" "$status" "$complete" >>"$LOG"
-done <"$rig_docker_reason_file"`
+    `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { return 1; }
+sample() {
+  local id how output status complete version rest
+  docker_call 5 '' docker ps || exit 2
+  docker_call 5 '' docker inspect || [ "$?" = 7 ] || exit 2
+  while read -r version id how output status complete rest; do
+    printf 'seen %s %s %s %s %s\\n' "$id" "$how" "$output" "$status" "$complete" >>"$LOG"
+  done <"$rig_docker_poll_result_file"
+  while read -r id; do
+    printf 'registered %s\\n' "$id" >>"$LOG"
+  done <"$rig_docker_registration_file"
+}
+until_true 20 "matching results" sample`
   );
-  expect(calls(ran.lines.slice(0, 2))).toEqual(["docker ps", "docker inspect"]);
-  const records = ran.lines.slice(2).map((line) => line.split(" "));
+  expect(ran.code).toBe(0);
+  expect(ran.lines.slice(0, 2)).toEqual(["docker ps", "docker inspect"]);
+  const records = ran.lines.slice(2, 4).map((line) => line.split(" "));
   expect(records.map((record) => record.slice(2))).toEqual([
     ["exit", "complete", "0", "yes"],
     ["exit", "complete", "7", "yes"],
   ]);
   expect(records[0][1]).not.toBe(records[1][1]);
+  expect(ran.lines.slice(4)).toEqual(records.map((record) => `registered ${record[1]}`));
 });
 
-test("the direct adapter cannot authorize output after a journal write fails", () => {
+test("a failed journal append cannot authorize output or a successful wait", () => {
   const outcomes = ["writable", "read-only"].map((mode) => {
     const ran = run(
-      scene("printf payload"),
-      `mkdir "$STATE/journal" || exit 2
-rig_docker_reason_file=$STATE/journal/poll
-: >"$rig_docker_reason_file" || exit 2
+      scene(`printf payload
 if [ "${mode}" = read-only ]; then
-  chmod a-w "$rig_docker_reason_file" "$STATE/journal" || exit 2
-  if [ -w "$rig_docker_reason_file" ] || [ -w "$STATE/journal" ]; then
-    chmod u+w "$rig_docker_reason_file" "$STATE/journal"
-    exit 2
+  chmod a-w "$rig_docker_poll_result_file" || exit 2
+  [ ! -w "$rig_docker_poll_result_file" ] || exit 2
+fi`),
+      `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { return 1; }
+sample() {
+  local status=0
+  docker_call 8 '' docker ps >"$STATE/bytes" || status=$?
+  chmod u+w "$rig_docker_poll_result_file" || exit 2
+  printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
+  printf 'bytes %s\\n' "$(<"$STATE/bytes")" >>"$LOG"
+  if [ -s "$rig_docker_poll_result_file" ]; then
+    printf 'recorded\\n' >>"$LOG"
+  elif [ -r "$rig_docker_poll_result_file" ]; then
+    printf 'empty\\n' >>"$LOG"
   fi
-fi
-status=0
-docker_call 8 '' docker ps >"$STATE/bytes" || status=$?
-chmod u+w "$rig_docker_reason_file" "$STATE/journal" || exit 2
-printf 'result %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$rig_docker_complete" >>"$LOG"
-printf 'bytes %s\\n' "$(<"$STATE/bytes")" >>"$LOG"
-if [ -s "$rig_docker_reason_file" ]; then
-  printf 'recorded\\n' >>"$LOG"
-elif [ -r "$rig_docker_reason_file" ]; then
-  printf 'empty\\n' >>"$LOG"
-fi`
+  return 0
+}
+until_true 20 "result fixture" sample`
     );
     return { mode, code: ran.code, events: ran.lines };
   });
@@ -165,7 +186,7 @@ fi`
     },
     {
       mode: "read-only",
-      code: 0,
+      code: 1,
       events: ["docker ps", "result 125 unknown lost:stdout,stderr no", "bytes payload", "empty"],
     },
   ]);
@@ -220,8 +241,8 @@ sample() {
   local answer version id rest
   answer=$(docker_call 8 '' docker ps) || return
   printf 'client delivered %s\\n' "$answer" >>"$LOG"
-  IFS=' ' read -r version id rest <"$rig_docker_reason_file" || return
-  printf 'v1 %s ${kind} complete 0 yes 8 docker/ps -\\n' "$id" >"$rig_docker_reason_file"
+  IFS=' ' read -r version id rest <"$rig_docker_poll_result_file" || return
+  printf 'v1 %s ${kind} complete 0 yes 8 docker/ps -\\n' "$id" >"$rig_docker_poll_result_file"
   [ "$answer" = payload ]
 }
 until_true 20 "result fixture" sample`
@@ -260,33 +281,33 @@ sample() {
   local answer status=0 target=/proc/self/mem
   printf 'poll\\n' >>"$LOG"
   if [ "${mode}" = empty ]; then
-    answer=$(cat -- "$rig_docker_reason_file") || exit 2
-    [ -z "$answer" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
+    answer=$(cat -- "$rig_docker_poll_result_file") || exit 2
+    [ -z "$answer" ] && [ ! -s "$rig_docker_poll_result_file" ] || exit 2
     printf 'empty input read\\n' >>"$LOG"
     [ -e "$STATE/retried" ] && return 0
     : >"$STATE/retried"
     return 1
   fi
   if [ "${mode}" = 'write error' ]; then
-    chmod a-w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}" || exit 2
-    if [ -w "$rig_docker_reason_file" ] || [ -w "\${rig_docker_reason_file%/*}" ]; then
-      chmod u+w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}"
+    chmod a-w "$rig_docker_poll_result_file" "\${rig_docker_poll_result_file%/*}" || exit 2
+    if [ -w "$rig_docker_poll_result_file" ] || [ -w "\${rig_docker_poll_result_file%/*}" ]; then
+      chmod u+w "$rig_docker_poll_result_file" "\${rig_docker_poll_result_file%/*}"
       exit 2
     fi
   fi
   answer=$(call_client) || status=$?
   printf 'client %s %s\\n' "$status" "$answer" >>"$LOG"
   if [ "${mode}" = 'write error' ]; then
-    chmod u+w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}" || exit 2
-    answer=$(cat -- "$rig_docker_reason_file") || exit 2
-    [ -z "$answer" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
+    chmod u+w "$rig_docker_poll_result_file" "\${rig_docker_poll_result_file%/*}" || exit 2
+    answer=$(cat -- "$rig_docker_poll_result_file") || exit 2
+    [ -z "$answer" ] && [ ! -s "$rig_docker_poll_result_file" ] || exit 2
     printf 'failed write left an empty journal\\n' >>"$LOG"
   fi
   if [ "${mode}" = 'read error' ]; then
     # Sandboxes without /proc/self/mem give the same read failure on an open directory.
     [ -r "$target" ] && : <"$target" 2>/dev/null || target=$STATE
-    ln -sfnT "$target" "$rig_docker_reason_file" || exit 2
-    if { IFS= read -r answer; } <"$rig_docker_reason_file" 2>"$STATE/read-error" || [ ! -s "$STATE/read-error" ]; then
+    ln -sfnT "$target" "$rig_docker_poll_result_file" || exit 2
+    if { IFS= read -r answer; } <"$rig_docker_poll_result_file" 2>"$STATE/read-error" || [ ! -s "$STATE/read-error" ]; then
       exit 2
     fi
     printf 'input read failed\\n' >>"$LOG"
@@ -333,10 +354,10 @@ until_true 25 "result fixture" sample`
 
 for (const [mode, change, status, invocations] of [
   ["intact", "", 0, ["docker ps"]],
-  ["missing", ': >"$rig_docker_reason_file"', 1, ["docker ps"]],
+  ["missing", ': >"$rig_docker_poll_result_file"', 1, ["docker ps"]],
   [
     "missing before a second success",
-    `: >"$rig_docker_reason_file"
+    `: >"$rig_docker_poll_result_file"
   answer=$(docker_call 8 '' docker inspect) || exit 2
   [ "$answer" = payload ] || exit 2
   printf 'second client delivered payload\\n' >>"$LOG"`,
@@ -345,17 +366,17 @@ for (const [mode, change, status, invocations] of [
   ],
   [
     "replacement",
-    `printf '%s\\n' "\${record/$id/$id.extra}" >"$rig_docker_reason_file"`,
+    `printf '%s\\n' "\${record/$id/$id.extra}" >"$rig_docker_poll_result_file"`,
     1,
     ["docker ps"],
   ],
   [
     "extra",
-    `printf '%s\\n' "\${record/$id/$id.extra}" >>"$rig_docker_reason_file"`,
+    `printf '%s\\n' "\${record/$id/$id.extra}" >>"$rig_docker_poll_result_file"`,
     1,
     ["docker ps"],
   ],
-  ["duplicate", `printf '%s\\n' "$record" >>"$rig_docker_reason_file"`, 1, ["docker ps"]],
+  ["duplicate", `printf '%s\\n' "$record" >>"$rig_docker_poll_result_file"`, 1, ["docker ps"]],
 ] as const) {
   test(`a masked callback with ${mode} journal records must match its registered calls`, () => {
     const ran = run(
@@ -369,7 +390,7 @@ sample() {
   printf 'poll\\n' >>"$LOG"
   answer=$(docker_call 8 '' docker ps) || exit 2
   [ "$answer" = payload ] || exit 2
-  IFS= read -r record <"$rig_docker_reason_file" || exit 2
+  IFS= read -r record <"$rig_docker_poll_result_file" || exit 2
   read -r version id rest <<<"$record" || exit 2
   printf 'first client %s\\n' "$rest" >>"$LOG"
   ${change}
@@ -545,7 +566,7 @@ sample() {
   : >"$STATE/$call-polled"
   ${child} "$call" >"$STATE/$call-bytes" || status=$?
   printf '%s client %s %s\\n' "$call" "$status" "$(<"$STATE/$call-bytes")" >>"$LOG"
-  if read -r version id how output recorded complete rest <"$rig_docker_reason_file"; then
+  if read -r version id how output recorded complete rest <"$rig_docker_poll_result_file"; then
     printf '%s record %s %s %s %s\\n' "$call" "$how" "$output" "$recorded" "$complete" >>"$LOG"
     printf '%s\\n' "$id" >"$STATE/$call-id"
   else
@@ -907,7 +928,10 @@ esac`);
         : "";
     const ran = run(
       dir,
-      `rig_docker_reason_file=$STATE/results
+      `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { return 1; }
 on_term() {
   local nested=0
   interrupt_id=$docker_call_id
@@ -915,16 +939,20 @@ on_term() {
   ${nested}
   return 0
 }
-trap on_term TERM
-status=0
-SIGNAL_TARGET=$BASHPID docker_call 12 '' docker build >"$STATE/build-bytes" || status=$?
-printf 'build %s %s %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$docker_call_status" "$rig_docker_complete" "$(<"$STATE/build-bytes")" >>"$LOG"
-printf 'reason %s\\n' "$rig_docker_reason" >>"$LOG"
-if [ "$docker_call_id" = "$interrupt_id" ]; then printf 'original runner identity\\n' >>"$LOG"; fi
-while read -r _ identity how output status complete _ call _; do
-  printf 'journal %s %s %s %s %s\\n' "$call" "$how" "$output" "$status" "$complete" >>"$LOG"
-  printf '%s\\n' "$identity" >"$STATE/\${call##*/}-id"
-done <"$rig_docker_reason_file"`
+sample() {
+  local status=0 interrupt_id=
+  trap on_term TERM
+  SIGNAL_TARGET=$BASHPID docker_call 12 '' docker build >"$STATE/build-bytes" || status=$?
+  trap - TERM
+  printf 'build %s %s %s %s %s %s\\n' "$status" "$docker_call_how" "$docker_call_output" "$docker_call_status" "$rig_docker_complete" "$(<"$STATE/build-bytes")" >>"$LOG"
+  printf 'reason %s\\n' "$rig_docker_reason" >>"$LOG"
+  if [ "$docker_call_id" = "$interrupt_id" ]; then printf 'original runner identity\\n' >>"$LOG"; fi
+  while read -r _ identity how output status complete _ call _; do
+    printf 'journal %s %s %s %s %s\\n' "$call" "$how" "$output" "$status" "$complete" >>"$LOG"
+    printf '%s\\n' "$identity" >"$STATE/\${call##*/}-id"
+  done <"$rig_docker_poll_result_file"
+}
+until_true 25 "interrupted build" sample`
     );
     expect(ran.lines).toEqual([
       "docker build",
@@ -941,7 +969,7 @@ done <"$rig_docker_reason_file"`
         readFileSync(path.join(dir, "state/version-id"), "utf8")
       );
     }
-    expect(ran.code).toBe(0);
+    expect(ran.code).toBe(1);
   });
 }
 

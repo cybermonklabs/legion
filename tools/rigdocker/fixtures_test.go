@@ -242,6 +242,35 @@ func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
 	}
 }
 
+func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
+	const child = "packages/pi-legion/scripts/skill-scenarios/review-fixture/child.sh"
+	const invocation = `bash "$root/` + child + `"` + "\n"
+	for _, tc := range []struct {
+		name string
+		rig  string
+		body string
+		want []string
+	}{
+		{name: "missing", rig: invocation, want: []string{child + ":0"}},
+		{name: "missing sh with flags", rig: `sh -e -- "$here/review-fixture/child.sh"`, want: []string{child + ":0"}},
+		{name: "raw Docker", rig: invocation, body: "docker ps\n", want: []string{child + ":1"}},
+		{name: "harmless", rig: invocation, body: "exit 0\n"},
+		{name: "shell string argument", rig: `bash -c ':' "$root/` + child + `"`},
+		{name: "runtime path", rig: `bash "$scratch/review-fixture/child.sh"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{skillRig: tc.rig}
+			if tc.body != "" {
+				files[child] = tc.body
+			}
+			v := judgeRigs(files, skillRig)
+			if got := sortedLocations(v.violations); !slices.Equal(got, tc.want) {
+				t.Errorf("judged %v, findings %v, want %v", v.judged, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTheCheckerFailsOnARootItCannotRead(t *testing.T) {
 	v := judgeRigs(map[string]string{
 		rigServices:                  fixtureServices,

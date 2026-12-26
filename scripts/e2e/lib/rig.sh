@@ -51,7 +51,6 @@ pinned_bun() {
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS last=0 succeeded=0
   local reason_dir=${rig_docker_reason_dir:-} wait_dir= abort_note=
-  local rig_docker_reason_file=
   local -x rig_docker_registration_file= rig_docker_poll_id= rig_docker_poll_result_file= rig_docker_registration_error_fd=
   if [ -z "$reason_dir" ] && [ "${rig_backend:-}" = docker ]; then
     reason_dir=${work:-${TMPDIR:-/tmp}}
@@ -77,10 +76,9 @@ until_true() {
     if [ -n "$wait_dir" ]; then
       rig_docker_poll_id=p.${wait_dir##*.}.$polls
       rig_docker_registration_file=$wait_dir/register.$polls
-      rig_docker_reason_file=$wait_dir/results.$polls
-      rig_docker_poll_result_file=$rig_docker_reason_file
+      rig_docker_poll_result_file=$wait_dir/results.$polls
       # Keep the failure pipe private to this poll even if a child outlives it.
-      if ! { : >"$rig_docker_registration_file" && : >"$rig_docker_reason_file" &&
+      if ! { : >"$rig_docker_registration_file" && : >"$rig_docker_poll_result_file" &&
         exec {rig_docker_registration_error_fd}<> <(:); }; then
         until_true_stop="could not open the Docker poll context"
         break
@@ -93,13 +91,13 @@ until_true() {
         succeeded=0
         break
       fi
-      if docker_call_poll_failure "$rig_docker_reason_file" "$wait_dir/registered" "$rig_docker_poll_id"; then
+      if docker_call_poll_failure "$rig_docker_poll_result_file" "$wait_dir/registered" "$rig_docker_poll_id"; then
         succeeded=0
         break
       fi
       exec {rig_docker_registration_error_fd}>&-
       rig_docker_registration_error_fd=
-      rm -f -- "$rig_docker_reason_file"
+      rm -f -- "$rig_docker_poll_result_file"
     fi
     if ((succeeded)); then break; fi
     if [ -n "$until_true_stop" ] || ((last)); then break; fi

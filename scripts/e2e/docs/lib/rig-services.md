@@ -54,6 +54,7 @@ The callers keep their own daemon routes, App routes and Envoy settings.
   A client on `PATH` alone does not qualify.
   An incomplete or failed probe means Docker is unavailable to the run, not that the daemon is absent.
   A version probe ends at its bound even when a wrapper leaves a child holding its output open.
+  The controller test preflight uses the same bounded adapter and refuses output whose writer is still open when the bound ends.
 
 - `choose_rig_backend` asks `docker_daemon` once, within `rig_docker_wait`, and sets `rig_backend` to `docker` or `host`.
   Every later step reads `rig_backend`, never the daemon: a daemon that starts answering after the run chose host services, or stops after it chose containers, does not move the run's queries or cleanup to services it never started.

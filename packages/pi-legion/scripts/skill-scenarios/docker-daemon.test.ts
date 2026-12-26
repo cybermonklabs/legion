@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -14,13 +14,17 @@ const scratch = temporaryDirectories("docker-daemon");
 const e2e = path.join(import.meta.dir, "../../../../scripts/e2e");
 const probes = {
   "rig-services.sh": [scriptFunctions(path.join(e2e, "lib/rig-services.sh")), ["docker_daemon"]],
-  "rig.sh": [
-    scriptFunctions(path.join(import.meta.dir, "rig.sh")),
-    ["docker_daemon"],
-  ],
+  "rig.sh": [scriptFunctions(path.join(import.meta.dir, "rig.sh")), ["docker_daemon"]],
 } as const;
 const down =
   "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
+const python = process.env.LEGION_TEST_DOCKER_PYTHON ?? Bun.which("python3");
+if (!python) throw new Error("the Docker probe fixtures require python3");
+const pythonDir = path.dirname(python);
+
+function probePath(dir: string): string {
+  return [dir, pythonDir, "/usr/bin", "/bin"].join(":");
+}
 
 const clients = {
   "a client whose daemon does not answer": `printf 'Client: 29.1.0\\n'; echo '${down}' >&2; exit 1`,
@@ -39,14 +43,47 @@ function pathWith(client: string | undefined): string {
 for (const [name, client] of Object.entries(clients)) {
   const answers = name === "a client whose daemon answers";
   test(`dockerDaemonAnswers is ${answers} for ${name}`, () => {
-    const PATH = pathWith(client);
-    expect(Bun.which("docker", { PATH })).not.toBeNull();
-    expect(dockerDaemonAnswers({ PATH })).toBe(answers);
+    const dir = pathWith(`printf '%s\\n' "$*" >"$PROBE_CALLS"\n${client}`);
+    const calls = path.join(dir, "calls");
+    const started = performance.now();
+    const answered = dockerDaemonAnswers({ PATH: probePath(dir), PROBE_CALLS: calls });
+    console.log(`${name}: answered=${answered}, ${Math.round(performance.now() - started)} ms`);
+    expect(readFileSync(calls, "utf8")).toBe("version --format {{.Server.Version}}\n");
+    expect(answered).toBe(answers);
   });
 }
 
 test("dockerDaemonAnswers is false with no docker on PATH", () => {
   expect(dockerDaemonAnswers({ PATH: pathWith(undefined) })).toBe(false);
+});
+
+test("dockerDaemonAnswers refuses a version prefix while its writer still holds stdout", () => {
+  const dir = pathWith(`test "$*" = "version --format {{.Server.Version}}" || exit 2
+printf 29
+"$PROBE_PYTHON" -c 'import os, sys, time
+with open(sys.argv[1], "w") as f:
+    f.write(str(os.getpid()))
+time.sleep(60)
+print(".1.0")' "$WRITER" 2>/dev/null &
+exit 0`);
+  const writer = path.join(dir, "writer");
+  const started = performance.now();
+  let answered: boolean;
+  let writerPid: number | undefined;
+  let writerHeldOutput = false;
+  try {
+    answered = dockerDaemonAnswers({ PATH: probePath(dir), PROBE_PYTHON: python, WRITER: writer });
+    const pid = Number(readFileSync(writer, "utf8"));
+    expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
+    writerPid = pid;
+    writerHeldOutput = existsSync(`/proc/${pid}/fd/1`);
+  } finally {
+    if (writerHeldOutput && writerPid !== undefined) process.kill(writerPid, "SIGKILL");
+  }
+  console.log(
+    `held Docker version writer: answered=${answered}, stdout open=${writerHeldOutput}, ${Math.round(performance.now() - started)} ms`
+  );
+  expect(answered).toBe(false);
 });
 
 const shellExits: Record<keyof typeof clients, number> = {
@@ -67,17 +104,7 @@ ${names.map(functions).join("\n")}
 docker_daemon ${seconds}`,
     ],
     {
-      env: {
-        PATH: [
-          pathWith(client),
-          process.env.LEGION_TEST_DOCKER_PYTHON &&
-            path.dirname(process.env.LEGION_TEST_DOCKER_PYTHON),
-          "/usr/bin",
-          "/bin",
-        ]
-          .filter(Boolean)
-          .join(":"),
-      },
+      env: { PATH: probePath(pathWith(client)) },
       stdout: "pipe",
       stderr: "pipe",
       timeout: 20_000,

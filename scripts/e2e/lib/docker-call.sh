@@ -171,7 +171,7 @@ docker_call_decode() {
 
 docker_call_publish() {
   local identity=$1 seconds=$2 call=$3 bound_name=${docker_call_bound_name:--} status=$docker_call_status
-  local file=${rig_docker_poll_result_file:-${rig_docker_reason_file:-}}
+  local file=${rig_docker_poll_result_file:-}
   local token='^[a-zA-Z0-9_/.-]{1,64}$'
   rig_docker_reason="$docker_call_how, output $docker_call_output"
   [ -n "$file" ] || return 0

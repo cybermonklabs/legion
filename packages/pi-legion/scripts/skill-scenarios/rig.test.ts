@@ -623,6 +623,15 @@ describe("a batch's own containers", () => {
     );
     const result = bash(
       `set -euo pipefail\n${dockerCallSource}\n${defs("fail", "given_services", "docker_daemon", "services_docker", "services_up", "services_down")}\n` +
+        `python3() {
+  local status=0
+  command python3 "$@" || status=$?
+  if [ "$1" = "$docker_call_program" ]; then
+    [ -s "$3/result" ] || exit 2
+    printf '%s %s\\n' "$(<"$3/result")" "$2" >>"$S/probe-result"
+  fi
+  return "$status"
+}\n` +
         `connections_needed() { echo connections_needed >>"$S/calls"; per_run=1; needs=32; }\n` +
         `stop_tree() { :; }\nrelease_nats_host() { echo released >>"$S/calls"; }\n` +
         `unset SKILL_SCENARIOS_POSTGRES_URL SKILL_SCENARIOS_NATS_URL\n` +
@@ -650,11 +659,7 @@ describe("a batch's own containers", () => {
     ["never answers", "exec sleep 600", "deadline", "137", "no"],
   ] as const) {
     test(`services_up refuses before any container when the Docker daemon ${name}`, () => {
-      const { result, seen, probe } = batch(
-        client,
-        "1",
-        "rig_docker_reason_file=$S/probe-result\ntrap services_down EXIT\nservices_up"
-      );
+      const { result, seen, probe } = batch(client, "1");
       expect(probe).toHaveLength(1);
       const fields = probe[0].split(" ");
       expect([fields[2], fields[4], fields[5], fields[6]]).toEqual([how, status, complete, "1"]);
@@ -687,16 +692,11 @@ describe("a batch's own containers", () => {
     const { result, seen, probe } = batch(
       "exec sleep 600",
       "1",
-      'rig_docker_reason_file=$S/probe-result\nbatch_containers=1\nservices_down\necho "services_down $?" >>"$S/calls"'
+      'batch_containers=1\nservices_down\necho "services_down $?" >>"$S/calls"'
     );
     expect(probe).toHaveLength(1);
     const fields = probe[0].split(" ");
-    expect([fields[2], fields[4], fields[5], fields[7]]).toEqual([
-      "deadline",
-      "137",
-      "no",
-      "docker/rm",
-    ]);
+    expect([fields[2], fields[4], fields[5], fields[6]]).toEqual(["deadline", "137", "no", "1"]);
     expect({
       code: result.code,
       namesBoth: result.stderr

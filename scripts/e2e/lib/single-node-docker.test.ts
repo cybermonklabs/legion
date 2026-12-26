@@ -285,11 +285,11 @@ counter_db() {
 }
 poll_park() {
   local status=0 journal
-  PARK_JOURNAL=$rig_docker_reason_file counter_park_queued "$@" || status=$?
+  PARK_JOURNAL=$rig_docker_poll_result_file counter_park_queued "$@" || status=$?
   if [ ! -e "$STATE/journal-restored" ]; then
-    chmod u+w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}" || exit 2
-    journal=$(command cat -- "$rig_docker_reason_file") || exit 2
-    [ -z "$journal" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
+    chmod u+w "$rig_docker_poll_result_file" "\${rig_docker_poll_result_file%/*}" || exit 2
+    journal=$(command cat -- "$rig_docker_poll_result_file") || exit 2
+    [ -z "$journal" ] && [ ! -s "$rig_docker_poll_result_file" ] || exit 2
     touch "$STATE/journal-restored"
     printf 'park poll %s, journal readable and empty\\n' "$status" >>"$LOG"
   fi

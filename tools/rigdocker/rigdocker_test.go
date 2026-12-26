@@ -453,7 +453,8 @@ func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool)
 		break
 	}
 	if len(call.Args) > 1 {
-		candidates = append(candidates, wordPaths(file, call.Args[1])...)
+		paths, _ := wordPaths(file, call.Args[1])
+		candidates = append(candidates, paths...)
 	}
 	for _, p := range candidates {
 		if _, ok := c.files[p]; ok {
@@ -470,29 +471,47 @@ func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool)
 // path after the checkout's root ($root/…, $repo_root/…, $co/…, $checkout/…) is the repository's;
 // one after $(dirname …), ${BASH_SOURCE…}, $here or another expansion is the file's own
 // directory's. A relative literal path is the repository's or the directory's; an absolute one is
-// outside the checkout.
-func wordPaths(file string, word *syntax.Word) []string {
+// outside the checkout. The flag says whether the base is named, rather than a guess for
+// a runtime expansion; a guessed path can find a readable file but cannot prove one missing.
+func wordPaths(file string, word *syntax.Word) ([]string, bool) {
 	dir := path.Dir(file)
 	text := rendered(word, "\x00")
 	if !strings.HasSuffix(text, ".sh") || strings.HasPrefix(text, "/") {
-		return nil
+		return nil, false
 	}
 	if !strings.Contains(text, "\x00") {
-		return []string{path.Clean(text), path.Join(dir, text)}
+		return []string{path.Clean(text), path.Join(dir, text)}, true
 	}
 	tail := text[strings.LastIndex(text, "\x00")+1:]
 	if !strings.HasPrefix(tail, "/") {
-		return nil
+		return nil, false
 	}
 	parts := word.Parts
 	if q, ok := parts[0].(*syntax.DblQuoted); ok && len(q.Parts) > 0 {
 		parts = q.Parts
 	}
-	first, _ := parts[0].(*syntax.ParamExp)
-	if first != nil && first.Param != nil && (strings.HasSuffix(first.Param.Value, "root") || first.Param.Value == "co" || first.Param.Value == "checkout") {
-		return []string{path.Clean(tail[1:]), path.Join(dir, tail)}
+	named := strings.HasPrefix(text, "\x00") && strings.Count(text, "\x00") == 1
+	switch first := parts[0].(type) {
+	case *syntax.ParamExp:
+		if first.Param != nil {
+			name := first.Param.Value
+			if strings.HasSuffix(name, "root") || name == "co" || name == "checkout" {
+				return []string{path.Clean(tail[1:]), path.Join(dir, tail)}, named
+			}
+			named = named && (name == "here" || name == "BASH_SOURCE")
+		} else {
+			named = false
+		}
+	case *syntax.CmdSubst:
+		named = named && len(first.Stmts) == 1
+		if named {
+			call, ok := first.Stmts[0].Cmd.(*syntax.CallExpr)
+			named = ok && commandName(call) == "dirname"
+		}
+	default:
+		named = false
 	}
-	return []string{path.Join(dir, tail), path.Clean(tail[1:])}
+	return []string{path.Join(dir, tail), path.Clean(tail[1:])}, named
 }
 
 func (c *checker) sourcesOf(file string) []source {
@@ -522,10 +541,8 @@ func (c *checker) sourcesOf(file string) []source {
 }
 
 // runsOf are the shell files a file's commands run as scripts of their own (bash "$root/x.sh",
-// start_process name "$here/x.sh"). A word naming no file in a judged tree names a script this
-// test cannot read: one the rig writes at run time, or one it reaches through a variable whose
-// value the word does not spell. One naming a file outside the judged trees is kept, so that the
-// file fails the test until it is judged.
+// start_process name "$here/x.sh"). Keep a named shell script operand even if the inputs
+// omit it. Other words inside a judged tree must name a known file; they may be data paths.
 func (c *checker) runsOf(file string) []source {
 	if found, ok := c.runs[file]; ok {
 		return found
@@ -537,14 +554,19 @@ func (c *checker) runsOf(file string) []source {
 			if !ok {
 				return true
 			}
-			if name := commandName(call); name == "." || name == "source" || neverRuns[name] {
+			name := commandName(call)
+			if name == "." || name == "source" || neverRuns[name] {
 				return true
 			}
+			var operand *syntax.Word
+			if shellWord.MatchString(name) {
+				operand = shellScriptOperand(call.Args[1:])
+			}
 			for _, a := range call.Args {
-				candidates := wordPaths(file, a)
+				candidates, named := wordPaths(file, a)
 				if i := slices.IndexFunc(candidates, func(p string) bool { _, ok := c.files[p]; return ok }); i >= 0 {
 					found = append(found, source{candidates[i], call.Pos().Line()})
-				} else if len(candidates) > 0 && !isJudged(candidates[0]) {
+				} else if len(candidates) > 0 && ((a == operand && named) || !isJudged(candidates[0])) {
 					found = append(found, source{candidates[0], call.Pos().Line()})
 				}
 			}
@@ -553,6 +575,36 @@ func (c *checker) runsOf(file string) []source {
 	}
 	c.runs[file] = found
 	return found
+}
+
+// shellScriptOperand selects the file a direct sh or bash invocation reads, not the
+// arguments to that script or to a shell reading from -c or stdin.
+func shellScriptOperand(args []*syntax.Word) *syntax.Word {
+	for i := 0; i < len(args); i++ {
+		word, _ := literal(args[i])
+		switch {
+		case word == "--":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return nil
+		case strings.HasPrefix(word, "--"):
+			if word == "--rcfile" || word == "--init-file" {
+				i++
+			}
+		case strings.HasPrefix(word, "-") && word != "-":
+			flags := word[1:]
+			if strings.ContainsAny(flags, "cs") {
+				return nil
+			}
+			if strings.HasSuffix(flags, "o") || strings.HasSuffix(flags, "O") {
+				i++
+			}
+		default:
+			return args[i]
+		}
+	}
+	return nil
 }
 
 func (c *checker) reaches(file, goal string, seen map[string]bool) bool {
@@ -869,7 +921,7 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 			continue
 		}
 		if _, ok := files[file]; !ok {
-			c.verdict.violations = append(c.verdict.violations, finding{file, 0, "a rig sources this file and this test cannot read it", ""})
+			c.verdict.violations = append(c.verdict.violations, finding{file, 0, "a rig sources or runs this file and this test cannot read it", ""})
 			closure[file] = true
 			continue
 		}
