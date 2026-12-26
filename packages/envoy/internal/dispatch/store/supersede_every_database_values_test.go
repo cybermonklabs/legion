@@ -240,10 +240,13 @@ func supersedeCompareValues(ctx context.Context, set []pgmigrate.Migration, data
 			}
 		}
 	}
+	doneCatalog := supersedeValueStage("catalog", databases)
 	catalog, err := readSupersedeColumnCatalog(ctx, databases[0].store.Pool)
+	doneCatalog()
 	if err != nil {
 		return err
 	}
+	doneFetch := supersedeValueStage("fetch_rows", databases)
 	fetched := make([]map[string]supersedeFetchedTable, len(databases))
 	if len(tables) > 0 {
 		fetchErrors := make([]error, len(databases))
@@ -262,22 +265,30 @@ func supersedeCompareValues(ctx context.Context, set []pgmigrate.Migration, data
 			}
 		}
 	}
+	doneFetch()
+	doneSources := supersedeValueStage("time_sources", databases)
 	evidence, err := supersedeTimeSources(ctx, databases[0].store.Pool, databases[0].writeTables, catalog)
+	doneSources()
 	if err != nil {
 		return err
 	}
+	doneExpected := supersedeValueStage("expected_times", databases)
 	expected, err := supersedeExpectedTimes(ctx, databases, evidence)
+	doneExpected()
 	if err != nil {
 		return err
 	}
 	if unexplained := supersedeUnexplainedTimeTables(databases, fetched, evidence, expected); len(unexplained) > 0 {
+		doneMigrationSources := supersedeValueStage("migration_sources", databases)
 		if err := supersedeMigrationTimeSources(set, unexplained, evidence); err != nil {
 			return err
 		}
+		doneMigrationSources()
 		if expected, err = supersedeExpectedTimes(ctx, databases, evidence); err != nil {
 			return err
 		}
 	}
+	doneRender := supersedeValueStage("build_histories", databases)
 	histories := make([]*supersedeValueHistory, len(databases))
 	for i := range databases {
 		history, err := buildSupersedeValueHistory(databases[i], fetched[i], tables, catalog, sequences, evidence, expected[i])
@@ -286,7 +297,11 @@ func supersedeCompareValues(ctx context.Context, set []pgmigrate.Migration, data
 		}
 		histories[i] = history
 	}
+	doneRender()
+	donePrepare := supersedeValueStage("prepare_histories", databases)
 	supersedePrepareValueHistories(histories)
+	donePrepare()
+	doneWritesCompare := supersedeValueStage("write_differences", databases)
 	for _, table := range databases[0].writeTables {
 		for i := 1; i < len(databases); i++ {
 			if err := supersedeWriteDifference(table, databases[0].writes[table.name], databases[i].writes[table.name], [2]*supersedeValueHistory{histories[0], histories[i]}); err != nil {
@@ -298,6 +313,8 @@ func supersedeCompareValues(ctx context.Context, set []pgmigrate.Migration, data
 			}
 		}
 	}
+	doneWritesCompare()
+	doneRowsCompare := supersedeValueStage("row_differences", databases)
 	for _, table := range tables {
 		for i := 1; i < len(databases); i++ {
 			if err := supersedeCompareTableHistory(set, table, databases[0].history, histories[0], databases[i].history, histories[i]); err != nil {
@@ -305,6 +322,7 @@ func supersedeCompareValues(ctx context.Context, set []pgmigrate.Migration, data
 			}
 		}
 	}
+	doneRowsCompare()
 	return nil
 }
 
