@@ -87,6 +87,7 @@ go_test(
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/engine",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
@@ -116,11 +117,13 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 

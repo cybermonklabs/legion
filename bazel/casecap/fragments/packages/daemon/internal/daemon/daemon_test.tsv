@@ -366,7 +366,9 @@
 ["TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot"]	120
 ["TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost"]	120
 ["TestARefusedClaimWriteIsToldOnce"]	120
+["TestARefusedCloseRootReopensItsDispatchChild"]	120
 ["TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot"]	120
+["TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch"]	120
 ["TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch"]	120
 ["TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused"]	120
 ["TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded"]	120
@@ -454,6 +456,7 @@
 ["TestASecondDaemonDuringAReleaseLeavesItUnended"]	120
 ["TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne"]	120
 ["TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch"]	120
+["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120
 ["TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing"]	120
 ["TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed"]	120
 ["TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds"]	120
@@ -520,9 +523,11 @@
 ["TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks"]	120
 ["TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp"]	120
 ["TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep"]	120
+["TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime"]	120
 ["TestAWaitForTheStoreLockEndsAtTheActsContext"]	120
 ["TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten"]	120
 ["TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry"]	120
+["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
@@ -541,6 +546,7 @@
 ["TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering"]	120
 ["TestAdmissionStartsWaitingRootsWhileUnrelatedEditsOutpaceDispatchsAnswers"]	120
 ["TestAgentModelRefusalReadsTheProbesAnswer"]	120
+["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
 ["TestAnAcceptanceTheReleaseBeforeNamedForTheArchitectAboveIsTheOwnersAfterTheUpgrade"]	120
 ["TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied"]	120
 ["TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"]	120
@@ -562,6 +568,7 @@
 ["TestAnAttestationOfNoRunEndsWithoutAWrite"]	120
 ["TestAnAttestationReachesDispatchWithEveryField"]	120
 ["TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration"]	120
+["TestAnEarlierStartStillStartsTheClaimTheProjectReleaseStopped"]	120
 ["TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart"]	120
 ["TestAnEditedPlanGuidanceReachesTheNextOwnersLaunchWithNoRestart"]	120
 ["TestAnEndedClaimRecordsWithNoRoleInScratchDispatch"]	120
@@ -606,6 +613,7 @@
 ["TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork"]	120
 ["TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing"]	120
 ["TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement"]	120
+["TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConfusedWith"]	120
 ["TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit"]	120
 ["TestApprovalPublishesGateOpening"]	120
 ["TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBound"]	120
@@ -635,6 +643,7 @@
 ["TestClaimBundlesIncludeAllInstalledOwnersWithoutReadingProjectRepositories"]	120
 ["TestClaimsListPodUpdateLine"]	120
 ["TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser"]	120
+["TestConflictNoticeWaitsForThePhaseOwner"]	120
 ["TestControllerAgentActionsMatchBeforeAndAfterEviction"]	120
 ["TestControllerNoticeReadReturnsOnlyTheDaemonsOwnProjectNotice"]	120
 ["TestControllerPublicationSendsTheSessionOnlyUnderControllerP0"]	120
@@ -661,6 +670,7 @@
 ["TestEveryBuilderRecordsExactlyTheNewsItsTextNames"]	120
 ["TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice"]	120
 ["TestEveryReturnOfABootLetsItsProjectGo"]	120
+["TestEveryTreeWriterTakesTheSharedBarrier"]	120
 ["TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole"]	120
 ["TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch"]	120
 ["TestEvictedArchitectNoticesMatchRetained"]	120
@@ -677,6 +687,7 @@
 ["TestGitHubQuotaMetricsRefusesWithoutOwnedCountingTransport"]	120
 ["TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails"]	120
 ["TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady"]	120
+["TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch"]	120
 ["TestKubeClientCallsTheExecCommandOfItsUser"]	120
 ["TestLaunchesThatAskWhileTheGateRunsShareTheNextRun"]	120
 ["TestLeftPodCloseDeletesAfterCompatibleFallback"]	120
@@ -686,6 +697,7 @@
 ["TestMemoryWithoutInstructionsAppendsNothingAndAFailedReadRefuses"]	120
 ["TestMessageKeyAnswersSettleOnlyWhenTheySaySo"]	120
 ["TestNewIssuesPublishTheirTreeGate"]	120
+["TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait"]	120
 ["TestNoDecisionWaitsOnTheClaimWhoseWriteTheDatabaseHasNotTaken"]	120
 ["TestNoEnvoyBearerIsHandedOutWithoutTheKey"]	120
 ["TestNoLaunchCarriesTheDaemonSeed"]	120
@@ -722,6 +734,7 @@
 ["TestOwedStartRetryDoesNotAttributeWaitOrLaterFailure"]	120
 ["TestPaneUserActsSendTheConfiguredOriginsBundleNotItsPath"]	120
 ["TestPauseHoldsAcrossRestart"]	120
+["TestPauseHoldsEveryStart"]	120
 ["TestPauseStopMatchesBeforeAndAfterEviction"]	120
 ["TestPendingBasisOnAnotherProjectOpensAtTheTick"]	120
 ["TestPhaseHoldersOfTwoAgentsReadTheirMembersOpenRunsOnce"]	120
@@ -1088,6 +1101,7 @@
 ["TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause"]	120
 ["TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole"]	120
 ["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120
+["TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead"]	120
 ["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120
 ["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120
 ["TestTheStallBackstopCountsALaunchFailureChargedOnTheWayToARelaunch"]	120
@@ -1096,6 +1110,7 @@
 ["TestTheStallBackstopTellsNobodyOfATurnItDidNotEnd"]	120
 ["TestTheStallBackstopTellsTheOwnerOfAnEndTheStoreWouldNotWrite"]	120
 ["TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen"]	120
+["TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow"]	120
 ["TestTheStateCarriesTheDaemonsSettingsAndNoSecret"]	120
 ["TestTheStateCountsWhatADegradedDaemonCannotRefresh"]	120
 ["TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds"]	120

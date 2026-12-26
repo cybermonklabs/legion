@@ -43,6 +43,7 @@
 ["TestAChildWaitReusesStoredEntryTextByStepType"]	300
 ["TestAChildsArchitectThatFailsInALingeringTreeTellsNobody"]	300
 ["TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner"]	300
+["TestAChildsNextPhaseStartRestartsItsFailedArchitect"]	300
 ["TestAChildsNextPhaseStartRevivesItsFailedArchitectPastAStartOfAPhaseItLeft"]	300
 ["TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain"]	300
 ["TestAChildsPlanIsNamedByItsOwnKey"]	300
@@ -62,6 +63,7 @@
 ["TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit"]	300
 ["TestACompletionOnARowThatNamesNoClaimIsJudgedByItsRole"]	300
 ["TestAConfigWithoutADeploymentStartsLegionsRoles"]	300
+["TestACopiedMatchedUUIDBelowTheRecordMeetsTheStaleHandOverFence"]	300
 ["TestACopyAheadOfTheRecordKeepsAPersonsDoneOnTheSeedPath"]	300
 ["TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady"]	300
 ["TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill"]	300
@@ -75,11 +77,16 @@
 ["TestADeliveryQueuedBeforeAVersionHoldsTheTextItsStepWasComposedWith"]	300
 ["TestADoneChildSetDoneAgainKeepsItsChecks"]	300
 ["TestADoneOrAnEditUnderACopysLaterRetroEndsNoWaitAtItsEvent"]	300
+["TestADroppedWakeOfOneCheckLeavesTheOtherChecksWakes"]	300
 ["TestAFactOfAReplacedCheckChangesNothingOfItsSuccessor"]	300
 ["TestAFactOfARolesOwnClaimNamesNoClaim"]	300
 ["TestAFactsSettleHandsTheCoreNoStartOfAWaitItDoesNotOwn"]	300
 ["TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace"]	300
 ["TestAFailWhereTheTaskStandsAtNoPlaceOfItsPhaseIsAnError"]	300
+["TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts"]	300
+["TestAFailedClaimCountsAgainstTheCheckItWorked"]	300
+["TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck"]	300
+["TestAFailedClaimWithAPendingTaskOfNoLookCountsAgainstTheCheckItServed"]	300
 ["TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart"]	300
 ["TestAFailedReviewEndsFailedAndStartsTheImplementerAgain"]	300
 ["TestAFailedStepReturnsAndNoCountStopsATask"]	300
@@ -122,6 +129,8 @@
 ["TestAHeldChildStartsWhenItsLastBlockerCloses"]	300
 ["TestAHeldChildWhoseLinksAreTakenOffStarts"]	300
 ["TestAHeldIssueThatLeavesEndsItsHeldStep"]	300
+["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks"]	300
+["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass"]	300
 ["TestAHeldMoveCountsAsTodayAndFiresNoHook"]	300
 ["TestAHeldStartIsReleasedOnlyByTheCoresSettle"]	300
 ["TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine"]	300
@@ -129,6 +138,7 @@
 ["TestAHeldStartWhoseStepMovedNamesTheClaimItWasHeldUnder"]	300
 ["TestAHeldTaskIsSentTheTextOfItsOwnTaskWhateverItsIssuesTitleSays"]	300
 ["TestAHeldTasksLateReportsAreRefusedWhicheverStepTheyAreOf"]	300
+["TestAHeldTasksStepTakesNoWork"]	300
 ["TestAHolderRowThatKnowsNoVersionKeepsItAcrossTheNextEntry"]	300
 ["TestAHoldersNewsNamesTheTreeTheIssueAndThePhaseItHolds"]	300
 ["TestAHookNamesAMoveOfAnyOrderAtItsFifthReturn"]	300
@@ -154,6 +164,7 @@
 ["TestALateReportOfTheCurrentLookIsRecorded"]	300
 ["TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent"]	300
 ["TestALaterChangesRequestARootNeverResumedForIsNotRecordedAsTold"]	300
+["TestALaterEditThatStillShowsTodoIsAnEditAfterTheMarkedEvent"]	300
 ["TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote"]	300
 ["TestALaterPlansAssignedSlotsAreCheckedBeforeAnythingIsWritten"]	300
 ["TestALaterSessionsStatusChangeRetiresTheEarlierSetBackAndKeepsItsOwn"]	300
@@ -163,6 +174,7 @@
 ["TestALaterVersionChangesTheTextOfARunningTaskThatSaysMoreThanItsSteps"]	300
 ["TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks"]	300
 ["TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent"]	300
+["TestALaterWriteThatCopiesAMatchedUUIDActsAsOnMain"]	300
 ["TestALingerHandsOverTheAdmittedChildThatStillWaits"]	300
 ["TestALingerHandsOverTheParentStillWaitingForItsChildren"]	300
 ["TestALingerKeepsOnlyTheOpenChecksWaitingWorkerReachable"]	300
@@ -174,8 +186,11 @@
 ["TestALookTellsAnUnusableReadOfItsChecksFromOneThatNamesNoCheck"]	300
 ["TestALooksRetirementReachesTheClaimItsStartReached"]	300
 ["TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone"]	300
+["TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath"]	300
+["TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows"]	300
 ["TestAMergeOwedAfterAnotherCarriedEffectOfItsStepStartsItsMerger"]	300
 ["TestAMergedTaskAtItsGateGoesOnOnceTheOtherTasksAreDone"]	300
+["TestAMessageToARootArchitectTheProjectReleaseStoppedAndTheBootStartItOnce"]	300
 ["TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves"]	300
 ["TestAMoveAppliedBeforeTheRegistrationKeepsTheAgentsTurn"]	300
 ["TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo"]	300
@@ -268,6 +283,7 @@
 ["TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo"]	300
 ["TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes"]	300
 ["TestARecoveryRaisedSweepWaitsForTheHour"]	300
+["TestARedeliveredMarkedEventMovesNothing"]	300
 ["TestARedeliveredPlanGiveWritesNothingASecondTime"]	300
 ["TestAReenteredChildEndsItsOldRun"]	300
 ["TestAReenteredChildKeepsItsOwnPriority"]	300
@@ -302,7 +318,10 @@
 ["TestARepeatReportOfOneFailedAttemptTellsNoOneAgain"]	300
 ["TestAReplyDeliveredBeforeItsAsksCloseLeavesTheCloseToIt"]	300
 ["TestAReplyOnAnAskTheRootCannotWaitOnDeclaresNothing"]	300
+["TestAReportOfAReplacedCheckIsNotRecordedOnItsSuccessor"]	300
+["TestAReportOfNoCheckNamesTheOpenCheckInTheRoutesWords"]	300
 ["TestAReportThatANewLookOvertookNamesTheCurrentLookAndTheRule"]	300
+["TestAReportThatNamesNoOpeningReadsTheNewestCheck"]	300
 ["TestAReportedLookResetsTheCheckRoleBackoffToTwoHours"]	300
 ["TestARepositoryNoteTheRenamePassRewroteIsNotSaidAgain"]	300
 ["TestARequestAboutOneTasksRunIsNotStaleForAnotherTasksStart"]	300
@@ -418,6 +437,7 @@
 ["TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart"]	300
 ["TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo"]	300
 ["TestATodoOnAStoppedRootStartsItsTaskAtStepOne"]	300
+["TestATodoSourceRechecksTheCurrentCommittedClose"]	300
 ["TestATransitionStartNamesItsStepsAgent"]	300
 ["TestATransitionToTheNextStepOfABusyAgentWaits"]	300
 ["TestATransitionWritesTheStatusOfThePhaseItEnters"]	300
@@ -465,6 +485,7 @@
 ["TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters"]	300
 ["TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons"]	300
 ["TestAWorkerFailingAtEveryStartStopsAtTheLaunchFailureLimit"]	300
+["TestAWorkersDoneLeavesAHeldMergedChildHeld"]	300
 ["TestAWorkersOwedTurnReadsItsTasksPhaseWhileAnotherTaskRuns"]	300
 ["TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns"]	300
 ["TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot"]	300
@@ -487,6 +508,16 @@
 ["TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan"]	300
 ["TestAnArchitectClosesItsRootThatWaitsOnAPerson"]	300
 ["TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice"]	300
+["TestAnArchitectsDoneLeavesAHeldChildHeldOnANextChangeThatMergedNothingOfItsOwn"]	300
+["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskAwaitsItsAttestation"]	300
+["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld"]	300
+["TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen"]	300
+["TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsIsSetBack"]	300
+["TestAnArchitectsDoneOnAChildsNextChangeAfterARelinkedEarlierRunMergeIsSetBack"]	300
+["TestAnArchitectsDoneOnAMergedChildIsSetBack"]	300
+["TestAnArchitectsDoneStandsAHeldMergedChildInVerifying"]	300
+["TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsAsMerged"]	300
+["TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying"]	300
 ["TestAnAskOfUnknownKindIsMirroredWithNoKind"]	300
 ["TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass"]	300
 ["TestAnAttesterWhoseOwnPullRequestMergedIsJoinedAgainWhenItsInputPassesAgain"]	300
@@ -520,6 +551,7 @@
 ["TestAnOffGateStillTellsAnOlderChangesRequest"]	300
 ["TestAnOlderStatusChangeUnderANewerRecordDefersToTheSeed"]	300
 ["TestAnOpenBasisPassesOnOnlyAPersonsChangesRequestOnItsVersion"]	300
+["TestAnOpenCheckWithNoGenerationIsOfNoEarlierRun"]	300
 ["TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting"]	300
 ["TestAnOpenChildHoldsNoStartOutsideTheRule"]	300
 ["TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase"]	300
@@ -564,6 +596,7 @@
 ["TestCloseRootIsRefusedWhileAnIssueBeneathIsInTheWorkflow"]	300
 ["TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying"]	300
 ["TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread"]	300
+["TestCloseRootRefusesARootWhosePullRequestMerged"]	300
 ["TestCountStepGivesEachRowsArithmetic"]	300
 ["TestCountStoredFinalsLeavesACountStillWaiting"]	300
 ["TestCountStoredFinalsWritesAPendingCountFromTheStore"]	300
@@ -582,7 +615,9 @@
 ["TestEachPhaseShowsItsOwnDispatchStatus"]	300
 ["TestEachRegistrationOfTheSpecStepWritesItsViewFact"]	300
 ["TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing"]	300
+["TestEachResumePathReachesEachRunningStep"]	300
 ["TestEachResumeStartNamesItsStepsAgent"]	300
+["TestEachRowOfACheckActsOnTheCheckItNames"]	300
 ["TestEachSeedsReadDecidesOnlyItsOwnStepsWait"]	300
 ["TestEachStartWritesOneStepRunRow"]	300
 ["TestEachStepRecordNamesTheVariantOfItsIssue"]	300
@@ -612,6 +647,7 @@
 ["TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart"]	300
 ["TestEveryStartRowNamesItsStepsBranch"]	300
 ["TestEveryTriggerInAwaitingChildrenIsANamedIgnore"]	300
+["TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole"]	300
 ["TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork"]	300
 ["TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead"]	300
 ["TestGatedStepsAChangesRequestOnOneStepLeavesTheOtherOpen"]	300
@@ -651,6 +687,7 @@
 ["TestNewsSentAfterALaterVersionClosedTheGateSaysClosed"]	300
 ["TestNewsToAPlannerEndsWithThePlannersAnswer"]	300
 ["TestNewsToTheArchitectHoldingAnAcceptingIssueEndsWithItsAnswer"]	300
+["TestNoAgentsStatusEndsTheCloseWaitOfAMergedChild"]	300
 ["TestNoCheckTaskNamesADeployWakeOrTellsItsReaderToWait"]	300
 ["TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded"]	300
 ["TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot"]	300
@@ -663,6 +700,7 @@
 ["TestOnlyAStartedStepOfThisRunCanReportALeftPhase"]	300
 ["TestOnlyATreeSessionsQuestionDeclaresAHandBack"]	300
 ["TestOnlyTheBackwardMovePostsAReasonOnTheIssue"]	300
+["TestOnlyTheFailureOfTheClaimTheLooksRunOnEndsALook"]	300
 ["TestOnlyTheFailureOfTheStepsWorkerIsItsSteps"]	300
 ["TestOnlyThePlannersNewsNamesThePlanDocument"]	300
 ["TestOnlyTheStepsWorkerMovesItsIssueBack"]	300
@@ -713,17 +751,24 @@
 ["TestTheArchitectsCompletionInAcceptingIsRefused"]	300
 ["TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason"]	300
 ["TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces"]	300
+["TestTheBootCorrectsNoStatusOfATreeThatHoldsNoSlot"]	300
 ["TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask"]	300
 ["TestTheBootGivesEveryOpenCheckItsGeneration"]	300
 ["TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart"]	300
 ["TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted"]	300
+["TestTheBootQueuesTheStatusWriteTheDaemonLost"]	300
 ["TestTheBootResumesEachTasksSuspendedClaimOfOneRole"]	300
 ["TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands"]	300
+["TestTheBootStartsAClaimTheProjectReleaseStoppedOnTheNewestOfTwoOpenChecks"]	300
 ["TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBehindTheStepItWorks"]	300
 ["TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfItsRolesOwnClaim"]	300
 ["TestTheBootStartsARootArchitectTheProjectReleaseStoppedAtTheTreesRun"]	300
 ["TestTheBootStartsAnArchitectTheProjectReleaseStoppedAtAdmittedWithNoTask"]	300
 ["TestTheBootStartsEachClaimTheProjectReleaseStoppedOnce"]	300
+["TestTheBootStartsTheAgentOfARetroAfterACloseTheProjectReleaseStopped"]	300
+["TestTheBootStartsTheRetroBesideTheHeldLookOfAClaimTheProjectReleaseStoppedThatServesBoth"]	300
+["TestTheBootStartsTheRootArchitectOfAClosedTreeTheProjectReleaseStoppedWhileItTakesARetrosWake"]	300
+["TestTheBootWritesTheStatusOfAPhaseAnIssueAlreadyStoodIn"]	300
 ["TestTheBootsOwnerOfAPlanOfOneTaskIsItsStoredRunClaim"]	300
 ["TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork"]	300
 ["TestTheBootsResumeRaisesNoEntry"]	300
@@ -732,6 +777,7 @@
 ["TestTheBoundStartsTheLastLookWhoseNothingClosesTheCheckAsNotRun"]	300
 ["TestTheBoundsHoldAcrossARestartOfTheDaemon"]	300
 ["TestTheBoundsLookIsToldTheBoundTheCheckOpenedWith"]	300
+["TestTheCheckOfAPlanOfTwoTestingTasksRunsOnTheMergingTasksTester"]	300
 ["TestTheCheckTaskAsksForARecordedResultAndNoRetiredLine"]	300
 ["TestTheCheckTaskAsksForAWakeOnEveryPendingButTheLastLooks"]	300
 ["TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck"]	300
@@ -743,6 +789,7 @@
 ["TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree"]	300
 ["TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop"]	300
 ["TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs"]	300
+["TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld"]	300
 ["TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst"]	300
 ["TestTheCoresEndOfTheRunOfAPlaceStartingAgainComesBeforeTheStart"]	300
 ["TestTheCountIsSpentWithTheRowWhateverBecomesOfIt"]	300
@@ -754,6 +801,7 @@
 ["TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork"]	300
 ["TestTheDiskHoldOfAPodNoRoleRuns"]	300
 ["TestTheEchoOfAPhaseStatusUnderACloseKeepsTheCommittedDone"]	300
+["TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere"]	300
 ["TestTheEndNamesTheModelThatAnswered"]	300
 ["TestTheEngineReadsNoPullRequestARunNamesInTheRepositoryItsIssueLeft"]	300
 ["TestTheEnginesSettleLeavesAnIssuesOwnRunToTheCore"]	300
@@ -784,11 +832,18 @@
 ["TestTheIssueStandsAtTheFirstPhaseOfItsRunningTasks"]	300
 ["TestTheIssuesMessagesOfATasksCountsNameTheTask"]	300
 ["TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath"]	300
+["TestTheLastActiveLookKeepsItsRoleLiveIfAnotherCheckStillNeedsIt"]	300
 ["TestTheLastStepOfALineThatDoesNotMergeMovesToDone"]	300
 ["TestTheLastWorkerOfARoleOnATaskIsThatTasksAgent"]	300
 ["TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero"]	300
+["TestTheLeaveSparesTheClaimTheChecksLooksRunOn"]	300
 ["TestTheLoadedRunningAgentsStandInByteOrder"]	300
 ["TestTheLoaderGivesNoHeldStartOfEpisodeZero"]	300
+["TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying"]	300
+["TestTheMarkedEventAsksTheVerifyingParentToReadAsMainsEchoDoes"]	300
+["TestTheMarkedEventLeavesAWaitingHandOver"]	300
+["TestTheMarkedEventOfTheFirstOfTwoChangesMovesNothing"]	300
+["TestTheMarkedEventOnAHeldRootReleasesNoHold"]	300
 ["TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask"]	300
 ["TestTheMoveKeepsTheHeldStart"]	300
 ["TestTheMoveWritesInProgressOverAnotherStatus"]	300
@@ -825,6 +880,7 @@
 ["TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork"]	300
 ["TestTheRecordOfAReturnNamesThePlaceItReturnsTo"]	300
 ["TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps"]	300
+["TestTheRedeliveredMarkedEventAfterTheRecordMovedOnMovesNothing"]	300
 ["TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite"]	300
 ["TestTheReportOfTheStepBeforeStandsInAFencedBlockNamingItsAuthor"]	300
 ["TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid"]	300
@@ -837,6 +893,7 @@
 ["TestTheRetroBesideTheMergeKeepsNoRowBesideTheImplementersStep"]	300
 ["TestTheRetroBesideTheMergeOfTwoTasksIsTheMergingTasks"]	300
 ["TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep"]	300
+["TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn"]	300
 ["TestTheRetrosRatingReachesItsRecord"]	300
 ["TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart"]	300
 ["TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart"]	300
@@ -853,6 +910,13 @@
 ["TestTheStartOfANumberedStepNamesItsOwnClaim"]	300
 ["TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent"]	300
 ["TestTheStartTheBootOpensNamesTheVariantOfItsIssue"]	300
+["TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay"]	300
+["TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost"]	300
+["TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow"]	300
+["TestTheStatusRepairSkipsEveryIssueItsRulesExclude"]	300
+["TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro"]	300
+["TestTheStatusRepairWritesTestingForVerifying"]	300
+["TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords"]	300
 ["TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt"]	300
 ["TestTheStepRunMigrationDrivesEachRunningStepOn"]	300
 ["TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole"]	300
@@ -862,6 +926,7 @@
 ["TestTheSummaryOfVersionsOpenOnABasisHasAHeaderOfItsOwnNamingTheTree"]	300
 ["TestTheSummarySaysAMembersNewsWaitsWhileItsHolderHoldsATaskItHasNotTaken"]	300
 ["TestTheSummarySentAfterTheGateClosedAgainTellsAnOwedMemberNothingYet"]	300
+["TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone"]	300
 ["TestTheTableHasOneRowOfTheMergeIntoVerifying"]	300
 ["TestTheTableOfALineInAnyOrderGoesBackByTheLine"]	300
 ["TestTheTaskOfAnAgentThatRunsNoStepIsTheTaskThePlanNamesItFor"]	300
@@ -879,7 +944,6 @@
 ["TestTheWorkStartsWithTheDefaultPlan"]	300
 ["TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands"]	300
 ["TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn"]	300
-["TestTheWritesOfDoneAreTheClassifiedOnes"]	300
 ["TestThereIsOneDefinitionOfTheDefaultSteps"]	300
 ["TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite"]	300
 ["TestTwoEndsOfOneRunQueueOneRow"]	300

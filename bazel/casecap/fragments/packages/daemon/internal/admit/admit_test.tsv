@@ -4,6 +4,7 @@
 ["TestABlockerAddedToAWaitingRootStopsItAndTakenOffLetsItThrough"]	300
 ["TestABlockerThatIsNotDoneHoldsTheRoot"]	300
 ["TestABootListingOfASetBackBacklogLeavesTheTreeRunning"]	300
+["TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing"]	300
 ["TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached"]	300
 ["TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared"]	300
 ["TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay"]	300
@@ -43,6 +44,7 @@
 ["TestADecisionOnARootThatWaitsForNoSlotKeepsNothing"]	300
 ["TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart"]	300
 ["TestADecisionWithoutRevisionsComparesSequences"]	300
+["TestADeclaredWaitGivesTheSlotBackAndItsReturnNeedsNoSpareSlot"]	300
 ["TestADesignDecisionsNoticeCarriesDispatchsMarkOfTheReview"]	300
 ["TestADispatchIssueFactThatSetsOrChangesAParentRunsItsOwnPass"]	300
 ["TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting"]	300
@@ -106,12 +108,16 @@
 ["TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease"]	300
 ["TestALateChangesRequestKeepsANewerRequestHandBack"]	300
 ["TestALateCreationOfARecordedRootWakesNobody"]	300
+["TestALaterEntryOfTheSameRoleStartsAtTheBranchToo"]	300
 ["TestALaterRevisionOfAReadIssueMakesTheDecisionStale"]	300
 ["TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce"]	300
 ["TestAListedChildHoldsItsParentAndAParkedOneDoesNot"]	300
 ["TestAListedFactsPassPaysTheOwedCountItRead"]	300
+["TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept"]	300
+["TestAListenerFactThatWritesOnlyAClaimJudgesNoAdmissionBlock"]	300
 ["TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn"]	300
 ["TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass"]	300
+["TestAMergeWhileTheTreeLingersStandsTheChildInVerifying"]	300
 ["TestAMergingIssueStartsItsMerger"]	300
 ["TestAMissingResolvedPriorityReplacesAKnownOne"]	300
 ["TestAMoveFromP0ToNoPriorityIsApplied"]	300
@@ -217,6 +223,7 @@
 ["TestARetractionThatOpensAnotherAskKeepsTheRootWaiting"]	300
 ["TestARetriedRowTellsTheArchitectEachKeptDecisionOnce"]	300
 ["TestAReturnFromAcceptingToReviewingWaitsForASlot"]	300
+["TestAReturnFromAwaitingChildrenStartsTheNextChangeAtTheBranch"]	300
 ["TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor"]	300
 ["TestAReviewAnotherSupersededChangesNoGateState"]	300
 ["TestAReviewOfAnOlderVersionChangesNoGateState"]	300
@@ -360,6 +367,7 @@
 ["TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus"]	300
 ["TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead"]	300
 ["TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged"]	300
+["TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite"]	300
 ["TestBootReconcileAdoptsAQueuedRootUnderALiveTree"]	300
 ["TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot"]	300
 ["TestControllerTickNamesABackgroundStalledWorkerByTheStartOfItsStretch"]	300
@@ -507,15 +515,21 @@
 ["TestTheKeptApprovalOfAReadmittedRootIsThePersonsAndNotTheBasis"]	300
 ["TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed"]	300
 ["TestTheLiveEventCompletesATimeOnlyToldRecord"]	300
+["TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing"]	300
+["TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing"]	300
 ["TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait"]	300
 ["TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0"]	300
+["TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch"]	300
 ["TestTheOwedPassPromotesAndJudgesTheBlockOnce"]	300
 ["TestTheOwedPassWakesTheControllerForASlotItsReleaseLeftFree"]	300
 ["TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims"]	300
 ["TestTheOwningArchitectsBacklogThenDoneEndsAtDone"]	300
 ["TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow"]	300
+["TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack"]	300
 ["TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove"]	300
+["TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove"]	300
 ["TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot"]	300
+["TestTheRecordKeepsWhenAnIssueLastMoved"]	300
 ["TestTheReleaseOfAnUnslottedRootNeverTakesAWaitingClose"]	300
 ["TestTheRepairReachesAWorkerInASlotlessPhase"]	300
 ["TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy"]	300
@@ -524,6 +538,7 @@
 ["TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice"]	300
 ["TestTheResumeUnderGateOffSaysNoPersonApproved"]	300
 ["TestTheResumesPassPromotesAndQueuesNoTickNotice"]	300
+["TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch"]	300
 ["TestTheReturnStartsTheHeldPhaseOrTesting"]	300
 ["TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty"]	300
 ["TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent"]	300
@@ -553,6 +568,7 @@
 ["TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim"]	300
 ["TestTheWaitingLineRanksOnlyLabeledRootsInDispatchOrder"]	300
 ["TestTickNoticeCarriesTheSlotsLine"]	300
+["TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite"]	300
 ["TestTwoFactsOpenedFromOneCtxEachOweTheirOwn"]	300
 ["TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent"]	300
 ["TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises"]	300

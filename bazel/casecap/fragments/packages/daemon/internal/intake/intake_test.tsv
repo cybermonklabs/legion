@@ -88,6 +88,7 @@
 ["TestAReplayedDispatchGiveUpIsReadBack"]	300
 ["TestAReplayedHandoffTheLoopDropsClosesAsNoFact"]	300
 ["TestARestoredAskEventIsNobodysAct"]	300
+["TestAResultEventIsAFactOfItsIssue"]	300
 ["TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup"]	300
 ["TestASecondReplayAnswersAlreadyAppliedAndWritesTheDuplicateLine"]	300
 ["TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther"]	300
@@ -153,6 +154,7 @@
 ["TestEachFreshNameIsReachedOnAConnectionOfItsOwn"]	300
 ["TestEveryDispatchFactIsReadBackBeforeItApplies"]	300
 ["TestEveryDispatchReadDecodesEachPriorityField"]	300
+["TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound"]	300
 ["TestEveryIssueEventKindTheDaemonAdmitsFromCarriesTheResolvedShape"]	300
 ["TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor"]	300
 ["TestFirstStatusChangeRefusesAnEventItCannotDecode"]	300
@@ -166,6 +168,7 @@
 ["TestHashGateDecodesDigestEvents"]	300
 ["TestHashGateReadApprovalRecordsOneReading"]	300
 ["TestIssueEventIgnoresFieldsTheDaemonDoesNotConsume"]	300
+["TestIssueOfAnswersEachFactThatNamesOneIssue"]	300
 ["TestLabelSetterIsTheActorOfTheEventThatAddedTheLabel"]	300
 ["TestLabelSetterPassesOverDeletedPostsAndCorrections"]	300
 ["TestLabelSetterRefusesAnEventItCannotDecode"]	300

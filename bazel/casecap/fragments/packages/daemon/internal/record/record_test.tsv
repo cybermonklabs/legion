@@ -252,6 +252,7 @@
 ["TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle"]	300
 ["TestClaimOfReadsNamedClaimOrRolesOwnToken"]	300
 ["TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses"]	300
+["TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim"]	300
 ["TestClaimSessionAnswersTheSeededSessionOrEmpty"]	300
 ["TestClearGenerationTakesTheToldRowsWithTheGate"]	300
 ["TestClearWaitShownRemovesOnlyTheShownWithdrawals"]	300
@@ -428,7 +429,9 @@
 ["TestRecordMigrationCreatesTheOutboxIssueIndex"]	300
 ["TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice"]	300
 ["TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds"]	300
+["TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLinks"]	300
 ["TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld"]	300
+["TestRenewOutboxLeaseRenewsOnlyUnderItsToken"]	300
 ["TestRepoNoteRoundTrips"]	300
 ["TestRepositoryApplicabilityUsesRecordedRepositoryMerges"]	300
 ["TestRepositoryScopedBranchChecksKeepTheirOwnSubjects"]	300
@@ -515,6 +518,7 @@
 ["TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree"]	300
 ["TestTheHandedOffListReadsTheRuleOfLetsImplementationMove"]	300
 ["TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent"]	300
+["TestTheHeldWordsThatTakeTheBlockedArmAreTheSevenTheLadderReadsBeforeTheLinks"]	300
 ["TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds"]	300
 ["TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin"]	300
 ["TestTheLastRunOfARoleIsScopedToItsGeneration"]	300
