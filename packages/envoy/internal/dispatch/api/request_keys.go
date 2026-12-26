@@ -15,6 +15,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -504,6 +505,7 @@ func (e *keyedSpillError) Unwrap() error { return e.err }
 type preparedKeyedRequestKey struct{}
 
 type preparedKeyedRequest struct {
+	requestURL   *url.URL
 	login, key   string
 	runRefused   bool
 	inFlight     bool
@@ -525,6 +527,9 @@ func (prepared *preparedKeyedRequest) close() {
 
 func preparedKeyedRequestOf(r *http.Request) *preparedKeyedRequest {
 	prepared, _ := r.Context().Value(preparedKeyedRequestKey{}).(*preparedKeyedRequest)
+	if prepared == nil || prepared.requestURL != r.URL {
+		return nil
+	}
 	return prepared
 }
 
@@ -553,7 +558,9 @@ func (s *server) prepareKeyedRequest(
 func (s *server) prepareKeyedBody(
 	w http.ResponseWriter, r *http.Request, mounted *apiRoute, wildcards []string, route keyedRoute, key string, inspect keyedRequestInspector,
 ) (inspected *http.Request, prepared *preparedKeyedRequest, ready bool) {
-	prepared = &preparedKeyedRequest{key: key, bodiless: r.Body == nil || r.Body == http.NoBody, stopCounting: func() {}}
+	prepared = &preparedKeyedRequest{
+		requestURL: r.URL, key: key, bodiless: r.Body == nil || r.Body == http.NoBody, stopCounting: func() {},
+	}
 	defer func() {
 		if !ready {
 			prepared.close()

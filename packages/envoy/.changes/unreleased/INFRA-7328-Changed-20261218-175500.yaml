@@ -43,6 +43,8 @@ body: |-
   `422 KEY_REUSED` when parsing cannot establish an actor, but an established wrong actor still
   receives the caller's refusal without a key echo. Repeat MIME parsing retains only the first
   value of each header while validating and accounting for every duplicate.
+  Keyed preparation belongs to its request, so a command's nested canonical write keeps its own
+  key and body instead of inheriting the outer reversal's prepared state.
   Standalone route adoption gives historical unscoped uploads with a session path the own-session
   rule, without giving that rule to pathless session-private writes.
   Document-subscriber removal keeps a retained deleted document's `410 ARTIFACT_DELETED` before
