@@ -481,6 +481,16 @@ func cutReadsCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) s
 	}
 }
 
+func cutReadsPreparedCorpusFilled(t *testing.T, counts asOfSyntheticCounts, ties bool) storetest.Filled {
+	return storetest.Filled{
+		Key: fmt.Sprintf("the unfinalized search-at-a-cut corpus of %+v, ties %t", counts, ties),
+		Fill: func(_ context.Context, database *store.Store) error {
+			prepareCutReadsCorpus(t, database, counts, ties)
+			return nil
+		},
+	}
+}
+
 func newUnsharedCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts) cutReadsCorpus {
 	t.Helper()
 	database := storetest.Open(t)

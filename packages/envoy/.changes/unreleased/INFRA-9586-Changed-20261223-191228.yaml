@@ -132,6 +132,9 @@ body: |-
 
   The orbit.go import boundary scans Go files with bounded parallel reads and reports violations
   in source-path order.
+
+  Search-at-a-cut proofs exercise retained and changed crowd owners deterministically, preserve
+  exact cumulative mutation and visibility counts, and reuse equivalent prepared templates.
 time: 2026-12-23T19:12:28Z
 custom:
     Issue: INFRA-9586

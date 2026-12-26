@@ -243,15 +243,16 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // with no whole-issue event in that project with a message and three asks on it and one in
 // another project with one ask on it (cutReadsEventlessIssue), and each takes its cut at the
 // database's now after its own writes, all of it once, in a template of the scenario's own
-// (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
-// two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run one after another, each in a copy of the scenario's template of its own, in which
-// it makes every write cutReadsEachCase makes in its one database before that case, in the same
-// order (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
-// servers go when the case ends, so each scenario holds one case's database and connections at a
-// time: a PostgreSQL backend keeps the memory its largest statement took until its connection
-// closes, and the twelve cases set up beside each other held 84 backends of up to 285 MiB each,
-// past the 3 GiB a test server may have.
+// (cutScenarioFilled). The scenarios copy one unfinalized prepared corpus and finalize after
+// their own writes. Each runs no changes, one in twenty changes and one in two changes, each
+// for every reader and for a reader who may see few. Positive-change crossing cases exercise
+// both a retained crowd and a changed crowd. Equal-version ordinary-message exchanges preserve
+// the cumulative changed-owner and version counts at both change steps. Each pair of readers
+// copies a completed all-reader mutation of the same scenario template; that mutation replays
+// every preceding reader and change transition in order (cutReadsCaseChanges). The few reader
+// applies its own visibility transition, preserving visible-owner and visible-version totals
+// while keeping the crowd visible. Each reader's copy, pools and servers close with its case
+// because PostgreSQL backends retain the memory of their largest statement.
 //
 // In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
 // main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
@@ -297,41 +298,55 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 0)
+	holdCutScenario(t, false, 0, "")
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 20)
+	holdCutScenario(t, false, 20, "")
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, false, 2)
+	holdCutScenario(t, false, 2, "")
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 0)
+	holdCutScenario(t, true, 0, "")
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 20)
+	holdCutScenario(t, true, 20, "crowd_retained")
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChangesAndTheCrowdChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 20, "crowd_changed")
 }
 
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
 	t.Parallel()
-	holdCutScenario(t, true, 2)
+	holdCutScenario(t, true, 2, "crowd_retained")
 }
 
-func holdCutScenario(t *testing.T, crossing bool, every int) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChangesAndTheCrowdChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 2, "crowd_changed")
+}
+
+func holdCutScenario(t *testing.T, crossing bool, every int, crowd string) {
 	t.Helper()
-	t.Run(cutScenarioName(crossing), func(t *testing.T) {
+	scenario := cutScenarioName(crossing)
+	if crowd != "" {
+		scenario += "/" + crowd
+	}
+	t.Run(scenario, func(t *testing.T) {
 		rawByProject := make(map[string]map[string]map[string]int, 2)
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.name(), func(t *testing.T) {
-				holdCutCase(t, crossing, c, rawByProject)
+				holdCutCase(t, crossing, c, crowd, rawByProject)
 			})
 		}
 	})
@@ -344,11 +359,15 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
-	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
+func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, crowd string, rawByProject map[string]map[string]map[string]int) {
+	database := storetest.OpenFilled(t, cutScenarioCaseFilled(t, crossing, c.every, crowd))
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
 	cut, documentAsk, eventless := written.cut, written.documentAsk, written.eventless
+	var cohort *cutCrowdCohort
+	if crowd != "" {
+		cohort = readCutCrowdCohort(t, database, written.crossingMessage, crowd == "crowd_changed")
+	}
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	newRoutes := func() cutServer {
 		statements := &statementCounter{}
@@ -401,14 +420,26 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[s
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
-	cutReadsCaseChanges(t, database, c)
+	if c.few {
+		cutReadsFewItems(t, database, true)
+	}
+	if cohort != nil {
+		cohort.keepVisible(t, database, c.few)
+		cohort.holds(t, database, c.every)
+	}
 	sampler := cutReadsSampler{database: database}
 	if !crossing {
 		sampler = holdCutPlannerInputs(t, database)
 	}
 	label := cutScenarioName(crossing) + " " + c.label()
+	if crowd != "" {
+		label += " " + crowd
+	}
 	holdScoped := func(t *testing.T) {
 		arms, pages := cutSearchHolds(t, database, cut, scoped, label)
+		if crossing && c.every > 0 {
+			cohort.windowsHold(t, database, scoped.main, arms["message"], label)
+		}
 		switch {
 		case controls && crossing:
 			message := arms["message"]
@@ -469,16 +500,17 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 	counts.issues, counts.issueWindows = 700, 700
 	counts.documents, counts.issueComments = 400, 600
 	counts.documentWindows, counts.commentWindows = 320, 320
+	prepared := cutReadsPreparedCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: fmt.Sprintf("the search-at-a-cut scenario of %+v, one_message_crosses_cap %t", counts, crossing),
+		From: &prepared,
 		Fill: func(_ context.Context, database *store.Store) error {
-			prepareCutReadsCorpus(t, database, counts, true)
 			project := readCutReadsCorpus(t, database).project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			handler, _, served, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
 			defer stop()
 			written := cutScenarioWrites{documentAsk: cutReadsDocumentAsk(t, database, handler, served, embedder, project)}
 			if crossing {
-				written.cut = cutReadsCrossingFixture(t, database, handler, embedder, project)
+				written.cut, written.crossingMessage = cutReadsCrossingFixture(t, database, handler, embedder, project)
 			} else {
 				written.eventless = cutReadsEventlessIssue(t, database, handler, served, embedder, project)
 				written.cut = cutReadsCutNow(t, database)
@@ -489,10 +521,31 @@ func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
 		}}
 }
 
+func cutScenarioCaseFilled(t *testing.T, crossing bool, every int, crowd string) storetest.Filled {
+	scenario := cutScenarioFilled(t, crossing)
+	if every == 0 {
+		return scenario
+	}
+	return storetest.Filled{
+		Key:  fmt.Sprintf("%s, completed mutation one in %d, %s", scenario.Key, every, crowd),
+		From: &scenario,
+		Fill: func(_ context.Context, database *store.Store) error {
+			var cohort *cutCrowdCohort
+			if crowd != "" {
+				written := readCutScenario(t, database, crossing)
+				cohort = newCutCrowdCohort(t, database, written.crossingMessage, crowd == "crowd_changed")
+			}
+			cutReadsCaseChanges(t, database, cutReadsCase{every: every}, cohort)
+			return nil
+		},
+	}
+}
+
 type cutScenarioWrites struct {
-	cut         asof.Cut
-	documentAsk string
-	eventless   cutEventlessIssue
+	cut             asof.Cut
+	documentAsk     string
+	crossingMessage string
+	eventless       cutEventlessIssue
 }
 
 const cutScenarioTable = "corpus.cut_scenario"
@@ -501,7 +554,8 @@ const cutScenarioCut = "cut"
 
 func cutScenarioTexts(written *cutScenarioWrites) map[string]*string {
 	return map[string]*string{
-		"document_ask": &written.documentAsk, "issue": &written.eventless.issue,
+		"crossing_message": &written.crossingMessage,
+		"document_ask":     &written.documentAsk, "issue": &written.eventless.issue,
 		"message": &written.eventless.message, "no_block": &written.eventless.noBlock,
 		"block_here": &written.eventless.blockHere, "block_elsewhere": &written.eventless.blockElsewhere,
 		"other_issue": &written.eventless.otherIssue, "other_ask": &written.eventless.otherAsk,
@@ -552,7 +606,8 @@ func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScen
 	}
 	written := cutScenarioWrites{cut: cut}
 	for name, text := range cutScenarioTexts(&written) {
-		if named[name] == "" && (!crossing || name == "document_ask") {
+		required := name == "document_ask" || crossing && name == "crossing_message" || !crossing && name != "crossing_message"
+		if named[name] == "" && required {
 			t.Fatalf("%s holds no %s: %v", cutScenarioTable, name, named)
 		}
 		*text = named[name]
@@ -791,21 +846,31 @@ func (c cutReadsCase) label() string {
 
 func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T, c cutReadsCase)) {
 	t.Helper()
-	cutReadsSchedule(t, database, func(c cutReadsCase) bool {
+	cutReadsSchedule(t, database, nil, func(c cutReadsCase) bool {
 		t.Run(c.name(), func(t *testing.T) { run(t, c) })
 		return true
 	})
 }
 
-func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReadsCase) bool) {
+func cutReadsSchedule(t *testing.T, database *store.Store, cohort *cutCrowdCohort, visit func(c cutReadsCase) bool) {
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
 		if every > 0 {
-			cutReadsChangeEvery(t, database, every)
+			if cohort == nil {
+				cutReadsChangeEvery(t, database, every)
+			} else {
+				cohort.changeEvery(t, database, every)
+			}
 		}
 		for _, c := range cutReadsCasesOf(every) {
 			if c.few {
 				cutReadsFewItems(t, database, true)
+				if cohort != nil {
+					cohort.keepVisible(t, database, true)
+				}
+			}
+			if cohort != nil {
+				cohort.holds(t, database, every)
 			}
 			if !visit(c) {
 				return
@@ -817,10 +882,10 @@ func cutReadsSchedule(t *testing.T, database *store.Store, visit func(c cutReads
 	}
 }
 
-func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase) {
+func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, cohort *cutCrowdCohort) {
 	t.Helper()
 	reached := false
-	cutReadsSchedule(t, database, func(at cutReadsCase) bool {
+	cutReadsSchedule(t, database, cohort, func(at cutReadsCase) bool {
 		reached = at == c
 		return !reached
 	})
@@ -1407,7 +1472,7 @@ unpaged_ranked as (
 	return statement
 }
 
-func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) asof.Cut {
+func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.Handler, embedder *fakeEmbedder, project string) (asof.Cut, string) {
 	t.Helper()
 	ctx := t.Context()
 	var issue string
@@ -1441,7 +1506,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	cut := cutReadsCutNow(t, database)
 	t.Logf("one_message_crosses_cap: message %s holds %d windows at a cosine of 0.999, against the window limit of %d, covering its blocks %q; the cut is %s",
 		message.ID, searchWindowCandidates+3, searchWindowCandidates, blocks, cut)
-	return cut
+	return cut, message.ID
 }
 
 func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handler, served *server, embedder *fakeEmbedder, project string) string {
