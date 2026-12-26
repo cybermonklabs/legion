@@ -209,4 +209,47 @@ check "a missing cache save fails" "$(is "$status" 1)"
 check "counts it" \
   "$(contains "$out" "::error::.github/workflows/main-cache.yaml: job main-cache has 0 steps named 'Save Bazel repository cache on main', not 1")"
 
+echo "case: another setting of the setup-bazel step differing is refused"
+ci_setup_if=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$permitted_input" "$shared_input")"$'\n''        if: always()' \
+  "$docker_step_ci" "$build_step")
+run_check "$(pair setup-extra-key "$ci_setup_if" "$cache_steps")"
+check "fails" "$(is "$status" 1)"
+check "names the setup-bazel step" "$(contains "$out" "$setup_differs")"
+
+echo "case: an input only main-cache's setup-bazel step carries is refused"
+cache_extra_input=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$shared_input" "host-go: 'true'")" "$docker_step" "$build_step" "$save_step")
+run_check "$(pair cache-extra-input "$ci_steps" "$cache_extra_input")"
+check "fails" "$(is "$status" 1)"
+check "names the setup-bazel step" "$(contains "$out" "$setup_differs")"
+
+echo "case: main-cache restoring the cache beside ci's 'false' is refused"
+cache_restores=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "restore-repository-cache: 'true'" "$shared_input")" \
+  "$docker_step" "$build_step" "$save_step")
+run_check "$(pair cache-restores "$ci_steps" "$cache_restores")"
+check "fails" "$(is "$status" 1)"
+check "names the setup-bazel step" "$(contains "$out" "$setup_differs")"
+
+echo "case: ci's Docker run differing before that block is refused"
+ci_other_docker_run=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$permitted_input" "$shared_input")" \
+  "${docker_step/test-docker.sh/other-docker.sh}"$'\n'"$mount_block" "$build_step")
+run_check "$(pair docker-prefix "$ci_other_docker_run" "$cache_steps")"
+check "fails" "$(is "$status" 1)"
+check "names the Docker step" \
+  "$(contains "$out" '::error::shared step 3, Start isolated test Docker, differs')"
+
+echo "case: ci's Docker run carrying that block twice is refused"
+ci_block_twice=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$permitted_input" "$shared_input")" \
+  "$docker_step_ci"$'\n'"$mount_block" "$build_step")
+cache_blocked=$(steps "$base_step" "$checkout_step" \
+  "$(setup_step "$shared_input")" "$docker_step_ci" "$build_step" "$save_step")
+run_check "$(pair block-twice "$ci_block_twice" "$cache_blocked")"
+check "fails" "$(is "$status" 1)"
+check "names the Docker step" \
+  "$(contains "$out" '::error::shared step 3, Start isolated test Docker, differs')"
+
 summary "check-ci-workflow-steps.sh"
