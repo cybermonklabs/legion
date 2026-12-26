@@ -69,6 +69,13 @@ const MAIN_WORKFLOW_PRODUCTION_READS: Entry = {
   reads: 1,
 };
 
+const MAIN_DELIVERY_INTENTS_READS: Entry = {
+  class: CLASSES.changesWithTheFormat,
+  evidence:
+    "main restored it after a159b46f: the file is not in a159b46f's tree, and git log of the file names 93359eb4d71433069f7bce0c8d0f6a94b56d980e, restore the delivery-intents end-to-end proof (#13786), which is an ancestor of pinned main a057097bed66438325c4e9991dcf11f8adb06c8d; the driver and its shell and guide read the same access-line timing fields",
+  reads: 1,
+};
+
 const ROLE_HOLDER_FIXTURE: Entry = {
   class: CLASSES.ownLogger,
   evidence:
@@ -164,6 +171,15 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
         "the guide gives the route term of c-server-production-route-p90.py's gcloud logging read over production's container logs, whose older builds wrote text lines; each term names both forms",
       reads: 1,
     },
+  },
+  "scripts/e2e/dispatch-delivery-intents.sh": {
+    'msg="dispatch: request"': MAIN_DELIVERY_INTENTS_READS,
+  },
+  "scripts/e2e/dispatch-delivery-intents.ts": {
+    'msg="dispatch: request"': MAIN_DELIVERY_INTENTS_READS,
+  },
+  "scripts/e2e/docs/dispatch-delivery-intents.md": {
+    'msg="dispatch: request"': MAIN_DELIVERY_INTENTS_READS,
   },
   "scripts/e2e/workflow-production-judge.ts": {
     "method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/": MAIN_WORKFLOW_PRODUCTION_READS,

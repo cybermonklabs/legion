@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -455,6 +456,138 @@ func stepModelsToolUse(id, name string, input map[string]any) anthropicBlock {
 }
 
 var stepModelsToolCalls atomic.Uint64
+
+func TestSharedWorkerDiscriminatorKeepsMainRequestsInTheirScript(t *testing.T) {
+	t.Parallel()
+	root := proofCheckoutRoot(t)
+	subagentLine := deepWorkerSystemLine(t, root)
+	parts, err := roleProfileComposer(t).Compose(claim.RoleImplementer, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainSystem, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, workerSystem, err := frontmatter(filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const model, marker = "classifier-model", "classifier-task"
+	tools := []json.RawMessage{
+		json.RawMessage(`{"name":"bash"}`),
+		json.RawMessage(`{"name":"task"}`),
+		json.RawMessage(`{"name":"legion"}`),
+	}
+	for _, tc := range []struct {
+		name, system, model, prompt string
+		tools                       []json.RawMessage
+		subagent, side, question    bool
+	}{
+		{name: "main", system: mainSystem, model: model, prompt: marker, tools: tools},
+		{name: "worker", system: workerSystem, model: model, prompt: marker, tools: tools, subagent: true},
+		{name: "main-without-tools", system: mainSystem, model: model, prompt: marker, side: true},
+		{name: "main-other-model", system: mainSystem, model: "other-model", prompt: marker, tools: tools, side: true},
+		{name: "main-side-question", system: mainSystem, model: model, prompt: "<btw>" + marker + "</btw>", tools: tools, side: true, question: true},
+		{name: "worker-before-side-model-and-tools", system: workerSystem, model: "other-model", prompt: "<btw>" + marker + "</btw>",
+			subagent: true, question: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			encode := func(value any) json.RawMessage {
+				t.Helper()
+				var body bytes.Buffer
+				encoder := json.NewEncoder(&body)
+				encoder.SetEscapeHTML(false)
+				if err := encoder.Encode(value); err != nil {
+					t.Fatal(err)
+				}
+				return body.Bytes()
+			}
+			request := roleProfileMessages{
+				Model: tc.model,
+				System: encode([]map[string]string{
+					{"type": "text", "text": tc.system},
+				}),
+				Messages: []json.RawMessage{encode(map[string]string{"role": "user", "content": tc.prompt})},
+				Tools:    tc.tools,
+			}
+			seen := readStandinRequest(encode(request), time.Time{}, subagentLine)
+			if seen.subagent != tc.subagent || seen.side != tc.question || !seen.prompt {
+				t.Errorf("busy request: subagent %t, side %t, prompt %t; want %t, %t, true",
+					seen.subagent, seen.side, seen.prompt, tc.subagent, tc.question)
+			}
+			if got, want := promptCarrying(marker)(seen), !tc.subagent && !tc.question; got != want {
+				t.Errorf("busy main-task match = %t, want %t", got, want)
+			}
+			standin := &stepModelsStandin{
+				modelStandin: &modelStandin{name: "classifier"}, harness: runtime.BackendOmp,
+				subagentLine: subagentLine, served: model, asked: model, marker: marker, steps: []stepModelsStep{{}},
+			}
+			answer := func(wantTool, wantText string) {
+				t.Helper()
+				response := httptest.NewRecorder()
+				standin.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(encode(request))))
+				if response.Code != http.StatusOK {
+					t.Fatalf("StepModels HTTP status = %d, want %d", response.Code, http.StatusOK)
+				}
+				var calls []string
+				var text strings.Builder
+				for line := range strings.SplitSeq(response.Body.String(), "\n") {
+					data, ok := strings.CutPrefix(line, "data: ")
+					if !ok {
+						continue
+					}
+					var event struct {
+						Type         string `json:"type"`
+						ContentBlock struct {
+							Type, Name string
+						} `json:"content_block"`
+						Delta struct {
+							Text string
+						} `json:"delta"`
+					}
+					if err := json.Unmarshal([]byte(data), &event); err != nil {
+						t.Fatal(err)
+					}
+					if event.Type == "content_block_start" && event.ContentBlock.Type == "tool_use" {
+						calls = append(calls, event.ContentBlock.Name)
+					}
+					text.WriteString(event.Delta.Text)
+				}
+				if wantTool != "" {
+					if !slices.Equal(calls, []string{wantTool}) {
+						t.Fatalf("StepModels tool calls = %v, want [%s]", calls, wantTool)
+					}
+				} else if len(calls) != 0 || text.String() != wantText {
+					t.Fatalf("StepModels response: tools %v, text %q; want no tools and %q", calls, text.String(), wantText)
+				}
+			}
+			switch {
+			case tc.subagent:
+				answer("", stepModelsSubagentReport)
+			case tc.side:
+				answer("", "PROCEEDING")
+			default:
+				answer("bash", "")
+			}
+			served := standin.servedList()
+			if len(served) != 1 || served[0].Subagent != tc.subagent || served[0].Side != tc.side {
+				t.Fatalf("StepModels classification = %+v, want subagent %t, side %t", served, tc.subagent, tc.side)
+			}
+			if !tc.subagent && !tc.side {
+				request.Messages = append(request.Messages,
+					json.RawMessage(`{"role":"assistant","content":[{"type":"tool_use","id":"classifier-shell","name":"bash","input":{"command":"true"}}]}`),
+					json.RawMessage(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"classifier-shell","content":""}]}`))
+				answer("task", "")
+				served = standin.servedList()
+				if len(served) != 2 || !served[1].main() || served[0].Step != 1 || served[0].Place != 1 || served[1].Step != 1 || served[1].Place != 2 {
+					t.Fatalf("StepModels main progression = %+v, want places 1 and 2 of step 1", served)
+				}
+			}
+		})
+	}
+}
 
 const stepModelsSpareProvider = "stepmodelsspare"
 

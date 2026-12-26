@@ -55,6 +55,9 @@ body: |-
   isolated dependency linking.
   Merge-bot runtime fixtures seed each candidate's own successful pull-request CI before
   publication, including initially hidden candidates, independently of staged push-CI failures.
+  The two-build browser proof uses each page build's Delivery capability: historical builds show
+  the chart and both pull-request rows through List, including static PRList imports, while
+  builds without Delivery must redirect to Inbox. Both directions retain every emitted asset.
 
   The route-cost report shares text-value decoding without narrowing the text records it accepts:
   repeated whitespace and reordered fields keep their measurements, and malformed fields on an
@@ -62,12 +65,13 @@ body: |-
   quoting, missing-value and truncation checks.
 
   The heads-read inventory includes the stored same-pull-request lookup used to carry check
-  results between commits. Its composed SQL retains one snapshot; the analyzer checks its
-  registered statement and owner without treating that scalar lookup as another heads-list
-  entry point. A derived statement that embeds another inventoried read must have a direct-only
-  owner; indirect alias or helper ownership is refused, including a mixed direct and indirect
-  path. Registering another read's unmodified statement is refused for private and public owners
-  alike. Canonical statements assembled from column or order fragments keep their helper paths.
+  results between commits, through the same `Attributor.HeadsAttributedTo` entry point as the
+  ordinary heads read. Its composed SQL retains one snapshot; the analyzer checks that shared
+  owner and each registered statement. A derived statement that embeds another inventoried read
+  must have a direct-only owner; indirect alias or helper ownership is refused, including a mixed
+  direct and indirect path. Registering another read's unmodified statement is refused for
+  private and public owners alike. Canonical statements assembled from column or order
+  fragments keep their helper paths.
   The analyzer pairs each variable or constant with its own initializer, follows inherited
   constant initializers, and retains references from every initialization of a statement field,
   including elided collection elements and instantiated local generic holders. Discarded

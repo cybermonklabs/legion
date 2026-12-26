@@ -175,6 +175,13 @@ func parentStatusRepairFinishedWithoutChanges(output string) bool {
 
 func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *testing.T) {
 	t.Parallel()
+	t.Run("plain-report-only", func(t *testing.T) {
+		t.Parallel()
+		const output = "migrate: AsksOutsideAnchorArtifactIndex count=0\nmigrate: completed release build test-build\n"
+		if parentStatusRepairFinishedWithoutChanges(output) {
+			t.Errorf("parentStatusRepairFinishedWithoutChanges(%q) = true, want false", output)
+		}
+	})
 	for _, form := range []struct {
 		name    string
 		handler func(io.Writer) slog.Handler
@@ -211,7 +218,6 @@ func TestParentStatusRepairFinishedWithoutChangesReadsEveryServerLogForm(t *test
 				{"message-in-attribute", render(t, "dispatch: another repair finished", slog.String("detail", message), slog.Int("reopened", 0), slog.Int("failed", 0)), false},
 				{"fields-on-separate-records", render(t, message, slog.Int("reopened", 0)) + render(t, message, slog.Int("failed", 0)), false},
 				{"incomplete-trailing-record", strings.TrimSuffix(complete, "\n"), false},
-				{"plain-report-only", "migrate: AsksOutsideAnchorArtifactIndex count=0\nmigrate: completed release build test-build\n", false},
 				{"mixed-migrate-report-and-log", "migrate: AsksOutsideAnchorArtifactIndex count=0\n" + complete + "migrate: completed release build test-build\n", true},
 			} {
 				t.Run(row.name, func(t *testing.T) {

@@ -30,7 +30,6 @@ export const lazyPieces = {
     "(features/inbox/ComposeDialog.tsx)",
   dashboard:
     "today's Dashboard tab, visible inside #issue-dashboard-panel (features/issue/IssuePage.tsx)",
-  echarts: "the delivery timeline's chart, echarts (features/delivery/Timeline.tsx)",
   editor:
     "the document editor, @legion/proof-editor and its stylesheet (features/doc/editor.ts), " +
     "and the document's transport, @legion/proof-editor/transport: yjs, @hocuspocus/provider " +
@@ -49,8 +48,15 @@ export const lazyPieces = {
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
   "pr-list":
-    "the delivery list (features/delivery/PRList.tsx), which Delivery opens when the reader " +
-    "switches from Timeline to List (features/delivery/DeliveryPage.tsx)",
+    "the historical delivery list (features/delivery/PRList.tsx), which a build retaining " +
+    "Delivery opens when the reader switches from Timeline to List, whether statically or " +
+    "lazily imported (features/delivery/DeliveryPage.tsx)",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;
+
+export function lazyPiecesFor(historicalDelivery: boolean): readonly LazyPiece[] {
+  return (Object.keys(lazyPieces) as LazyPiece[]).filter(
+    (piece) => piece !== "pr-list" || historicalDelivery
+  );
+}
