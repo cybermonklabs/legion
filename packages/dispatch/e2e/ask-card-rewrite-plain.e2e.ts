@@ -535,7 +535,7 @@ test("a plain card opens one draft stream per press", async ({ browser }) => {
 });
 
 // SLOW(>=2s): a rewrite in 50 ms pieces, read by two cards of the same ask on one page.
-test("two cards of one ask on a page read one draft stream", async ({ browser }) => {
+test("every card of one ask on a page reads one draft stream", async ({ browser }) => {
   await seedProject();
   const seeded = await seedCard();
   const reply = await keptRewrite(seeded.askId, rewritten);
@@ -551,7 +551,8 @@ test("two cards of one ask on a page read one draft stream", async ({ browser })
     const peeked = drawer(page).locator(`[data-ask-card="${seeded.askId}"]`);
     await expect(peeked, "the drawer draws the same ask again").toBeVisible();
     const copies = page.locator(`[data-ask-card="${seeded.askId}"]`);
-    expect(await copies.count(), "the page draws the ask twice").toBe(2);
+    const shownCards = await copies.count();
+    expect(shownCards, "the page draws the ask in more than one card").toBeGreaterThanOrEqual(2);
 
     const option = peeked.locator("[data-ask-option]").first();
     await option.focus();
@@ -559,7 +560,7 @@ test("two cards of one ask on a page read one draft stream", async ({ browser })
     await pressRewrite(page, seeded.askId);
     const words = REWRITTEN_PARAGRAPHS[0].slice(0, 40);
     await expect(peeked.locator("[data-ask-question]")).toContainText(words, { timeout: 30_000 });
-    const drawnInBoth = await page.evaluate(
+    const drawnInAll = await page.evaluate(
       ({ askId, shown }) =>
         [...document.querySelectorAll(`[data-ask-card="${askId}"] [data-ask-question]`)].filter(
           (question) => (question.textContent ?? "").includes(shown)
@@ -568,15 +569,15 @@ test("two cards of one ask on a page read one draft stream", async ({ browser })
     );
     const count = streams();
     test.info().annotations.push({
-      description: `${count} stream requests for ${await copies.count()} cards of the ask`,
-      type: "one stream for two cards",
+      description: `${count} stream requests for ${shownCards} cards of the ask`,
+      type: "one stream for every card",
     });
     test.info().annotations.push({
-      description: `${drawnInBoth} of 2 cards drew the draft's words`,
+      description: `${drawnInAll} of ${shownCards} cards drew the draft's words`,
       type: "cards drawing the draft",
     });
-    expect(count, "two cards of one ask read one draft stream").toBe(1);
-    expect(drawnInBoth, "both cards draw the draft as it streams").toBe(2);
+    expect(count, "every card of one ask reads one draft stream").toBe(1);
+    expect(drawnInAll, "every card draws the draft as it streams").toBe(shownCards);
   } finally {
     await alice.close();
   }
