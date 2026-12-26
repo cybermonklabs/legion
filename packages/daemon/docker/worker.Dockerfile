@@ -174,8 +174,15 @@ ARG WATCHMAN_TOOL
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
+    retry 160 "mise download" curl -fsSL --max-time 150 -o "$t/mise.tar.gz" \
       "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -192,6 +199,13 @@ ARG WATCHMAN_SHA256
 ARG GITLEAKS_VERSION
 ARG GITLEAKS_SHA256
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
     pinned() { \
@@ -213,7 +227,7 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      retry 310 "$tool download" curl -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (exit $?)" >&2; exit 1; }; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -248,10 +262,17 @@ ARG BAZELISK_SHA256
 ARG BAZEL_VERSION
 ARG BAZEL_SHA256
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     t=/tmp/bazel; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
+    retry 70 "bazelisk download" curl -fsSL --max-time 60 -o "$t/bazelisk" \
       "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
+    retry 190 "bazel download" curl -fsSL --max-time 180 -o "$t/bazel" \
       "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
     printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -366,14 +387,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
+    retry 160 "uv download" curl -fsSL --max-time 150 -o "$t/uv.tar.gz" \
       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
+    retry 160 "node download" curl -fsSL --max-time 150 -o "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    retry 190 "awscli download" curl -fsSL --max-time 180 -o "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
+    retry 190 "go download" curl -fsSL --max-time 180 -o "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    retry 190 "kubectl download" curl -fsSL --max-time 180 -o "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    retry 160 "yq download" curl -fsSL --max-time 150 -o "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
@@ -408,8 +436,15 @@ ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
+    retry 190 "gcloud download" curl -fsSL --max-time 180 -o "$t/sdk.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -444,10 +479,17 @@ ARG AGENT_BROWSER_VERSION
 ARG AGENT_BROWSER_SHA256
 ARG AGENT_BROWSER_PACKAGE_SHA512
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
+    retry 160 "agent-browser download" curl -fsSL --max-time 150 -o "$t/agent-browser" \
       "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
+    retry 70 "agent-browser package download" curl -fsSL --max-time 60 -o "$t/package.tgz" \
       "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
     printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -477,9 +519,16 @@ FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5
 ARG PGDG_KEY_SHA256
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    install -d -m 0755 /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && retry 70 "the pgdg key download" curl -fsSL --max-time 60 -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -527,7 +576,7 @@ RUN set -eu; \
       for url in "$@"; do \
         rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
       done; \
       return 1; \
     }; \
@@ -562,7 +611,7 @@ RUN set -eu; \
       for url in "$@"; do \
         rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
         if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
+        rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; \
       done; \
       return 1; \
     }; \
@@ -644,13 +693,20 @@ ARG PGDG_KEY_SHA256
 ARG PGVECTOR_VERSION
 ARG PGVECTOR_SHA256
 # hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    install -d -m 0755 /etc/apt/keyrings \
     && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && retry 70 "the pgdg key download" curl -fsSL --max-time 60 -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
-    && curl --retry 1 --retry-all-errors -fsSL -o /tmp/postgresql-18-pgvector.deb \
+    && retry 70 "pgvector download" curl -fsSL --max-time 60 -o /tmp/postgresql-18-pgvector.deb \
       "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_${PGVECTOR_VERSION}_amd64.deb" \
     && printf '%s  %s\n' "$PGVECTOR_SHA256" /tmp/postgresql-18-pgvector.deb > /tmp/pgvector.sha256 \
     && sha256sum --check --strict /tmp/pgvector.sha256 \
