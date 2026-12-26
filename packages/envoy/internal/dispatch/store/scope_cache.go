@@ -89,12 +89,12 @@ var ScopeCacheReadySQL = `coalesce((select ready from scope_trust),false)`
 
 // ScopeCacheSourceDirtySQL includes topology facts, even before their new access edges exist.
 func ScopeCacheSourceDirtySQL(kind, key string) string {
-	return `(exists(select from scope_pending p where p.kind=` + kind + ` and p.key=(` + key + `)::text)
-		or exists(select from public.scope_cache_reach r join public.scope_cache_sources s
-			on (s.source_kind,s.source_key,s.publication)=(r.source_kind,r.source_key,r.publication)
-			where r.source_kind=` + kind + ` and r.source_key=(` + key + `)::text
-			and r.generation=(select generation from scope_trust)
-			and exists(select from scope_pending p where p.kind=r.dependency_kind and p.key=r.dependency_key)))`
+	return `(exists(select from scope_pending scope_fact where scope_fact.kind=` + kind + ` and scope_fact.key=(` + key + `)::text)
+		or exists(select from public.scope_cache_reach scope_edge join public.scope_cache_sources scope_published
+			on (scope_published.source_kind,scope_published.source_key,scope_published.publication)=(scope_edge.source_kind,scope_edge.source_key,scope_edge.publication)
+			where scope_edge.source_kind=` + kind + ` and scope_edge.source_key=(` + key + `)::text
+			and scope_edge.generation=(select generation from scope_trust)
+			and exists(select from scope_pending scope_fact where scope_fact.kind=scope_edge.dependency_kind and scope_fact.key=scope_edge.dependency_key)))`
 }
 
 
