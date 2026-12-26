@@ -507,10 +507,10 @@ var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one st
 	"named version's diff (namedVersionDiff), as no version; specFormMarkdown, which these routes call for the form gate's read of a " +
 	"document (specFormJudge.read), and blockWordingAt as VERSION_NOT_FOUND; documentVersionAt and readParentApprovalContent with errors of " +
 	"their own. The census's caller items under this stop name the calls these routes make, not where the not-found goes; " +
-	"refs.VersionTexts.BlockText runs on the reference reads and on POST /api/v2/issues/{key}/results alone, whose judge runs the same " +
-	"resolveCheckPin. ciPlanRoleTypes runs only through annotateCIAttesters in loadCheckResults, whose callers are the result reads and the " +
-	"background check-states settler; the only HTTP writes that read those results are issue closes (readCloseChecks), which none of this " +
-	"stop's routes runs",
+	"refs.VersionTexts.BlockText runs on reference reads and on ordinary result recording and result carries, whose judges share " +
+	"resolveCheckPin. ciPlanRoleTypes runs through annotateCIAttesters in loadCheckResults for result reads, the background check-states " +
+	"settler and approved close preflights. The issue-update and status-change judges share the close preflight's stored reads; neither " +
+	"issue-closing route has this stop",
 	Facts: Facts{
 		Code: map[string]string{
 			"docs.approvedVersion":       "437b6acf08537ba1",

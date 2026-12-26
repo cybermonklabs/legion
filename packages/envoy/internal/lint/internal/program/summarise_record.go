@@ -162,6 +162,9 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 	calls := make([]Call, len(kept))
 	for index, c := range kept {
 		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.expr.Args), Kept: b.kept(n.keeping.Calls[c.expr])}
+		if len(c.expr.Args) == 1 {
+			_, record.TupleArgs = b.pass.TypesInfo.TypeOf(c.expr.Args[0]).(*types.Tuple)
+		}
 		if c.ranges != nil {
 			record.At, record.Arity = b.pos(c.ranges.Range), 1
 			record.Funcs = append(record.Funcs, ArgFrom{Index: 0, From: []Read{{Kind: ReadInert, Name: b.str("")}}})
@@ -247,6 +250,9 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 			params := signature.Params()
 			inner := n.sink.Spread(c.expr)
 			for at, argument := range c.expr.Args {
+				if record.TupleArgs {
+					continue
+				}
 				var param types.Type
 				switch {
 				case signature.Variadic() && at >= params.Len()-1 && c.expr.Ellipsis.IsValid():
@@ -267,6 +273,17 @@ func (b *builder) recordCalls(n *node, kept []*call) []Call {
 				}
 				if _, isFunc := param.Underlying().(*types.Signature); isFunc {
 					record.Funcs = append(record.Funcs, ArgFrom{Index: at, From: b.reads(n, n.sink.FuncOrigins(argument))})
+				}
+			}
+			if record.TupleArgs {
+				for at := range params.Len() {
+					typ := params.At(at).Type()
+					if signature.Variadic() && at == params.Len()-1 {
+						typ = typ.(*types.Slice).Elem()
+					}
+					if isFuncType(typ) {
+						record.Funcs = append(record.Funcs, ArgFrom{Index: at, From: []Read{{Kind: ReadUnread, Name: b.str("tuple arguments the summary cannot follow")}}})
+					}
 				}
 			}
 			if inner != nil {

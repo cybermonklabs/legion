@@ -72,6 +72,12 @@ func NewClientReader(client *bus.Client, opts ...ReaderOption) *ClientReader {
 	return &ClientReader{client: client, opts: opts}
 }
 
+// NewWindowAndSettlerReaders keeps the merge window's exact-key lookup separate from settlement's
+// case-insensitive lookup.
+func NewWindowAndSettlerReaders(client *bus.Client, settlerOpts ...ReaderOption) (window, settler *ClientReader) {
+	return NewClientReader(client), NewClientReader(client, append([]ReaderOption{WithSettlerLookup()}, settlerOpts...)...)
+}
+
 func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
 	reader, err := r.bind()
 	if err != nil {

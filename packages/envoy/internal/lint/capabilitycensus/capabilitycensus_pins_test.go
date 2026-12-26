@@ -11,6 +11,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
 func editedTree(t *testing.T, tree, file, from, to string) string {
@@ -95,7 +96,7 @@ func callbackPredicateSQL() string { return callbackTail }
 const callbackKind = "first"
 var callbackValues = [...]string{callbackKind}
 var callbackRelations = []string{"second"}
-var callbackKindsList = strings.Join(callbackKinds(), ",")
+var callbackKindsList = strings.Join(callbackKinds(), ",") + strings.Join(callbackArms(), ",")
 
 func callbackKinds() []string {
 	kinds := append(slices.Clone(callbackValues[:]), callbackRelations...)
@@ -103,22 +104,38 @@ func callbackKinds() []string {
 	return kinds
 }
 
+func callbackArms() []string {
+	arms := []string{callbackKind}
+	arms = append(arms, callbackRelations...)
+	return arms
+}
+
+const callbackColumn = "true"
+
+func callbackColumnSQL(column string) string { return column + " and true" }
+
+func callbackConstructor() string { return callbackColumnSQL(callbackColumn) }
+
+var callbackUnrelated func() string
+
+func callbackElsewhere() string { return callbackColumnSQL(callbackUnrelated()) }
+
 func callbackSQL() string {
 	return callbackMarker + " and " + callbackPredicate + " and '" + callbackKindsList + "' <> ''"
 }
 
-func callbackStatement(visible func() string) string {
-	return "select 1 where " + visible()
+func callbackStatement(visible, supplied func() string) string {
+	return "select 1 where " + visible() + " and " + supplied()
 }
 
-func callbackRead(ctx context.Context, q queryer, visible func() string) error {
-	_, err := q.Exec(ctx, callbackStatement(visible))
+func callbackRead(ctx context.Context, q queryer, visible, supplied func() string) error {
+	_, err := q.Exec(ctx, callbackStatement(visible, supplied))
 	return err
 }
 `
 	tree := editedTree(t, "writetexts", textsRows,
 		"func (s *server) judgeCommentWrite(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {\n\treturn nil, nil",
-		"func (s *server) judgeCommentWrite(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {\n\treturn nil, callbackRead(ctx, q, callbackSQL)")
+		"func (s *server) judgeCommentWrite(ctx context.Context, q queryer, step ruleStep) (*ruleAtCall, error) {\n\treturn nil, callbackRead(ctx, q, callbackSQL, callbackConstructor)")
 	writeSource := func(t *testing.T, dir, text string) {
 		t.Helper()
 		path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", filepath.FromSlash(rows))
@@ -128,9 +145,13 @@ func callbackRead(ctx context.Context, q queryer, visible func() string) error {
 	}
 	writeSource(t, tree, source)
 	key := SiteKey{Function: "api.callbackRead", Form: "Exec", Ordinal: 1}
-	entry := BuiltRead{Code: "0000000000000000", Reason: "the callback returns boolean predicates from the pinned declarations",
-		Functions: []string{apiTree + ".callbackSQL"}, Leaves: []string{"the call visible in " + apiTree + ".callbackStatement",
-			"strings.Join of a slice that is no literal in " + apiTree + ".callbackKindsList"}}
+	entry := BuiltRead{Code: "0000000000000000", Reason: "the callback returns boolean predicates from the pinned declarations; " +
+		"callbackConstructor supplies the pinned callbackColumn declaration to callbackColumnSQL",
+		Functions: []string{apiTree + ".callbackSQL", apiTree + ".callbackColumnSQL", apiTree + ".callbackConstructor"},
+		Leaves: []string{"the call visible in " + apiTree + ".callbackStatement",
+			"the call supplied in " + apiTree + ".callbackStatement",
+			"strings.Join of a slice that is no literal in " + apiTree + ".callbackKindsList",
+			"parameter 0 of " + apiTree + ".callbackColumnSQL, a builder Census.BuiltReads pins, whose arguments the statement's own text does not give"}}
 	table := held(t, Census{StatusAnswerers: answerers, ResultOnly: Stops.ResultOnly, Mappings: []Mapping{noRowsMapping},
 		BuiltReads: map[SiteKey]BuiltRead{key: entry}}, "writetexts")
 	reports := func(t *testing.T, dir string, table Census) []string {
@@ -170,6 +191,10 @@ func callbackRead(ctx context.Context, q queryer, visible func() string) error {
 			to: `const callbackTail = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
 		{name: "transitive-returned-function", from: `func callbackPredicateSQL() string { return callbackTail }`,
 			to: `func callbackPredicateSQL() string { return "false" }`, want: "and that code now hashes to "},
+		{name: "explicit-supplier-actual-argument-declaration", from: `const callbackColumn = "true"`,
+			to: `const callbackColumn = "false"`, want: "and that code now hashes to "},
+		{name: "explicit-supplier-actual-argument-lock", from: `const callbackColumn = "true"`,
+			to: `const callbackColumn = "pg_try_advisory_lock(1) and true"`, want: "pg_try_advisory_lock"},
 		{name: "collection-supplier", from: "slices.Sort(kinds)", to: "slices.Sort(kinds)\n\tkinds = append(kinds, \"third\")",
 			want: "and that code now hashes to "},
 		{name: "collection-array", from: `var callbackValues = [...]string{callbackKind}`, to: `var callbackValues = [...]string{callbackKind, "third"}`,
@@ -178,7 +203,15 @@ func callbackRead(ctx context.Context, q queryer, visible func() string) error {
 			want: "and that code now hashes to "},
 		{name: "collection-constant", from: `const callbackKind = "first"`, to: `const callbackKind = "third"`,
 			want: "and that code now hashes to "},
+		{name: "collection-local-supplier", from: `arms := []string{callbackKind}`, to: `arms := []string{callbackKind, "third"}`,
+			want: "and that code now hashes to "},
+		{name: "collection-local-supplier-lock", from: `arms := []string{callbackKind}`,
+			to: `arms := []string{callbackKind, "pg_try_advisory_lock(1)"}`, want: "pg_try_advisory_lock"},
+		{name: "collection-local-unsupported", from: `arms := []string{callbackKind}`, to: `arms := callbackUnknownArms()`,
+			extra: "\nvar callbackUnknownArms func() []string\n", want: "the call callbackUnknownArms in " + apiTree + ".callbackArms"},
 		{name: "collection-address-taken", extra: "\nvar callbackValuesAlias = &callbackValues\nfunc init() { callbackValuesAlias[0] = \"third\" }\n",
+			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
+		{name: "collection-initializer-copy", extra: "\nvar callbackCopied = copy(callbackValues[:], []string{\"pg_try_advisory_lock(1)\"})\n",
 			want: "the package-level variable " + apiTree + ".callbackValues, which a function of the module assigns"},
 		{name: "collection-unsupported-call", from: "slices.Sort(kinds)", to: "slices.Sort(kinds)\n\tkinds = callbackUnknown()",
 			extra: "\nvar callbackUnknown func() []string\n", want: "the call callbackUnknown in " + apiTree + ".callbackKinds"},
@@ -324,8 +357,95 @@ func TestExhaustedDepsReadCannotMatchAnEmptyPin(t *testing.T) {
 	table.DepsReads[endpointToken]["indexer.ReadTitle"] = ""
 	got := linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, serverTree)
 	if !slices.ContainsFunc(got, func(line string) bool {
-		return strings.Contains(line, "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies exceed the census's traversal bound")
+		return strings.Contains(line, "Census.DepsReads cannot pin indexer.ReadTitle, whose dependencies the census cannot pin")
 	}) {
 		t.Fatalf("the exhausted read matches an empty dependency pin: the census reports %q", got)
+	}
+}
+
+func TestUnpinnableDeclaredSQLCannotSupplyAPin(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		assigned bool
+		value    program.Text
+	}{
+		{name: "mutable", assigned: true, value: program.Text{Kind: program.TextConst, Name: "select 1"}},
+		{name: "missing", value: program.Text{Kind: program.TextDecl, Name: "m.missing"}},
+		{name: "exhausted", value: program.Text{Kind: program.TextAll, Of: make([]program.Text, 1<<16+1)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pkg := &program.Package{
+				Declarations: []program.TextDeclaration{{Name: "m.query", Code: "query", Var: true, Value: row.value}},
+				Texts: []program.TextFunc{
+					{Name: "m.named", Code: "named", Names: []string{"m.query"}},
+					{Name: "m.built", Code: "built", Built: []program.Text{{Kind: program.TextDecl, Name: "m.query"}}},
+				},
+				Hashes: []program.TextHash{{Name: "m.hashed", Code: "hashed", Names: []string{"m.query"}}},
+			}
+			if row.assigned {
+				pkg.AssignedVars = []string{"m.query"}
+			}
+			code := newBuiltCode(&program.Program{Packages: []*program.Package{pkg}})
+			if got := code.withNames("literal", "literal", []string{"m.query"}); got != "" {
+				t.Errorf("an unpinnable literal dependency supplies hash %q", got)
+			}
+			for _, name := range []string{"m.named", "m.hashed"} {
+				if got := code.ownCode(name); got != "" {
+					t.Errorf("%s supplies own pin %q despite its unpinnable declaration", name, got)
+				}
+			}
+			for _, name := range []string{"m.named", "m.built", "m.hashed"} {
+				if got := code.functionCode(name); got != "" {
+					t.Errorf("%s supplies pin %q despite its unpinnable declaration", name, got)
+				}
+				if got, found := code.pinned(name); found {
+					t.Errorf("%s supplies facts pin %q despite its unpinnable declaration", name, got)
+				}
+			}
+			if got, found := code.pinned("m.query"); found {
+				t.Errorf("an unpinnable declaration supplies facts pin %q", got)
+			}
+			for _, name := range []string{"m.query", "m.named", "m.hashed"} {
+				if got, missing := code.codeOf([]string{name}); got != "" || !slices.Equal(missing, []string{name}) {
+					t.Errorf("%s supplies ParamSent pin %q and missing %q", name, got, missing)
+				}
+			}
+		})
+	}
+}
+
+func TestAnUnpinnableRequiredHoldCannotBeRemoved(t *testing.T) {
+	t.Parallel()
+	const file = "internal/dispatch/api/rows_held.go"
+	dir := editedTree(t, "corpus/judgecarry", file, `import (
+	"errors"`, `import (
+	"errors"
+	"context"`)
+	path := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy", filepath.FromSlash(file))
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(source), "func pinnedRefusal(move *pinnedMove) error {",
+		"var heldQuery = \"select 1\"\nvar heldQueryAlias = &heldQuery\n\nfunc pinnedRefusal(move *pinnedMove) error {\n"+
+			"\tvar q interface { Exec(context.Context, string) (int, error) }\n\t_, _ = q.Exec(context.Background(), heldQuery)", 1)
+	if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pins, err := os.ReadFile(filepath.Join(dir, "stops_held.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := judgeCarryTable.census(string(pins))
+	got := linttest.Reported(t, dir, newAnalyzer(table), linttest.Unmatched, apiTree)
+	const wanted = "cannot pin the required code of api.pinnedRefusal in Holds, whose dependencies the census cannot pin"
+	if !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, wanted) }) {
+		t.Fatalf("the required unpinnable hold is not diagnosed: %q", got)
+	}
+	if slices.ContainsFunc(got, func(line string) bool {
+		return strings.Contains(line, "pins the code of api.pinnedRefusal in Holds, which neither")
+	}) {
+		t.Fatalf("the census recommends removing a required unpinnable hold: %q", got)
 	}
 }

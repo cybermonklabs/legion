@@ -37,12 +37,15 @@ func (b *builder) recordStores() {
 	slices.Sort(table.keys)
 	for _, key := range table.keys {
 		each := table.stores[key]
-		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Results: each.results, Passed: each.passed, Inert: each.inert, Open: each.open, Map: each.mapped, Retained: each.retained}
+		store := Store{Var: b.str(key), Values: each.values, Params: each.params, Results: each.results, Passed: each.passed, Inert: each.inert, Open: each.open, Map: each.mapped, Retained: each.retained != ""}
 		for _, copied := range slices.Compact(slices.Sorted(slices.Values(each.copies))) {
 			store.Copies = append(store.Copies, b.str(copied))
 		}
 		if each.elem != "" {
 			store.Elem = b.str(each.elem) + 1
+		}
+		if each.retained != "" {
+			store.Elem = b.str(each.retained) + 1
 		}
 		b.pkg.Stores = append(b.pkg.Stores, store)
 	}
@@ -62,7 +65,7 @@ type storeWrites struct {
 	open     bool
 	elem     string
 	mapped   bool
-	retained bool
+	retained string
 }
 
 type storeTable struct {
@@ -534,8 +537,13 @@ func (b *builder) storeElements(each *storeWrites, variable *types.Var, value as
 		}
 		if n != nil && n.recorded && n.sink != nil {
 			if param := n.sink.VariadicParam(x); param >= 0 {
+				key := retainedElementKey(info.TypeOf(x))
+				if key == "" {
+					each.open = true
+					return
+				}
+				each.retained = key
 				each.params = append(each.params, StoredParam{Func: n.index + 1, Param: param})
-				each.retained = true
 				return
 			}
 		}
@@ -690,8 +698,8 @@ func (b *builder) recordRetainedEscapes() {
 	open := map[string]bool{}
 	mark := func(e ast.Expr) {
 		if t := info.TypeOf(e); t != nil {
-			if elem := funcElement(t); elem != nil {
-				open[types.TypeString(elem, nil)] = true
+			if key := retainedElementKey(t); key != "" {
+				open[key] = true
 			}
 		}
 	}
@@ -701,7 +709,7 @@ func (b *builder) recordRetainedEscapes() {
 			if _, nilValue := info.Uses[x].(*types.Nil); !nilValue {
 				mark(e)
 			}
-		case *ast.SelectorExpr, *ast.SliceExpr, *ast.TypeAssertExpr, *ast.StarExpr:
+		case *ast.SelectorExpr, *ast.SliceExpr, *ast.IndexExpr, *ast.TypeAssertExpr, *ast.StarExpr:
 			mark(e)
 		}
 	}
@@ -745,10 +753,12 @@ func (b *builder) recordRetainedEscapes() {
 			case *ast.CallExpr:
 				if ident, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
 					if builtin, ok := info.Uses[ident].(*types.Builtin); ok {
-						switch builtin.Name() {
-						case "append", "copy", "clear":
-							if len(x.Args) > 0 {
-								alias(x.Args[0])
+						if builtin.Name() != "len" && builtin.Name() != "cap" {
+							for index, argument := range x.Args {
+								if builtin.Name() == "append" && index == 1 && len(x.Args) == 2 && x.Ellipsis.IsValid() && funcElement(info.TypeOf(x.Args[0])) != nil {
+									continue
+								}
+								alias(argument)
 							}
 						}
 						return true
@@ -757,13 +767,15 @@ func (b *builder) recordRetainedEscapes() {
 				fn := b.calledFunction(x)
 				for index, argument := range x.Args {
 					safe := false
-					if fn != nil && fn.Pkg() != nil && report.InModule(fn.Pkg().Path()) {
-						params := fn.Signature().Params()
+					if fn != nil && fn.Pkg() != nil && report.InModule(fn.Pkg().Path()) &&
+						(fn.Signature().Recv() == nil || !types.IsInterface(fn.Signature().Recv().Type())) {
+						params := fn.Origin().Signature().Params()
 						at := index
-						if fn.Signature().Variadic() {
+						if fn.Origin().Signature().Variadic() {
 							at = min(at, params.Len()-1)
 						}
-						safe = at >= 0 && at < params.Len() && types.Identical(info.TypeOf(argument), params.At(at).Type())
+						safe = at >= 0 && at < params.Len() && types.Identical(info.TypeOf(argument), params.At(at).Type()) &&
+							retainedElementKey(params.At(at).Type()) == retainedElementKey(info.TypeOf(argument))
 					}
 					if !safe {
 						mark(argument)
@@ -774,7 +786,7 @@ func (b *builder) recordRetainedEscapes() {
 					source := element
 					if pair, ok := source.(*ast.KeyValueExpr); ok {
 						if key, ok := pair.Key.(*ast.Ident); ok {
-							if field, ok := info.Uses[key].(*types.Var); ok && field.IsField() && types.Identical(field.Type(), info.TypeOf(pair.Value)) {
+							if field, ok := info.Uses[key].(*types.Var); ok && field.IsField() && !field.Exported() && types.Identical(field.Origin().Type(), info.TypeOf(pair.Value)) {
 								continue
 							}
 						}
@@ -789,6 +801,19 @@ func (b *builder) recordRetainedEscapes() {
 	for _, elem := range slices.Sorted(maps.Keys(open)) {
 		b.pkg.RetainedOpen = append(b.pkg.RetainedOpen, b.str(elem))
 	}
+}
+
+func retainedElementKey(t types.Type) string {
+	elem := leafFunc(t)
+	if elem == nil {
+		return ""
+	}
+	named, ok := types.Unalias(elem).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Parent() != named.Obj().Pkg().Scope() ||
+		named.TypeParams().Len() != 0 || named.TypeArgs().Len() != 0 {
+		return ""
+	}
+	return types.TypeString(named, nil)
 }
 
 func storeVar(info *types.Info, expression ast.Expr) *types.Var {

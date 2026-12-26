@@ -16,6 +16,7 @@ type builtCode struct {
 	funcs     map[string]*program.TextFunc
 	decls     map[string]*program.TextDeclaration
 	hashes    map[string]string
+	unread    map[string][]string
 	assigned  map[string]bool
 	taken     map[string]bool
 	callers   map[string][]textCall
@@ -37,7 +38,7 @@ type textCall struct {
 }
 
 func newBuiltCode(prog *program.Program) *builtCode {
-	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{},
+	code := &builtCode{funcs: map[string]*program.TextFunc{}, decls: map[string]*program.TextDeclaration{}, hashes: map[string]string{}, unread: map[string][]string{},
 		assigned: map[string]bool{}, taken: map[string]bool{}, callers: map[string][]textCall{}, fields: map[string][]program.FieldLiteral{},
 		stored: map[string]bool{}, maps: map[string]*program.TextMap{}, mapWrites: map[string]bool{}, called: map[string]bool{},
 		built: map[builtKey]builtText{}, rendered: map[*program.Text]rendering{}, joins: map[*program.Text][]string{}, takes: map[string]bool{}}
@@ -79,14 +80,15 @@ func newBuiltCode(prog *program.Program) *builtCode {
 		}
 	}
 	named := map[string]string{}
+	namedUnread := map[string][]string{}
 	for name, fn := range code.funcs {
 		if len(fn.Names) > 0 {
-			named[name] = code.withNames("func "+name, fn.Code, fn.Names)
+			named[name], namedUnread[name] = code.namedCode("func "+name, fn.Code, fn.Names)
 		}
 	}
 	for name, names := range hashNames {
 		if len(names) > 0 {
-			named[name] = code.withNames("func "+name, code.hashes[name], names)
+			named[name], namedUnread[name] = code.namedCode("func "+name, code.hashes[name], names)
 		}
 	}
 	for name, hash := range named {
@@ -96,6 +98,7 @@ func newBuiltCode(prog *program.Program) *builtCode {
 			code.hashes[name] = hash
 		}
 	}
+	code.unread = namedUnread
 	for _, pkg := range prog.Packages {
 		for index := range pkg.Texts {
 			fn := code.funcs[pkg.Texts[index].Name]
@@ -122,17 +125,27 @@ func newBuiltCode(prog *program.Program) *builtCode {
 }
 
 func (code *builtCode) withNames(line, own string, names []string) string {
-	if own == "" {
+	hash, unread := code.namedCode(line, own, names)
+	if len(unread) > 0 {
 		return ""
 	}
+	return hash
+}
+
+func (code *builtCode) namedCode(line, own string, names []string) (string, []string) {
+	if own == "" {
+		return "", []string{"the code of " + line + ", which the census cannot pin"}
+	}
 	if len(names) == 0 {
-		return own
+		return own, nil
 	}
 	lines := map[string]bool{line + " " + own: true}
+	var unread []string
 	for _, name := range names {
-		code.follow(&program.TextFunc{Name: line}, program.Text{Kind: program.TextDecl, Name: name}, lines)
+		_, unpinned := code.followFrom(&program.TextFunc{Name: line}, program.Text{Kind: program.TextDecl, Name: name}, lines, false)
+		unread = append(unread, unpinned...)
 	}
-	return linesHash(lines)
+	return linesHash(lines), unread
 }
 
 func textName(n *node) string {
@@ -163,8 +176,9 @@ func (code *builtCode) closure(in *program.TextFunc, text program.Text) (string,
 		lines[""] = true
 	}
 	others := code.follow(in, text, lines)
+	others = append(others, code.unread[in.Name]...)
 	if in.Code == "" {
-		others = append(others, "the function "+in.Name+", whose dependencies exceed the census's traversal bound")
+		others = append(others, "the function "+in.Name+", whose dependencies the census cannot pin")
 	}
 	return linesHash(lines), others
 }
@@ -180,6 +194,9 @@ func (code *builtCode) functionCode(name string) string {
 }
 
 func (code *builtCode) ownCode(name string) string {
+	if len(code.unread[name]) > 0 {
+		return ""
+	}
 	if fn := code.funcs[name]; fn != nil {
 		return fn.Code
 	}
@@ -187,12 +204,14 @@ func (code *builtCode) ownCode(name string) string {
 }
 
 func (code *builtCode) funcCode(fn *program.TextFunc) string {
-	if fn.Code == "" {
+	if fn.Code == "" || len(code.unread[fn.Name]) > 0 {
 		return ""
 	}
 	lines := map[string]bool{"func " + fn.Name + " " + fn.Code: true}
 	for _, text := range fn.Built {
-		code.follow(fn, text, lines)
+		if _, unread := code.followFrom(fn, text, lines, false); len(unread) > 0 {
+			return ""
+		}
 	}
 	return linesHash(lines)
 }
@@ -212,8 +231,12 @@ func (code *builtCode) pinned(name string) (hash string, found bool) {
 	for full, declared := range code.decls {
 		if shortName(full) == name {
 			lines := map[string]bool{"decl " + declared.Name + " " + declared.Code: true}
-			code.follow(&program.TextFunc{Name: declared.Name, Code: declared.Code}, declared.Value, lines)
-			hashes = append(hashes, linesHash(lines))
+			if _, unread := code.followFrom(&program.TextFunc{Name: declared.Name, Code: declared.Code},
+				program.Text{Kind: program.TextDecl, Name: declared.Name}, lines, false); len(unread) > 0 {
+				hashes = append(hashes, "")
+			} else {
+				hashes = append(hashes, linesHash(lines))
+			}
 		}
 	}
 	if len(hashes) != 1 || hashes[0] == "" {
@@ -226,11 +249,17 @@ func (code *builtCode) codeOf(names []string) (hash string, missing []string) {
 	lines := map[string]bool{}
 	for _, name := range names {
 		switch fn, declared, hashed := code.funcs[name], code.decls[name], code.hashes[name]; {
-		case fn != nil && fn.Code != "":
+		case fn != nil && code.ownCode(name) != "":
 			lines["func "+fn.Name+" "+fn.Code] = true
 		case declared != nil && declared.Code != "":
 			lines["decl "+declared.Name+" "+declared.Code] = true
-		case hashed != "":
+			checked := map[string]bool{}
+			_, unread := code.followFrom(&program.TextFunc{Name: declared.Name, Code: declared.Code},
+				program.Text{Kind: program.TextDecl, Name: declared.Name}, checked, false)
+			if len(unread) > 0 || linesHash(checked) == "" {
+				missing = append(missing, name)
+			}
+		case hashed != "" && code.ownCode(name) != "":
 			lines["func "+name+" "+hashed] = true
 		default:
 			missing = append(missing, name)
@@ -251,14 +280,24 @@ func linesHash(lines map[string]bool) string {
 }
 
 func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map[string]bool) []string {
-	var others []string
+	others, _ := code.followFrom(in, text, lines, false)
+	return others
+}
+
+func (code *builtCode) followFrom(in *program.TextFunc, text program.Text, lines map[string]bool, supplier bool) ([]string, []string) {
+	var others, unpinned []string
+	unheld := func(why string) {
+		others = append(others, why)
+		unpinned = append(unpinned, why)
+	}
 	seen := map[string]bool{}
 	visited, exhausted := 0, false
 	type frame struct {
-		fn     *program.TextFunc
-		args   []program.Text
-		caller *frame
-		depth  int
+		fn       *program.TextFunc
+		args     []program.Text
+		caller   *frame
+		depth    int
+		supplier bool
 	}
 	var visit func(at *frame, text program.Text)
 	visit = func(at *frame, text program.Text) {
@@ -267,7 +306,7 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 		}
 		visited++
 		if visited > 1<<16 {
-			others = append(others, "text in "+in.Name+" whose dependencies exceed the census's traversal bound")
+			unheld("text in " + in.Name + " whose dependencies exceed the census's traversal bound")
 			lines[""] = true
 			exhausted = true
 			return
@@ -276,7 +315,7 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 		case program.TextDecl:
 			declared := code.decls[text.Name]
 			if declared == nil {
-				others = append(others, "the declaration "+text.Name+", which the census holds no summary of")
+				unheld("the declaration " + text.Name + ", which the census holds no summary of")
 				return
 			}
 			lines["decl "+declared.Name+" "+declared.Code] = true
@@ -285,23 +324,25 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 			}
 			seen["decl "+declared.Name] = true
 			if declared.Var && code.assigned[declared.Name] {
-				others = append(others, "the package-level variable "+declared.Name+", which a function of the module assigns")
+				unheld("the package-level variable " + declared.Name + ", which a function of the module assigns")
 			}
 			visit(&frame{fn: &program.TextFunc{Name: declared.Name}}, declared.Value)
 		case program.TextCall:
 			callee := code.funcs[text.Name]
 			if callee == nil {
-				others = append(others, "a call of "+text.Name+", whose result the census holds no text of")
+				unheld("a call of " + text.Name + ", whose result the census holds no text of")
 				return
 			}
 			lines["func "+callee.Name+" "+callee.Code] = true
+			others = append(others, code.unread[callee.Name]...)
+			unpinned = append(unpinned, code.unread[callee.Name]...)
 			if callee.Code == "" {
 				lines[""] = true
-				others = append(others, "the function "+callee.Name+", whose dependencies exceed the census's traversal bound")
+				unheld("the function " + callee.Name + ", whose dependencies the census cannot pin")
 				return
 			}
 			if at.depth > 32 {
-				others = append(others, "a call of "+callee.Name+" nested deeper than the census follows")
+				unheld("a call of " + callee.Name + " nested deeper than the census follows")
 				lines[""] = true
 				return
 			}
@@ -318,6 +359,11 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 				visit(at.caller, at.args[text.Value])
 				return
 			}
+			if at.supplier {
+				others = append(others, "parameter "+strconv.Itoa(text.Value)+" of "+at.fn.Name+
+					", a builder Census.BuiltReads pins, whose arguments the statement's own text does not give")
+				return
+			}
 			key := "param " + at.fn.Name + " " + strconv.Itoa(text.Value)
 			if seen[key] {
 				return
@@ -328,9 +374,11 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 			}
 			for _, each := range code.callers[at.fn.Name] {
 				lines[each.line] = true
+				others = append(others, code.unread[each.caller.Name]...)
+				unpinned = append(unpinned, code.unread[each.caller.Name]...)
 				if each.caller.Code == "" {
 					lines[""] = true
-					others = append(others, "the function "+each.caller.Name+", whose dependencies exceed the census's traversal bound")
+					unheld("the function " + each.caller.Name + ", whose dependencies the census cannot pin")
 				}
 				if text.Value >= len(each.call.Of) {
 					others = append(others, "parameter "+strconv.Itoa(text.Value)+" of "+at.fn.Name+", which a call of "+each.caller.Name+" spreads")
@@ -357,9 +405,10 @@ func (code *builtCode) follow(in *program.TextFunc, text program.Text, lines map
 			}
 		}
 	}
-	visit(&frame{fn: in}, text)
+	visit(&frame{fn: in, supplier: supplier}, text)
 	slices.Sort(others)
-	return slices.Compact(others)
+	slices.Sort(unpinned)
+	return slices.Compact(others), slices.Compact(unpinned)
 }
 
 func (code *builtCode) field(name string, lines map[string]bool) string {

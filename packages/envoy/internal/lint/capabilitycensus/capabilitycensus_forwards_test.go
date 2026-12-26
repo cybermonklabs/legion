@@ -1,15 +1,18 @@
 package capabilitycensus
 
 import (
+	"go/ast"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 )
 
 var forwarded = Census{
@@ -482,4 +485,74 @@ func replaceInputCallback() {
 			}
 		})
 	}
+}
+
+func TestTupleConstructorOptionsAreUnreadRatherThanAbsent(t *testing.T) {
+	const path = "github.com/sjawhar/envoy/internal/cistore"
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{path + "/reader.go": `package cistore
+type Client struct{}
+type ReaderOption func()
+type ClientReader struct { opts []ReaderOption }
+func NewClientReader(client *Client, opts ...ReaderOption) *ClientReader { return &ClientReader{opts: opts} }
+func pair() (*Client, ReaderOption) { return nil, func() {} }
+func use() { NewClientReader(pair()) }
+func (r *ClientReader) Run() { for _, option := range r.opts { option() } }
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	inspect := &analysis.Analyzer{
+		Name:     "tupleoptions",
+		Doc:      "checks tuple-supplied retained options remain unread",
+		Requires: []*analysis.Analyzer{program.Analyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			prog := pass.ResultOf[program.Analyzer].(*program.Result).Program()
+			caller := prog.Func(path, "use")
+			callee := prog.Func(path, "NewClientReader")
+			if caller == nil || callee == nil {
+				t.Fatal("the summary omitted the caller or constructor")
+			}
+			r := &reader{}
+			var summarized bool
+			for _, site := range caller.Calls {
+				if site.Callee.Name != "NewClientReader" {
+					continue
+				}
+				summarized = true
+				got := r.paramArgument(&node{fn: caller}, &call{site: site}, &node{fn: callee}, 1, 1)
+				if got.kind != program.ReadUnread {
+					t.Errorf("summary NewClientReader(pair()) option = %v, want ReadUnread, not absent", got.kind)
+				}
+			}
+			if !summarized {
+				t.Fatal("the summary omitted NewClientReader(pair())")
+			}
+			r.pass = pass
+			var syntax bool
+			for _, file := range pass.Files {
+				ast.Inspect(file, func(visited ast.Node) bool {
+					expr, ok := visited.(*ast.CallExpr)
+					if !ok || len(expr.Args) != 1 {
+						return true
+					}
+					name, ok := expr.Fun.(*ast.Ident)
+					if !ok || name.Name != "NewClientReader" {
+						return true
+					}
+					syntax = true
+					got := r.paramArgument(&node{api: true}, &call{expr: expr}, &node{fn: callee}, 1, 1)
+					if got.kind != program.ReadUnread {
+						t.Errorf("API NewClientReader(pair()) option = %v, want ReadUnread, not absent", got.kind)
+					}
+					return true
+				})
+			}
+			if !syntax {
+				t.Fatal("the API syntax check found no NewClientReader(pair())")
+			}
+			return nil, nil
+		},
+	}
+	analysistest.Run(t, dir, inspect, path)
 }

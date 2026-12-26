@@ -391,12 +391,24 @@ func (r *run) holdFaults(code *builtCode) []finding {
 		held := r.writeHolds(key.Function, entry.Later, handed)
 		maps.Copy(held, r.carry.judged[key])
 		now := map[string][]string{}
+		unpinnable := map[string]bool{}
 		for n := range held {
-			if hash := r.entryCode(code, n); hash != "" && !slices.Contains(now[n.name], hash) {
+			hash := r.entryCode(code, n)
+			if hash == "" {
+				unpinnable[n.name] = true
+			} else if !slices.Contains(now[n.name], hash) {
 				now[n.name] = append(now[n.name], hash)
+			}
+			if _, found := now[n.name]; !found {
+				now[n.name] = nil
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(now)) {
+			if unpinnable[name] {
+				faults = append(faults, r.c.findingAt(named[0], checkCarry, site+" cannot pin the required code of "+name+
+					" in Holds, whose dependencies the census cannot pin: build those statements from constants, declarations nothing assigns and functions of the module"))
+				continue
+			}
 			pin, pinned := entry.Holds[name]
 			if pinned && slices.Contains(now[name], pin) {
 				continue
@@ -479,8 +491,5 @@ func (r *run) entryCode(code *builtCode, n *node) string {
 	if hash := r.c.literalCode(n); hash != "" {
 		return hash
 	}
-	if fn := code.funcs[textName(n)]; fn != nil {
-		return fn.Code
-	}
-	return code.hashes[textName(n)]
+	return code.ownCode(textName(n))
 }

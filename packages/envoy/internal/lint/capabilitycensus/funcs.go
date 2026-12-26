@@ -596,6 +596,8 @@ func (r *reader) funcArgument(n *node, c *call, index int) value {
 	switch {
 	case c == nil:
 		return unread
+	case c.site != nil && c.site.Call.TupleArgs:
+		return unread
 	case r.layerTable.calls[c].runs == "wrap":
 		return value{kind: program.ReadNil}
 	case n.api && c.expr != nil && r.rangeOf[c.expr] != nil:
@@ -606,6 +608,11 @@ func (r *reader) funcArgument(n *node, c *call, index int) value {
 	case n.api:
 		if c.expr == nil {
 			return unread
+		}
+		if len(c.expr.Args) == 1 {
+			if _, tuple := r.pass.TypesInfo.TypeOf(c.expr.Args[0]).(*types.Tuple); tuple {
+				return unread
+			}
 		}
 		var origins []program.Origin
 		switch {
@@ -663,9 +670,16 @@ func (r *reader) callArity(n *node, c *call) int {
 	switch {
 	case c == nil:
 		return -1
+	case c.site != nil && c.site.Call.TupleArgs:
+		return -1
 	case n.api && c.expr != nil:
 		if r.rangeOf[c.expr] != nil {
 			return 1
+		}
+		if len(c.expr.Args) == 1 {
+			if _, tuple := r.pass.TypesInfo.TypeOf(c.expr.Args[0]).(*types.Tuple); tuple {
+				return -1
+			}
 		}
 		return len(c.expr.Args)
 	case !n.api && c.site != nil:

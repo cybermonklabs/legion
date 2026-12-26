@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -198,6 +199,7 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 	for _, row := range []struct {
 		name              string
 		approved          bool
+		emptyVerification bool
 		malformedPlan     bool
 		newerVerification bool
 		want              matrixWant
@@ -210,6 +212,14 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 				{tool: "dispatch_issue_update", state: "close-with-a-missing-selected-plan-version",
 					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done"}},
 				{tool: "dispatch_issue_update", state: "status-change-with-a-missing-selected-plan-version",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true}},
+			}},
+		{name: "empty-approved-verification-still-loads-results", approved: true, emptyVerification: true,
+			want: wantDenied("NOT_FOUND"), status: http.StatusNotFound, code: "NOT_FOUND",
+			cases: []capabilityMatrixCase{
+				{tool: "dispatch_issue_update", state: "close-with-empty-approved-checks-and-a-missing-selected-plan-version",
+					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done"}},
+				{tool: "dispatch_issue_update", state: "status-change-with-empty-approved-checks-and-a-missing-selected-plan-version",
 					targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledChecksStatusChange)}, policy: map[string]any{"status": "done", "include_children": true}},
 			}},
 		{name: "malformed-selected-version", approved: true, malformedPlan: true,
@@ -282,6 +292,11 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 						update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`,
 						planArtifact, planVersion, ":::plan_task{#default needs=\"not-a-block-reference\"}\nVerify the change.\n:::\n")
 				}
+				if row.emptyVerification {
+					seedExec(t, twin.database, "the approved prose-only Verification retaining a historical result", `
+						update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`,
+						verification, "# Verification\n\nNo checks remain applicable.\n")
+				}
 				if row.newerVerification {
 					seedExec(t, twin.database, "the approved Verification's unreadable schema", `
 						insert into artifact_version_forms (version_id, schema_version)
@@ -299,8 +314,9 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 					if answer.Command != "dispatch_issue_update" || answer.Decision != row.want.verdict || len(answer.Gaps) != 0 ||
 						step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+issue ||
 						step.Verdict != row.want.verdict || step.Reason != row.want.reason || step.Code != row.want.code || step.Input != "" ||
-						step.Message == "" {
-						t.Errorf("the close capability answered %+v, want %s at PATCH /api/v2/issues/%s", answer, row.want, issue)
+						step.Message == "" || row.want.reason == "RULE_AT_CALL" &&
+						!strings.HasPrefix(step.Message, "the close reads its live Verification document through the documents service before stored results; ") {
+						t.Errorf("the close capability answered %+v, want %s at PATCH /api/v2/issues/%s with the live-document boundary for an unapproved Verification", answer, row.want, issue)
 					}
 					if reads := documents[0].reads.Load(); reads != 0 {
 						t.Fatalf("the capability read live Verification %d times, want none", reads)
@@ -315,6 +331,124 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) {
+	t.Parallel()
+	fixture := capabilityMatrixFixture(t)
+	parent, child := matrixIssue(matrixPrivateChildParent), matrixIssuesPrivate+"-1"
+	for _, row := range []struct {
+		name     string
+		document bool
+		approved bool
+		newer    bool
+		status   int
+		code     string
+	}{
+		{name: "no-verification", status: http.StatusOK},
+		{name: "live-verification", document: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
+		{name: "approved-verification", document: true, approved: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
+		{name: "unreadable-approved-verification", document: true, approved: true, newer: true, status: http.StatusConflict, code: "DOC_NEWER_CONTENT"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newCapabilityMatrixRig(t, fixture, capabilityMatrixFamilies["issues"], "project-scoped-unseen")
+			browser := rig.capabilityRig.class(t, "browser")
+			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				seedExec(t, twin.database, "the private child's Verification gate", `
+					update projects set gated_steps = $2 where key = $1`, matrixIssuesPrivate, []string{model.GatedStepCriteria})
+				writePullRequestHeads(t, twin.database, pullRequestHead{
+					repo: matrixCloseChecksRepo, number: 901, state: "merged", issue: child, mergedAt: &mergedHeadsAt,
+				})
+				if row.document {
+					uploaded := twin.serve(browser.request(t, http.MethodPost, "/api/v1/issues/"+child+"/artifacts",
+						map[string]any{"name": "verification.md", "content": matrixCloseCheck}))
+					requireTaken(t, "upload the private child's Verification", uploaded, http.StatusCreated)
+					document := decodeBody[uploadedArtifact](t, uploaded)
+					if row.approved {
+						requireTaken(t, "approve the private child's Verification", twin.serve(browser.request(t, http.MethodPost,
+							"/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+					}
+					awaitSettled(t, twin.database, document.Artifact.ID)
+					if row.newer {
+						seedExec(t, twin.database, "the private child's unreadable approved schema", `
+							insert into artifact_version_forms (version_id, schema_version)
+							select id, $2::integer from artifact_versions where artifact_id = $1::uuid and number = 1
+							on conflict (version_id) do update set schema_version = excluded.schema_version`,
+							document.Artifact.ID, pmdoc.SchemaVersion()+1)
+					}
+				}
+				requireTaken(t, "read the public named parent", twin.serve(rig.class.request(t, http.MethodGet,
+					"/api/v2/issues/"+parent, nil)), http.StatusOK)
+				requireTaken(t, "withhold the private derived child", twin.serve(rig.class.request(t, http.MethodGet,
+					"/api/v2/issues/"+child, nil)), http.StatusNotFound)
+			}
+			targets := map[string]string{"issue": parent}
+			policy := map[string]any{"status": "done", "include_children": true}
+			answer := rig.tracedAsk(t, rig.class, "dispatch_issue_update", targets, policy)
+			if answer.Command != "dispatch_issue_update" {
+				t.Errorf("the derived close names command %q, want dispatch_issue_update", answer.Command)
+			}
+			requireUnreadableStep(t, "the private child's close preflight", answer, http.MethodPatch, "/api/v2/issues/{key}")
+			call := rig.makeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, policy), nil)
+			if call.method != http.MethodPatch || call.path != "/api/v2/issues/"+parent || call.status != row.status || call.code != row.code {
+				t.Fatalf("the paired derived close took %s %s and answered %d %s, want PATCH /api/v2/issues/%s answering %d %s",
+					call.method, call.path, call.status, call.body, parent, row.status, row.code)
+			}
+			requireStepAsCall(t, row.name, oneStep(t, row.name, answer), call, wantTargetWritable())
+		})
+	}
+}
+
+func TestCapabilityApprovedEmptyChecksContinueToLaterRules(t *testing.T) {
+	t.Parallel()
+	fixture := capabilityMatrixFixture(t)
+	for _, row := range []struct {
+		name, issue string
+		children    bool
+		want        matrixWant
+		status      int
+		code        string
+	}{
+		{name: "later-parent-status-conflict", issue: matrixIssue(matrixDeepRoot + 1),
+			want: wantDenied("PARENT_STATUS_CONFLICT"), status: http.StatusConflict, code: "PARENT_STATUS_CONFLICT"},
+		{name: "close-with-no-later-refusal", issue: matrixIssue(matrixDeepBottom), want: wantAllowed(), status: http.StatusOK},
+		{name: "status-change-with-no-later-refusal", issue: matrixIssue(matrixDeepBottom), children: true, want: wantAllowed(), status: http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newCapabilityMatrixRig(t, fixture, capabilityMatrixFamilies["issues"], "browser")
+			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				uploaded := twin.serve(rig.class.request(t, http.MethodPost, "/api/v1/issues/"+row.issue+"/artifacts",
+					map[string]any{"name": "verification.md", "content": "# Verification\n\nNo automated checks apply.\n"}))
+				requireTaken(t, "upload prose-only Verification", uploaded, http.StatusCreated)
+				document := decodeBody[uploadedArtifact](t, uploaded)
+				requireTaken(t, "approve prose-only Verification", twin.serve(rig.class.request(t, http.MethodPost,
+					"/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+				awaitSettled(t, twin.database, document.Artifact.ID)
+				writePullRequestHeads(t, twin.database, pullRequestHead{
+					repo: matrixCloseChecksRepo, number: 902, state: "merged", issue: row.issue, mergedAt: &mergedHeadsAt,
+				})
+			}
+			targets := map[string]string{"issue": row.issue}
+			policy := map[string]any{"status": "done"}
+			if row.children {
+				policy["include_children"] = true
+			}
+			answer := rig.tracedAsk(t, rig.class, "dispatch_issue_update", targets, policy)
+			step := oneStep(t, row.name, answer)
+			if answer.Command != "dispatch_issue_update" || answer.Decision != row.want.verdict || len(answer.Gaps) != 0 ||
+				step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+row.issue ||
+				step.Verdict != row.want.verdict || step.Reason != "" || step.Code != row.want.code || step.Input != "" ||
+				row.want.verdict == "allowed" && step.Message != "" {
+				t.Errorf("the approved empty close capability answered %+v, want %s at PATCH /api/v2/issues/%s", answer, row.want, row.issue)
+			}
+			call := rig.makeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, policy), nil)
+			if call.method != http.MethodPatch || call.path != "/api/v2/issues/"+row.issue || call.status != row.status || call.code != row.code {
+				t.Fatalf("the paired empty close took %s %s and answered %d %s, want PATCH /api/v2/issues/%s answering %d %s",
+					call.method, call.path, call.status, call.body, row.issue, row.status, row.code)
+			}
+			requireStepAsCall(t, row.name, step, call, row.want)
 		})
 	}
 }
@@ -671,7 +805,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantDenied("PARENT_TOO_DEEP"), nil)},
 	{tool: "dispatch_issue_update", state: "external-links-as-strings",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"external_links": []any{"https://github.com/acme/matrix/issues/9"}},
-		want: matrixIssuesWant(matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "INVALID_JSON"}, nil)},
+		want: matrixIssuesWant(matrixWant{verdict: "at-call", reason: "INPUT_REFUSED", code: "INVALID_JSON", input: "external_links"}, nil)},
 	{tool: "dispatch_issue_update", state: "advances-two-without-a-revision",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"advances": []any{capabilityMissingID, capabilityPrivateComment}},
 		want: matrixIssuesWant(wantDenied("ADVANCES_REVISION"), nil)},
@@ -684,7 +818,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "close-with-its-private-child",
 		targets: map[string]string{"issue": matrixIssue(matrixPrivateChildParent)}, policy: map[string]any{"status": "done", "include_children": true},
 		want:   matrixIssuesWant(wantDenied("PARENT_STATUS_CONFLICT"), matrixPrivateReaders(wantRuleAtCall("PARENT_STATUS_CONFLICT"))),
-		unseen: new(wantRuleAtCall("PARENT_STATUS_CONFLICT"))},
+		unseen: new(wantTargetWritable())},
 	{tool: "dispatch_issue_update", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"title": "Renamed naming another session", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},

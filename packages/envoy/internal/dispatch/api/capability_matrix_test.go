@@ -204,10 +204,10 @@ func restrictedCredentialClass(t *testing.T, project string, rigs ...*brokerToke
 }
 
 type matrixWant struct {
-	verdict, code, reason, gap, message string
-	callCode                            string
-	status                              int
-	writable                            bool
+	verdict, code, reason, gap, message, input string
+	callCode                                   string
+	status                                     int
+	writable                                   bool
 }
 
 func wantAllowed() matrixWant           { return matrixWant{verdict: "allowed"} }
@@ -436,9 +436,9 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 	delete(arguments, "actor")
 	maps.Copy(arguments, each.withheld)
 	call := rig.makeCall(t, rig.class, each.tool, arguments, each.added)
-	if want.reason != "TARGET_NOT_READABLE" && (step.Method != call.method || step.Path != call.path || step.Input != "") {
-		t.Errorf("%s: the readable step names %s %s with input %q, want its real call %s %s with no input",
-			what, step.Method, step.Path, step.Input, call.method, call.path)
+	if want.reason != "TARGET_NOT_READABLE" && (step.Method != call.method || step.Path != call.path || step.Input != want.input) {
+		t.Errorf("%s: the readable step names %s %s with input %q, want its real call %s %s with input %q",
+			what, step.Method, step.Path, step.Input, call.method, call.path, want.input)
 	}
 	if step.Verdict != want.verdict || step.Code != want.code || step.Reason != want.reason || !strings.Contains(step.Message, want.message) {
 		t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", what, step, want, call.status, call.body)

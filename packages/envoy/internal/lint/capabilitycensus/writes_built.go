@@ -37,8 +37,8 @@ func (w *writesWalk) unread(statement writeStatement, at reading) {
 	called := slices.DeleteFunc(slices.Clone(entry.Uncalled), func(name string) bool { return !w.c.code.called[name] })
 	switch {
 	case built.hash == "" && built.read:
-		w.report(at.fn, at.at, unread+", and its dependency walk exceeds the census's traversal bound, so its entry of Census.BuiltReads cannot pin it"+
-			"; its text takes "+strings.Join(built.others, "; "), "build the statement with fewer text dependencies")
+		w.report(at.fn, at.at, unread+", and its entry of Census.BuiltReads cannot pin code whose dependencies the census cannot pin"+
+			"; its text takes "+strings.Join(built.others, "; "), "build the statement from constants, declarations nothing assigns and functions of the module")
 	case !built.read:
 		w.report(at.fn, at.at, unread+", and the census holds no text of the code that builds it, so its entry of Census.BuiltReads cannot pin it", "name the statement with a constant")
 	case len(built.missing) > 0:
@@ -160,7 +160,8 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 				if pinned.Code == "" {
 					lines[""] = true
 				}
-				built.others = append(built.others, code.follow(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines)...)
+				others, _ := code.followFrom(pinned, program.Text{Kind: program.TextAll, Of: pinned.Returns}, lines, true)
+				built.others = append(built.others, others...)
 			} else if hash, found := code.hashes[name]; found {
 				lines["func "+name+" "+hash] = true
 				if hash == "" {

@@ -159,11 +159,19 @@ import (
 const firstKind = "first"
 var values = [...]string{firstKind}
 var relations = []string{"second"}
+var filled = []string{"before"}
+var copied = copy(filled, []string{"after"})
 
 func Kinds() []string {
 	kinds := append(slices.Clone(values[:]), relations...)
 	slices.Sort(kinds)
 	return kinds
+}
+
+func Local() string {
+	kinds := Kinds()
+	kinds = append(kinds, firstKind)
+	return strings.Join(kinds, ",")
 }
 
 var joined = "'" + strings.Join(Kinds(), "', '") + "'"
@@ -211,8 +219,11 @@ var joined = "'" + strings.Join(Kinds(), "', '") + "'"
 	if got := slices.Compact(declarations); !slices.Equal(got, []string{"firstKind", "relations", "values"}) {
 		t.Errorf("the string collection keeps declarations %q, want its arrays and their constant", got)
 	}
-	if !slices.Equal(calls, []string{"Kinds"}) {
-		t.Errorf("the joined string collection keeps calls %q, want Kinds", calls)
+	if !slices.Equal(calls, []string{"Kinds", "Kinds"}) {
+		t.Errorf("the joined string collections keep calls %q, want both direct and local Kinds suppliers", calls)
+	}
+	if !slices.Contains(pkg.AssignedVars, path+".filled") {
+		t.Errorf("initializer copy leaves its package collection out of AssignedVars: %q", pkg.AssignedVars)
 	}
 }
 

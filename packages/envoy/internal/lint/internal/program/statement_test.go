@@ -75,6 +75,13 @@ func TestRetainedVariadicFunctionsKeepBackingSliceProvenance(t *testing.T) {
 		{name: "escaped backing slice", caller: `func use(send func([]Option)) { options := []Option{func() {}}; New(options...); send(options) }`, open: true},
 		{name: "addressed backing slice", caller: `func use() { options := []Option{func() {}}; New(options...); _ = &options[0] }`, open: true},
 		{name: "unknown supplier", caller: `func use(supply func() []Option) { New(supply()...) }`, unknown: true},
+		{name: "nested append destination", caller: `func use() { options := []Option{func() {}}; New(options...); groups := append([][]Option{}, options[:0]); _ = append(groups[0], func() {}) }`, open: true},
+		{name: "nested copy destination", caller: `func use() { options := []Option{func() {}}; New(options...); groups := append([][]Option{}, options); copy(groups[0], []Option{func() {}}) }`, open: true},
+		{name: "append aggregate element", caller: `func use(send func(any)) { options := []Option{func() {}}; New(options...); send(append([][]Option{}, options[:0])) }`, open: true},
+		{name: "exported aggregate field", caller: `func use(send func(any)) { options := []Option{func() {}}; New(options...); send(struct{ Options []Option }{Options: options}) }`, open: true},
+		{name: "generic aggregate field", caller: `type Box[T any] struct{ options T }; func use(send func(any)) { options := []Option{func() {}}; New(options...); send(Box[[]Option]{options: options}) }`, open: true},
+		{name: "canonical alias mutation", caller: `type Alias = Option; func use() { options := []Option{func() {}}; New(options...); mutate([]Alias{func() {}}) }; func mutate(options []Alias) { options[0] = func() {} }`, open: true},
+		{name: "tuple argument", caller: `func pair() (int, Option) { return 1, func() {} }; func use() { NewTupleReader(pair()) }`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const path = "github.com/sjawhar/envoy/internal/retained"
@@ -85,6 +92,12 @@ func New(options ...Option) *Reader { return &Reader{options: options} }
 func (r *Reader) Run() { for _, option := range r.options { option() } }
 type Ordinary struct { options []Option }
 func ordinary() { _ = &Ordinary{options: []Option{func() {}}} }
+type TupleReader struct { options []Option }
+func NewTupleReader(_ int, options ...Option) *TupleReader { return &TupleReader{options: options} }
+type UnnamedReader struct { options []func(int) }
+func NewUnnamedReader(options ...func(int)) *UnnamedReader { return &UnnamedReader{options: options} }
+func mutateEquivalent(options []func(n int)) { options[0] = func(int) {} }
+func useEquivalent() { options := []func(int){func(int) {}}; NewUnnamedReader(options...); mutateEquivalent(options) }
 ` + row.caller})
 			if err != nil {
 				t.Fatal(err)
@@ -105,6 +118,10 @@ func ordinary() { _ = &Ordinary{options: []Option{func() {}}} }
 					if ordinaryOpen {
 						t.Error("retained provenance changed an ordinary literal store")
 					}
+					_, _, unnamedOpen, unnamedWritten := prog.StoredIn(path + ".UnnamedReader.options")
+					if !unnamedWritten || !unnamedOpen {
+						t.Error("unsupported unnamed function elements must leave a retained store open")
+					}
 					var marked, unread bool
 					for _, pkg := range result.Summary.Packages {
 						if pkg.Path != path {
@@ -116,6 +133,25 @@ func ordinary() { _ = &Ordinary{options: []Option{func() {}}} }
 							}
 						}
 						for _, fn := range pkg.Functions {
+							if row.name == "tuple argument" && fn.Name == "use" {
+								var tuple bool
+								for _, call := range fn.Calls {
+									if !call.TupleArgs {
+										continue
+									}
+									tuple = true
+									var slot bool
+									for _, arg := range call.Funcs {
+										slot = slot || arg.Index == 1 && len(arg.From) == 1 && arg.From[0].Kind == ReadUnread
+									}
+									if call.Arity != 1 || !slot {
+										t.Errorf("tuple constructor: syntax arity %d, func args %+v; want syntax arity 1 and unread actual option slot 1", call.Arity, call.Funcs)
+									}
+								}
+								if !tuple {
+									t.Error("tuple constructor was not marked as having tuple arguments")
+								}
+							}
 							if fn.Name != "use" {
 								continue
 							}
@@ -128,7 +164,7 @@ func ordinary() { _ = &Ordinary{options: []Option{func() {}}} }
 							}
 						}
 					}
-					if !marked || !row.open && unread != row.unknown {
+					if !marked || !row.open && unread != row.unknown && row.name != "tuple argument" {
 						t.Errorf("retained marker %t, unread supplier %t; want true, %t", marked, unread, row.unknown)
 					}
 					return nil, nil

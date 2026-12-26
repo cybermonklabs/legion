@@ -328,11 +328,15 @@ func (s *server) closeChecksAtCall(ctx context.Context, q queryer, key, callerPr
 	const outside = "the close's check results read GitHub-derived state (deploys, default branches, " +
 		"commit attribution and CI discovery) on the call's own pool, which only the call reads"
 	if version != 0 {
-		if _, err := approvedCheckBlocks(ctx, q, read.inputs.artifact, version, "", nil); err != nil {
+		checks, err := approvedCheckBlocks(ctx, q, read.inputs.artifact, version, "", nil)
+		if err != nil {
 			return nil, err
 		}
 		if _, err := loadCheckResults(ctx, q, read.inputs.artifact); err != nil {
 			return nil, err
+		}
+		if len(checks) == 0 {
+			return nil, nil
 		}
 		return ruleAtCallOf(apicode.IssueChecksNotPassing, outside), nil
 	}
@@ -397,6 +401,15 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 		return nil, err
 	}
 	for closing, edit := range change.closingSteps(key, plan.steps) {
+		if closing != key {
+			found, sees, err := readSightRow(ctx, q, projectPathIssue, stepPath{"key": closing}, caller.viewer)
+			if err != nil {
+				return nil, err
+			}
+			if !found || !sees {
+				return nil, errStepTargetUnreadable
+			}
+		}
 		if checks, err := s.closeChecksAtCall(ctx, q, closing, writer.callerProject, edit); err != nil || checks != nil {
 			return checks, err
 		}

@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -27,7 +29,8 @@ type ciAttesterPlan struct {
 
 func annotateCIAttesters(ctx context.Context, q queryer, results map[string][]displaymodel.CheckResult) error {
 	var plans map[string]ciAttesterPlan
-	for _, group := range results {
+	for _, block := range slices.Sorted(maps.Keys(results)) {
+		group := results[block]
 		for i := range group {
 			result := &group[i]
 			if !result.CIAbsent {

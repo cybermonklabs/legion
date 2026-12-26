@@ -260,7 +260,7 @@ func newUnsettledMatrixRig(t *testing.T) capabilityMatrixRig {
 	serving := family.options
 	family.options = func(t *testing.T) testServerOptions {
 		options := serving(t)
-		options.settle, options.browserPeers = time.Hour, true
+		options.settle, options.browserPeers = pastTheRun, true
 		return options
 	}
 	return newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "person-broker")

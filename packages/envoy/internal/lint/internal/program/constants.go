@@ -221,6 +221,20 @@ func (b *builder) recordAssignedVars() {
 	}
 	declarations := NewSink(b.pass.TypesInfo, &ast.BlockStmt{}, nil)
 	for _, file := range b.sources {
+		ast.Inspect(file, func(visited ast.Node) bool {
+			call, ok := visited.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			fun, ok := ast.Unparen(call.Fun).(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if builtin, ok := b.pass.TypesInfo.Uses[fun].(*types.Builtin); ok && builtin.Name() == "copy" {
+				add(declarations.rootVar(call.Args[0]))
+			}
+			return true
+		})
 		for _, declared := range file.Decls {
 			if gen, ok := declared.(*ast.GenDecl); !ok || gen.Tok != token.VAR {
 				continue

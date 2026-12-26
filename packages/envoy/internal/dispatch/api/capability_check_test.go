@@ -17,8 +17,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -321,15 +324,6 @@ var sessionMoveStatement = sync.OnceValue(func() string {
 
 const callerSessionStatement = "select generation from user_sessions where login = $1"
 
-var callerPersonStatements = []string{
-	normalizedStatement(`select refresh_token, now() - confirmed_at, coalesce(sub, '') from people where email = $1`),
-	normalizedStatement(`update people set last_request_at = now() where email = $1
-		and (last_request_at is null or last_request_at < now() - interval '1 hour')`),
-	normalizedStatement(`update people set refresh_token = $2, confirmed_at = now() where email = $1`),
-	normalizedStatement(`update people set refresh_token = $2, confirmed_at = now() where email = $1
-		and sub is not distinct from $3`),
-}
-
 var callerTokenStatement = normalizedStatement(`
 	select id::text, name, owner, scopes, projects, revoked_at is not null, expires_at, expires_at - now(),
 	       last_used_at is null or last_used_at < now() - interval '1 minute', false
@@ -374,7 +368,7 @@ func checkBegins(statements []capabilityStatement) int {
 type capabilityCaller struct {
 	person, session, tokenHash, tokenTable string
 	proofID, proofTarget                   string
-	cookie, pod                            bool
+	cookie, pod, recordPerson, tieSession  bool
 }
 
 func capabilityRequestCaller(t *testing.T, rig *brokerTokenRig, database *store.Store, request *http.Request) capabilityCaller {
@@ -393,6 +387,7 @@ func capabilityRequestCaller(t *testing.T, rig *brokerTokenRig, database *store.
 			t.Fatalf("read the actual capability credential's broker identity: %d %s", response.Code, response.Body)
 		}
 		caller.person, caller.session, caller.pod = answer.Person, answer.Session, answer.PersonPod
+		caller.tieSession = answer.Person != "" && answer.ProjectScope != ciphertoken.ProjectScopeResults
 		parts := strings.Split(request.Header.Get("DPoP"), ".")
 		if len(parts) != 3 {
 			t.Fatal("the capability request has no readable DPoP claims")
@@ -431,10 +426,23 @@ func capabilityRequestCaller(t *testing.T, rig *brokerTokenRig, database *store.
 		}
 		caller.tokenHash = string(hash[:])
 	default:
-		if session, ok := auth.SessionFromRequest(request, testSigningKey); ok {
+		switch configured := rig.served.deps.Identity.(type) {
+		case identity.CookieIdentity:
+			session, ok := auth.SessionFromRequest(request, configured.SigningKey)
+			if !ok || configured.Sessions == nil || configured.Membership != nil || configured.RecordRequest != nil || configured.Principals != nil {
+				t.Fatal("the capability proof requires the configured cookie session-only resolution")
+			}
 			caller.person, caller.cookie = session.Login, true
-		} else {
-			caller.person = request.Header.Get(identity.UserHeader)
+		case identity.HeaderIdentity:
+			if configured.People == nil {
+				t.Fatal("the capability proof requires the configured header person recorder")
+			}
+			if caller.person = strings.ToLower(strings.TrimSpace(request.Header.Get(identity.UserHeader))); caller.person == "" {
+				t.Fatal("the capability proof requires a header login on a HeaderIdentity server")
+			}
+			caller.recordPerson = true
+		default:
+			t.Fatalf("the capability proof does not account for configured identity %T", configured)
 		}
 	}
 	return caller
@@ -450,7 +458,7 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 	case sql == callerSessionStatement:
 		return caller.cookie && bound(0, caller.person)
 	case sql == sessionTieStatement():
-		return bound(0, caller.session) && bound(1, caller.person) && bound(2, accessrule.SessionOwnerLock)
+		return caller.tieSession && bound(0, caller.session) && bound(1, caller.person) && bound(2, accessrule.SessionOwnerLock)
 	case sql == sessionMoveStatement():
 		return caller.pod && bound(0, caller.session)
 	case sql == callerProofStatement:
@@ -458,11 +466,35 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 	case sql == callerTokenStatement || caller.tokenTable != "" && sql == normalizedStatement("update "+caller.tokenTable+" "+agentTokenUse):
 		hash, ok := statement.Text(0)
 		return ok && caller.tokenHash != "" && (hash == caller.tokenHash || hash == fmt.Sprintf("\\x%x", caller.tokenHash))
-	case personRecordStatement.MatchString(statement.SQL), slices.Contains(callerPersonStatements, sql):
-		return bound(0, caller.person)
+	case personRecordStatement.MatchString(statement.SQL):
+		return caller.recordPerson && bound(0, caller.person)
 	default:
 		return false
 	}
+}
+
+func capabilitySQLHasUnicodeIdentifier(sql string) (escaped bool, err error) {
+	if !utf8.ValidString(sql) {
+		return false, fmt.Errorf("not valid UTF-8")
+	}
+	if !strings.Contains(sql, "U&") && !strings.Contains(sql, "u&") {
+		return false, nil
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			escaped, err = false, fmt.Errorf("the SQL scanner panicked: %v", recovered)
+		}
+	}()
+	scanned, err := pgquery.Scan(sql)
+	if err != nil {
+		return false, err
+	}
+	for _, token := range scanned.GetTokens() {
+		if token.GetToken() == pg_query.Token_UIDENT {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func capabilityStatementHasNoWrites(sql string) bool {

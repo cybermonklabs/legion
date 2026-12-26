@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -372,7 +371,7 @@ func (rig capabilityRig) tracedSend(t *testing.T, class credentialClass, body ma
 			if sent.SQL == storetest.PoolPing || sent.ConnectionFirst && sent.SQL == store.RecordDefaultStatementTimeoutQuery {
 				continue
 			}
-			statement := capabilityStatement{sql: sent.SQL, connection: trip.Connection, sent: sent}
+			statement := capabilityStatement{sql: sent.SQL, connection: trip.Connection, failed: sent.Failed, code: sent.Code}
 			if matched < len(status) && normalizedStatement(status[matched].sql) == normalizedStatement(sent.SQL) {
 				observed := status[matched]
 				statement.before, statement.after = observed.before, observed.after
@@ -617,8 +616,14 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 		if !statement.traced {
 			t.Errorf("the check's wire executed SQL with no attributable status observation on connection %d: %q", statement.connection, statement.sql)
 		}
-		if statement.sent.Failed {
-			t.Errorf("the check's wire statement failed with SQLSTATE %s: %q", statement.sent.Code, statement.sql)
+		if statement.failed {
+			t.Errorf("the check's wire statement failed with SQLSTATE %s: %q", statement.code, statement.sql)
+		}
+		escaped, err := capabilitySQLHasUnicodeIdentifier(statement.sql)
+		if err != nil {
+			t.Errorf("the check's wire SQL could not be scanned (transaction status %c -> %c): %q: %v", statement.before, statement.after, statement.sql, err)
+		} else if escaped {
+			t.Errorf("the check's wire SQL uses an undecoded Unicode-escaped identifier (transaction status %c -> %c): %q", statement.before, statement.after, statement.sql)
 		}
 	}
 	for _, statement := range statements[:begun] {
@@ -634,7 +639,7 @@ func requireCapabilityReadOnlyTransaction(t *testing.T, statements []capabilityS
 			t.Errorf("the check ran %q on connection %d, outside its transaction on connection %d", statement.sql, statement.connection, begin.connection)
 		}
 		if normalizedStatement(statement.sql) == normalizedStatement(access.VisibleProjectsSQL) && !ended &&
-			statement.connection == begin.connection && statement.before == 'T' && statement.after == 'T' && statement.traced && !statement.sent.Failed {
+			statement.connection == begin.connection && statement.before == 'T' && statement.after == 'T' && statement.traced && !statement.failed {
 			visible = true
 		}
 		switch {
@@ -675,7 +680,8 @@ type capabilityStatement struct {
 	before, after    byte
 	conn             *pgx.Conn
 	connection       int
-	sent             storetest.SentStatement
+	failed           bool
+	code             string
 	traced           bool
 	callerResolution bool
 }

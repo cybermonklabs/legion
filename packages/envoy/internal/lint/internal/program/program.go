@@ -259,19 +259,22 @@ type Value struct {
 }
 
 type Call struct {
-	At               Pos
-	Names            Value
-	Var              int
-	Expr             string
-	Passed           []Value
-	PassedAt         []int
-	Handed           []int
-	HandedAt         []int
-	Field            int
-	Flags            Flags
-	After            []int
-	Args             []Arg
-	Arity            int
+	At       Pos
+	Names    Value
+	Var      int
+	Expr     string
+	Passed   []Value
+	PassedAt []int
+	Handed   []int
+	HandedAt []int
+	Field    int
+	Flags    Flags
+	After    []int
+	Args     []Arg
+	Arity    int
+	// TupleArgs keeps syntactic Arity usable for matching without treating a tuple's unrecorded
+	// actual arguments as absent.
+	TupleArgs        bool
 	Inside           []int
 	Holds            []Held
 	Rows             []Held
@@ -443,9 +446,9 @@ type Interface struct {
 	Methods []Method
 }
 
-// Store is what the writes of a package put in one variable or field. Retained marks a store of
-// the elements a variadic parameter holds, which keeps the caller's own backing array, so a later
-// write through it or an escape of it changes what the store holds (Package.RetainedOpen).
+// Store is what the writes of a package put in one variable or field. Retained marks elements of
+// a variadic slice of package-level, nongeneric named functions, which keeps the caller's backing
+// array. Package.RetainedOpen holds mutations and escapes by the unaliased element type's name.
 type Store struct {
 	Var      int
 	Values   []Value
