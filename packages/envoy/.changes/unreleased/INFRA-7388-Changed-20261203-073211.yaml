@@ -20,6 +20,8 @@ body: |-
   Fallback reads preserve already-listed CI disqualifications, count fresh supersession
   markers in one request-scoped statement, and keep pending runs from permanently
   superseding an agent result. Historical marker checks retain each recorded digest.
+  The merge gate logs a fallback's final combined CI selection, including former pull requests'
+  missing attempts and suites, without replacing it with an ordinary current-head diagnostic.
 time: 2026-12-03T07:32:11Z
 custom:
     Issue: INFRA-7388

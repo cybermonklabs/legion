@@ -44,11 +44,11 @@ type checkStatePullRequest struct {
 }
 
 type checkStateCI struct {
-	ci         *model.CheckCI
-	result     *displaymodel.CheckResult
-	fallback   bool
-	failedJobs cichecks.FailedRuns
-	recordGap  bool
+	ci           *model.CheckCI
+	result       *displaymodel.CheckResult
+	fallback     bool
+	failedJobs   cichecks.FailedRuns
+	cannotDecide cichecks.Answer
 }
 
 func (h checkStateHead) usesBridge(check displaymodel.CheckBlock) bool {

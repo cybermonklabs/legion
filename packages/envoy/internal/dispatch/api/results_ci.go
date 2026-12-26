@@ -233,7 +233,33 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
 	supersessions := ciSupersessionReads{proved: proved}
-	fallbackGapsLogged := make(map[ciHeadKey]map[string]bool)
+	type diagnosticKey struct {
+		head     ciHeadKey
+		name     string
+		fallback bool
+	}
+	var diagnostics map[diagnosticKey]bool
+	logCannotDecide := func(head delivery.NewestHead, name string, fallback bool, selected cichecks.Answer, pulls []int, gap string) {
+		if gate == nil || event {
+			return
+		}
+		key := diagnosticKey{ciHeadKeyOf(head.Repo, head.HeadSHA), name, fallback}
+		if diagnostics[key] {
+			return
+		}
+		if gap == "" {
+			gap = "suite facts missing"
+		}
+		if fact, ok := ciRecordCannotDecide(selected, gap); ok {
+			s.log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
+				"repo", head.Repo, "pull_requests", pulls, "head", head.HeadSHA, "check_run", name, "fact", fact,
+				"missing_suites", selected.Missing, "detail", selected.Detail)
+			if diagnostics == nil {
+				diagnostics = make(map[diagnosticKey]bool)
+			}
+			diagnostics[key] = true
+		}
+	}
 	for _, p := range proved {
 		if p.unordered {
 			detail := fmt.Sprintf("Dispatch holds no time of merge for a merged pull request of %s, so it cannot tell which of them merged last, and read no head.", ciIssueIn(issueKey, p.repo))
@@ -287,34 +313,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					return nil, err
 				}
 				atHead[key] = answer.ci
-				if gate != nil && answer.recordGap && answer.ci != nil && answer.ci.Case == ciCaseRecordUndecided {
-					_, alreadyLogged := ciRecordCannotDecide(selected, "")
-					if !alreadyLogged && !fallbackGapsLogged[key][p.name] {
-						bucket := bridgeReads[key]
-						gap := ciRecordGap(ciRecordedHeadOf(bucket.reads), s.deps.CIRecords == nil, true)
-						var numbers []int
-						for _, pr := range subject.pullRequests {
-							if !slices.Contains(numbers, pr.number) {
-								numbers = append(numbers, pr.number)
-							}
-						}
-						for _, read := range bucket.reads {
-							recorded := ciRecordedHeadOf([]ciRecordRead{read})
-							if missing := ciRecordGap(recorded, false, true); missing != "" {
-								gap = missing
-								break
-							}
-						}
-						if gap == "" && !bucket.settled {
-							gap = "settlement not verified"
-						}
-						s.logRecordCannotDecide(issueKey, head, numbers,
-							map[string]cichecks.Answer{p.name: {Case: cichecks.CaseReadFailed, Detail: answer.ci.Detail, Missing: selected.Missing}}, gap)
-						if fallbackGapsLogged[key] == nil {
-							fallbackGapsLogged[key] = make(map[string]bool)
-						}
-						fallbackGapsLogged[key][p.name] = true
-					}
+				if gate != nil && answer.cannotDecide.Case != "" {
+					bucket := bridgeReads[key]
+					logCannotDecide(head, p.name, true, answer.cannotDecide,
+						ciRecordNumbers(nil, subject), bucket.gap(s.deps.CIRecords == nil))
 				}
 				if answer.result != nil {
 					p.check.Results = append(p.check.Results, *answer.result)
@@ -334,6 +336,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), ciUnreadDetailRunes), words)
 			default:
+				if at.undecided == ciCaseRecordUndecided {
+					logCannotDecide(head, p.name, false, selected, at.recordPulls, at.recordGap)
+				}
 				if fallback {
 					bridge, err := eventBridgeCIAnswer(ctx, s.deps.Store.Pool, at.absenceVerified, selected, at.read.byID, *p.check, p.name, head, false, &supersessions, words, unreadCase)
 					if err != nil {
@@ -372,6 +377,8 @@ type ciAtHead struct {
 	read            ciHeadRead
 	recordErr       error
 	answers         map[string]cichecks.Answer
+	recordPulls     []int
+	recordGap       string
 	undecided       string
 }
 
@@ -528,25 +535,10 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 		} else {
 			at.answers, at.read.byID = ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked, len(pulls.open) > 0, head)
 		}
-		if at.undecided == ciCaseRecordUndecided {
-			s.logRecordCannotDecide(issueKey, head, pulls.numbers, at.answers, ciRecordGap(recorded, s.deps.CIRecords == nil, true))
-		}
+		at.recordPulls = pulls.numbers
+		at.recordGap = ciRecordGap(recorded, s.deps.CIRecords == nil, true)
 	}
 	return atHeads, nil
-}
-
-func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {
-	if gap == "" {
-		gap = "suite facts missing"
-	}
-	for _, name := range slices.Sorted(maps.Keys(answers)) {
-		answer := answers[name]
-		if fact, ok := ciRecordCannotDecide(answer, gap); ok {
-			s.log().Info("dispatch: merge gate: the listener's CI record cannot decide a check", "issue", issueKey,
-				"repo", head.Repo, "pull_requests", pulls, "head", head.HeadSHA, "check_run", name, "fact", fact,
-				"missing_suites", answer.Missing, "detail", answer.Detail)
-		}
-	}
 }
 
 func ciRecordGap(recorded ciRecordedHead, noBucket, whole bool) string {

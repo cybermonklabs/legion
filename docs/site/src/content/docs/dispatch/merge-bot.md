@@ -255,7 +255,12 @@ them, as for a suite whose earlier attempts ended before the record kept them, r
 until a new head. In legacy serving each check of either kind is logged at INFO as
 `dispatch: merge gate: the listener's CI record cannot decide a check`, with the head, the pull
 requests, the suites the record lacks and `fact`: `suite facts missing`, `record overflowed`,
-`no record`, `runs not whole`, `no CI bucket` or `earlier attempts not recorded`. In event serving
+`no record`, `runs not whole`, `no CI bucket`, `settlement not verified` or `earlier attempts not recorded`.
+For an absent-job fallback, the diagnostic uses the combined selection and names every pull
+request whose record the fallback reads, including former heads.
+An ordinary check's diagnostic uses only its own selection; it suppresses no fallback diagnostic.
+An ineligible absence or a previously superseded fallback is not a record gap.
+In event serving
 it is logged as `dispatch: merge gate: Dispatch's CI record cannot decide a check`, with `issue`,
 `repo`, `head`, `check_run`, `fact` (`a gap of the record` or `earlier attempts not recorded`) and
 `detail`, the selection's detail, which names the gap. A record gap is never `read_failed` at the

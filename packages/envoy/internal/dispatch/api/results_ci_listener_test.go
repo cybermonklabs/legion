@@ -1085,40 +1085,87 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	if !found {
 		t.Fatal("settler did not judge the shared commit H")
 	}
+	ambiguous := settledBridgeFixture("success")
+	first := ambiguous.Checks["runme"]
+	first.CheckRunID, first.SuiteID, first.Conclusion = 31, "200", "failure"
+	second := first
+	second.CheckRunID, second.Conclusion = 32, "success"
+	ambiguous.Checks = nil
+	ambiguous.Runs = map[string][]cistore.Check{"runme": {first, second}}
+	ambiguous.SuiteFacts = map[string]cistore.SuiteFacts{"200": {
+		Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "200",
+		Attempts: []cistore.Attempt{{Number: 2, StartedAt: ciSuiteStartedAt}},
+	}}
+	ambiguous.SettledHash = ambiguous.Hash()
+	missingSuite := settledBridgeFixture("success")
+	missingSuite.Number = "71"
+	run := missingSuite.Checks["runme"]
+	run.SuiteID = "300"
+	missingSuite.Checks["runme"] = run
+	missingSuite.SuiteFacts = nil
+	missingSuite.SettledHash = missingSuite.Hash()
 	for _, row := range []struct {
 		name, fact string
 		err        error
+		current    cistore.State
+		former     cistore.State
+		missing    []any
+		ambiguous  bool
 	}{
-		{"overflow", "record overflowed", &cistore.OverflowError{}},
-		{"missing", "no record", nil},
-		{"unsettled", "settlement not verified", nil},
+		{name: "overflow", fact: "record overflowed", err: &cistore.OverflowError{}},
+		{name: "missing", fact: "no record"},
+		{name: "unsettled", fact: "settlement not verified"},
+		{name: "current ambiguity and former overflow", fact: "record overflowed", current: ambiguous, err: &cistore.OverflowError{}},
+		{name: "former-only attempts unrecorded", fact: "earlier attempts not recorded", former: ambiguous, ambiguous: true},
+		{name: "former-only suite facts missing", fact: "suite facts missing", former: missingSuite, missing: []any{float64(300)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f.mu.Lock()
+			f.state = absent70
+			if row.current.SHA != "" {
+				f.state = row.current
+			}
 			f.gapNumber, f.gap = "71", row.err
-			if row.name == "unsettled" {
+			switch {
+			case row.name == "unsettled":
 				f.gapNumber = ""
 				unsettled := absent71
 				unsettled.SettledHash = ""
 				f.byNumber["71"] = unsettled
+			case row.former.SHA != "":
+				f.gapNumber = ""
+				f.byNumber["71"] = row.former
 			}
 			f.mu.Unlock()
 			logs := &logtest.Buffer{}
 			gateDeps := served.deps
 			gateDeps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 			got, err := NewGateReader(gateDeps, nil).ResultsAt(t.Context(), issue.Key, headCommit, repo, "main", 70)
-			if err != nil || !got.Read || !slices.Contains(got.RecordUndecided, "fixture") {
-				t.Fatalf("former-only %s gap: %+v (%v); want read and undecided fixture", row.name, got, err)
+			if err != nil || !got.Read || !slices.Contains(got.Failing, "fixture") ||
+				slices.Contains(got.RecordUndecided, "fixture") == row.ambiguous {
+				t.Fatalf("former-only %s gap: %+v (%v); want read, failing fixture and record_undecided=%t", row.name, got, err, !row.ambiguous)
 			}
-			line := logs.Lines("dispatch: merge gate: the listener's CI record cannot decide a check")
-			if strings.Count(line, `"check_run":"runme"`) != 1 || !strings.Contains(line, `"head":"`+headCommit+`"`) ||
-				!strings.Contains(line, `"fact":"`+row.fact+`"`) || !strings.Contains(line, "70") || !strings.Contains(line, "71") {
-				t.Errorf("former-only gap diagnostic must occur once with its head, PRs and fact %q: %s", row.fact, line)
+			var diagnostics []map[string]any
+			for _, logged := range logtest.JSONLines(t, logs.String()) {
+				if logged["msg"] == "dispatch: merge gate: the listener's CI record cannot decide a check" && logged["check_run"] == "runme" {
+					diagnostics = append(diagnostics, logged)
+				}
+			}
+			if len(diagnostics) != 1 {
+				t.Fatalf("former-only gap diagnostic must occur once: %v", diagnostics)
+			}
+			line := diagnostics[0]
+			pulls, _ := line["pull_requests"].([]any)
+			missing, _ := line["missing_suites"].([]any)
+			if line["head"] != headCommit || line["repo"] != repo || line["fact"] != row.fact ||
+				!slices.Equal(pulls, []any{float64(70), float64(71)}) || !slices.Equal(missing, row.missing) {
+				t.Errorf("former-only gap diagnostic has the wrong final provenance: %v; want PRs [70,71], fact %q, missing %v", line, row.fact, row.missing)
 			}
 		})
 	}
 	f.mu.Lock()
 	f.gapNumber, f.gap = "", nil
+	f.state = absent70
 	f.mu.Unlock()
 	f.mu.Lock()
 	f.errNumber = "71"

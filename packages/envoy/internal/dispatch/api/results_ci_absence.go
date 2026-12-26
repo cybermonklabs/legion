@@ -249,7 +249,9 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.problem != "" {
 			answer := bridgeUnreadCase(check, name, at, bucket.problem, words, unreadCase)
-			answer.recordGap = true
+			if !bucket.readFailed {
+				answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: bucket.problem}
+			}
 			return answer, nil
 		}
 		return checkStateCI{}, nil
@@ -258,10 +260,16 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
 		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
 		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
-		answer.recordGap = true
+		if !bucket.readFailed {
+			answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: problem, Missing: selected.Missing}
+		}
 		return answer, nil
 	}
-	return eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, supersessions, words, unreadCase)
+	answer, err := eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, supersessions, words, unreadCase)
+	if selected.Case == cichecks.CaseAmbiguous && selected.AttemptsUnrecorded {
+		answer.cannotDecide = selected
+	}
+	return answer, err
 }
 
 func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *comparisonReader) (map[ciHeadKey]checkStateHead, error) {
@@ -388,6 +396,22 @@ func headCIRecordsOf(reads []ciRecordRead, err error) headCIRecords {
 		bucket.problem = "Not every pull request's listener record has a verified settlement for this commit."
 	}
 	return bucket
+}
+
+func (b headCIRecords) gap(noBucket bool) string {
+	gap := ciRecordGap(ciRecordedHeadOf(b.reads), noBucket, true)
+	if gap != "" {
+		return gap
+	}
+	for _, read := range b.reads {
+		if gap := ciRecordGap(ciRecordedHeadOf([]ciRecordRead{read}), false, true); gap != "" {
+			return gap
+		}
+	}
+	if !b.settled {
+		return "settlement not verified"
+	}
+	return ""
 }
 
 func (b headCIRecords) selection(ciMap cichecks.Map, name string, current bool, at delivery.NewestHead) (cichecks.Answer, map[int64]*ciRun, string) {
