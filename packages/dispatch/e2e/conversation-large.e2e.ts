@@ -416,7 +416,7 @@ async function drawsEveryThreadInBounds(
     await expect(page).toHaveURL(`${threadsPath(seed.key)}?handoff=${handoff}`);
     const record = threadsView(page).locator(`[data-thread-handoff="${handoff}"]`);
     await expect(record.getByRole("heading")).toBeFocused();
-    if (options.viewport?.width === PHONE.viewport.width) {
+    if (options?.viewport?.width === PHONE.viewport.width) {
       await expect(link).toHaveCount(0);
       await threadsView(page).getByRole("button", { name: "Back to the list" }).click();
     } else {

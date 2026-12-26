@@ -200,7 +200,7 @@ func (s *server) listHandoffHistoryPage(w http.ResponseWriter, r *http.Request, 
 		select `+handoffColumns+`, count(*) over ()
 		from handoffs
 		where issue_key = $1 and ($2::timestamptz is null or (created_at, id) < ($2, $3::uuid))
-		order by created_at desc, id desc
+		order by created_at desc, handoffs.id desc
 		limit $4
 	`, r.PathValue("key"), at, id, page.limit)
 	if err != nil {
