@@ -264,6 +264,7 @@ type State struct {
 	ExpiresAt        time.Time                    `json:"-"`
 	LastExpiresAt    time.Time                    `json:"-"`
 	MultiKey         bool                         `json:"-"`
+	HeadRecords      []State                      `json:"-"`
 }
 
 const recordSchema = 1
@@ -1428,6 +1429,12 @@ func (s *Store) storedAt(key string, revision uint64) (State, error) {
 // WatchErr is the cache watcher's terminal error, or nil while it runs.
 func (s *Store) WatchErr() error {
 	return s.watcher.Err()
+}
+
+// ReadErr is the cache watcher's report of its reads that have not completed, as
+// kvwatch.Watcher.ReadErr counts them, or nil.
+func (s *Store) ReadErr() error {
+	return s.watcher.ReadErr()
 }
 
 // NeedsRead reports whether the copy does not follow its bucket with no read under way to make it,
