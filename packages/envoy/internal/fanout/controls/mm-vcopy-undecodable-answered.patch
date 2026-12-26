@@ -3,7 +3,7 @@ a record that does not decode partially, from its copy, and decides and answers 
 from it.
 It must fail TestAnUndecodableKeyAppliesNothing, its row "an undecodable record at the decision of a
 mark and of an end":
-  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothing$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestAnUndecodableKeyAppliesNothing' ./internal/fanout/scan/
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go

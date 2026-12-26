@@ -17,7 +17,6 @@ func TestAFailedMarksOnReadHoldsOnlyMarkActs(t *testing.T) {
 	t.Parallel()
 
 	t.Run("wake-key missing: copies and checkpoints go on, the mark waits, planted_key reads 1", func(t *testing.T) {
-		t.Parallel()
 		// marks-reconciled names both identities, as the never-on settle leaves it, so only the
 		// failed read's hold stands between the mark and its answer.
 		w := startZeroWorld(t, zeroOptions{marks: true, ends: true, reconciled: true, object: http.StatusForbidden})
@@ -45,9 +44,11 @@ func TestAFailedMarksOnReadHoldsOnlyMarkActs(t *testing.T) {
 		}
 		awaitPlanted(t, r.Partition, "planted_key cleared once wake-key reads")
 	})
+}
 
+func TestAFailedMarksOnReadHoldsOnlyMarkActsWhileWakeKeyReads(t *testing.T) {
+	t.Parallel()
 	t.Run("wake-key read: a failed read holds nothing", func(t *testing.T) {
-		t.Parallel()
 		w := startZeroWorld(t, zeroOptions{marks: true, wake: true, ends: true, reconciled: true, object: http.StatusForbidden})
 		sid := w.sessionIn(t, "ses_failed_read_keyed", 0)
 		w.owned(t, sid, ctxN(1), 1)

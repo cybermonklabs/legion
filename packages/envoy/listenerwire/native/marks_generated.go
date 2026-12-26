@@ -11,7 +11,7 @@ const MarkWireVersion = 1
 
 // MarkWireTypes is every type of the mark's records, by name, each a table of the shared vectors.
 // Generated from MARK_WIRE_TYPES.
-var MarkWireTypes = []string{"MarkSource", "MarkRecord", "MarkEnd", "EndAnswered", "LaneMessage", "MarkCopy", "MarkHeld", "Held", "IdentityRecord", "FanoutIdentityRecord", "MarksReconciled", "ReconcileGen", "FanoutFence", "WakeKeyValue", "MarksRepairPartition", "MarksRepair", "MoveBackRequest", "MoveBackReply"}
+var MarkWireTypes = []string{"MarkSource", "MarkRecord", "MarkEnd", "EndAnswered", "LaneMessage", "MarkCopy", "MarkHeld", "Held", "IdentityRecord", "MarksReconciled", "ReconcileGen", "FanoutFence", "WakeKeyValue", "MarksRepairPartition", "MarksRepair", "MoveBackRequest", "MoveBackReply"}
 
 // The cases of an end: (a) and (b), an owner's and an operator's end key, which hold no other;
 // (c), the session's own retirement of the mark's contexts; (m), the move back's retire, neither of
@@ -43,20 +43,14 @@ const (
 // markRefusalReasons is every word of MARK_REFUSAL_REASONS, in its order.
 var markRefusalReasons = []string{MarkRefusalOff, MarkRefusalNotOwner, MarkRefusalFull, MarkRefusalBadPublicationID}
 
-// The words that begin the Nats-Msg-Id of a message fan-out stores on an owner lane, and the kinds
-// of message among them: a re-store is stored as a marked_mail message, and its id takes the word
-// marked_mail_rewake, since its inputs have the form of a copy wake's. Generated from
-// LANE_MSG_ID_KINDS and LANE_MESSAGE_KINDS.
+// The kinds of message fan-out stores on an owner lane, each the first part of its Nats-Msg-Id.
+// Generated from LANE_MESSAGE_KINDS.
 const (
-	LaneKindMarkAnswer       = "mark_answer"
-	LaneKindEndAnswer        = "end_answer"
-	LaneKindMarkedMail       = "marked_mail"
-	LaneKindMarksRestored    = "marks_restored"
-	LaneKindMarkedMailRewake = "marked_mail_rewake"
+	LaneKindMarkAnswer    = "mark_answer"
+	LaneKindEndAnswer     = "end_answer"
+	LaneKindMarkedMail    = "marked_mail"
+	LaneKindMarksRestored = "marks_restored"
 )
-
-// laneMsgIDKinds is every word of LANE_MSG_ID_KINDS, in its order.
-var laneMsgIDKinds = []string{LaneKindMarkAnswer, LaneKindEndAnswer, LaneKindMarkedMail, LaneKindMarksRestored, LaneKindMarkedMailRewake}
 
 // laneMessageKinds is every word of LANE_MESSAGE_KINDS, in its order.
 var laneMessageKinds = []string{LaneKindMarkAnswer, LaneKindEndAnswer, LaneKindMarkedMail, LaneKindMarksRestored}
@@ -164,9 +158,8 @@ const (
 	EndAnsweredMaxBytes          = 165
 	LaneMessageMaxBytes          = 124039
 	MarkHeldMaxBytes             = 412
-	HeldMaxBytes                 = 0
+	HeldMaxBytes                 = 44
 	IdentityRecordMaxBytes       = 80
-	FanoutIdentityRecordMaxBytes = 165
 	MarksReconciledMaxBytes      = 202
 	ReconcileGenMaxBytes         = 45
 	FanoutFenceMaxBytes          = 72
