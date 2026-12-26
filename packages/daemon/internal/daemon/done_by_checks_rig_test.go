@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -1138,13 +1140,13 @@ func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {
 	return shown.Status, err
 }
 
-func (r *doneByChecksRig) controllerNotices(kind string) []listenerPublish {
+func (r *doneByChecksRig) roleNotices(role claim.Token, kind string) []listenerPublish {
 	r.t.Helper()
 	var got []listenerPublish
-	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
+	for _, published := range r.notices.acceptedOn(notify.RoleTopicPrefix + string(role)) {
 		var payload record.Notice
 		if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-			r.t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
+			r.t.Fatalf("decode the notice %q: %v", published.Payload, err)
 		}
 		if string(payload.Kind) == kind {
 			published.Payload = payload.Reason
@@ -1298,8 +1300,78 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 			t.Logf("github stand-in: %s %s %s answered %d", standInCaller(r), r.Method, r.URL.RequestURI(), answered.status)
 		}
 	}
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: handle})
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: guardWorkflowMetadata(repo, handle, func(r *http.Request) {
+		t.Errorf("the daemon read workflow metadata: %s", r.URL.RequestURI())
+	})})
 	return g
+}
+
+func guardWorkflowMetadata(repo string, next http.HandlerFunc, report func(*http.Request)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repo+"/actions/workflows/") &&
+			r.Header.Get("Authorization") != "Bearer "+doneByChecksAppToken {
+			report(r)
+			http.NotFound(w, r)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func TestTheWorkflowMetadataGuardRejectsTheMergedChildDaemonsCredentials(t *testing.T) {
+	t.Parallel()
+	const repo = "/repos/acme/widgets"
+	const workflow = repo + "/actions/workflows/.github%2Fworkflows%2Fdeploy.yaml"
+	mux := http.NewServeMux()
+	newRigGitHubCore(t, doneByChecksBaseCommit).registerRoutes(mux, repo)
+	minted := httptest.NewRecorder()
+	mux.ServeHTTP(minted, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/app/installations/77/access_tokens", nil))
+	var dispatch struct{ Token string }
+	if err := json.Unmarshal(minted.Body.Bytes(), &dispatch); minted.Code != http.StatusCreated || err != nil || dispatch.Token == "" {
+		t.Fatalf("mint the Dispatch fixture credential: HTTP %d, %v", minted.Code, err)
+	}
+	implement, err := (outboxTokens{}).Token(t.Context(), appauth.Implement, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := (outboxTokens{}).ReadToken(t.Context(), appauth.Implement, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, path, token string
+		status, reports   int
+	}{
+		{"Dispatch workflow read", workflow, dispatch.Token, http.StatusOK, 0},
+		{"merged-child daemon token", workflow, implement.Token, http.StatusNotFound, 1},
+		{"merged-child daemon read token", workflow, read.Token, http.StatusNotFound, 1},
+		{"workflow rig daemon token", workflow, workflowAppToken, http.StatusNotFound, 1},
+		{"daemon installation read", repo + "/installation", implement.Token, http.StatusOK, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reports int
+			handler := guardWorkflowMetadata(repo, mux.ServeHTTP, func(*http.Request) { reports++ })
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+			request.Header.Set("Authorization", "Bearer "+tc.token)
+			reply := httptest.NewRecorder()
+			handler.ServeHTTP(reply, request)
+			if reply.Code != tc.status || reports != tc.reports {
+				t.Fatalf("GET %s returned HTTP %d with %d guard reports, want HTTP %d with %d reports",
+					tc.path, reply.Code, reports, tc.status, tc.reports)
+			}
+			if tc.status == http.StatusOK && tc.path == workflow {
+				var meta struct {
+					ID    int    `json:"id"`
+					Path  string `json:"path"`
+					State string `json:"state"`
+				}
+				if err := json.Unmarshal(reply.Body.Bytes(), &meta); err != nil ||
+					meta.ID <= 0 || meta.Path != ".github/workflows/deploy.yaml" || meta.State != "active" {
+					t.Fatalf("Dispatch did not get the shared workflow response: %v, %s", err, reply.Body)
+				}
+			}
+		})
+	}
 }
 
 type doneByChecksStatus struct {

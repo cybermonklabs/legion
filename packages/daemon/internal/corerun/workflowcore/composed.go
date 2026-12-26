@@ -298,11 +298,10 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if found {
 			text += " Its start failed: " + strings.TrimSuffix(startError, ".") + "."
 		}
-		message, alert := record.ObligationAlert(text, *ref)
-		if err := c.Core.flow.Enqueue(ctx, tx, subject, message); err != nil {
+		if err := c.Core.flow.Enqueue(ctx, tx, subject, record.MessagePost{Body: text}); err != nil {
 			return fmt.Errorf("write the alert point of %s %s episode %d on its issue: %w", ref.Kind, ref.Subject, ref.Episode, err)
 		}
-		return c.Core.flow.Enqueue(ctx, tx, subject, alert)
+		return nil
 	case composed.OutageJoin:
 		startError, found, err := c.startErrorOf(ctx, tx, project, subject, ref)
 		if err != nil {

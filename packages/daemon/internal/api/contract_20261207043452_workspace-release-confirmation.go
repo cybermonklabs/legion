@@ -33,13 +33,14 @@ package api
 // either): each observation with `podUid`, `operation`, `evidence`, `observedAt`, the newest later
 // read of the same pod that found no reader again, `lastReadAt` and `lastEvidence` (each absent
 // until a second read of the pod found no reader), and the record of each notice,
-// `architectNotice` and `controllerNotice` (`outboxId`, `queued`, `attempts`, `lastError`,
-// `nextAt`, `outcome`, `deliveredAt`), and each confirmation with `id`, `podUid`, `caller` (a
-// pause's actor view), `confirmedBy`, `source`, `reason`, `confirmedAt`, `startedRow`,
-// `turnStart`, `usedAt` and `usedAct`, newest first. `usedAt` and `usedAct` are the last act the
-// confirmation let through, recorded at that act's decision: they do not say that the act took the
-// pod. No word of them is an enumerated field: no plugin code reads them (`LEGION_ANSWER_READS`),
-// so a reader takes each member as optional and a word a later daemon adds is read rather than
+// `architectNotice` and, only where an earlier release queued one, `controllerNotice` (`outboxId`,
+// `queued`, `attempts`, `lastError`, `nextAt`, `outcome`, `deliveredAt`), and each confirmation
+// with `id`, `podUid`, `caller` (a pause's actor view), `confirmedBy`, `source`, `reason`,
+// `confirmedAt`, `startedRow`, `turnStart`, `usedAt` and `usedAct`, newest first. `usedAt` and
+// `usedAct` are the last act the confirmation let through, recorded at that act's decision: they
+// do not say that the act took the pod. No word of them is an enumerated field: no plugin code
+// reads them (`LEGION_ANSWER_READS`), so a reader takes each member as optional and a word a later
+// daemon adds is read rather than
 // refused. The operator's route answers the same body to the `legion` command, which no plugin
 // parses. `GET /legion/v1/issues/pod-release-records?issue=`
 // (the read policy of `GET /legion/v1/state`: it authenticates nobody) and `GET

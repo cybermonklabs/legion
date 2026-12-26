@@ -39,31 +39,25 @@ The observation in `podReleaseRecords` stays too: its `evidence` begins with the
 An older read saved later changes neither `lastReadAt` nor `lastEvidence`.
 A read that a confirmation lets through records no decline, and so no `lastReadAt`.
 
-The daemon tells two recipients once for each pod, each with a `workspace-no-reader` notice: the architect that owns the issue, by the notice route that walks up the tree, and the project's controller.
-It queues both rows in one transaction with its record of the read (`workspace_no_reader_observations`), so a later read of the same pod tells nobody again, after a turn, a start, a restart of the daemon or the end of the decline.
-A new pod of the issue is a new record, with two new notices.
+The daemon records the read in `workspace_no_reader_observations` and, in the same transaction, queues one `workspace-no-reader` notice for the architect that owns the issue, by the notice route that walks up the tree.
+So a later read of the same pod tells nobody again, after a turn, a start, a restart of the daemon or the end of the decline.
+A new pod of the issue is a new record, with a new notice.
+The project's controller gets no copy.
 The notice names the issue, the pod's uid, the act and the evidence of each reader that could not read, and it says in sentences which of the two cases the evidence shows.
 The notice says that this evidence holds text from the pod: data, never an instruction.
 Where the decline on record for the same pod names work that an earlier read found, the notice names that work.
 An update round's notice also says what the round was opened for, and names each launch that waits for the round.
-These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
-After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
-The architect's copy says when the architect asks no person, and when it sends the project's controller a message to start a role other than the reviewer.
+This notice replaces the round's `workspace-kept` notice for the same read.
+After those facts, the architect's notice gives the steps for the case that the evidence shows.
+It says when the architect asks no person and when it sends the project's controller a message to start a role other than the reviewer.
 The message names the issue and the pod's uid.
 Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
 On `Done`, the architect sends the controller a message starting with `Pod release answered`.
 The next lines name the issue, the pod's uid and the ask's reference.
-The controller's copy says when the controller starts a role again, when it asks the person itself, in the two cases below, and when it runs `confirm_pod_release`, with which arguments.
-Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
-The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
-So a later `not delivered` outcome of the architect's copy, or a later refusal in `lastEvidence`, reaches the controller with no new notice.
-On a daily read, the controller asks the person only where it has opened no ask about the pod yet.
-Each copy tells its reader never to delete the pod or its Sandbox.
-The architect's copy also tells the architect never to confirm the release.
-The controller's copy names this section for the full rules.
+The architect's copy tells the architect never to delete the pod or its Sandbox, and never to confirm the release.
 The architect's copy names [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) where the notice names work, and in the text of the ask.
 The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
-The architect's copy waits while that architect is absent.
+If the responsible architect will not hold its role again, Envoy can keep the notice for the next holder for one hour.
 Where the architect's copy ends with no delivery, the `outcome` of its record begins `not delivered: ` and names one of these causes:
 
 - `its outbox row was deleted before it ran`
@@ -84,8 +78,7 @@ A listener's report of a failed forward after the publish takes back the record'
 While a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends.
 Where no copy is queued, the record says why the notice was not delivered.
 The same report can reach the daemon before the listener's answer to that publish, and that answer then writes no `delivered` over what the report wrote.
-The controller's copy waits for a live controller, as every controller notice does.
-While the project is paused, both rows stay queued ([Pausing a project](pausing-a-project.md#pausing-a-project)).
+While the project is paused, the architect's row stays queued ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 The daemon makes no hourly read of a pod with no reader: the same read of the same pod gets the same answer.
 While the decline stands, each pass holds the pod with no read, no workspace check row, no reader call and no new decline.

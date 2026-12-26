@@ -76,9 +76,9 @@ func answerEvent(id, seq int64) outdatedEvent {
 	}}
 }
 
-func sessionLabelled(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+func personLabelled(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	if issue.LabelledTriageRoot() {
-		issue.LabelSetter = "session"
+		issue.LabelSetter = "user"
 	}
 	return issue, nil
 }
@@ -277,10 +277,10 @@ func (r *outdatedRig) copied() string {
 	return fmt.Sprintf("%s applied %d claim %q", status, applied, claim)
 }
 
-func (r *outdatedRig) controllerNoticeQueued() bool {
+func (r *outdatedRig) personHandoverPending() bool {
 	var queued bool
-	r.in("the controller notices of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
-		queued, err = r.records.OutboxQueued(ctx, tx, outdatedIssue, record.OutboxKindControllerNotice)
+	r.in("the queued handover of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
+		queued, err = r.records.PersonHandoverPending(ctx, tx, outdatedIssue)
 		return err
 	})
 	return queued
@@ -305,13 +305,24 @@ func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesN
 	}
 }
 
-func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoTriageNotice(t *testing.T) {
+// The daemon prepares a labelled triage root as delivered rather than replacing it with the
+// current view. A person's label on a current triage root queues a change to todo. If the backlog
+// event has already applied, admission must not queue that change from the older triage event.
+func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoHandover(t *testing.T) {
 	t.Parallel()
-	r := runOutdatedPrepared(t, sessionLabelled,
-		[]outdatedEvent{issueEvent(61, 1, "issue.created", "triage").behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
+	triage := issueEvent(61, 1, "issue.created", "triage")
+	t.Run("without a newer applied event", func(t *testing.T) {
+		r := runOutdatedPrepared(t, personLabelled, []outdatedEvent{triage})
+		if !r.personHandoverPending() {
+			t.Fatal("a person's label on the current triage root did not queue a change to todo")
+		}
+	})
 
-	if r.controllerNoticeQueued() {
-		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the park at 2", outdatedIssue)
+	r := runOutdatedPrepared(t, personLabelled,
+		[]outdatedEvent{triage.behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
+
+	if r.personHandoverPending() {
+		t.Errorf("admission queued a change to todo for %s from the triage event at 1 after the backlog event at 2 applied", outdatedIssue)
 	}
 	if got := r.recordOf(); got != nil {
 		t.Errorf("%s is recorded at sequence %d, want it unrecorded", outdatedIssue, got.LastDispatchSeq)

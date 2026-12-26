@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"testing"
 	"time"
 
@@ -23,6 +22,15 @@ import (
 func TestARunOfProviderErrorsSendsTheControllerNoNotice(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
+	t.Run("control", func(t *testing.T) {
+		pool, w := providerErrorsRig(t)
+		enqueueOutbox(t, pool, w.records, mustOutboxRow(t, "LEGION-1", record.Notice{
+			Kind: record.ProviderErrorsNotice, Role: claim.RoleImplementer, Reason: reason,
+		}, time.Now()))
+		if got := providerErrorsRows(t, pool); len(got) != 1 {
+			t.Fatalf("outage notice control had %d rows, want one", len(got))
+		}
+	})
 	for _, tc := range []struct {
 		name  string
 		token claim.Token
@@ -38,14 +46,11 @@ func TestARunOfProviderErrorsSendsTheControllerNoNotice(t *testing.T) {
 			pool, w := providerErrorsRig(t)
 			w.providerErrorRunReached(supervise.Claim{Token: tc.token, Project: "legion", Tree: "LEGION-1", Issue: tc.issue,
 				Role: tc.role, Generation: 1, ProviderErrorRun: 6}, reason)
-			testwait.Eventually(t, "the architect's provider-errors notice to commit", func() bool {
-				return len(providerErrorsRows(t, pool, record.OutboxKindNotice)) == 1
-			})
-			got := providerErrorsRows(t, pool, "")
-			want := []record.OutboxPayload{record.Notice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: reason}}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("the run of %s queued %+v, want the architect's notice alone, naming no claim, %+v: a provider outage sends the controller no notice",
-					tc.token, got, want)
+			if testwait.Holds(time.Second, 10*time.Millisecond, func() bool {
+				return len(providerErrorsRows(t, pool)) != 0
+			}) {
+				t.Fatalf("the run of %s queued %+v; want no provider-outage notice to either role",
+					tc.token, providerErrorsRows(t, pool))
 			}
 		})
 	}
@@ -81,12 +86,12 @@ func providerErrorsRig(t *testing.T) (*store.Pool, *workflowRuntime) {
 		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
 }
 
-func providerErrorsRows(t *testing.T, pool *store.Pool, kind record.OutboxKind) []record.OutboxPayload {
+func providerErrorsRows(t *testing.T, pool *store.Pool) []record.OutboxPayload {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := pool.Query(ctx, `select id, kind, issue, payload from outbox
-		where kind in ($1, $2) and ($3 = '' or kind = $3) and payload->>'kind' = $4 order by id`,
-		string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice), string(kind), string(record.ProviderErrorsNotice))
+		where kind in ('notice', 'controller_notice') and payload->>'kind' = $1 order by id`,
+		record.ProviderErrorsNotice)
 	if err != nil {
 		t.Fatalf("read the outbox: %v", err)
 	}

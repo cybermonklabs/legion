@@ -595,8 +595,9 @@ func (r *rig) acts(id composed.ID) acts {
 			a.owner++
 		}
 	}
-	for _, n := range payloads[record.ControllerNotice](r, record.OutboxKindControllerNotice) {
-		if n.Kind == record.CoreObligationAlertNotice && names(n.Obligation) {
+	prefix := fmt.Sprintf("Obligation %s %s episode %d remains open at its alert point;", ref.Kind, ref.Subject, ref.Episode)
+	for _, n := range payloads[record.MessagePost](r, record.OutboxKindDispatchMessage) {
+		if strings.HasPrefix(n.Body, prefix) {
 			a.alert++
 		}
 	}

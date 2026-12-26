@@ -149,16 +149,22 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 		}
 		return engine.Apply(ctx, tx, fact)
 	})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{
-			Key: "LEGION-300", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Title: "edge", Tree: "LEGION-300", Phase: phase.Admitted,
-			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-		})
-
-	}); err != nil {
-		t.Fatalf("seed root: %v", err)
-	}
 	repo := "acme/widgets"
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{
+			Key: "LEGION-300", Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Project: "LEGION", Title: "edge", Tree: "LEGION-300", Phase: phase.Admitted,
+			Generation: 1, Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+		}); err != nil {
+			return err
+		}
+		return recordtest.WriteIssue(ctx, tx, records, record.Issue{
+			Key: pinned, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Project: "LEGION", Title: "pinned event", Tree: pinned,
+			Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B", LastDispatchSeq: 1,
+		})
+	}); err != nil {
+		t.Fatalf("seed the held root and the pinned event's issue: %v", err)
+	}
 	ack, err := js.Publish(ctx, "notifications.dispatch.issue."+pinned+".issue.updated",
 		events.shelve(t, retainedIssueEnvelope(t, pinned, 401, 3, "todo", map[string]string{"kind": "user", "id": "a-person"}, &repo)))
 	if err != nil {

@@ -17,9 +17,17 @@ func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	openRunningTree(t, st)
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil || !told {
-		t.Fatalf("the read of pod-a = %t, %v; want its notices queued", told, err)
+		t.Fatalf("the read of pod-a = %t, %v; want its architect's notice queued", told, err)
+	}
+	architectRow := releaseRecordsOf(t, st).Observations[0].Architect.OutboxID
+	if _, err := st.Pool().Exec(ctx, `update workspace_no_reader_observations set controller_outbox_id = $2 where architect_outbox_id = $1`,
+		architectRow, architectRow+1000); err != nil {
+		t.Fatalf("name the controller's row of an earlier release in the record of pod-a: %v", err)
 	}
 	ids := releaseRecordsOf(t, st).Observations[0]
+	if ids.Controller.OutboxID != architectRow+1000 {
+		t.Fatalf("the record of pod-a names the controller's row %d, want the earlier release's %d", ids.Controller.OutboxID, architectRow+1000)
+	}
 	reopen := func(row int64) (bool, error) {
 		var reopened bool
 		err := TransactScoped(ctx, st.Pool(), "reopen", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {

@@ -955,6 +955,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 //nolint:paralleltest // its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -1266,6 +1267,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-208")
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -1460,6 +1462,7 @@ func TestConsumeDeduplicatesOneEventAcrossDeliveries(t *testing.T) {
 func TestConsumeNaksRollbackAndAppliesRedeliveryOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -2249,7 +2252,7 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			createWrites(t, pool)
-			recordPullRequest(t, pool, "LEGION-208", 42)
+			recordPullRequest(t, pool, "CAPTURE-208", 42)
 			js, _ := testJetStream(t)
 			logs := &lockedBuffer{}
 			spec := consumerSpec(logs)

@@ -168,8 +168,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Errorf("ReplacePod called %+v, want no replacement through a process: none runs in the pod", calls)
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round its replacement by issue ended", notices)
+			if stalls := rig.stalls(); len(stalls) != 0 {
+				t.Errorf("the stall was logged %+v of a round its replacement by issue ended", stalls)
 			}
 
 			rig.tick()
@@ -231,6 +231,8 @@ func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 		t.Fatalf("the launch replaced %+v, want the round's pod %s once", replaced, podUpdatePod)
 	}
 }
+
+const launchKeptLine = "supervise: a launch goes into the pod of an update round that keeps its pod"
 
 func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 	t.Parallel()
@@ -514,8 +516,8 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 					t.Errorf("the %s records pod %q after the round's end, want the pod %s it was launched into", role, podOf(c.Locator), pods[i])
 				}
 			}
-			if notices := rig.notices(); len(notices) != 0 {
-				t.Errorf("the controller was told %+v of a round the replacement ended", notices)
+			if stalls := rig.stalls(); len(stalls) != 0 {
+				t.Errorf("the stall was logged %+v of a round the replacement ended", stalls)
 			}
 		})
 	}

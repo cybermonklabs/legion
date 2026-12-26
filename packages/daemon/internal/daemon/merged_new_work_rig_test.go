@@ -364,23 +364,6 @@ func (r *mnwRig) delivered(kind string) []markedNotice {
 	return notices
 }
 
-func (r *mnwRig) retained(key string) markedNotice {
-	r.t.Helper()
-	id, createdAt, ok := record.ParseOutboxKey(key)
-	if !ok || createdAt.IsZero() {
-		r.t.Fatalf("the key %q of a delivered notice names no outbox row and its created_at", key)
-	}
-	kept, found, err := store.PublishedControllerNotice(r.ctx, r.pool, mnwProject, id, key, r.clock())
-	if err != nil || !found {
-		r.t.Fatalf("the notice kept for outbox row %d = found %t, %v; want the one published", id, found, err)
-	}
-	var notice markedNotice
-	if err := json.Unmarshal(kept.Payload, &notice); err != nil {
-		r.t.Fatalf("decode the notice %q kept for outbox row %d: %v", kept.Payload, id, err)
-	}
-	return notice
-}
-
 func (r *mnwRig) noticed(key, kind string) int {
 	r.t.Helper()
 	var count int

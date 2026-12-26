@@ -195,23 +195,11 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 }
 
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+	if c.Issue == "" || !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
-		defer cancel()
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-			if err != nil {
-				return err
-			}
-			return w.records.Enqueue(ctx, tx, row)
-		}); err != nil {
-			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
-		}
-	}()
+	w.log.Error("supervise: a root architect's turns keep ending in a provider error",
+		"issue", c.Issue, "tree", c.Tree, "claim", c.Token, "launch", c.Generation, "reason", reason)
 }
 
 func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {

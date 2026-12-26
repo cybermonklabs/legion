@@ -229,8 +229,10 @@ func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payloa
 	if !saved {
 		return fmt.Errorf("save the merge read of %s: %w", row.Issue, record.ErrOutboxLeaseLost)
 	}
-	if progress.State != "" {
-		r.tellMergeUnread(ctx, row, payload, progress)
+	if progress.State != "" && payload.ToldAt.IsZero() {
+		if err := r.tellMergeUnread(ctx, row, payload); err != nil {
+			return err
+		}
 	}
 	switch {
 	case progress.State != "":
@@ -241,14 +243,12 @@ func (r *outbox) saveMergeRead(ctx context.Context, row record.OutboxRow, payloa
 	return wait.Until(now.Add(mergeReadTurnGap), fmt.Sprintf("the merge read of %s goes on at its next turn", row.Issue))
 }
 
-func (r *outbox) tellMergeUnread(ctx context.Context, row record.OutboxRow, leased record.MergeRead, progress record.MergeReadProgress) {
-	if leased.Progress.State != "" {
-		return
+func (r *outbox) tellMergeUnread(ctx context.Context, row record.OutboxRow, leased record.MergeRead) error {
+	fact := intake.MergeUnread{Issue: leased.Issue, Generation: leased.Generation, ReadID: row.ID}
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-unread:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
+		return fmt.Errorf("report the unread merge of %s: %w", row.Issue, err)
 	}
-	fact := intake.MergeUnread{Issue: leased.Issue, Generation: leased.Generation, Cause: workflow.MergeUnreadCause(progress)}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-unread:%s:%d:%d", row.Issue, row.ID, progress.Attempts), fact, r.handlers...); err != nil {
-		r.log.Error("outbox merge read could not tell that it found no merge; the daily turn tells it", "row", row.ID, "issue", row.Issue, "error", err)
-	}
+	return nil
 }
 
 func checkpointMergeRead(ctx context.Context, transact func(context.Context, func(context.Context, pgx.Tx) error) error, row record.OutboxRow,

@@ -41,17 +41,15 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 	rig.notice = record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
 	architect := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
-	controller := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, rig.clock)
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: rig.clock, Role: claim.RoleArchitect,
 		Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
-		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}}); err != nil || !told {
+		t.Fatalf("record the read of pod-a = %t, %v; want its architect's notice queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
-		t.Fatalf("read when the two rows are due: %v", err)
+		t.Fatalf("read when the architect's row is due: %v", err)
 	}
 	rig.clock = rig.clock.UTC()
 	return rig
@@ -118,7 +116,7 @@ func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	stoppedOutcome := "not delivered: its architect stopped with its finished tree"
+	const retainedOutcome = "retained by Envoy for its architect's next holder"
 	spentOutcome := func(reason string) string {
 		return fmt.Sprintf("not delivered: the listener could not forward it (%s), and it was sent again the most times a notice is", reason)
 	}
@@ -161,17 +159,40 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 	})
 
 	t.Run("a_failed_forward_report_to_an_architect_stopped_with_its_finished_tree", func(t *testing.T) {
-		rig := newNoReaderReholdRig(t, true, &holderPublisher{})
+		publisher := &holderPublisher{keeps: true}
+		rig := newNoReaderReholdRig(t, true, publisher)
 		if err := rig.runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the architect's row: %v", err)
 		}
 		rig.wantOutcome(t, "after the publish", store.NoReaderDelivered, rig.clock)
 		rig.stopArchitect(t)
-		if err := rig.runner.rehold(ctx, rig.report(t, "evt-failed", 0)); err != nil {
-			t.Fatalf("rehold: %v", err)
+		publisher.setAbsent(architectTopic(t, "LEGION-1"))
+		_, delivered := publisher.snapshot()
+		if len(delivered) != 1 {
+			t.Fatalf("first publications = %+v, want the live architect's one notice", delivered)
 		}
+		first := delivered[0]
+		report := laneReport{"evt-failed", "delivery_failed", first.topic,
+			"workspace-no-reader on LEGION-1", rig.notice, first.key, "ses_arch"}
+		for _, event := range []string{"evt-failed", "evt-again"} {
+			report.eventID = event
+			if err := rig.runner.rehold(ctx, report.envelope(t)); err != nil {
+				t.Fatalf("rehold: %v", err)
+			}
+		}
+		if copies := rig.copies(t); copies != 1 {
+			t.Fatalf("copies after duplicate reports = %d, want one", copies)
+		}
+		rig.wantOutcome(t, "while the copy waits", "", time.Time{})
+		rig.clock = rig.clock.Add(noticeReholdDelays[0])
+		if err := rig.runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run the copy: %v", err)
+		}
+		want := rig.notice
+		want.Resends = 1
+		requireOneKeptNoReaderNotice(t, publisher, first.key, want, 1)
 		noCopy(t, rig)
-		rig.wantOutcome(t, "after the report", stoppedOutcome, time.Time{})
+		rig.wantOutcome(t, "after Envoy keeps the copy, before a holder takes it", retainedOutcome, time.Time{})
 	})
 
 	t.Run("a_late_report_of_a_publish_whose_copy_was_delivered", func(t *testing.T) {
@@ -229,15 +250,46 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 	})
 
 	t.Run("a_receipt_timeout_to_an_architect_stopped_with_its_finished_tree", func(t *testing.T) {
-		rig := newNoReaderReholdRig(t, true, &outboxPublisher{})
+		publisher := &holderPublisher{keeps: true}
+		rig := newNoReaderReholdRig(t, true, publisher)
 		rig.stopArchitect(t)
+		publisher.setAbsent(architectTopic(t, "LEGION-1"))
 		row := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
 		row.ID = rig.row
 		if err := rig.runner.noticeAnswered(ctx, row, rig.notice, treeSnapshot{}, mustClaimToken(t, "LEGION-1", claim.RoleArchitect),
 			confirmedAnswer(notify.ReasonReceiptTimeout, "ses_arch")); err != nil {
 			t.Fatalf("answer the publish: %v", err)
 		}
-		noCopy(t, rig)
-		rig.wantOutcome(t, "after the answer", stoppedOutcome, time.Time{})
+		if copies := rig.copies(t); copies != 1 {
+			t.Fatalf("copies after the receipt timeout = %d, want one", copies)
+		}
+		rig.wantOutcome(t, "while the copy waits", "", time.Time{})
 	})
+
+	t.Run("the_first_send_when_the_architect_already_stopped", func(t *testing.T) {
+		publisher := &holderPublisher{keeps: true}
+		rig := newNoReaderReholdRig(t, true, publisher)
+		rig.stopArchitect(t)
+		publisher.setAbsent(architectTopic(t, "LEGION-1"))
+		var createdAt time.Time
+		if err := rig.pool.QueryRow(ctx, `select created_at from outbox where id = $1`, rig.row).Scan(&createdAt); err != nil {
+			t.Fatalf("read the original workspace notice: %v", err)
+		}
+		if err := rig.runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run the original workspace notice: %v", err)
+		}
+		requireOneKeptNoReaderNotice(t, publisher, record.OutboxPublishKey(rig.row, createdAt), rig.notice, 0)
+		noCopy(t, rig)
+		rig.wantOutcome(t, "after Envoy keeps the notice, before a holder takes it", retainedOutcome, time.Time{})
+	})
+}
+
+func requireOneKeptNoReaderNotice(t *testing.T, publisher *holderPublisher, key string, want record.Notice, wantLive int) {
+	t.Helper()
+	_, delivered := publisher.snapshot()
+	kept := publisher.keptCopies()
+	if len(delivered) != wantLive || len(kept) != 1 {
+		t.Fatalf("live publications = %+v, retained = %+v; want %d live and one retained", delivered, kept, wantLive)
+	}
+	requireRetainedNoticePayload(t, kept[0], architectTopic(t, "LEGION-1"), key, want)
 }

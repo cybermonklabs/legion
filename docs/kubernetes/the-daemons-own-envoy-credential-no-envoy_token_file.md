@@ -38,6 +38,9 @@ The secrets broker grants that status only to a daemon's own `BROKER_EXCHANGE_AC
 The secrets broker gives a session that opens `legion-daemon:` only as the fixed session of an entry, which the broker reserves for that entry's own account from its start.
 It refuses such a name in every request that names its own session, and in every pod-session registration (`DaemonNamed`, `packages/envoy/internal/cipher/exchange/exchange.go`).
 A token without the status gets only what any other session's token gets, whatever its session, scope and projects: a self-named `legion-daemon:<P>` token that an older broker minted, and the token of an entry that fixes such a session and is not a daemon's own account entry, such as a Google machine's.
+For a retained publish to a role in its own project, the daemon uses its broker token and names its own session as the sender.
+If the role is vacant, the listener keeps the notice for its next holder for up to one hour.
+The shared bearer cannot request that keep time.
 The daemon's own token may make the daemon's clean stop of another session's registration, a `DELETE /v1/sessions/<session>` that names `if_not_registered_after`, so a role whose process ended is still `gone` at once.
 The stop's moment is the daemon's own clock when the process ended, and the listener takes it only up to five minutes past its own clock (`daemonCleanStopSkew`), which catches a daemon whose clock runs well ahead.
 That bound does not narrow what the token can do: a stop dated at the listener's now removes every registration written before the request arrives, so a daemon's token can remove the current registration of any session, of any project, as the shared bearer can.

@@ -321,8 +321,8 @@ func TestALiveRoundKeepsAStaleConfirmation(t *testing.T) {
 		}
 		out = readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
-		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-			t.Fatalf("workspace-no-reader rows = %d, want the first pair alone", queued)
+		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 1 {
+			t.Fatalf("workspace-no-reader rows = %d, want the first architect's notice alone", queued)
 		}
 		wantUnused(t, rig.st, podUpdateIssue, stale.ID)
 	})

@@ -889,10 +889,10 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 			if parked && !check.Last {
 				next += " While the issue is parked no look starts, and the next one waits for its resume."
 			}
-			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
+			notice := record.Notice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
 				Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
 					check.Repo, check.Number, check.Issue, fact.Cause, next)}
-			if err := e.enqueue(ctx, tx, check.Issue, notice); err != nil {
+			if err := e.notice(ctx, tx, check.Issue, notice); err != nil {
 				return intake.Result{}, err
 			}
 		}

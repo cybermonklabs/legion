@@ -160,8 +160,9 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 const listenerCredentialLine = "legion daemon's Envoy listener credential"
 
 type listenerCredential struct {
-	bearer    string
-	transport http.RoundTripper
+	bearer        string
+	transport     http.RoundTripper
+	daemonSession string
 }
 
 func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken string, brokerClient *cipherclient.Client, log *slog.Logger) (listenerCredential, error) {
@@ -172,7 +173,10 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	if err != nil {
 		return listenerCredential{}, err
 	}
-	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
+	credential := listenerCredential{
+		transport:     cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport),
+		daemonSession: dispatch.DaemonSession(cfg.Project),
+	}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
@@ -206,7 +210,7 @@ func listenerUnanswered(err error) bool {
 
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithTransport(envoyURL, c.transport)
+		return notify.NewWithTransport(envoyURL, c.transport, c.daemonSession)
 	}
 	return notify.New(envoyURL, c.bearer)
 }

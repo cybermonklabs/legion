@@ -1,104 +1,38 @@
 package daemon
 
 import (
-	"context"
-	"encoding/json"
-	"log/slog"
-	"sync"
+	"net/http"
 	"testing"
-	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
+func TestAGoneKeptReviewRetainsItsEventWithoutAddressingANotice(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	ctx := context.Background()
-	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	defer st.Close()
-	token, err := claim.ProjectToken("CAPTURE")
-	if err != nil {
-		t.Fatal(err)
-	}
-	generation, err := st.MintController(ctx, token, []byte("capability"))
-	if err != nil {
-		t.Fatalf("mint the controller capability: %v", err)
-	}
-	if ok, err := st.RegisterController(ctx, token, generation, "ses-controller", []byte("secret"), time.Now(), 0); err != nil || !ok {
-		t.Fatalf("register the controller = %t, %v", ok, err)
-	}
+	b := newReplayBoot(t)
+	r := b.row(replayRowSpec{name: "gone-review-no-notice", at: phase.Reviewing, reviewer: true})
+	b.boot(nil)
+	r.runs(t)
 
-	review, err := json.Marshal(intake.PullRequestReview{Repo: "acme/widgets", Number: 86, ID: 901, State: "approved", Author: "legion-review[bot]",
-		BodyTruncated: true, Body: "approved"})
-	if err != nil {
-		t.Fatal(err)
+	review := r.publishKind("review", "")
+	r.awaitMark("github", review)
+	if kept := r.kept(); len(kept) != 1 || kept[0] != "review" {
+		t.Fatalf("kept facts before opening the pull request = %v, want the review", kept)
 	}
-	var id int64
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: "CAPTURE", Repo: "acme/widgets", Number: 86, Kind: "review",
-			Source: "github", EventID: "review-86-gone", StreamCreated: time.Now().Add(-time.Hour), StreamSeq: 5, Fact: review, KeptAt: time.Now()},
-			record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-github", Subject: "notifications.github.acme.widgets.pr.86.review",
-				StreamSeq: 5, StoredAt: time.Now().Add(-time.Minute), Payload: []byte(`{"kind":"review"}`)}); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `select id from kept_pull_request_facts where event_id = 'review-86-gone'`).Scan(&id)
-	}); err != nil {
-		t.Fatalf("keep the review: %v", err)
+	r.pull.failPermission(http.StatusGone)
+	opened := r.publishKind("opened", "")
+	r.awaitMark("github", opened)
+	r.awaitRecorded("the pull request recorded after GitHub reported the kept review gone")
+	given := r.giveUpOf(review)
+	stored := r.storedMessage(review)
+	if given.reason != string(record.GiveUpGone) || !given.open || given.subject != stored.Subject || string(given.payload) != string(stored.Data) {
+		t.Fatalf("the give-up = %+v, want the gone review's original event", given)
 	}
-
-	committed := func() (giveUps, notices int) {
-		if err := pool.QueryRow(ctx, `select (select count(*) from intake_failures where give_up_reason = 'gone'),
-			(select count(*) from outbox where kind = $1)`, string(record.OutboxKindControllerNotice)).Scan(&giveUps, &notices); err != nil {
-			t.Errorf("count the committed give-ups and notices: %v", err)
-		}
-		return giveUps, notices
-	}
-	type wake struct {
-		issue            string
-		kind             record.OutboxKind
-		giveUps, notices int
-	}
-	var mu sync.Mutex
-	var wakes []wake
-	log := slog.New(slog.DiscardHandler)
-	records := projectRecords{Store: record.NewStore(), project: "CAPTURE", log: log, wake: func(issue string, kind record.OutboxKind) {
-		giveUps, notices := committed()
-		mu.Lock()
-		wakes = append(wakes, wake{issue: issue, kind: kind, giveUps: giveUps, notices: notices})
-		mu.Unlock()
-	}}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		given, ok, err := engine.GiveUpGoneReview(ctx, tx, id, "read review 901's body on acme/widgets#86: GitHub answered 404")
-		if err != nil || !ok || given.NoticeID == 0 {
-			t.Errorf("the give-up = %+v, %t, %v, want it given up and counted in a notice", given, ok, err)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if len(wakes) != 0 {
-			t.Errorf("the lane was woken %v before the recording committed, want no wake until then", wakes)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("the recording's transaction: %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(wakes) != 1 || wakes[0] != (wake{issue: "CAPTURE", kind: record.OutboxKindControllerNotice, giveUps: 1, notices: 1}) {
-		t.Fatalf("the lanes woken = %+v, want CAPTURE's controller notices once, with the give-up and its notice committed", wakes)
+	var notices int
+	if err := b.pool.QueryRow(t.Context(), `select count(*) from outbox_written
+		where (kind = 'notice' and payload->>'kind' = 'event-given-up')
+		   or (kind = 'controller_notice' and payload->>'kind' = 'intake-gave-up')`).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("give-up notices = %d, %v; want none for a GitHub delivery naming no recipient", notices, err)
 	}
 }
