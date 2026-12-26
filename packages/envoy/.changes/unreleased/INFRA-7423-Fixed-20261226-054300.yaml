@@ -7,6 +7,8 @@ body: |-
   commit reservations keep locked writers waiting until every
   recording resolves, including reservations transferred from a room load. Clearing a simulated
   delete mark restores the live room-head read, and prune cleanup stays bounded when its caller ends.
+  Cross-build fixtures provision the telemetry reader, and their SQL-outbox census excludes
+  GitHub-rate telemetry without changing the exact comparison of published SQL events.
 time: 2026-12-26T05:43:00Z
 custom:
   Issue: INFRA-7423
