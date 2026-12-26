@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// a40Reply is the A40 load's first model reply as an Anthropic stream: a thinking block and a text
-// block of 32 deltas of 1 KiB each, then a tool call. Up to the end of the text, the second, is
-// what the A40 load's second-stream gate holds each turn at.
 func a40Reply() (events []json.RawMessage, sse []byte, textEnd int) {
 	var b bytes.Buffer
 	send := func(payload map[string]any) {
@@ -50,7 +47,6 @@ func a40Reply() (events []json.RawMessage, sse []byte, textEnd int) {
 	return events, b.Bytes(), textEnd
 }
 
-// countedContent counts the events read into its content blocks.
 type countedContent struct {
 	AnthropicContent
 	read int
@@ -156,7 +152,6 @@ func TestAStreamingAnthropicCallHoldsNoContentBlocks(t *testing.T) {
 			done <- struct{}{}
 		}()
 	}
-	// One call first, so what every call shares is in the heap before it is read.
 	start()
 	<-reached
 	before := heap()
@@ -166,7 +161,6 @@ func TestAStreamingAnthropicCallHoldsNoContentBlocks(t *testing.T) {
 	for range n {
 		<-reached
 	}
-	// The SDK reads the stream after the server wrote it: let it reach the point it waits at.
 	time.Sleep(300 * time.Millisecond)
 	held := float64(heap()-before) / n
 	cancel()

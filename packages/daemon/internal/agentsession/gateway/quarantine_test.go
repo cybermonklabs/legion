@@ -150,7 +150,6 @@ func TestQuarantineDoesNotOverwriteACommittedTurnEnd(t *testing.T) {
 			}
 		}
 	}
-	// Only the state change arrives: the committed turn did not have its own kick.
 	notices <- sessionlog.Notice{Session: sid, StateChanged: true}
 	_, end := p.wait(t)
 	if end.Turn != 1 || end.InputSeq != input {
@@ -158,8 +157,6 @@ func TestQuarantineDoesNotOverwriteACommittedTurnEnd(t *testing.T) {
 	}
 }
 
-// layoutLog is the gateway's log, but its Range shows the event at seq future in body layout 2,
-// as a newer driver stores one, and panics once panicking is set.
 type layoutLog struct {
 	Log
 	future    atomic.Int64
@@ -179,8 +176,6 @@ func (l *layoutLog) Range(ctx context.Context, sid uuid.UUID, from, to int64) ([
 	return evs, err
 }
 
-// streamWithPendingPrompt opens a session through a gateway on layoutLog, sends a prompt and waits
-// until its stream drained and the prompt waits for its turn.
 func streamWithPendingPrompt(t *testing.T) (*rig, *layoutLog, *client, uuid.UUID, *prompt, int64) {
 	t.Helper()
 	var log *layoutLog

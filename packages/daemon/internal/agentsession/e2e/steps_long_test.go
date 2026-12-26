@@ -129,11 +129,6 @@ func checkStepPrefix(t *testing.T, request json.RawMessage, count int) {
 	}
 }
 
-// seedStepPrefix installs the input, open turn and already completed exchanges
-// in one transaction, under a setup span of share of the rig's time. Use the
-// live schemas and event codec: the real driver must replay these rows before it
-// asks the mock model for the next step. Each call's result and output chunk are
-// those the printing command leaves.
 func seedStepPrefix(t *testing.T, r *rig, prompt string, count int, share float64) (uuid.UUID, int64) {
 	t.Helper()
 	s := r.setup(fmt.Sprintf("seed %d completed exchanges", count), share)
@@ -215,8 +210,6 @@ func seedStepPrefix(t *testing.T, r *rig, prompt string, count int, share float6
 	return sid, n
 }
 
-// seedHistoricalExecutor lets the normal trigger check fixture starts in this transaction.
-// The row is never published: the caller deletes it before commit, or rolls back the import.
 func seedHistoricalExecutor(t *testing.T, r *rig, tx pgx.Tx, id, incarnation string) func() {
 	t.Helper()
 	if _, err := tx.Exec(r.ctx, `insert into executors (id, url, token, incarnation, expires_at)
@@ -239,7 +232,6 @@ func (r *rig) waitStepEvent(t *testing.T, sid uuid.UUID, after int64, kind event
 		t.Fatal(err)
 	}
 	defer conn.Close(r.ctx)
-	// The rig's own bound (untilTeardown), not testwait's 30 s margin before the binary's deadline.
 	testwait.WithinPolling(t, testwait.Bounded(t, 5*time.Minute, rigTeardown), testwait.Poll, "the long turn to commit "+string(kind), func() bool {
 		var body []byte
 		err := conn.QueryRow(r.ctx, `select body from events where session_id=$1 and seq>$2 and kind=$3 order by seq limit 1`, sid, after, string(kind)).Scan(&body)

@@ -42,7 +42,6 @@ func TestMaskCanonicalAcrossChunks(t *testing.T) {
 }
 
 func TestMaskBase64Alignments(t *testing.T) {
-	// These bytes produce alphabet-specific characters at all three alignments.
 	const value = "ab\xff\xff\xff/cdef"
 	for _, variant := range []struct {
 		name string
@@ -82,8 +81,6 @@ func TestMaskBase64Alignments(t *testing.T) {
 	}
 }
 
-// referenceMask enumerates matches in the complete input before merging overlaps.
-// A span uses the marker of the earliest, longest match, with ties in form order.
 func referenceMask(in []byte, forms []maskForm) []byte {
 	type span struct {
 		start, end int

@@ -234,27 +234,23 @@ type callSpec struct {
 type caller struct {
 	kind        Kind
 	raw, blocks bool
-	// nativeChat keeps the original JSON stream chunks of a Chat Call; legacy Run only needs
-	// those chunks for refusal detection.
-	nativeChat bool
-	transport  *modelTransport
-	model      provider.LanguageModel
-	opts       []aisdk.StreamOption
-	messages   []provider.Message
-	history    int
-	at         []int
-	clock      Clock
-	// marked is how many cache marks the request holds before its messages: the system
-	// prompt's (callSpec.cacheSystem). Tools carry none (sdkTool).
-	marked     int
-	price      Price
-	replyLimit int
-	onText     func(delta string) error
-	onPartial  func(call int, snapshot json.RawMessage) error
-	onStep     func(Step) error
-	calls      []rawCall
-	cancel     context.CancelFunc
-	final      *finalPartials
+	nativeChat  bool
+	transport   *modelTransport
+	model       provider.LanguageModel
+	opts        []aisdk.StreamOption
+	messages    []provider.Message
+	history     int
+	at          []int
+	clock       Clock
+	marked      int
+	price       Price
+	replyLimit  int
+	onText      func(delta string) error
+	onPartial   func(call int, snapshot json.RawMessage) error
+	onStep      func(Step) error
+	calls       []rawCall
+	cancel      context.CancelFunc
+	final       *finalPartials
 
 	mu     sync.Mutex
 	steps  []Step
@@ -396,25 +392,15 @@ func readsRawChunks(kind Kind) bool {
 	return kind == OpenAIResponses || kind == OpenAIChat
 }
 
-// rawCall is what one model call's raw provider chunks held of what its protocol reads back:
-// the output items an openai-responses stream reported done, each byte for byte as the event
-// carried it; the content blocks an anthropic-messages or azure-anthropic stream carried, built
-// from its events, which the call keeps anyway (wire), once the stream has ended (read), and the
-// first error building them met, unread; and the refusal an openai-chat stream carried, pieced
-// together as the model wrote it.
 type rawCall struct {
 	items   []json.RawMessage
 	wire    []json.RawMessage
 	content AnthropicContent
-	// fed is how many of wire content has read.
 	fed     int
 	unread  error
 	refusal []byte
 }
 
-// read gives content the call's events it has not read yet, and keeps the first error that met.
-// A stream's events are read only once it has ended, as only then does anything ask for its blocks:
-// while it streams, the call holds its events once, in wire, and no content blocks beside them.
 func (c *rawCall) read() error {
 	for ; c.content != nil && c.fed < len(c.wire); c.fed++ {
 		if err := c.content.Add(c.wire[c.fed]); err != nil && c.unread == nil {
@@ -424,8 +410,6 @@ func (c *rawCall) read() error {
 	return c.unread
 }
 
-// native is the call's own output: Responses output items, Anthropic content blocks, or the
-// original JSON stream chunks of a Chat Call.
 func (c *rawCall) native() []json.RawMessage {
 	if c.content != nil {
 		_ = c.read()
@@ -504,7 +488,6 @@ func (c *caller) readRaw(raw json.RawMessage) {
 	call := &c.calls[len(c.calls)-1]
 	switch {
 	case call.content != nil:
-		// Read into content blocks once the stream has ended (rawCall.read).
 		call.wire = append(call.wire, raw)
 	case c.kind == OpenAIResponses:
 		var event struct {
@@ -703,8 +686,6 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, string) {
 	reason := c.lastReason()
 	if reason.Unified == provider.FinishReasonLength {
-		// A positive length stop can cut the last tool arguments mid-JSON. Keep the
-		// partial reply and the provider's stop even if a native block could not be built.
 		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
 			reason.Raw, what, outputTokens)
 	}

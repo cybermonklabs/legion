@@ -14,9 +14,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Lock the parent directory, not the file inode: a replacement changes the
-// inode. All held children on this executor, including other sessions, use
-// this lock. Descriptors pin the directories used for subsequent operations.
 type directory struct {
 	f   *os.File
 	id  inode
@@ -26,7 +23,7 @@ type directory struct {
 type inode struct{ dev, ino uint64 }
 
 type target struct {
-	name     string // canonical absolute name used for read records
+	name     string
 	authored string
 	linked   bool
 	base     string
@@ -59,7 +56,7 @@ func makeParents(path string, made *[]madeDirectory) error {
 	if err := os.Mkdir(path, 0o755); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			if info, err := os.Stat(path); err == nil && info.IsDir() {
-				return nil // A different writer created it; do not claim it.
+				return nil
 			}
 		}
 		return err
@@ -72,8 +69,6 @@ func makeParents(path string, made *[]madeDirectory) error {
 	return nil
 }
 
-// lockTargets canonicalizes all paths and takes each distinct directory lock
-// once, in (device, inode) order so multi-file patches do not deadlock.
 func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 	dirs := make(map[inode]*directory)
 	byName := make(map[string]*directory)
@@ -83,7 +78,7 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 		for i := len(made) - 1; i >= 0; i-- {
 			d := made[i]
 			if now, err := os.Lstat(d.name); err == nil && os.SameFile(d.info, now) {
-				_ = unix.Rmdir(d.name) // Never remove a nonempty directory or another file type.
+				_ = unix.Rmdir(d.name)
 			}
 		}
 		for _, dir := range dirs {
@@ -96,7 +91,6 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 			closeAll()
 		}
 	}()
-	// New paths may need directories. Make those before opening any target.
 	for path, create := range paths {
 		if create {
 			if err := makeParents(filepath.Dir(path), &made); err != nil {
@@ -171,10 +165,6 @@ func lockTargets(paths map[string]bool) (map[string]target, func(), error) {
 	return targets, closeAll, nil
 }
 
-// lockChanges locks paths for a change. Under those locks, before any target is
-// inspected, it removes the staging names that killed writes left in each
-// directory: a kill between link and unlink in createNew leaves the new file
-// with a second, tracked name, and snapshot refuses a file with two links.
 func (rev revisions) lockChanges(paths map[string]bool) (map[string]target, func(), error) {
 	targets, unlock, err := lockTargets(paths)
 	if err != nil {
@@ -201,8 +191,6 @@ type fileState struct {
 }
 
 func openRegular(t target, flags int, singleLink bool) (*os.File, fileState, error) {
-	// O_PATH pins the inode without opening it for I/O (e.g. on a FIFO).
-	// Check its type before opening that same inode for read or write.
 	var state fileState
 	handle, err := os.OpenFile(t.path(), unix.O_PATH|unix.O_NOFOLLOW, 0)
 	if err != nil {
@@ -229,7 +217,6 @@ func openRegular(t target, flags int, singleLink bool) (*os.File, fileState, err
 	return f, state, nil
 }
 
-// snapshot hashes the entire current file, streaming when its content isn't needed.
 func snapshot(t target, wantText bool) (fileState, string, error) {
 	f, state, err := openRegular(t, os.O_RDONLY, true)
 	if errors.Is(err, os.ErrNotExist) {
@@ -264,7 +251,7 @@ func (old fileState) matches(now fileState) bool {
 type fileChange struct {
 	target
 	before fileState
-	mode   fileState // the source's mode and ownership, including when moving it
+	mode   fileState
 	text   string
 	remove bool
 	temp   string
@@ -277,8 +264,6 @@ func (c *fileChange) stage(root *os.Root) error {
 		return nil
 	}
 	if c.before.info != nil {
-		// Directory write permission must not let the tool replace a read-only
-		// file that it could not have opened for writing in place.
 		f, state, err := openRegular(c.target, os.O_WRONLY, true)
 		if err != nil {
 			return err
@@ -288,9 +273,9 @@ func (c *fileChange) stage(root *os.Root) error {
 			return fmt.Errorf("%q changed while preparing the write; read it again", c.name)
 		}
 	}
-	mode := os.FileMode(0o644) // OpenFile applies the tool user's umask to new files.
+	mode := os.FileMode(0o644)
 	if c.mode.info != nil {
-		mode = 0o600 // Keep staged bytes private until ownership and mode are set.
+		mode = 0o600
 	}
 	c.temp = filepath.Join(c.dir.ref, ".legion-file-"+stageToken())
 	f, err := os.OpenFile(c.temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
@@ -335,8 +320,6 @@ func (c *fileChange) cleanup(root *os.Root) {
 }
 
 func (c *fileChange) publish() (bool, error) {
-	// A non-cooperating writer (e.g. Bash or an editor) does not hold our
-	// lock. Check again immediately before replacing the directory entry.
 	now, _, err := snapshot(c.target, false)
 	if err != nil {
 		return false, err
@@ -361,8 +344,6 @@ func (c *fileChange) publish() (bool, error) {
 		var linked bool
 		linked, err = createNew(c.temp, int(c.dir.f.Fd()), c.base)
 		if linked && unix.Unlink(c.temp) != nil {
-			// The file is published. Its staging name stays tracked, and the
-			// next write in this directory removes it.
 			c.marker = ""
 		}
 	default:
@@ -375,16 +356,6 @@ func (c *fileChange) publish() (bool, error) {
 	return true, c.dir.f.Sync()
 }
 
-// createNew gives the staged file temp the name base in dir, and fails with
-// EEXIST if that name exists. renameat2(RENAME_NOREPLACE) does it in one call
-// where the file system takes the flag. gVisor answers EINVAL on a volume its
-// gofer serves with shared file access, the default for volumes (measured in
-// this tree's pods and with runsc release-20260928.0), and takes the flag on
-// the sandbox's own root, tmpfs and overlay. NFS, and FUSE without rename2,
-// answer EINVAL; a kernel or seccomp policy without the call answers ENOSYS.
-// There, link also fails with EEXIST atomically. A link leaves temp as a second
-// name of the published file: linked says so, the caller removes it, and a later
-// sweep does if the process dies first.
 func createNew(temp string, dir int, base string) (linked bool, err error) {
 	err = unix.Renameat2(unix.AT_FDCWD, temp, dir, base, unix.RENAME_NOREPLACE)
 	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.EOPNOTSUPP) {
@@ -399,9 +370,6 @@ func createNew(temp string, dir int, base string) (linked bool, err error) {
 	return true, nil
 }
 
-// Stage all writes first, then publish them. A later failure cannot undo an
-// earlier rename safely, so report exactly which paths were already changed.
-// The caller holds the locks lockChanges took, so earlier stages are swept.
 func (rev revisions) publishChanges(changes []fileChange) error {
 	root := rev.stages
 	defer func() {

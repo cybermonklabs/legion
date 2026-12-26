@@ -63,7 +63,6 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			}
 			switch kind {
 			case "future kind":
-				// This fixture emulates a newer schema that knows the added kind.
 				if _, err := pool.Exec(testwait.Context(t), `alter table events drop constraint events_kind_check`); err != nil {
 					t.Fatal(err)
 				}
@@ -142,7 +141,6 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 				t.Fatalf("parent input does not explain the suspension: %+v", in)
 			}
 			r.await(parent, "the parent to consume the lifecycle input", turnEnded(1))
-			// The operator corrects the stored layout, then releases it without replacing its input.
 			if kind == "malformed input" {
 				restore()
 				if err := r.log.ClearQuarantine(testwait.Context(t), bad, testOwner, "repaired the input encoding"); err != nil {
@@ -165,8 +163,6 @@ type offlineLoad struct {
 }
 
 func (l offlineLoad) Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error) {
-	// The database goes away after the head was read but before the tail arrived.
-	// Not having a revision at all would hide a bad classifier.
 	head, err := l.Head(ctx, sid)
 	if err != nil {
 		return sessionlog.Snapshot{}, err

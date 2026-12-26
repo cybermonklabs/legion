@@ -121,7 +121,7 @@ func TestHarnessMaxModelStepsConfig(t *testing.T) {
 	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
 		for _, tc := range []struct {
 			args []string
-			want int // zero asks the command to reject an invalid setting
+			want int
 		}{
 			{nil, 5000},
 			{[]string{"--config", valid}, 2000},

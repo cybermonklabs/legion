@@ -161,7 +161,6 @@ func TestAdmissionKeepsTheWaitingOrder(t *testing.T) {
 	}
 }
 
-// limitRecord records each soft memory limit set, as debug.SetMemoryLimit takes it.
 type limitRecord struct {
 	mu  sync.Mutex
 	set []int64
@@ -174,7 +173,6 @@ func (r *limitRecord) limit(v int64) int64 {
 	return 0
 }
 
-// last is the limit set last and how many were set, -1 where none was.
 func (r *limitRecord) last() (int64, int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -274,7 +272,6 @@ func TestALiveHeapPastTheSoftLimitKeepsWorking(t *testing.T) {
 		start := time.Now()
 		var sink [][]byte
 		for i := range 16 << 10 {
-			// 512 MiB in all, the last 4 MiB of it held at a time, as a turn's stream would.
 			sink = append(sink, make([]byte, 32<<10))
 			if i%128 == 127 {
 				sink = sink[:0]
@@ -313,7 +310,6 @@ func TestTheLargestWindowCountsModelsWithNone(t *testing.T) {
 	}
 }
 
-// gatedModel answers each session's call when that session's text is released.
 type gatedModel struct {
 	mu      sync.Mutex
 	gates   map[string]chan struct{}
@@ -644,7 +640,6 @@ func TestAFedImageGrowsARunningSessionsReservation(t *testing.T) {
 	r.awaitRelease(s2)
 }
 
-// reservedFor is sid's reservation in d, 0 when d does not hold it.
 func reservedFor(d *Driver, sid uuid.UUID) int64 {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -654,7 +649,6 @@ func reservedFor(d *Driver, sid uuid.UUID) int64 {
 	return 0
 }
 
-// noiseImage is a user message holding a 600×600 PNG of noise: few tokens, about 1.9 MB encoded.
 func noiseImage(t *testing.T) event.Item {
 	t.Helper()
 	noise := image.NewNRGBA(image.Rect(0, 0, 600, 600))

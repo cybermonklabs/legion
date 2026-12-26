@@ -87,7 +87,7 @@ func TestLiveCoreMatchesReplayAndKeepsObservedStates(t *testing.T) {
 		core.ToolResult{Seq: 7, Call: "a"},
 		core.ToolStarted{Seq: 8, Call: "b"},
 		core.ToolResult{Seq: 9, Call: "b"},
-		core.ToolStarted{Seq: 6, Call: "a"}, // a repeated start must not reopen the call
+		core.ToolStarted{Seq: 6, Call: "a"},
 		core.Checkpoint{Seq: 10, CoversTo: 9},
 		core.Reply{Seq: 11, Turn: 1, Step: 2, Calls: []core.ToolCall{{ID: "c"}}},
 		core.ToolPlanned{Seq: 12, Call: "c"},
@@ -660,7 +660,6 @@ func (l *incarnationReads) ExecutorIncarnations(ctx context.Context, ids []strin
 		l.count.Add(1)
 	}
 	if l.hideRegistration {
-		// This case tests the driver's missing registry view, not permission to start.
 		return nil, err
 	}
 	return got, err
@@ -728,7 +727,6 @@ func startCallAcrossRenewals(t *testing.T, r *rig, hideRegistration bool, endpoi
 }
 
 func registerForRenewalTest(t *testing.T, r *rig, reg sessionlog.Executor) {
-	// Publish a fake restart only after the first Run has returned.
 	t.Helper()
 	if _, err := r.log.RegisterExecutor(testwait.Context(t), reg); err != nil {
 		t.Fatal(err)
@@ -1105,13 +1103,11 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	wakes <- sessionlog.Notice{Session: sid, Seq: input}
 	r.await(sid, "the turn to end", turnEnded(1))
 	testwait.Receive(t, "the driver to start releasing the lease", releasing)
-	// The notices of the turn's commits arrive after the loop decides to release, before it leaves.
 	for seq := input + 1; seq <= r.head(sid).HeadSeq; seq++ {
 		wakes <- sessionlog.Notice{Session: sid, Seq: seq, Owner: d.cfg.Owner}
 	}
 	allowRelease()
 	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
-	// The notices of the second session's turn arrive after its loop left.
 	other := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	input = r.send(other, "start", "go")
 	wakes <- sessionlog.Notice{Session: other, Seq: input}
@@ -1120,7 +1116,6 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	for seq := input + 1; seq <= r.head(other).HeadSeq; seq++ {
 		wakes <- sessionlog.Notice{Session: other, Seq: seq, Owner: d.cfg.Owner}
 	}
-	// Run serves notices one at a time: once this one is taken, every earlier one was served.
 	wakes <- sessionlog.Notice{Session: uuid.New(), Seq: 1, Owner: "another driver"}
 	d.Wait()
 	if n := l.acquires.Load(); n != 2 {
@@ -2236,7 +2231,6 @@ func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\nYou code.\n")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if req.system != "You code." {
-			// The first step's compaction has no output to shake, so soft summarizes the input.
 			return say("The coder started."), nil
 		}
 		res := calls(toolCall{"c", "bash", `{"command":"head -c 2000 /dev/zero | tr '\\0' x"}`})
@@ -2356,8 +2350,6 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 		}
 		testwait.Receive(t, "the resumed model call's context to end", cancelled)
 		end := r.await(sid, "the resumed turn to end", turnEnded(1))
-		// The checkpoint covers no reply, so the turn's model comes from the first reply, in the
-		// tail the resume replayed.
 		wantUsage := event.Usage{Input: 16, Output: 10, CostUSD: 1.5, Metered: true}
 		if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled || b.Model != "m1" || b.Usage != wantUsage || end.Epoch <= snap.Head.Epoch {
 			t.Fatalf("the resumed turn ended %s with model %q and usage %+v at epoch %d; want cancelled with the first reply's model m1 and usage %+v after epoch %d",
@@ -2378,9 +2370,6 @@ func testTurnResumesWithCheckpoint(t *testing.T, cancelAfterResume bool) {
 			b.Code, b.Usage, end.Epoch, wantUsage, snap.Head.Epoch)
 	}
 
-	// The next checkpoint recomputes the session's total spend from the restored sum and what it
-	// covers: the first reply and the summary, not the last reply, which no request a reply
-	// answered held.
 	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
 		event.CompactRequested{DeliveryID: "compact-after-restart", Method: event.MethodSoft}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
@@ -2500,8 +2489,6 @@ func withWindows(big, small int) func(*Config) {
 	}
 }
 
-// withContextWindow gives each named model of the fake provider a context window: one small
-// enough that a soft compaction keeps no tail of a short conversation and summarizes all of it.
 func withContextWindow(window int, models ...string) func(*Config) {
 	return func(c *Config) {
 		fake := c.Deployment.Providers["fake"]
@@ -2548,7 +2535,6 @@ func TestARouteTooSmallForTheRequestIsSkippedAndTheStepCompacts(t *testing.T) {
 			size = []int{4000, 1200}[len(results)]
 		}
 		res := calls(toolCall{fmt.Sprintf("c%d", len(results)), "bash", fmt.Sprintf(`{"command":"head -c %d /dev/zero | tr '\\0' x"}`, size)})
-		// Each reply's request held the outputs before it: about 1000 tokens of the large one.
 		res.Step.Usage = agentloop.Usage{Input: 50 + 1000*len(results), Output: 20, Metered: true}
 		return res, nil
 	}
@@ -2836,8 +2822,6 @@ func (l fencedSessionClose) ToolExecutors(context.Context, uuid.UUID) ([]string,
 }
 
 func TestARefusedSessionEndDoesNotSendAStop(t *testing.T) {
-	// Keep renewal from cancelling the context before the old-epoch write
-	// reaches Postgres; this test must exercise the write's own fence.
 	r := newRig(t, rigOptions{lease: time.Minute})
 	r.agent("coder", "You code.")
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Workspace: r.ws})
@@ -2941,8 +2925,6 @@ func TestAResumedDriverStopsATurnLeftOverItsCostLimit(t *testing.T) {
 				cp := decode[event.Checkpoint](t, r.await(sid, "a checkpoint with the first reply's spend", func(ev event.Event) bool {
 					return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
 				}))
-				// The first reply's request held only the turn's start, so the checkpoint covers
-				// no reply: its $1 is in the tail, where the resume adds it.
 				if cp.Turn == nil || cp.Turn.Turn != 1 || cp.Turn.Usage.CostUSD != 0 {
 					t.Fatalf("checkpoint's turn: %+v, want turn 1 at $0, with the first reply's $1 after the checkpoint", cp.Turn)
 				}
@@ -3088,7 +3070,6 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 		}
 		close(release)
 		end := r.await(sid, "the over-limit turn to end", turnEnded(1))
-		// The compaction runs beside the loop, so its checkpoint may commit after the turn's end.
 		checkpoint := r.await(sid, "a soft checkpoint answering the compact_requested", func(ev event.Event) bool {
 			return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
 		}).Seq
@@ -3512,7 +3493,6 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	}
 	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"task"}, Depth: 1, Workspace: r.ws})
 
-	// Pause definition validation before the task starts, while it still sees the old workspace.
 	loading, moved := make(chan struct{}), make(chan struct{})
 	var pause sync.Once
 	r.start("driver", func(c *Config) {
@@ -3694,9 +3674,6 @@ func testRefusedLoopTakeover(t *testing.T, checkpoint bool) {
 	}
 	cp := decode[event.Checkpoint](t, *snap.Checkpoint)
 	if checkpoint {
-		// The second refusal came after the request the second reply answered, so the checkpoint
-		// covers the first refusal only and leaves the second, which the model had not read, to
-		// the tail.
 		if cp.Method != event.MethodShake || cp.CoversToSeq < before[0].Seq || cp.CoversToSeq >= before[1].Seq || cp.Turn == nil ||
 			cp.Turn.Refusal.Count != 1 {
 			t.Fatalf("checkpoint method %s covers through %d with turn %+v; want shake covering the first refusal at %d, with a streak of one, and not the second at %d",
@@ -4081,8 +4058,6 @@ func (l stalledRenewals) Renew(ctx context.Context, held ...sessionlog.Held) ([]
 	return l.PG.Renew(ctx, held...)
 }
 
-// pausedClock gives a driver a clock that never moves, as a paused process sees time: it neither
-// renews its leases nor stops for want of a renewal, so only the log's fence finds a lease it lost.
 func pausedClock(c *Config) {
 	c.Clock, c.Renew, c.Stop = clocktest.New(time.Now()), 100*time.Millisecond, 500*time.Millisecond
 }
@@ -4437,8 +4412,6 @@ func TestCostStopReplaysUnansweredInputIntoTheNextTurn(t *testing.T) {
 	if !slices.Equal(want, []int64{queued.Load()}) {
 		t.Fatalf("live second turn has inputs %v; want the queued input", want)
 	}
-	// Stop replay at turn_ended, as a replacement driver would if the holder had died
-	// before committing its next turn_started.
 	evs := r.events(sid)
 	tail := evs[:slices.IndexFunc(evs, func(ev event.Event) bool { return ev.Seq == end.Seq })+1]
 	replay := session{d: d, terminal: terminalReplies(tail), planned: map[core.CallID]event.ToolPlanned{},

@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// A line owns its terminator. In particular, the last line can own no terminator.
 type patchLine struct{ body, ending string }
 
 type hunkLine struct {
@@ -39,8 +38,6 @@ func (e ambiguousMatch) Error() string {
 
 type lineSpan struct{ start, end int }
 
-// Seek in file order, but refuse if the pattern also fits any earlier hunk's
-// span. A copy in a skipped region is not an overlap.
 func uniqueLineRange(lines []patchLine, want []string, from int, used []lineSpan, eof bool) (int, error) {
 	last := len(lines) - len(want)
 	if eof {
@@ -83,8 +80,6 @@ func samePatchLine(a, b string) bool {
 	return a == b || strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
-// applyHunks matches ordered, non-overlapping ranges in the input, never in
-// earlier replacement text. Context lines are copied from the input, not the patch.
 func applyHunks(text string, hunks []hunk) (string, error) {
 	if len(hunks) == 0 {
 		return text, nil
@@ -97,8 +92,6 @@ func applyHunks(text string, hunks []hunk) (string, error) {
 		from, at := cursor, len(lines)
 		start := -1
 		bodyUsed := used
-		// If the anchor is already the first old line, match it as part of
-		// the whole hunk, so its context can disambiguate repeated anchors.
 		if h.anchor != "" && (len(h.old) == 0 || !samePatchLine(h.anchor, h.old[0])) {
 			anchor, err := uniqueLineRange(lines, []string{h.anchor}, cursor, used, false)
 			if err != nil {
@@ -108,7 +101,7 @@ func applyHunks(text string, hunks []hunk) (string, error) {
 				return "", fmt.Errorf("hunk %d anchor: %w", n+1, err)
 			}
 			from, at, start = anchor+1, anchor+1, anchor
-			bodyUsed = nil // A separately matched anchor already places the body after it.
+			bodyUsed = nil
 		}
 		if len(h.old) > 0 {
 			var err error
@@ -135,8 +128,6 @@ func applyHunks(text string, hunks []hunk) (string, error) {
 	for i, l := range patched {
 		result.WriteString(l.body)
 		if l.ending == "" && i+1 < len(patched) {
-			// An insertion after an unterminated last line adds the separator;
-			// it does not rewrite any of the old line's bytes.
 			result.WriteString(localEnding(patched, i))
 		} else {
 			result.WriteString(l.ending)
@@ -153,8 +144,6 @@ func appendHunk(dst, source []patchLine, at int, rows []hunkLine) []patchLine {
 			rows = rows[1:]
 			continue
 		}
-		// Adjacent additions and removals form a replacement. Added lines
-		// inherit corresponding removed lines' endings where possible.
 		end, removed := 0, 0
 		for end < len(rows) && rows[end].mark != ' ' {
 			if rows[end].mark == '-' {

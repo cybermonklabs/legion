@@ -103,62 +103,35 @@ func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.D
 
 // Config is a driver's setting. Log, Executor, Owner and Agents are required.
 type Config struct {
-	Log             sessionlog.Log
-	Activity        func(delta int)
-	Executor        func(ctx context.Context, id string) (executor.Commander, error)
-	CurrentExecutor func(ctx context.Context, id string) (executor.Commander, error)
-	Model           modelcall.Caller
-	Tracer          trace.Tracer
-	Clock           clock.Clock
-	Owner           string
-	Agents          func(name string) (body []byte, path string, err error)
-	Deployment      agentdef.Deployment
-	SkillDirs       []string
-	Rules           []string
-	ToolEnv         map[string]string
-	// ToolSecrets are injected only into workspace calls, outside durable session configuration.
-	ToolSecrets  map[string]string
-	Depth        int
-	Renew, Stop  time.Duration
-	ModelTime    time.Duration
-	OutputTokens int
-	// MaxModelSteps bounds a turn. A zero-valued Go Config uses DefaultMaxModelSteps;
-	// a deployment that sets the limit must give a positive integer.
-	MaxModelSteps int
-	// CompactAt is the size of a request, in estimated tokens, above which the driver compacts
-	// before the model call. CompactAtWindow is 85% of the serving model's context window, and no
-	// automatic compaction where the deployment does not give it, as Oh My Pi's shouldCompact; 0
-	// compacts only on a client's request, or when a reply is cut by the context window.
-	CompactAt int
-	// ShakeProtectTokens keeps intact the tool outputs within the newest this many tokens of the
-	// window, and ShakeMinSavings is the fewest tokens a shake frees, else it falls through; 0
-	// protects none and takes any saving. KeepRecentTokens is how much of the newest part a soft
-	// compaction keeps word for word, less where the compaction size leaves no room, as Oh My Pi's
-	// prepareCompaction caps it; 0 keeps none of what it covers.
+	Log                                                   sessionlog.Log
+	Activity                                              func(delta int)
+	Executor                                              func(ctx context.Context, id string) (executor.Commander, error)
+	CurrentExecutor                                       func(ctx context.Context, id string) (executor.Commander, error)
+	Model                                                 modelcall.Caller
+	Tracer                                                trace.Tracer
+	Clock                                                 clock.Clock
+	Owner                                                 string
+	Agents                                                func(name string) (body []byte, path string, err error)
+	Deployment                                            agentdef.Deployment
+	SkillDirs                                             []string
+	Rules                                                 []string
+	ToolEnv                                               map[string]string
+	ToolSecrets                                           map[string]string
+	Depth                                                 int
+	Renew, Stop                                           time.Duration
+	ModelTime                                             time.Duration
+	OutputTokens                                          int
+	MaxModelSteps                                         int
+	CompactAt                                             int
 	ShakeProtectTokens, ShakeMinSavings, KeepRecentTokens int
 	CostLimit                                             float64
-	// MemoryBudget is the resident memory, in bytes, the driver's running turns may take with its
-	// idle process (memory.go): it takes a session's lease only when the session's reservation
-	// fits, and a session that does not wait in the log; 0 takes every session.
-	MemoryBudget int64
-	// MemoryBeside is the resident memory the rest of the process may hold beside the driver's own
-	// idle allowance, which admission and the soft memory limit count with it: TogetherMemory where
-	// one process also serves the gateway and the executor (legion-harness run), 0 for a driver
-	// process of its own.
-	MemoryBeside int64
-	// MemoryLimit sets the process's soft memory limit, as runtime/debug.SetMemoryLimit does; the
-	// legion-harness binary passes that, and nil sets none. With a MemoryBudget the driver keeps the
-	// limit at the idle allowance and the turns it has reserved; with none it lifts the limit
-	// (math.MaxInt64). A GOMEMLIMIT in the environment wins: the driver sets no limit.
-	MemoryLimit func(int64) int64
-	// GCPercent is the Go collector's percent the driver sets when it starts, with SetGCPercent, as
-	// runtime/debug.SetGCPercent takes it: at least 1. The legion-harness binary passes
-	// DefaultGCPercent and debug.SetGCPercent; a nil SetGCPercent sets none. A GOGC in the
-	// environment wins: the driver sets none and says so, once.
-	GCPercent    int
-	SetGCPercent func(int) int
-	Stepped      func(sid uuid.UUID, from core.State, e core.Event)
-	Logger       *slog.Logger
+	MemoryBudget                                          int64
+	MemoryBeside                                          int64
+	MemoryLimit                                           func(int64) int64
+	GCPercent                                             int
+	SetGCPercent                                          func(int) int
+	Stepped                                               func(sid uuid.UUID, from core.State, e core.Event)
+	Logger                                                *slog.Logger
 }
 
 // LiveSink takes what a gateway in this process streams to its clients beside the log: each
@@ -223,19 +196,12 @@ type Driver struct {
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
-	// memory reserves memory for each session in sessions; window is the largest context
-	// window the deployment names, which a session is reserved for until its routes are known.
-	memory memoryAdmission
-	window int
-	// left is each session this driver let go before the notices of all the commits its loop fed
-	// came, with the seq it fed. Postgres sends each commit's notice once, in commit order, so a
-	// notice at or below that seq names nothing new; the first at or past it, after which no
-	// earlier one can come, or a redial, forgets the session. A loop that heard such a notice
-	// before it left adds nothing, so left holds only notices still on their way.
-	left    map[uuid.UUID]int64
-	wg      sync.WaitGroup
-	renewer renewer
-	admit   admission
+	memory   memoryAdmission
+	window   int
+	left     map[uuid.UUID]int64
+	wg       sync.WaitGroup
+	renewer  renewer
+	admit    admission
 }
 
 type entry struct {
@@ -243,11 +209,9 @@ type entry struct {
 	leaving          bool
 	again            bool
 	notified, leftAt int64
-	// heard is the newest seq a notice named for the session while this entry served it.
-	heard int64
-	force bool
-	// reserved is the session's memory reservation (memory.go).
-	reserved int64
+	heard            int64
+	force            bool
+	reserved         int64
 }
 
 // New checks cfg and fills its defaults.
@@ -271,7 +235,6 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Stop <= cfg.Renew {
 		return nil, fmt.Errorf("driver: Stop (%s) must be longer than Renew (%s)", cfg.Stop, cfg.Renew)
 	}
-	// A driver that stops after its lease ran out would act under a lease another driver can take.
 	if lease := cfg.Log.Lease(); cfg.Stop >= lease {
 		return nil, fmt.Errorf("driver: Stop (%s) must be shorter than the log's lease (%s)", cfg.Stop, lease)
 	}
@@ -317,7 +280,6 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 		return nil, fmt.Errorf("driver: %w", err)
 	}
 	d.tools = registry
-	// Last, so a driver that could not be made sets no limit and no GC percent.
 	d.memory = newMemoryAdmission(cfg, cfg.Logger)
 	setGCPercent(cfg, cfg.Logger)
 	return d, nil
@@ -357,11 +319,6 @@ func (d *Driver) Kick(ctx context.Context, sid uuid.UUID) {
 	d.notice(ctx, sessionlog.Notice{Session: sid})
 }
 
-// notice serves the session a commit names. A session this driver does not serve, whose lease was
-// live under another owner at the commit, is that owner's to serve: it hears the same notice, and
-// Wake's sweep yields the session once its lease runs out, so this driver starts no loop for it.
-// Nor does a notice of a commit this driver fed before it let the session go: its loop can read
-// its own writes back and leave before their notices arrive.
 func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	if n.Session == uuid.Nil {
 		d.kickAll()
@@ -389,7 +346,6 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 		}
 	}
 	if n.Owner != "" && n.Owner != d.cfg.Owner {
-		// That owner serves the session; a waiting entry here would only resume it again later.
 		d.memory.forget(n.Session)
 		return
 	}
@@ -405,7 +361,6 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	d.startLocked(ctx, n.Session, size)
 }
 
-// startLocked starts sid's loop under a reservation of size. d.mu is held.
 func (d *Driver) startLocked(ctx context.Context, sid uuid.UUID, size int64) {
 	e := &entry{kick: make(chan struct{}, 1), reserved: size}
 	d.sessions[sid] = e
@@ -416,8 +371,6 @@ func (d *Driver) startLocked(ctx context.Context, sid uuid.UUID, size int64) {
 	go d.serve(ctx, sid, e)
 }
 
-// reserveLocked sets e's reservation to size, and starts the sessions waiting for room that then
-// fit, unless ctx has ended. d.mu is held.
 func (d *Driver) reserveLocked(ctx context.Context, e *entry, size int64) {
 	d.memory.resize(e.reserved, size)
 	e.reserved = size
@@ -441,7 +394,6 @@ func (d *Driver) Admission() (reserved, budget int64, waiting int) {
 func (d *Driver) kickAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	// A redial lost the notices sent while Wake was down, those of the sessions in left included.
 	clear(d.left)
 	for _, e := range d.sessions {
 		if e.leaving {

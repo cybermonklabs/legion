@@ -10,15 +10,13 @@ import (
 
 const outputDrain = 100 * time.Millisecond
 
-// outputCapture joins the tool's stdout and stderr in the kernel, before any
-// raw bytes can reach a file. The supervisor is its only reader and spool writer.
 type outputCapture struct {
 	read, write, spool *os.File
 	forms              []maskForm
 	done               chan error
 	keep               chan bool
 	normalDrain        atomic.Bool
-	stopped            atomic.Bool // set before the stop signal, so the end of the pipe is a cut
+	stopped            atomic.Bool
 }
 
 func captureOutput(spool *os.File, forms []maskForm) (*outputCapture, error) {
@@ -40,8 +38,6 @@ func (c *outputCapture) start() {
 		err := maskOutput(c.spool, c, c.forms)
 		c.done <- errors.Join(err, c.spool.Close())
 		if <-c.keep {
-			// Detached servers may still log. Don't let the closed transcript
-			// stop their writes with SIGPIPE or continue growing the spool.
 			_ = c.read.SetReadDeadline(time.Time{})
 			_, _ = io.Copy(io.Discard, c.read)
 		}
@@ -60,7 +56,6 @@ func (c *outputCapture) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// stop marks the coming end of the pipe as a cut made by a stop, not by the tool.
 func (c *outputCapture) stop() {
 	if c != nil {
 		c.stopped.Store(true)
@@ -75,10 +70,6 @@ func (w *wrapped) completeCapture(keep bool) {
 	if w.capture == nil {
 		return
 	}
-	// A detached descendant can hold the pipe open after the leader exits.
-	// The drain deadline cuts the transcript there: on normal completion as a
-	// complete one, elsewhere as an incomplete one. Either way only a trailing
-	// partial credential stays unwritten.
 	if w.rec.State == StateRunning && w.rec.Ended == "" && w.cmd.ProcessState != nil {
 		w.capture.normalDrain.Store(true)
 	}

@@ -7,8 +7,6 @@ import (
 	"time"
 )
 
-// Like the Anthropic SDK, allow five minutes without response bytes. SSE comments and
-// provider ping frames count as bytes; the independent whole-call deadline still applies.
 const streamIdleLimit = 5 * time.Minute
 
 type idleBody struct {
@@ -17,7 +15,7 @@ type idleBody struct {
 	done   chan struct{}
 	clock  Clock
 	start  time.Time
-	last   atomic.Int64 // elapsed at the last read that delivered bytes
+	last   atomic.Int64
 }
 
 func (t *modelTransport) watchIdle(ctx context.Context, cancel context.CancelFunc, body io.ReadCloser) *idleBody {

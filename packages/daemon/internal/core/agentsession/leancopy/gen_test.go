@@ -84,9 +84,7 @@ type gen struct {
 	owed    []agentsession.Effect
 	events  []agentsession.Event
 	logged  []bool
-	// asked is the newest seq when Step asked for each model call; its request holds that much at
-	// least, and whatever the driver fed before it built the request.
-	asked map[agentsession.CallModel]int64
+	asked   map[agentsession.CallModel]int64
 }
 
 func isLogEvent(e agentsession.Event) bool {
@@ -285,8 +283,6 @@ func (g *gen) answer(e agentsession.Effect) {
 		g.add(agentsession.TurnEnded{Seq: g.nextSeq(), Turn: g.s.Turn, Code: e.Code})
 	case agentsession.Compact:
 		if g.valid && g.src.intn(4) == 0 {
-			// No method produced a checkpoint: the driver writes compaction_failed, which names the
-			// refused reply when the compaction was the repair of a refused history.
 			g.add(agentsession.CompactFailed{HistoryRefused: g.src.intn(2) == 0})
 			return
 		}

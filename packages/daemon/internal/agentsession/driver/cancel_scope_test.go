@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// namespacedExecutors names the workspace executor as one that started a namespaced call, as in
-// production, so the driver's session-wide stop path is live on a host without namespaces.
 type namespacedExecutors struct {
 	sessionlog.Log
 	id string

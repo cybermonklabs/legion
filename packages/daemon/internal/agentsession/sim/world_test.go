@@ -298,9 +298,6 @@ func (tl *tools) finish(token string) error {
 	return os.WriteFile(filepath.Join(tl.release, token), nil, 0o600)
 }
 
-// execLog is the log as the executor writes it, through a gate: the fenced tool_started commits,
-// then waits under "started/<call>" for its process to be released; a tool_result waits under
-// "result/<call>" before it commits. Output chunks pass, and FullChunks reads what the log holds.
 type execLog struct {
 	log     *sessionlog.PG
 	gate    *gate

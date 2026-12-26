@@ -5,31 +5,22 @@ import (
 	"sync"
 )
 
-// slot is what a lease holds in its driver's admission until the log stores its mark.
 type slot int
 
 const (
 	noSlot slot = iota
-	// shared is a lease not yet marked resumed: a death of the process now charges its session.
 	shared
-	// exclusive is a suspect's lease not yet marked: it runs with no other unmarked lease.
 	exclusive
 )
 
-// admission keeps the sessions of one driver that a death of its process would charge apart from
-// a suspect, a session that may cause that death: a suspect runs unmarked only while no other
-// lease of the driver is, and no other lease starts or gives up its mark meanwhile. A waiting
-// suspect goes before new leases, so the unmarked ones mark and it starts.
 type admission struct {
 	mu       sync.Mutex
 	unmarked int
 	suspect  bool
 	waiting  int
-	// changed closes when a slot is let go or a waiting suspect gives up.
-	changed chan struct{}
+	changed  chan struct{}
 }
 
-// enter waits for want, or until ctx ends.
 func (a *admission) enter(ctx context.Context, want slot) error {
 	a.mu.Lock()
 	if want == exclusive {
@@ -56,8 +47,6 @@ func (a *admission) enter(ctx context.Context, want slot) error {
 	return nil
 }
 
-// enterAlone takes the exclusive slot when no other lease is unmarked and no suspect waits, and
-// reports that it did; else it waits for a shared one.
 func (a *admission) enterAlone(ctx context.Context) (slot, error) {
 	a.mu.Lock()
 	if a.free(exclusive) && a.waiting == 0 {
@@ -85,7 +74,6 @@ func (a *admission) take(want slot) {
 	a.unmarked++
 }
 
-// share turns an exclusive slot that turned out to hold no suspect into a shared one.
 func (a *admission) share() {
 	a.mu.Lock()
 	a.suspect = false

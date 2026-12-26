@@ -19,60 +19,27 @@ import (
 // transaction each, under the session row's lock, which assigns the session's next seqs.
 type Log interface {
 	Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error)
-	// CreateTaskChild commits a child and the input waking it together while the parent's
-	// lease is live. The specification must name a parent and a stable task key.
 	CreateTaskChild(ctx context.Context, s SessionSpec, parentEpoch int64, task string) (uuid.UUID, error)
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
-	// Head reads the current session state without loading its history.
 	Head(ctx context.Context, sid uuid.UUID) (Head, error)
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
-	// Write appends evs only while epoch is the session's lease epoch and the lease has not expired
-	// by the database's clock, else it appends nothing and answers ErrFenced. A result for a call
-	// that already has one appends nothing and answers the first result's seq.
-	// A model reply with a request seq followed by one tool plan commits only if the locked
-	// head is still that request seq. If it moved, Write appends neither and returns ErrHeadMoved.
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	WriteChunks(ctx context.Context, sid uuid.UUID, epoch int64, callID string, from int, chunks [][]byte) error
-	// AcquireLease takes the session's lease for owner under a new epoch. ErrHeld while another
-	// lease is live. A driver with another lease not yet marked resumed passes alone false: a
-	// suspect session (Taken.Suspect) is then refused with ErrSuspect, and nothing changes, so a
-	// death of the process it may cause charges no other session.
 	AcquireLease(ctx context.Context, sid uuid.UUID, owner string, alone bool) (Taken, error)
-	// Lease is how long a lease lasts from its acquire or renewal, by the database's clock.
 	Lease() time.Duration
-	// Renew extends each of held's leases that is still live, in one transaction, and answers the
-	// sessions of those it did not renew: run out, released, taken under a newer epoch, or gone.
 	Renew(ctx context.Context, held ...Held) (fenced []uuid.UUID, err error)
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
-	// ReleaseUnreadable ends a lease of epoch as Release does, for a driver that found an event
-	// or checkpoint layout of a later release: its build takes the session again only after a
-	// driver decision or an operator's release. Nothing is counted against the session.
 	ReleaseUnreadable(ctx context.Context, sid uuid.UUID, epoch int64, reason string) error
-	// ForgetLostLease takes back what a live driver's lost lease of epoch would charge, the lease
-	// lost before its holder marked the session resumed: no driver died. It changes nothing when
-	// the charge already moved on.
 	ForgetLostLease(ctx context.Context, sid uuid.UUID, epoch int64) error
-	// RecordSessionFault records one repeatable failure on the current history under the
-	// live lease. A stale observation changes nothing. At the limit it sets the session aside.
 	RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head, failedAt int64, unreadable bool, reason string) error
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
-	// Load reads the head row, the newest checkpoint, the events after the seq it covers, and the
-	// unfinished inputs and calls at or before that seq. It never reads all events. Like Range, it
-	// answers each event's raw bytes by their size alone (event.Event.RawSize).
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
-	// Range reads the events with from <= seq <= to, in order, each with the size of its raw bytes
-	// and not the bytes.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
-	// Raw reads the raw bytes of event seq, such as a model reply's provider output; nil for none.
 	Raw(ctx context.Context, sid uuid.UUID, seq int64) ([]byte, error)
-	// ToolExecutors names every executor that started a namespaced tool in the session.
 	ToolExecutors(ctx context.Context, sid uuid.UUID) ([]string, error)
 	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)
 	Wake(ctx context.Context) (<-chan Notice, error)
-	// Follow yields a Notice for every commit that adds events, until ctx ends. Like Wake it
-	// redials, and after each redial it yields one Notice whose Session is uuid.Nil. subscriber
-	// names the component that follows: its connection's application_name ends with it.
 	Follow(ctx context.Context, subscriber string) (<-chan Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 	AgentDefinition(ctx context.Context, digest string) (name string, body []byte, err error)
@@ -88,12 +55,10 @@ type Log interface {
 // ErrIdle otherwise. WakeWhenAllOf makes an input wake the session only when every listed delivery
 // id, its own counting as present, is already in the session; otherwise it is kept quiet.
 type AppendOpts struct {
-	IfIdle        bool
-	IfBusy        bool
-	WakeWhenAllOf []string
-	// RequireRunnable refuses a new input while the session is set aside.
-	RequireRunnable bool
-	// ObservedQuarantine receives the reason, if any, at an admitted append's row lock.
+	IfIdle             bool
+	IfBusy             bool
+	WakeWhenAllOf      []string
+	RequireRunnable    bool
 	ObservedQuarantine *string
 	ValidateInput      func() error
 }
@@ -157,13 +122,10 @@ type Head struct {
 	ChildEndPublished bool
 	CompactPending    bool
 	ClosePending      bool
-	// QuarantineReason is nonempty while scheduling is suspended. State still describes
-	// the transcript (open or ended); the suspension does not invent a turn or session end.
-	QuarantineReason string
-	// UnreadableAt is the first event the quarantining driver could not decode, or zero.
-	UnreadableAt int64
-	FaultCount   int
-	CreatedAt    time.Time
+	QuarantineReason  string
+	UnreadableAt      int64
+	FaultCount        int
+	CreatedAt         time.Time
 }
 
 // Snapshot is what a driver resumes a session from. Checkpoint is the newest checkpoint event, nil

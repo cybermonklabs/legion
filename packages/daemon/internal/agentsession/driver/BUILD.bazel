@@ -59,10 +59,6 @@ CRASH_TESTS = [
     "TestTheMarkGapChargesAHealthySessionOnce",
 ]
 
-# A test that waits out four leases (each of two builds faults its poisoned session three times,
-# one lease apart): about 8 s from its own start, which a parallel test cannot count on in
-# driver_test, where it resumes only after the package's sequential tests have spent their part of
-# the 25 s that testwait leaves of the 60 s deadline.
 # keep
 LEASE_RETRY_TESTS = [
     "TestNewBuildRetriesQuarantineWithoutOperator",
@@ -126,7 +122,6 @@ go_test(
     ],
 )
 
-# Compile the replay package with the same coverage guidance as the core fuzz tests.
 # keep
 go_test_part(
     name = "driver_replay_fuzz_test",
@@ -158,7 +153,6 @@ go_test_part(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# Each crash test kills or starves several drivers in turn and waits out their leases.
 # keep
 go_test_part(
     name = "driver_crash_test",
@@ -172,7 +166,6 @@ go_test_part(
     shared = True,
 )
 
-# Its own binary, so its waits start with the whole budget the deadline leaves (LEASE_RETRY_TESTS).
 # keep
 go_test_part(
     name = "driver_lease_retry_test",

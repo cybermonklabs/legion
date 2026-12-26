@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ignored are the columns compared rows leave out: ids and timestamps. Each run registers its own
-// fixture executor, so its id and incarnation are replaced where a row names them.
 var ignored = map[string]map[string]bool{
 	"sessions": {"id": true, "root_id": true, "created_at": true, "lease_expires_at": true, "quarantined_at": true},
 	"events":   {"session_id": true, "at": true},
@@ -79,7 +77,6 @@ func TestCopyStoresWhatTheLogsWritesStore(t *testing.T) {
 			t.Errorf("%s: the log's writes stored %d rows and the copy %d; first difference: %s", table, len(a), len(b), firstDifference(a, b))
 		}
 	}
-	// Control the comparison's reach: the history holds what it must for the comparison to mean anything.
 	var kinds map[string]int
 	if err := conn.QueryRow(ctx, `select jsonb_object_agg(kind, n) from (select kind, count(*) as n from events
 		where session_id = $1 group by kind) k`, written).Scan(&kinds); err != nil {
@@ -95,9 +92,6 @@ func TestCopyStoresWhatTheLogsWritesStore(t *testing.T) {
 	t.Logf("compared %v rows: events %v, %d with raw output", counts, kinds, raws)
 }
 
-// stored is every row of table for the session sid, in primary-key order, each a map of its
-// columns less the ignored ones, with the session's own fixture executor id and incarnation, and
-// its id, replaced by placeholders.
 func stored(t *testing.T, conn *pgx.Conn, table, key string, sid uuid.UUID) []map[string]any {
 	t.Helper()
 	ctx := testwait.Context(t)

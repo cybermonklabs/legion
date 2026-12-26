@@ -14,17 +14,13 @@ import (
 )
 
 const (
-	// listenApplication begins the application_name of a Wake or Follow connection, which ends
-	// with the name of the component that listens ("wake" for Wake), by which an operator, or a
-	// test that cuts one component's connection, finds it in pg_stat_activity.
 	listenApplication = "legion-harness listen"
 	listenBuffer      = 256
 	redialFirst       = 100 * time.Millisecond
 	redialMax         = 5 * time.Second
 	sweepFloor        = 10 * time.Millisecond
 	noSweep           = time.Duration(1<<63 - 1)
-	// sweepPage is how many session ids one read of a sweep takes.
-	sweepPage = 512
+	sweepPage         = 512
 )
 
 // Wake dials a connection of its own that LISTENs on Channel, and returns once it listens, so no
@@ -54,10 +50,6 @@ func (l *PG) Follow(ctx context.Context, subscriber string) (<-chan Notice, erro
 	return out, nil
 }
 
-// listenLoop dials the first LISTEN connection, named for subscriber, then serves it on a
-// goroutine until ctx ends: each notification goes to yield, sweep runs after each dial and
-// whenever the wait it answered ends, and a redial yields a Notice whose Session is uuid.Nil. done
-// runs when the loop ends.
 func (l *PG) listenLoop(ctx context.Context, subscriber string, yield func(Notice) bool, sweep func() (time.Duration, error), done func()) error {
 	config := l.pool.Config().ConnConfig.Copy()
 	config.RuntimeParams["application_name"] = listenApplication + " " + subscriber
@@ -141,10 +133,6 @@ func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, 
 	}
 }
 
-// sweeper is Wake's sweep: it yields every session with unfinished work and no live lease, a page
-// of sweepPage ids at a time, so the sweep holds one page however many sessions wait, and answers
-// how long until the next live lease of a session with unfinished work runs out, by the
-// database's clock, within [sweepFloor, lease].
 func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Duration, error) {
 	page := l.sweepPage
 	if page <= 0 {

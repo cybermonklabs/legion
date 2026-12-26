@@ -13,7 +13,6 @@ func startDroppingAmbient(cmd *exec.Cmd) error {
 	return cmd.Start()
 }
 
-// The record-reading executor only runs on Linux.
 func waitToolLeader(_ int) error { return errors.ErrUnsupported }
 
 func enterToolDirectory(dir string) error { return os.Chdir(dir) }

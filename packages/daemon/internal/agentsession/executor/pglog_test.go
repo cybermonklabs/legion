@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// pgLog is the log a rig's executor writes to: the harness log itself, on a database of the
-// test's own, where the test plays the driver (a lease whose epoch it moves, planned calls) and
-// reads back what Postgres holds. appends are the kinds each of the executor's AppendResult calls
-// carried, by session.
 type pgLog struct {
 	*sessionlog.PG
 	mu      sync.Mutex
@@ -56,7 +52,6 @@ func (p *pgLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Ev
 	return seqs, err
 }
 
-// appendsOf is the kinds of each AppendResult the log took for session sid, in order.
 func (p *pgLog) appendsOf(sid uuid.UUID) [][]event.Kind {
 	p.mu.Lock()
 	defer p.mu.Unlock()

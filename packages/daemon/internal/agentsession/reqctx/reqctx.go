@@ -59,11 +59,10 @@ func (h Head) System() string {
 // covers, in order. A model reply whose request_seq is below OpenedAt answered a request an earlier
 // window built.
 type Window struct {
-	Checkpoint *event.Checkpoint
-	OpenedAt   int64
-	Events     []event.Event
-	bodies     []body
-	// held is the encoded size of the events bodies holds (Bytes).
+	Checkpoint      *event.Checkpoint
+	OpenedAt        int64
+	Events          []event.Event
+	bodies          []body
 	held            int
 	projections     map[Target]*projection
 	workspaceNotice bool
@@ -73,8 +72,7 @@ type Window struct {
 }
 
 type body struct {
-	seq int64
-	// size is the event body's length as the log encodes it.
+	seq    int64
 	size   int
 	input  *event.Input
 	reply  *event.ModelReply
@@ -194,7 +192,6 @@ func (w Window) Result(ev event.Event) (event.ToolResult, error) {
 	return event.Decode[event.ToolResult](ev.Body)
 }
 
-// decoded is the window's body for the event of ev's seq and kind, if it holds one.
 func (w Window) decoded(ev event.Event) (body, bool) {
 	events := w.Events
 	i := len(events) - 1
@@ -492,15 +489,9 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 		f.settle()
 		replay := ev.Seq > target.opaqueThrough && reply.RequestSeq >= target.openedAt &&
 			target.headDigest != "" && reply.ReplayHead == target.headDigest
-		// Anthropic Messages drops thinking it cannot read on a model/account switch;
-		// it binds preserved thinking to the conversation prefix. Responses requires
-		// the originating API, model and credential scope as well.
-		// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
 		replayThinking := replay && anthropicFamily(target.API) && anthropicFamily(agentloop.Kind(reply.API))
 		replayReasoning := replay && target.API == agentloop.OpenAIResponses && reply.API == string(target.API) &&
 			reply.Model == target.Model && target.ReplayScope != "" && reply.ReplayScope == target.ReplayScope
-		// A Responses reasoning item must precede its associated output. A cut or
-		// thinking-only reply cannot supply that output.
 		follows := lastReplyOutput(reply.Items)
 		var inline []event.Item
 		for i, item := range reply.Items {

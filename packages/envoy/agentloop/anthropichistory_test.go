@@ -51,9 +51,6 @@ func TestAnthropicHistoryIsTheSDKsBytes(t *testing.T) {
 		{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: "answer"}, {Kind: ToolCallBlock, ToolCallID: "call_c", Name: "read", Input: json.RawMessage(`{"path":"a&b"}`)}}},
 		{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: "call_c", Name: "read", Text: "contents " + strings.Repeat(odd, 64)}}},
 	}
-	// A number past float64's range is valid JSON that the adapter cannot decode, so it sends the
-	// call's input as rawInvalidInput: the encoder leaves that role run, the last before the newest,
-	// to the SDK.
 	bigNumber := slices.Clone(history)
 	bigNumber[5].Blocks = append(slices.Clone(history[5].Blocks), Block{Kind: ToolCallBlock, ToolCallID: "call_d", Name: "read", Input: json.RawMessage(`{"n":1e400}`)})
 	bigNumber[6].Blocks = append(slices.Clone(history[6].Blocks), Block{Kind: ToolResultBlock, ToolCallID: "call_d", Name: "read", Text: "big"})
@@ -147,8 +144,6 @@ func TestAnthropicHistoryEncodesTheA40Window(t *testing.T) {
 	}
 }
 
-// The A40 load test's window: thirteen user messages of 64 KiB, the model's reply with thinking,
-// prose and a tool call, and the tool's result.
 func a40Window() (users, window []Message) {
 	users = make([]Message, 13)
 	for i := range users {
@@ -374,7 +369,6 @@ func TestAnthropicHistoryCacheHoldsOnlyItsGroups(t *testing.T) {
 				{Kind: ToolCallBlock, ToolCallID: id, Name: "read", Input: json.RawMessage(`{"step":` + strconv.Itoa(step) + `}`)},
 			}},
 			Message{Role: ToolRole, Blocks: []Block{{Kind: ToolResultBlock, ToolCallID: id, Name: "read", Text: output}}})
-		// The history ends before the last model turn (reqctx.request).
 		req.History, req.Input, req.Prefix = messages[:len(messages)-2], messages[len(messages)-2:], &prefix
 		if r, err := Call(context.Background(), req); err != nil || r.Fault != "" {
 			t.Fatalf("step %d: fault %s: %s, error %v", step, r.Fault, r.Detail, err)
@@ -396,8 +390,6 @@ func TestAnthropicHistoryCacheHoldsOnlyItsGroups(t *testing.T) {
 	}
 	freed := before - heap()
 	runtime.KeepAlive(&prefix)
-	// The copies are the size of what they replace, so only bytes no group used can be freed. A
-	// tool result is 64 KiB; the bound leaves room for the heap's own movement.
 	if freed > 256<<10 {
 		t.Fatalf("copying the cache's %d groups freed %d bytes that no group used", len(prefix.groups), freed)
 	}
@@ -453,8 +445,6 @@ func TestWireStringLenIsTheEncodedLength(t *testing.T) {
 	}
 }
 
-// sameRequest fails t where the request sent through the cache differs from the SDK's, showing
-// both around the first byte that differs.
 func sameRequest(t *testing.T, got, want []byte) {
 	t.Helper()
 	if bytes.Equal(got, want) {

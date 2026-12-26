@@ -41,10 +41,10 @@ func FuzzWindowBuildsValidRequests(f *testing.F) {
 	f.Add([]byte{1, 2, 3, 5, 1, 4, 6, 7, 2, 0, 8, 9, 12})
 	f.Add([]byte{2, 1, 11, 7, 1, 4, 1, 3, 6, 16, 21, 5, 2, 4})
 	f.Add([]byte{0, 1, 43, 65, 2, 1, 3, 6})
-	f.Add([]byte{1, 10})                                 // A Responses reasoning item from a different account.
-	f.Add([]byte{1, 2, 128, 10, 129, 130, 4, 132})       // Opaque refusal, an image result, notes, plain refusal.
-	f.Add([]byte{0, 1, 4})                               // A successful tool with no output.
-	f.Add([]byte{1, 38, 129, 6, 130, 128, 1, 132, 7, 2}) // Parallel calls, an image result, and recovery.
+	f.Add([]byte{1, 10})
+	f.Add([]byte{1, 2, 128, 10, 129, 130, 4, 132})
+	f.Add([]byte{0, 1, 4})
+	f.Add([]byte{1, 38, 129, 6, 130, 128, 1, 132, 7, 2})
 	provider := httptest.NewServer(http.HandlerFunc(checkFuzzRequest))
 	f.Cleanup(provider.Close)
 	kinds := [...]agentloop.Kind{agentloop.AnthropicMessages, agentloop.OpenAIResponses, agentloop.OpenAIChat}
@@ -60,7 +60,6 @@ func FuzzWindowBuildsValidRequests(f *testing.F) {
 		dest := Target{API: kinds[int(seed[0])%len(kinds)], Model: model, ReplayScope: "a"}
 		appendEvent := func() { w.Append(s.events[len(s.events)-1]) }
 		var pending []string
-		// This oracle is derived from the generated events, not from the builder's replay decisions.
 		opaqueThrough := map[Target]int64{}
 		plainFault := map[Target]int64{}
 		for i, b := range seed[1:min(len(seed), 32)] {
@@ -148,7 +147,6 @@ func FuzzWindowBuildsValidRequests(f *testing.F) {
 					clear(plainFault)
 					pending = pending[:0]
 					if b&32 != 0 {
-						// A fork has a fresh log and carries only the portable checkpoint items.
 						s.events, s.built, cover = nil, 0, 0
 						method = event.MethodOpen
 						w = Window{}
@@ -251,7 +249,6 @@ func checkFuzzRequest(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	// A distinct terminal status proves the provider inspected this request.
 	w.WriteHeader(http.StatusUnprocessableEntity)
 }
 

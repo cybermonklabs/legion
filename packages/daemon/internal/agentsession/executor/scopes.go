@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
-// logLiveBoundaries reports what a graceful stop leaves for its successor.
-// It never signals processes and does not acquire a session command slot.
 func (e *Executor) logLiveBoundaries() {
 	running, retained := 0, 0
 	err := visitSessionFiles(e.cfg.Dir, func(sid uuid.UUID, name string) error {
@@ -44,8 +42,6 @@ func (e *Executor) logLiveBoundaries() {
 	e.cfg.Logf("executor: leaving %d running calls and %d retained namespaces at shutdown", running, retained)
 }
 
-// stopScopes is called with the session command slot held. A normally exited
-// call can still own an active namespace, so it must not be ignored here.
 func (e *Executor) stopScopes(sid uuid.UUID) error {
 	var result error
 	entries, err := readSessionRecords(e.cfg.Dir, sid)

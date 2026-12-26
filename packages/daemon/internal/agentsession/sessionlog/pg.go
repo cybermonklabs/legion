@@ -41,14 +41,10 @@ const DefaultMaxActiveDescendants = 32
 // database's clock; a test shortens it. Log takes the log's lines, the process's default logger
 // where it is nil.
 type Config struct {
-	Lease     time.Duration
-	Log       *slog.Logger
-	Operators []string
-	// DriverRevision is the running driver's build revision. Unstamped
-	// drivers share one revision so restarting them cannot reset the budget.
-	DriverRevision string
-	// MaxActiveDescendants counts descendants with work at every depth, detached ones included. A
-	// zero Go Config uses DefaultMaxActiveDescendants; deployment settings must give a positive integer.
+	Lease                time.Duration
+	Log                  *slog.Logger
+	Operators            []string
+	DriverRevision       string
 	MaxActiveDescendants int
 }
 
@@ -60,8 +56,7 @@ type PG struct {
 	operators            []string
 	revision             string
 	maxActiveDescendants int
-	// sweepPage is how many ids a sweep reads at a time; 0 is sweepPage.
-	sweepPage int
+	sweepPage            int
 }
 
 var _ Log = (*PG)(nil)
@@ -355,13 +350,10 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 				return fmt.Errorf("a child must use its parent's root %s: %w", parentRoot, ErrForbidden)
 			}
 			root = parentRoot
-			// Serialize admission across all parents in the same tree. The separate read below
-			// sees admissions committed while waiting at Read Committed.
 			if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
 				return err
 			}
 			if parentEpoch != nil {
-				// Check after locking: the parent may have been busy while we waited for it.
 				var live bool
 				if err := tx.QueryRow(ctx, pg.Read(`select coalesce(`+fence("$2", "clock_timestamp()")+`, false) from sessions where id = $1`,
 					*s.Parent, *parentEpoch)).Scan(&live); err != nil {
@@ -376,8 +368,6 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
 			ancestors = append(ancestors, *s.Parent)
 			var working int
 			var noSlot bool
-			// A descendant holds a slot while it has work (unfinished); an idle or ended one holds
-			// none. A retry of an admitted child consumes no new slot, even at capacity.
 			if err := tx.QueryRow(ctx, pg.Read(`select n, n >= $2 and not exists (
 				select 1 from sessions where parent_id = $3 and create_key = $4
 			) from (select count(*) as n from sessions
@@ -505,7 +495,7 @@ func (l *PG) acquire(ctx context.Context, sid uuid.UUID, owner string, alone, re
 		return Taken{}, fmt.Errorf("sessionlog: acquire %s: %w", sid, err)
 	}
 	if setAside {
-		return Taken{}, ErrHeld // Commit the quarantine but do not start a new worker.
+		return Taken{}, ErrHeld
 	}
 	return taken, nil
 }
@@ -582,10 +572,6 @@ func (l *PG) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
 			then 0 else fault_count end`)
 }
 
-// fencedUpdate sets set on session sid's row while epoch's lease is live. It locks the row first
-// and judges the fence, and reads the clock set uses, only once it holds the lock: the EXISTS is
-// the update's one-time filter, run before its scan. Postgres judges an UPDATE's own predicate
-// before it waits on a row lock and, when the holder changed nothing, not again after.
 func (l *PG) fencedUpdate(ctx context.Context, what string, sid uuid.UUID, epoch int64, set string, args ...any) error {
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		tag, err := tx.Exec(ctx, pg.Write(`with locked as materialized (

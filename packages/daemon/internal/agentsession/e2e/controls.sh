@@ -5,10 +5,6 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 daemon=$(cd "$here/../../.." && pwd)
 root=$(cd "$daemon/../.." && pwd)
 
-# The tests each control must fail, and the messages their failure must hold, separated by |:
-# the log must hold each one. Name only the tests that hold those messages: every test a
-# pattern matches runs in full against the mutant, and a prefix such as ^TestDriverMemory
-# matches each memory test.
 declare -A runs=(
 	[accept-ineffective-shake]='^TestAShakeThatLeavesTheRequestTooLargeFallsThrough$'
 	[accept-unshrinking-shake]='^TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing$'
@@ -99,7 +95,6 @@ for control in "${controls[@]}"; do
 	harness=$work/legion-harness
 	toolwrap=$work/legion-toolwrap
 	if [ "$control" = measure-tail-by-index ] || [ "$control" = accept-ineffective-shake ] || [ "$control" = accept-unshrinking-shake ]; then
-		# These controls break a driver test, not an end-to-end one.
 		test_dir=$daemon
 		test_args=(-overlay "$work/overlay.json" ./internal/agentsession/driver)
 	elif [ "$control" = shallow-step-prefix ]; then

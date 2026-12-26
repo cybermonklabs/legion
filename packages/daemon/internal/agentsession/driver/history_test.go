@@ -23,17 +23,14 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 	for _, tc := range []struct {
 		name                                          string
 		summaryRefuses, newWindowRefuses, noAlternate bool
-		// repairFails leaves every method short: no route may write the summary, no shake frees enough.
-		repairFails bool
-		method      event.Method
-		end         event.TurnCode
+		repairFails                                   bool
+		method                                        event.Method
+		end                                           event.TurnCode
 	}{
 		{"different provider summarizes", false, false, false, false, event.MethodSoft, event.CodeDone},
 		{"summary refuses, configured shake recovers", true, false, false, false, event.MethodShake, event.CodeDone},
 		{"repaired window refuses and ends", true, true, false, false, event.MethodShake, event.CodeHistoryRefused},
 		{"no other provider, configured shake", false, false, true, false, event.MethodShake, event.CodeDone},
-		// The failed repair ends its turn history_refused: the provider refused the window, which did
-		// not overflow, so ACP must not answer max_tokens.
 		{"no method repairs, the refused window is not sent again", false, false, true, true, "", event.CodeHistoryRefused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,7 +129,6 @@ func TestRefusedHistoryIsNotSentByTheNextDriver(t *testing.T) {
 			}
 			var fourth event.TurnEnded
 			if tc.repairFails {
-				// The repair failed once: the next turn neither repairs again nor sends the refused window.
 				r.send(sid, "fourth", "fourth question")
 				fourth = decode[event.TurnEnded](t, r.await(sid, "turn after the failed repair to end", turnEnded(4)))
 			}

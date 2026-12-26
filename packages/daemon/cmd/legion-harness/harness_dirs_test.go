@@ -41,8 +41,6 @@ func TestTwoHarnessRunsStartOnOneHost(t *testing.T) {
 			r.requireDirs(t, "run", want, "records", "output")
 		}
 		r.requireWorkspace(t, second, work, id+"-1")
-		// Act as a third driver. The second run's tools must be reachable with
-		// only the information in the registry, not with its in-process pointer.
 		r.runThroughRegistry(t, id+"-1", elsewhere)
 		first.stop(t)
 		restarted := start(t, work)
@@ -272,8 +270,6 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The gate keeps the tool running across shutdown and restart. Bound its
-		// wait even if the test fails before releasing it.
 		const args = `{"command":"for i in $(seq 1200); do if [ -e go ]; then printf recovered; exit 0; fi; sleep 0.05; done; exit 1"}`
 		plan, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
 			Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(args), Placement: event.PlacementExecutor,
@@ -299,8 +295,6 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 		if _, err := client.Reconcile(ctx, request); !errors.Is(err, executor.ErrUnreachable) {
 			t.Fatalf("stopped endpoint answered %v, want unreachable", err)
 		}
-		// A driver resolving the old row must see an unreachable endpoint, not a
-		// missing executor: missing would settle the open call as may-have-run.
 		stopped, err := r.log.ResolveExecutor(ctx, id)
 		if err != nil || stopped != old {
 			t.Fatalf("registration after graceful shutdown: incarnation %v, error %v; want %v", stopped.Incarnation, err, old.Incarnation)
@@ -336,8 +330,6 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 				const groupOnly = "Only process-group cleanup is available on this executor:"
 				const groupOnlyEnd = " Tools that leave the group can survive a stop."
 				if _, logged, ok := strings.Cut(restarted.stderr(), groupOnly); ok {
-					// The session's first result from this executor carries the notice it logged,
-					// labelled as the harness's; the log may quote the line, so cut at the notice's end.
 					reason, _, _ := strings.Cut(logged, groupOnlyEnd)
 					notice := groupOnly + reason + groupOnlyEnd
 					if len(content) != 2 || content[1].Type != "text" || content[1].Text != event.HarnessNotice(notice) {

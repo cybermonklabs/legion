@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// leaseLog is a session log that answers only its lease, which is all driver.New asks of it.
 type leaseLog struct{ sessionlog.Log }
 
 func (leaseLog) Lease() time.Duration { return sessionlog.DefaultLease }
@@ -46,7 +45,6 @@ roles:
 		metrics.Read(s)
 		return int(s[0].Value.Uint64()), int64(s[1].Value.Uint64())
 	}
-	// made makes the binary's driver with a budget of budgetMiB, from a process at GC before.
 	made := func(budgetMiB, before int) {
 		t.Helper()
 		debug.SetGCPercent(before)
@@ -74,7 +72,6 @@ roles:
 		t.Fatalf("with no budget the binary's driver runs at GC %d under a %d-byte limit; want GC %d and no limit",
 			got, limit, driver.DefaultGCPercent)
 	}
-	// The runtime reads GOGC when the process starts: a process started with GOGC=150 runs at 150.
 	t.Setenv("GOGC", "150")
 	made(budget, 150)
 	if got, _ := runtimeSettings(); got != 150 {

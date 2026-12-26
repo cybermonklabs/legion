@@ -17,8 +17,6 @@ func TestPublishReportsOnlyPathsActuallyChanged(t *testing.T) {
 	defer unlock()
 	firstTarget, secondTarget := targets[first], targets[second]
 	changes := []fileChange{{target: firstTarget, text: "first\n"}, {target: secondTarget, text: "second\n"}}
-	// Our plan had two absent paths. An external writer (which doesn't hold
-	// the tool lock) creates the second before publication.
 	if err := os.WriteFile(second, []byte("external\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -76,8 +74,6 @@ func TestOnlyTrackedStagingFilesAreRemovedAcrossSessions(t *testing.T) {
 	}
 	abandoned := fileChange{target: targets[final], text: "partial payload"}
 	err = abandoned.stage(first.stages)
-	// The first tool died, which released its lock, and its session's read
-	// records were reclaimed.
 	unlock()
 	if err != nil {
 		t.Fatal(err)

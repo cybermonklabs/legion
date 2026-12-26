@@ -48,7 +48,6 @@ func (a historyArgs) Missing() string {
 
 // Session is what the driver-side tools need of the driver that runs them for one session.
 type Session interface {
-	// StartChild validates the child, calls start, then creates the session and returns its id.
 	StartChild(ctx context.Context, c Child, start func() error) (uuid.UUID, error)
 	SaveNotes(ctx context.Context, text string) error
 	Range(ctx context.Context, from, to int64) ([]event.Event, error)
@@ -164,12 +163,6 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func
 	return refuse(fmt.Errorf("no driver tool %q", name))
 }
 
-// runCompiled runs a compiled-in tool's Run on a goroutine of its own, so neither a panic nor a
-// Run that outlives its deadline reaches the session's loop. A panic is the call's error result.
-// At the tool's deadline the call's context is cancelled and the call answers StatusTimeout at
-// once; a Run that ignores its context is left to return by itself, and what it returns then is
-// logged and dropped. A Go error is the session's failure, as from any driver-side tool, unless the
-// tool returned it after its own deadline passed.
 func runCompiled(ctx context.Context, env Env, t Tool, args json.RawMessage) (DriverResult, error) {
 	logger := env.Logger
 	if logger == nil {

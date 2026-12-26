@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-// windowAfter is the window a checkpoint at coversTo with items opens, over the script's events.
 func windowAfter(s *script, coversTo int64, items []event.Item) Window {
 	w := Window{Checkpoint: &event.Checkpoint{CoversToSeq: coversTo, WindowItems: items}}
 	for _, ev := range s.events {
@@ -71,8 +70,6 @@ func TestNotesSavedBeforeAShakeSurviveTheNextSoftCompaction(t *testing.T) {
 	}
 }
 
-// shakeScript is a window of three reads, the second a history read, the last image-bearing, each
-// output about 900 tokens, then a reply after coversTo, the seq it returns.
 func shakeScript(t *testing.T) (*script, int64) {
 	s := &script{t: t}
 	s.input("Read the old file.")

@@ -36,21 +36,18 @@ import (
 )
 
 type rig struct {
-	t     *testing.T
-	log   *pgLog
-	dir   string
-	work  string
-	sid   uuid.UUID
-	epoch int64
-	user  *toolwrap.Identity
-	e     *Executor
-	logs  chan string
-	// followGiveUp is the FollowGiveUp of the executors the rig opens; 0 is the default.
+	t            *testing.T
+	log          *pgLog
+	dir          string
+	work         string
+	sid          uuid.UUID
+	epoch        int64
+	user         *toolwrap.Identity
+	e            *Executor
+	logs         chan string
 	followGiveUp time.Duration
-	// toolwrap, when set, is the supervisor binary the rig's executors run instead of toolwrapBin;
-	// namespaces sets their EnableToolNamespaces.
-	toolwrap   string
-	namespaces bool
+	toolwrap     string
+	namespaces   bool
 }
 
 func TestOutputFilesLiveInTheOutputDir(t *testing.T) {
@@ -154,8 +151,6 @@ func TestClosingAnExecutorReleasesALockAForkStillHolds(t *testing.T) {
 func TestClosingExecutorDoesNotWaitForAFollowersCommandSlot(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	// A Run holds the session command slot. Its orphaned follower must not
-	// keep Close waiting for that other command to return.
 	slot := r.e.session(r.sid)
 	defer slot.unlock()
 	const call = "orphaned"
@@ -511,8 +506,6 @@ func TestA64MiBBurstKeepsTheCappedOutputInBoundedMemory(t *testing.T) {
 	if out, err := write.CombinedOutput(); err != nil {
 		t.Fatalf("write the output's file: %v: %s", err, out)
 	}
-	// Start the executor's registration lease after preparing the large
-	// fixture; a slow disk must not spend the lease before the test starts.
 	r := newRigIn(t, work, nil)
 	runtime.GC()
 	base := heapInUse()
@@ -886,7 +879,6 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 		}
 		return run
 	}
-	// File tools and shell commands must share the session's directory.
 	write := command("write-session-file", "write", dir, json.RawMessage(`{"path":"marker","content":"session"}`))
 	if err := r.e.Run(ctx, write); err != nil {
 		t.Fatal(err)
@@ -917,7 +909,6 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root enters a mode 0600 directory")
 		}
-		// The fast path's fork fails its chdir and falls back to the held child's own check.
 		locked := filepath.Join(dir, "locked")
 		if err := os.Mkdir(locked, 0o700); err != nil {
 			t.Fatal(err)
@@ -1270,11 +1261,8 @@ func TestReconcileFromRecords(t *testing.T) {
 
 var heldTouch = []string{"sh", "-c", "touch ran"}
 
-// toolSignals are the signals toolwrap catches and a tool must not inherit as ignored.
 var toolSignals = []string{"SIGPIPE", "SIGHUP", "SIGINT"}
 
-// requireTrapShowsIgnoredAtStart checks that this host's bash lists in `trap -p` a signal it was
-// started with ignored, the report the bash tool below gives of itself.
 func requireTrapShowsIgnoredAtStart(t *testing.T) {
 	t.Helper()
 	out, err := exec.CommandContext(testwait.Context(t), "bash", "-c", `trap '' PIPE HUP INT; exec bash -c 'trap -p'`).Output()

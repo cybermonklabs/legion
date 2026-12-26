@@ -22,7 +22,6 @@ go_library(
 go_test(
     name = "filetool_test",
     size = "small",  # keep
-    # deadline would wrap the binary in a rule the control runner cannot invoke.
     timeout = "short",  # keep
     srcs = [
         "filetool_test.go",

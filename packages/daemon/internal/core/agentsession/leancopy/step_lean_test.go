@@ -146,8 +146,6 @@ var stepTypes = []any{
 	agentsession.EndTurn{}, agentsession.Compact{}, agentsession.EndSession{}, agentsession.PublishChildEnd{},
 }
 
-// stoppedByRefusedRepair counts a failed repair of a refused history that stopped a turn, whose code
-// (history_refused) is not that of any other failed compaction (context_overflow).
 const stoppedByRefusedRepair = "CompactFailed{HistoryRefused} stopping a turn"
 
 // The Go step and its Lean copy (Cores/AgentSession/Step.lean) agree on the whole next state and

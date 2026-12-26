@@ -523,8 +523,6 @@ func TestHistoryRecoveryNoticesReachConnectedClients(t *testing.T) {
 		Order: []event.Method{event.MethodShake}, Attempts: []event.Attempt{}, Reason: "no method of the order produced a checkpoint",
 		HistoryRefusalSeq: refused,
 	}))
-	// The failed repair ends its turn history_refused (the driver's TestRefusedHistoryIsNotSentByTheNextDriver):
-	// the client sees the provider's refusal as the turn's code, and no max_tokens.
 	r.endTurn(sid, 3, event.CodeHistoryRefused, again)
 	resp, end := third.wait(t)
 	if end.Code != string(event.CodeHistoryRefused) || resp.StopReason != acp.StopReasonEndTurn {
@@ -1045,7 +1043,7 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 
 func TestBurstOfLiveDeltasDoesNotFillThePeerNotificationQueue(t *testing.T) {
 	s := newStream(newConn(t.Context(), nil, nil, event.Actor{}), uuid.Nil, 1)
-	const pieces = 1025 // The ACP SDK admits 1024 notifications before disconnecting.
+	const pieces = 1025
 	for i := range pieces {
 		s.offerLive(live{turn: 1, step: 2, text: fmt.Sprintf("%04d π ", i)})
 	}
@@ -1111,8 +1109,6 @@ func TestSlowPeerLiveBudgetIncludesAllItsSessions(t *testing.T) {
 	slow := newConn(t.Context(), nil, nil, event.Actor{})
 	other := newConn(t.Context(), nil, nil, event.Actor{})
 	text := strings.Repeat("a", 900<<10)
-	// Each of these fits its session's budget. The writer has already taken
-	// the batches, so testing only the offer queue would miss this backlog.
 	for range 18 {
 		s := newStream(slow, uuid.New(), 1)
 		s.offerLive(live{turn: 1, step: 1, text: text})

@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// coversUnseen feeds a run's events to step and checks each Compact against the events alone: no
-// CoversTo may pass the request seq of the newest answered model reply (one with no fault, cut at
-// its output limit, or at the tool-refusal limit), since the model has read nothing after it.
-// checked counts the Compacts; past counts those asked for while the log held an event after that
-// request seq, the case the rule decides.
 func coversUnseen(step stepFn, name string, r run) (checked, past int, faults []string) {
 	s := r.start
 	shown := r.start.Shown

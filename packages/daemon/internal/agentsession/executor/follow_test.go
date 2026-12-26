@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// panickingResult plants failures after a tool has run, in its watcher rather than in the tool or
-// in the caller's request goroutine: the first panics appends that carry a result, which may
-// follow the call's last output chunks, panic.
 type panickingResult struct {
 	Log
 	session uuid.UUID
@@ -35,8 +32,6 @@ func (l *panickingResult) AppendResult(ctx context.Context, sid uuid.UUID, evs .
 	return l.Log.AppendResult(ctx, sid, evs...)
 }
 
-// panicOnResults replaces the rig's executor with one whose first panics result appends for the
-// rig's session panic.
 func (r *rig) panicOnResults(panics int32) {
 	r.t.Helper()
 	_ = r.e.Close()
@@ -113,8 +108,6 @@ func TestAFollowerThatKeepsPanickingEndsTheCallThenLosesTheExecutor(t *testing.T
 	})
 }
 
-// reopenLogging closes the rig's executor and opens another whose log lines reach r.logs and whose
-// followers give up after giveUp (0 for the default).
 func (r *rig) reopenLogging(giveUp time.Duration) {
 	r.t.Helper()
 	_ = r.e.Close()
@@ -123,8 +116,6 @@ func (r *rig) reopenLogging(giveUp time.Duration) {
 	r.e = r.open()
 }
 
-// replaceRecord puts data in the place of the call's record at once, as toolwrap writes one, and
-// answers the bytes it held.
 func (r *rig) replaceRecord(call string, data []byte) []byte {
 	r.t.Helper()
 	path := recordPath(r.dir, r.sid, call)
@@ -141,7 +132,6 @@ func (r *rig) replaceRecord(call string, data []byte) []byte {
 	return old
 }
 
-// awaitLog waits up to 10 s for a line the executor logs that holds part.
 func (r *rig) awaitLog(part string) string {
 	r.t.Helper()
 	deadline := time.After(10 * time.Second)
@@ -210,7 +200,6 @@ func TestOutputThatStaysUnreadableEndsTheCallSayingSo(t *testing.T) {
 	r.run("held", `echo before; `+waitForGo)
 	rec := r.record("held")
 	_ = r.e.Close()
-	// The tool goes on writing the file it opened, now elsewhere; the follower finds a directory.
 	if err := os.Rename(rec.Output, filepath.Join(t.TempDir(), "moved.out")); err != nil {
 		t.Fatal(err)
 	}

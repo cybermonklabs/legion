@@ -18,10 +18,6 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// The parts of a compaction tested here run with no database: a session built in the test, as
-// TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing builds one.
-
-// partsWindow is a window a test fills event by event, opened with a short system prompt.
 type partsWindow struct {
 	t    *testing.T
 	head event.WindowHead
@@ -62,8 +58,6 @@ func assistant(text string) event.Item {
 	return event.Item{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: text}}}
 }
 
-// exchanges adds n exchanges of words words each way, each reply answering the request that held
-// its input.
 func (p *partsWindow) exchanges(n, words int) {
 	for i := range n {
 		in := p.input(fmt.Sprintf("Step %d: ", i) + strings.Repeat("word ", words))
@@ -82,7 +76,6 @@ func partsSession(cfg Config, w reqctx.Window, routes ...modelcall.Route) *sessi
 	if cfg.ModelTime == 0 {
 		cfg.ModelTime = DefaultModelTime
 	}
-	// A summary's request marks the session's lease (summarizer); a bare lease of no driver takes it.
 	return &session{d: &Driver{cfg: cfg}, window: w, routes: routes, lease: &lease{r: &renewer{}}}
 }
 
@@ -197,7 +190,6 @@ func TestTheDriversShakeKeepsTheReadOfASkillsFile(t *testing.T) {
 // size is a candidate and soft runs; at 70% the shake settles it and soft never runs.
 func TestAResultAboveTheRecoveryBandLetsTheNextMethodRun(t *testing.T) {
 	const at = 100
-	// Each item stands for one token, so a method's result leaves the request at len(items).
 	size := func(items []event.Item) int { return len(items) }
 	for _, c := range []struct {
 		shake int
@@ -239,7 +231,6 @@ func TestTheKeptTailShrinksByTheMeteredRatio(t *testing.T) {
 		}
 		p.reply(in, usage, assistant("done"))
 		s.window = p.w
-		// No route: no window caps the tail, so only the ratio changes it.
 		return s.keepTokens(0)
 	}
 	if plain, halved := keep(false), keep(true); plain != DefaultKeepRecentTokens || halved != DefaultKeepRecentTokens/2 {
@@ -254,7 +245,7 @@ func TestTheKeptTailShrinksByTheMeteredRatio(t *testing.T) {
 func TestASummaryTheModelRefusesAsTooLongIsSplit(t *testing.T) {
 	p := newPartsWindow(t)
 	p.exchanges(8, 1000)
-	const limit = 24000 // characters, about 6,000 tokens
+	const limit = 24000
 	var calls, refused atomic.Int32
 	cfg := Config{Model: func(_ context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
 		calls.Add(1)

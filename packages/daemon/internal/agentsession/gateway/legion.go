@@ -203,7 +203,6 @@ func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.Steerin
 	return legionacp.SteeringResult{Outcome: legionacp.OutcomeStartedNewTurn}, nil
 }
 
-// turnAt is the turn that was running when seq committed, 0 for none, by one indexed read.
 func (c *conn) turnAt(ctx context.Context, sid uuid.UUID, seq int64) (int, error) {
 	turn, err := c.g.log.TurnAt(ctx, sid, seq)
 	if err != nil {

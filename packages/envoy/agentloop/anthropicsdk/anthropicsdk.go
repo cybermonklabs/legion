@@ -120,9 +120,6 @@ func (c *content) Add(event json.RawMessage) error {
 	return c.message.Accumulate(e)
 }
 
-// Accumulate concatenates immutable strings on each text delta. Join a run of
-// text or thinking for one block in a builder instead. The SDK still refreshes
-// that block's raw JSON on a block or message stop, and handles all other events.
 func (c *content) flushText() {
 	if c.pending.Len() == 0 {
 		return

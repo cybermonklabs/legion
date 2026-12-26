@@ -154,7 +154,6 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 		Log: log, Executor: cached, CurrentExecutor: current, Owner: owner, Agents: definitionsIn(agentsDir),
 		Deployment: deployment, SkillDirs: f.skillDirs, ToolEnv: env, ToolSecrets: secrets,
 		Renew: f.renew, Stop: f.stop, CompactAt: f.compactAt, OutputTokens: f.outputTokens, CostLimit: f.costLimit, Logger: logger,
-		// Oh My Pi's compaction defaults.
 		ShakeProtectTokens: driver.DefaultShakeProtectTokens, ShakeMinSavings: driver.DefaultShakeMinSavings,
 		KeepRecentTokens: driver.DefaultKeepRecentTokens,
 		MaxModelSteps:    f.maxModelSteps,
@@ -196,8 +195,6 @@ func (f routeFlags) deployment() (agentdef.Deployment, error) {
 
 type executorLookup func(context.Context, string) (executor.Commander, error)
 
-// localRun avoids a round trip on the hot path. Recovery and stop commands use the
-// same bounded HTTP transport as split mode, even for this executor.
 type localRun struct {
 	executor.Commander
 	ex *executor.Executor
@@ -505,7 +502,6 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		return err
 	}
 	cfg.Activity = activity
-	// The gateway and the executor share this process, and so its soft memory limit.
 	cfg.MemoryBeside = driver.TogetherMemory
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: hf.agent, Executor: hf.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
@@ -530,9 +526,6 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	return err
 }
 
-// runBeside drives sessions beside the gateway that serves them, until the gateway ends. A driver
-// that stops while ctx lives ends the gateway too, since nothing would drive the sessions it
-// serves, and its error is the command's: a supervisor then starts the process again.
 func runBeside(ctx context.Context, drive, serve func(context.Context) error) error {
 	serveCtx, stopServing := context.WithCancel(ctx)
 	defer stopServing()
@@ -715,10 +708,6 @@ type executorRegistration struct {
 	stop   func()
 }
 
-// serveExecutor registers the actual endpoint before any driver or gateway can use it.
-// Shutdown closes the endpoint but leaves the registration to expire. Until then
-// drivers see an unreachable executor, not a missing one, so a restart with the
-// same records can recover its running calls.
 func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executor, id, addr, token, url string, logger *slog.Logger) (executorRegistration, error) {
 	handler, err := executor.Handler(ex, token)
 	if err != nil {
@@ -800,8 +789,6 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 	}}, nil
 }
 
-// Stop obligations survive both the terminal tool result and the lifetime of the
-// driver that requested the stop. The executor with the usable records retries them.
 func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client executor.Commander, id string, incarnation uuid.UUID, logger *slog.Logger) {
 	lookup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	stops, err := log.ExecutorStops(lookup, id, incarnation)

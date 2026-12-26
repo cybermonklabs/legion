@@ -18,8 +18,6 @@ import (
 func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if c.g.checkPromptSize {
 		if err := c.g.promptSize(ctx, sid, in); err != nil {
-			// A replay still gets its committed sequence. The log invokes this check only
-			// after its permission, duplicate and session-state checks.
 			opts.ValidateInput = func() error { return err }
 		}
 	}
@@ -98,6 +96,4 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 	})
 }
 
-// An unlisted model is not proof that arbitrarily large input can fit. Give it a conservative
-// admission window; deployments can declare a larger known window in the model table.
 const unlistedContextWindow = 128_000

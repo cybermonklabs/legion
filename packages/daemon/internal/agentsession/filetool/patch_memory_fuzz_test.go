@@ -14,7 +14,6 @@ import (
 func FuzzHunksAgreeWithSplice(f *testing.F) {
 	f.Add([]byte("seed"), false)
 	f.Add([]byte{9, 1, 0, 1, 2, 3, 4, 5, 1, 1, 1, 0, 1, 2, 1, 0, 1, 1}, true)
-	// Found in review: hunk 2's context is a line hunk 1 used.
 	f.Add([]byte("9000000001010(1110101001"), true)
 	f.Fuzz(func(t *testing.T, data []byte, crlf bool) {
 		next := func(n int) int {

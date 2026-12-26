@@ -109,7 +109,6 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 	if _, err := log.Migrate(ctx); err != nil {
 		return uuid.Nil, err
 	}
-	// Seed executor-authored history without publishing over the real workspace's route.
 	fixture := event.WorkspaceRef{ExecutorID: "historyfixture-" + uuid.NewString(), Dir: os.TempDir()}
 	if o.workspace != nil {
 		fixture.Dir = o.workspace.Dir
@@ -196,7 +195,6 @@ func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 		}
 	}
 	if copied != nil {
-		// The last turn and the release go through the log, from the head the copy leaves.
 		if err := copied.commit(); err != nil {
 			return uuid.Nil, err
 		}
@@ -249,8 +247,6 @@ type writer struct {
 	epoch int64
 	rng   *rand.Rand
 	state core.State
-	// read is the core state after the newest event a closing reply's request held: a checkpoint
-	// covers to it, since the model has read nothing after it.
 	read  core.State
 	bytes int64
 	text  []byte
@@ -416,8 +412,6 @@ func (w *writer) turn() error {
 	return nil
 }
 
-// reply is the model_reply of call, whose request held the log up to requestSeq: prose, then
-// items.
 func (w *writer) reply(call core.CallModel, requestSeq int64, text string, raw []byte, items ...event.Item) event.Event {
 	all := append([]event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Status: "completed",
 		Content: event.Parts{{Type: "output_text", Text: text}}}}, items...)
@@ -430,8 +424,6 @@ func (w *writer) reply(call core.CallModel, requestSeq int64, text string, raw [
 	return ev
 }
 
-// checkpoint asks the core for a soft compaction and writes the checkpoint it chooses, holding the
-// core's state after the event it covers to: the result the newest closing reply's request held.
 func (w *writer) checkpoint() error {
 	compact, err := effect[core.Compact](w.feed(core.ContextFull{Method: string(event.MethodSoft)}), "a full context")
 	if err != nil {

@@ -26,8 +26,6 @@ import (
 
 func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		// Each role's LISTEN connection carries its subscriber's name: the driver's Wake is "wake",
-		// the gateway's Follow "gateway". In one process the executor follows the log too.
 		for _, role := range []struct{ name, subscriber string }{{"gateway", "gateway"}, {"driver", "wake"}} {
 			t.Run(role.name, func(t *testing.T) {
 				r := newRig(t, m)
@@ -60,8 +58,6 @@ func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 	})
 }
 
-// Holding only the target LISTEN connection, the first one subscriber dials, lets the process
-// finish its other startup steps.
 func holdListenerStartup(t *testing.T, dsn, subscriber string) (string, <-chan struct{}) {
 	t.Helper()
 	u, err := url.Parse(dsn)
@@ -145,10 +141,6 @@ func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
 	if len(results) != 1 || results[0].call != callID || results[0].isError {
 		t.Fatalf("the second gateway request sent %+v; want one successful result of bash call %s", results, callID)
 	}
-	// The output, and the executor's notice when it can clean up only process groups: each
-	// session's first tool result carries it, labelled as the harness's. The log keeps each item;
-	// the provider loop sends the model a tool result's texts joined by newlines (agentloop's
-	// toolOutput).
 	want := []event.Content{{Type: "text", Text: "legion-smoke-42\n"}}
 	if notice := r.groupOnlyNotice("run"); notice != "" {
 		want = append(want, event.Content{Type: "text", Text: event.HarnessNotice(notice)})
@@ -165,8 +157,6 @@ func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
 	}
 }
 
-// groupOnlyNotice is the notice role's executor logged when its private namespace probe failed
-// (executor.New), empty when it logged none.
 func (r *rig) groupOnlyNotice(role string) string {
 	r.t.Helper()
 	r.mu.Lock()
@@ -191,7 +181,6 @@ func (r *rig) groupOnlyNotice(role string) string {
 	return start + reason + end
 }
 
-// smokeTurn runs the smoke prompt to its end, and answers its bash call and that call's result.
 func smokeTurn(t *testing.T, r *rig, limit time.Duration) (string, event.ToolResult) {
 	t.Helper()
 	r.startAll()

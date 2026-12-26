@@ -60,8 +60,6 @@ def agentsession_targets(catalog_reads):
             ],
         )
 
-    # TurnEventuallyEnds on liveness.qnt, a temporal instance of agentsession/protocol.qnt.
-    # A missing, timed-out or skipped verdict exits nonzero.
     with_tools_test(
         name = "formal_model_agentsession_liveness",
         size = "small",

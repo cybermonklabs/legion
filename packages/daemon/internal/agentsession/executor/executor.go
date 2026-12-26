@@ -80,23 +80,20 @@ type Resolver func(name string, args json.RawMessage) (Program, error)
 
 // Config is an executor's setting.
 type Config struct {
-	ID        string
-	Dir       string
-	OutputDir string
-	Toolwrap  string
-	User      *toolwrap.Identity
-	// EnableToolNamespaces attempts to give every call a private PID namespace.
+	ID                   string
+	Dir                  string
+	OutputDir            string
+	Toolwrap             string
+	User                 *toolwrap.Identity
 	EnableToolNamespaces bool
 	Resolve              Resolver
 	Log                  Log
 	Start                procgroup.Starter
 	Grace                time.Duration
 	Poll                 time.Duration
-	// FollowGiveUp is how long a call's follower tries again a record or output it cannot read
-	// before it gives up (followCall); 0 is DefaultFollowGiveUp.
-	FollowGiveUp time.Duration
-	Logf         func(format string, args ...any)
-	Activity     func(delta int)
+	FollowGiveUp         time.Duration
+	Logf                 func(format string, args ...any)
+	Activity             func(delta int)
 }
 
 // Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
@@ -104,7 +101,7 @@ type Config struct {
 type Run struct {
 	Session   uuid.UUID         `json:"session"`
 	Call      string            `json:"call"`
-	Reply     int64             `json:"reply"` // committed model_reply sequence; required by file tools
+	Reply     int64             `json:"reply"`
 	Epoch     int64             `json:"epoch"`
 	Name      string            `json:"name"`
 	Args      json.RawMessage   `json:"args,omitempty"`
@@ -177,19 +174,17 @@ type Executor struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	wg              sync.WaitGroup
-	incarnation     string // set before publishing the executor; required by Postgres for every start
+	incarnation     string
 	namespaced      bool
-	namespaceNotice string // set when only process-group cleanup is available; told each session once
-	// told holds, under mu, the sessions whose model namespaceNotice reached, until each ends or is
-	// set aside (followSessionEnds).
-	told map[uuid.UUID]struct{}
+	namespaceNotice string
+	told            map[uuid.UUID]struct{}
 
 	directoryFallback sync.Once
 
 	mu               sync.Mutex
 	sessions         map[uuid.UUID]*session
 	watching         map[callKey]bool
-	activeNamespaces map[callKey]toolwrap.Record // survives the loss of this executor's record directory
+	activeNamespaces map[callKey]toolwrap.Record
 	lostErr          error
 }
 
@@ -198,11 +193,6 @@ type callKey struct {
 	call    string
 }
 
-// session is what the executor keeps of a session while a command or a follower uses it: the
-// lock that runs one command at a time, and the newest epoch read from the session's epoch file.
-// users counts the uses sessionEntry began and release has not ended, under Executor.mu; the
-// last release forgets the entry, so the executor's memory follows the sessions in use, not every
-// session it ever served.
 type session struct {
 	mu     sync.Mutex
 	e      *Executor
@@ -298,9 +288,6 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	return e, nil
 }
 
-// claimNamespaceNotice reports whether sid's tool result now being built carries namespaceNotice:
-// on a group-only executor, the first result of each session it serves. A result that is not
-// appended gives its claim back (forgetSessions), so a later one carries the notice.
 func (e *Executor) claimNamespaceNotice(sid uuid.UUID) bool {
 	if e.namespaceNotice == "" {
 		return false
@@ -314,7 +301,6 @@ func (e *Executor) claimNamespaceNotice(sid uuid.UUID) bool {
 	return true
 }
 
-// forgetSessions drops what the executor keeps of each session beyond its calls.
 func (e *Executor) forgetSessions(sids ...uuid.UUID) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -446,7 +432,6 @@ func (e *Executor) resume() error {
 		case err != nil:
 			e.cfg.Logf("executor: resume %s: %v", path, err)
 		case rec == nil:
-			// A terminal session's recovery may already have removed this record.
 		case rec.State == toolwrap.StateStarting && !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
 			e.dropStarting(rec)
 		default:
@@ -459,14 +444,12 @@ func (e *Executor) resume() error {
 	return nil
 }
 
-// session locks and answers the session's state; the caller ends its use with unlock.
 func (e *Executor) session(sid uuid.UUID) *session {
 	s := e.sessionEntry(sid)
 	s.mu.Lock()
 	return s
 }
 
-// sessionEntry answers the session's state and begins a use of it, which release ends.
 func (e *Executor) sessionEntry(sid uuid.UUID) *session {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -479,14 +462,11 @@ func (e *Executor) sessionEntry(sid uuid.UUID) *session {
 	return s
 }
 
-// unlock unlocks a session locked through session or lockFollowerSession and ends that use.
 func (s *session) unlock() {
 	s.mu.Unlock()
 	s.release()
 }
 
-// release ends a use sessionEntry began; the last one forgets the session, whose newest epoch
-// the next use reads again from its epoch file.
 func (s *session) release() {
 	s.e.mu.Lock()
 	defer s.e.mu.Unlock()
@@ -843,8 +823,6 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 		}
 	}
 	if k.All {
-		// The local watermark may not have seen the new holder. Check the
-		// database before authorizing a session-wide stop or moving it.
 		ok, err := e.cfg.Log.CanStopToolSession(ctx, k.Session, k.Epoch)
 		if err != nil {
 			return err
@@ -899,7 +877,6 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	return nil
 }
 
-// stopExited retries process cleanup without replacing the tool's result.
 func (e *Executor) stopExited(path string, rec *toolwrap.Record) error {
 	if rec.GroupStopped {
 		return nil

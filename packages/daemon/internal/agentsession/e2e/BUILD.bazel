@@ -677,9 +677,6 @@ go_control_run_test(
     test = "//packages/daemon/internal/agentsession/driver:driver_test",
 )
 
-# The end-to-end binary keeps Oh My Pi's 16,000-token shake protection, which covers the mock
-# models' whole windows, so a shake that clears an output yet leaves the request too large is
-# reached only in the driver's own test.
 # keep
 go_control_run_test(
     name = "control_e2e_accept_ineffective_shake_run",
@@ -694,8 +691,6 @@ go_control_run_test(
     test = "//packages/daemon/internal/agentsession/driver:driver_test",
 )
 
-# The driver's choice keeps no shake that frees less than its MinSavings: generated windows
-# (TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing) catch a choice that does.
 # keep
 go_control_run_test(
     name = "control_e2e_accept_unshrinking_shake_run",

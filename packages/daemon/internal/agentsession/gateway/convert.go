@@ -182,8 +182,6 @@ func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 	return acp.SessionUpdate{}, false
 }
 
-// resultOutput is a tool_call_update's rawOutput: how the call ended, beside its content, and how
-// many bytes of its output the log does not keep (the content's text says where they were).
 type resultOutput struct {
 	Status            string          `json:"status"`
 	ExitCode          *int            `json:"exitCode,omitempty"`

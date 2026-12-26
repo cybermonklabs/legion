@@ -104,10 +104,6 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
 		if r.Status != event.StatusOK {
 			break
 		}
-		// One copy per result that changed a new file, never one per path: an earlier facts
-		// value, which a failed write keeps, may still hold the list as it was. The list is the
-		// session's set of changed files, which checkpoints and the end summary carry; a lookup
-		// is a scan of it, bounded by the files the session changed.
 		var added []string
 		for _, path := range changedPaths(p) {
 			if !slices.Contains(f.totals.ChangedFiles, path) && !slices.Contains(added, path) {
@@ -121,8 +117,6 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
 	return f
 }
 
-// sdkRefusals folds calls the provider SDK answered with an error before any tool could run.
-// The call and its output have the same id; an output alone cannot advance the streak.
 func sdkRefusals(items []event.Item, streak event.RefusalStreak) (event.RefusalStreak, bool) {
 	var refused bool
 	var calls map[string]event.Item

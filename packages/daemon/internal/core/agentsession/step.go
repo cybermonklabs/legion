@@ -167,8 +167,6 @@ func callModel(s State) (State, []Effect) {
 	return s, []Effect{CallModel{Turn: s.Turn, Step: s.Step}}
 }
 
-// endWaits says when an unanswered input waits again: on a turn budget stop or when
-// the session closes without taking another turn.
 func endWaits(s State, code TurnCode) bool {
 	return code == CodeCostLimit || code == CodeStepLimit || s.Session == SessionClosing
 }
@@ -200,11 +198,8 @@ func reply(s State, e Reply, reuseCalls bool) (State, []Effect) {
 	}
 	s.Calling = false
 	if e.Fault == FaultStepLimit {
-		// This was a recorded stop before making a request, not a reply that took the inputs.
 		return endTurn(s, CodeStepLimit)
 	}
-	// Between CallModel and building the request, catch-up may have added more wake
-	// inputs to Waiting. The reply commits which of those inputs the request held.
 	seen := 0
 	if e.Answered() && e.RequestSeq > 0 {
 		for seen < len(s.Waiting) && s.Waiting[seen] <= e.RequestSeq {
@@ -222,8 +217,6 @@ func reply(s State, e Reply, reuseCalls bool) (State, []Effect) {
 	}
 	s.Joined = nil
 	if e.Answered() {
-		// The model read the log up to the request this reply answers, a reply cut at its output
-		// limit or at the tool-refusal limit included.
 		s.Shown = max(s.Shown, e.RequestSeq)
 	}
 	if e.Fault != FaultNone {
@@ -460,9 +453,6 @@ func sessionEnded(s State) (State, []Effect) {
 	return s, []Effect{PublishChildEnd{Parent: s.Parent}}
 }
 
-// compactFailed drops the Compact still owed, and stops a starting or running turn as a cancel
-// does: with history_refused when the compaction was repairing a window a provider refused, else
-// with context_overflow. With none open, the next input tries again.
 func compactFailed(s State, e CompactFailed) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
@@ -518,11 +508,6 @@ func unanswered(s State) int64 {
 	return oldest
 }
 
-// boundary is the newest seq that the model has read (Shown), splits no call and covers no input
-// the open model call's reply has not answered, found by moving below each call that splits it
-// until none does; one pass per call is enough, since each pass that moves leaves one more call
-// above the boundary for good. So a result the model has not read yet, a may_have_run warning
-// included, stays after the checkpoint word for word.
 func boundary(s State) int64 {
 	b := min(s.Seq, s.Shown)
 	if q := unanswered(s); q > 0 && q-1 < b {
@@ -672,7 +657,6 @@ func containsID(ids []CallID, id CallID) bool {
 	return false
 }
 
-// mapCalls writes to a copy unless the caller has exclusive use of calls.
 func mapCalls(calls []Call, reuse bool, f func(Call) Call) []Call {
 	out := calls
 	if !reuse && calls != nil {

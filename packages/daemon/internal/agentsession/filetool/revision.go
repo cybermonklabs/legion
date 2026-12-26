@@ -13,8 +13,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The supervisor supplies the session's state descriptor, the call's receipt
-// key and its model_reply sequence. None come from the model's arguments.
 type revisions struct {
 	root    *os.Root
 	cache   *os.Root
@@ -124,7 +122,7 @@ func (r revisions) observe(path string, sum [sha256.Size]byte, kind byte) error 
 			return nil
 		}
 		if prior.reply < r.reply && prior.matches(sum, kind == observedFile) && r.succeeded(prior) {
-			return nil // Do not hide an already visible observation behind an identical reread.
+			return nil
 		}
 	}
 	return r.save(path, sum, kind)
@@ -140,7 +138,7 @@ func (r revisions) check(target target, state fileState, whole bool) error {
 	exists := state.info != nil
 	if errors.Is(err, os.ErrNotExist) {
 		if !exists {
-			return nil // Creating a new file doesn't require a prior read.
+			return nil
 		}
 		return fmt.Errorf("read %q before changing it; this session has no read record", target.name)
 	}
@@ -152,7 +150,7 @@ func (r revisions) check(target target, state fileState, whole bool) error {
 	}
 	if prior.reply >= r.reply {
 		if prior.reply == r.reply && !whole && prior.kind == changedDelta {
-			return nil // Deltas still need to match the bytes under the workspace lock.
+			return nil
 		}
 		return fmt.Errorf("%q was read or changed in this reply; issue the operation in a later reply after seeing its result", target.name)
 	}

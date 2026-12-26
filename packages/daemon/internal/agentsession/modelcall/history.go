@@ -28,8 +28,6 @@ func (r Route) ReplayScope() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// OpenAI's SDK can retain only the message from an error body, so also recognize the
-// provider's history-specific text. Do not retry unrelated 400s such as unsupported settings.
 var rejectedHistory = regexp.MustCompile(`(?i)` +
 	`invalid_encrypted_content|encrypted[_ ]content.{0,80}(invalid|expired|not issued)|` +
 	`encrypted content[^.\n]*(?:could not be (?:verified|decrypted)|organization_id did not match)|` +
@@ -41,8 +39,6 @@ func historyWasRefused(r agentloop.CallResult) bool {
 	return r.Fault == agentloop.FaultProviderError && r.Status == http.StatusBadRequest && rejectedHistory.MatchString(r.Detail)
 }
 
-// withoutOpaque leaves message positions intact for ToolChanges, but makes the SDK encode a
-// fresh prefix. No retry is made when there is nothing to remove, so no rejected body is resent.
 func withoutOpaque(req Request) (Request, bool) {
 	strip := func(messages []agentloop.Message) ([]agentloop.Message, bool) {
 		var out []agentloop.Message

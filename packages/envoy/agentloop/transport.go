@@ -39,9 +39,9 @@ type modelTransport struct {
 	deployment  string
 	streamLimit int64
 	idled       atomic.Bool
-	meter       *attemptMeter // set only for a Call
-	sentTokens  atomic.Int64  // estimated input from written requests with no HTTP status
-	replyBytes  atomic.Int64  // request size for the successful HTTP response
+	meter       *attemptMeter
+	sentTokens  atomic.Int64
+	replyBytes  atomic.Int64
 	tooLarge    atomic.Bool
 	status      atomic.Int32
 	named       atomic.Int64
@@ -144,9 +144,6 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	posted := req.URL.String()
 	t.posted.Store(&posted)
 	body, size := &sentBody{first: req.Body, reopen: req.GetBody}, req.ContentLength
-	// The SDK already has the serialized bytes and a reader for a resend. Only read them again
-	// when we must change those bytes, supply a missing reader, or learn a length the attempt
-	// meter counts and the SDK did not state.
 	if body.first == nil || body.reopen == nil || t.prompt != nil || t.final != nil || t.tools.choice != nil ||
 		(t.meter != nil && size < 0) {
 		wire, err := t.prepareBody(req)
@@ -155,8 +152,6 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		body, size = &sentBody{reopen: wire.reopen}, wire.size()
 	}
-	// No attempt starts once RoundTrip returns. The HTTP transport keeps each attempt's request
-	// until its response body ends, so nothing it keeps may hold the bytes after that.
 	defer body.release()
 	betas, err := t.tools.betas(req.Header)
 	if err != nil {
@@ -274,8 +269,6 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func (t *modelTransport) prepareBody(req *http.Request) (wireBody, error) {
 	var body []byte
 	if req.Body != nil {
-		// The SDK states the length: read into one buffer of that size, rather than growing one
-		// as io.ReadAll does, which allocates several times the request on the way.
 		buf := bytes.NewBuffer(make([]byte, 0, max(req.ContentLength, 0)+bytes.MinRead))
 		_, err := buf.ReadFrom(req.Body)
 		_ = req.Body.Close()
@@ -284,8 +277,6 @@ func (t *modelTransport) prepareBody(req *http.Request) (wireBody, error) {
 		}
 		body = buf.Bytes()
 	}
-	// Schema and tool-choice changes touch the envelope, not the cached prompt
-	// groups. Apply them before opening readers over the assembled request.
 	body, err := t.tools.apply(t.inFinalOrder(body))
 	if err != nil {
 		return wireBody{}, &ownFailure{err}
@@ -300,8 +291,6 @@ func (t *modelTransport) prepareBody(req *http.Request) (wireBody, error) {
 	return wireBody{body: body}, nil
 }
 
-// sentBody lends one RoundTrip's request bytes to its attempts: first, the SDK's own reader, to
-// the first attempt, and a reader reopen opens to each later one. release drops both.
 type sentBody struct {
 	mu     sync.Mutex
 	first  io.ReadCloser
@@ -340,9 +329,6 @@ func (b *sentBody) release() {
 	}
 }
 
-// attemptBody is one attempt's request body. The HTTP transport closes it once the request is
-// written, but keeps the request until the response body ends, which for a streamed reply can be
-// minutes; Close lets the bytes go. The transport may close it while another goroutine reads.
 type attemptBody struct {
 	mu sync.Mutex
 	rc io.ReadCloser

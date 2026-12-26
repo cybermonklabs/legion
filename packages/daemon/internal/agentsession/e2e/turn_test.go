@@ -729,14 +729,6 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 				}
 			}
 		})
-		// The tool schemas fill about half of tool-compaction's 2,400-token window. The second prompt
-		// makes the window compact, and soft summarizes the first; soft keeps the second word for word
-		// (Oh My Pi's kept tail). The third prompt, about 1,500 tokens, makes the window compact again;
-		// what soft leaves is the first request of a new window, which the driver sizes by its own
-		// estimate, as no reply of that window has a provider count yet. Counted with the tool schemas
-		// it does not fit tool-compaction, so the driver skips that route with no call and
-		// large-window answers; counted without them it would go to tool-compaction, which would
-		// refuse it. The follow-ups then compact back into tool-compaction's window.
 		t.Run("tools count toward compaction", func(t *testing.T) {
 			start := len(r.model.requests(t))
 			defer assertNoProviderContextRefusals(t, r, start)
@@ -771,8 +763,6 @@ func TestAcceptedInputsStaySendable(t *testing.T) {
 			if last.Method != event.MethodSoft {
 				t.Fatalf("kept %s checkpoint, want the shorter soft checkpoint", last.Method)
 			}
-			// The prompts are text, so shake finds no output to clear (Oh My Pi's "found nothing
-			// eligible to drop"), or clears too little to fit.
 			var ineffectiveShake bool
 			for _, attempt := range last.Attempts {
 				ineffectiveShake = ineffectiveShake || (attempt.Method == event.MethodShake &&

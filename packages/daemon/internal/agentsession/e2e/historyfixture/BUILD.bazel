@@ -29,7 +29,6 @@ go_test(
     srcs = ["sink_test.go"],
     deadline = 60,  # keep
     embed = [":historyfixture_lib"],
-    # Its test uses a Postgres server of the target's own (services) and reaches no server a job runs.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [

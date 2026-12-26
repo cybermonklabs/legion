@@ -186,8 +186,6 @@ func dedupe(in []string) []string {
 	return out
 }
 
-// skillName reports whether name can only name a directory inside a skill directory: LoadSkills
-// joins it to each directory, and a client's definition supplies it.
 func skillName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }
@@ -253,11 +251,10 @@ type Deployment struct {
 
 // Provider is where a provider's models are called, and as whom.
 type Provider struct {
-	API       agentloop.Kind
-	BaseURL   string
-	TokenFile string
-	Account   string
-	// APIVersion records the provider API version and helps identify the route for replay.
+	API        agentloop.Kind
+	BaseURL    string
+	TokenFile  string
+	Account    string
 	APIVersion string
 	Models     map[string]ModelEntry
 }
@@ -274,10 +271,8 @@ type ModelEntry struct {
 	RemoteCompaction bool
 	ContextWindow    int
 	ToolChanges      bool
-	// OutputTokens budgets the answer; ThinkingTokens is additional room for reasoning
-	// where the provider counts both toward one limit. Zero output uses the driver's default.
-	OutputTokens   int
-	ThinkingTokens int
+	OutputTokens     int
+	ThinkingTokens   int
 }
 
 // Entry is the deployment's entry for the route's model.

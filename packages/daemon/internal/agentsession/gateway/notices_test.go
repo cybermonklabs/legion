@@ -82,7 +82,6 @@ func TestAnEndedSessionsStreamRetires(t *testing.T) {
 	}
 }
 
-// stoppingLog is a log whose commit notices the test stops.
 type stoppingLog struct {
 	Log
 	notices chan sessionlog.Notice
@@ -99,8 +98,7 @@ func TestAGatewayWhoseNoticesStopEndsItsServing(t *testing.T) {
 	t.Parallel()
 	person := event.Person("notices@example.com")
 	for _, tc := range []struct {
-		name string
-		// serve readies its endpoint and answers the call that serves it.
+		name  string
 		serve func(t *testing.T, g *Gateway) func() error
 	}{
 		{"stdio", func(t *testing.T, g *Gateway) func() error {

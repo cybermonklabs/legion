@@ -205,8 +205,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 	case "markMayHaveRun", "settleUnreachable", "settleLostRun", "startTurn", "reply", "applyCancel", "compact":
 		d, dr := driver()
 		if st.Action == "settleUnreachable" {
-			// The trace injects a route expiry or an unconfirmed stop at the driver
-			// boundary. Replay its real fenced write without touching the executor.
 			c := str(mustPick(st, "call"))
 			switch cause := str(mustPick(st, "cause")); cause {
 			case "registration_expired":
@@ -225,8 +223,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		if st.Action == "settleLostRun" {
 			c := str(mustPick(st, "c"))
-			// A command still in flight has not reached the executor. Obtain the real
-			// reconciliation answer before committing the driver result.
 			rec, err := r.m.current().Reconcile(r.ctx, executor.Reconcile{Session: r.sid, Epoch: dr.Epoch, Calls: []string{c}})
 			if err != nil || !slices.Equal(rec.Missing, []string{c}) {
 				return fmt.Errorf("reconcile lost Run %s under epoch %d: missing %v, %v", c, dr.Epoch, rec.Missing, err)
@@ -866,7 +862,6 @@ func (r *replayRun) probe(s modelState) error {
 			}
 		}
 		if planned && (started || resultSeq > 0 || cancelled) && s.LeaseLive {
-			// These starts have no registration by design: call-state refusals must take precedence.
 			ts := mustEvent(r.t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: c, ExecutorID: "probe"})
 			_, err := r.db.log.Write(r.ctx, r.sid, s.LeaseEpoch, ts)
 			if !started && !cancelled && resultSeq > 0 && !errors.Is(err, sessionlog.ErrResultExists) {
@@ -889,8 +884,6 @@ func (r *replayRun) probe(s modelState) error {
 
 var quintWitnessActions = []string{"exRunCrash", "resendReconcile", "toolwrapDie", "toolwrapGateClosed", "settleLostRun"}
 
-// replayQuint checks the full action census, then replays this part's random
-// traces and fixed witnesses. Every trace is assigned to exactly one part.
 func replayQuint(t *testing.T, db *database, opts modelreplay.RunOptions) {
 	t.Logf("Quint replay: seed=%s traces=%d steps=%d", opts.Seed, opts.Traces, opts.Steps)
 	traces := quintTraces(t, opts)
@@ -946,7 +939,7 @@ func quintTraces(t *testing.T, opts modelreplay.RunOptions) []modelreplay.Trace 
 	t.Helper()
 	path := os.Getenv("LEGION_TEST_SIM_TRACES")
 	if path == "" {
-		modelreplay.Quint(t) // Check the pinned tools before calling the shared generator.
+		modelreplay.Quint(t)
 		root, err := modelreplay.RepoRoot()
 		if err != nil {
 			t.Fatal(err)

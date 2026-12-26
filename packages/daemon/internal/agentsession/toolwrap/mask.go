@@ -10,16 +10,11 @@ import (
 	"strings"
 )
 
-// errOutputCut ends a transcript while more bytes could still follow: the drain
-// deadline after a normal exit, or the end of the pipe after a stop. Every byte
-// is decided except a trailing partial credential, which stays unwritten.
 var errOutputCut = errors.New("tool output cut before its writers finished")
 
 // MinSecretBytes excludes short ordinary words from automatic output masking.
 const MinSecretBytes = 8
 
-// maskForms derives exact byte forms from the marked entries of the final tool
-// environment. The set stays in the supervisor; the child gets only its usual env.
 func maskForms(env, names []string) []maskForm {
 	var forms []maskForm
 	for _, name := range names {
@@ -30,8 +25,6 @@ func maskForms(env, names []string) []maskForm {
 			}
 			marker := "[redacted:" + name + "]"
 			add := func(form string, percent bool) {
-				// Escape templates only fold the case of digits inside %XX. Literal
-				// and Base64 values remain case-sensitive.
 				for _, old := range forms {
 					if old.value == form && old.percent == percent {
 						return
@@ -55,8 +48,6 @@ func maskForms(env, names []string) []maskForm {
 						}
 						add(string(raw), false)
 					}
-					// Match the characters that depend only on the secret. Skip
-					// those that include preceding or following bits.
 					if partial {
 						raw = raw[:len(raw)-1]
 					}
@@ -90,7 +81,6 @@ func hexUpper(b byte) byte {
 	return b
 }
 
-// begins reports whether b, shorter than the form, is how the form begins.
 func (form maskForm) begins(b []byte) bool {
 	if len(b) >= len(form.value) {
 		return false
@@ -106,8 +96,6 @@ func (form maskForm) begins(b []byte) bool {
 	return true
 }
 
-// partialStart returns where a trailing partial credential begins in b, at or
-// after from, or len(b) when b does not end with one.
 func partialStart(b []byte, from int, forms []maskForm) int {
 	for p := from; p < len(b); p++ {
 		for _, f := range forms {
@@ -157,11 +145,6 @@ func (form maskForm) find(b []byte, from int) int {
 	return -1
 }
 
-// maskOutput reads one stream and writes only masked bytes. It waits until the
-// start of every possible match is decided, even when reads cut a credential in
-// two. When input stops early it writes everything except a trailing partial
-// credential. Its working storage depends on the largest form and number of
-// forms, not output size.
 func maskOutput(dst io.Writer, src io.Reader, forms []maskForm) error {
 	lookahead := 0
 	for _, form := range forms {

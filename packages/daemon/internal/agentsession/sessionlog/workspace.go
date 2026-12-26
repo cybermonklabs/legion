@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// canonicalDirectory uses this host's filesystem. Slice A's gateway, driver and executors
-// share that filesystem, even when they run in separate processes.
 func canonicalDirectory(dir string) (string, error) {
 	if dir == "" {
 		return "", fmt.Errorf("workspace directory is empty: %w", ErrWriter)
@@ -24,8 +22,6 @@ func canonicalDirectory(dir string) (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", fmt.Errorf("workspace directory %q is not absolute: %w", dir, ErrWriter)
 	}
-	// EvalSymlinks walks dot-dot after following the preceding link, unlike
-	// filepath.Abs and Join, which first clean the string.
 	canonical, err := resolveDirectory(dir)
 	if err == nil {
 		return canonical, nil
@@ -33,15 +29,12 @@ func canonicalDirectory(dir string) (string, error) {
 	return "", fmt.Errorf("resolve workspace directory %q: %w: %w", dir, ErrWriter, err)
 }
 
-// A claim can outlive its directory. Resolve the existing prefix even when the suffix
-// does not exist; Run checks that the whole directory exists before starting a tool.
 func resolveDirectory(dir string) (string, error) {
 	real, err := filepath.EvalSymlinks(dir)
 	if !errors.Is(err, os.ErrNotExist) {
 		return real, err
 	}
 	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-		// A dangling link is not a missing suffix.
 		return "", &os.PathError{Op: "resolve", Path: dir, Err: os.ErrNotExist}
 	}
 	sep := strings.LastIndexByte(dir, os.PathSeparator)
@@ -61,8 +54,6 @@ func resolveDirectory(dir string) (string, error) {
 	return resolved, nil
 }
 
-// A start exists at most once per call. LIMIT keeps its lookup correlated to
-// the bounded set of open calls and owed stops, even on a new database.
 const directoryClaimsSQL = `with claims as (
 	select id, owner, root_id, workspace ->> 'dir' as dir from sessions
 		where state = 'open' and workspace ->> 'executor_id' = $1

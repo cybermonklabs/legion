@@ -10,30 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// lease is a held session lease. ctx ends when the lease is lost or let go, so a model call, an
-// executor command or a write under it stops; lost closes only when it is lost. renewed coalesces
-// successful renewals because one read sees the current registry.
 type lease struct {
-	sid     uuid.UUID
-	epoch   int64
-	ctx     context.Context
-	stop    context.CancelFunc
-	lost    chan struct{}
-	renewed chan struct{}
-	once    sync.Once
-	r       *renewer
-	// suspect says a death of this process before the mark may be the session's doing.
-	suspect bool
-	// last is when the newest renewal that landed was sent, or when the Acquire that took the
-	// lease was: the database runs the lease from when that statement ran, which is no earlier,
-	// so Stop counted from last ends before the lease does. Only the renewer reads it once the
-	// lease is registered.
-	last time.Time
-	// resumed is the mark each renewal carries: the session is past the point where a death of
-	// this process counts against it. changed counts its changes, landed is the count the newest
-	// renewal that landed carried, and stored that renewal's mark; stores closes when landed
-	// moves. slot is the driver's admission this lease holds until the log stores its mark. All
-	// are guarded by r.mu.
+	sid             uuid.UUID
+	epoch           int64
+	ctx             context.Context
+	stop            context.CancelFunc
+	lost            chan struct{}
+	renewed         chan struct{}
+	once            sync.Once
+	r               *renewer
+	suspect         bool
+	last            time.Time
 	resumed, stored bool
 	changed, landed uint64
 	stores          chan struct{}
@@ -41,28 +28,15 @@ type lease struct {
 	admit           *admission
 }
 
-// renewer is the one goroutine of a driver that renews every lease it holds, in one
-// sessionlog.Log.Renew per interval: a driver that holds many sessions pays one transaction a
-// renewal, not one per session. It runs while the driver holds a lease.
 type renewer struct {
 	mu      sync.Mutex
 	held    map[*lease]struct{}
 	running bool
-	// left wakes the renewer when a lease ends, so a driver that let go of every lease stops
-	// renewing at once rather than at its next interval.
-	left chan struct{}
-	// now wakes the renewer to renew every lease at once, so a suspect's mark is stored now.
-	now chan struct{}
-	// cancel ends the renewal under way, nil when none is: the end of the last held lease calls
-	// it, so a renewal to a database that stopped answering keeps no driver waiting.
-	cancel context.CancelFunc
+	left    chan struct{}
+	now     chan struct{}
+	cancel  context.CancelFunc
 }
 
-// hold registers the lease of epoch, whose Acquire was sent at taken, with the driver's renewer,
-// which renews it every Renew. A renewal the log refuses (the lease expired, was released or
-// taken) loses it at once; a lease that Stop finds without a renewal since the send of the last
-// one that landed, or since the Acquire, is lost then, whether or not a renewal is under way.
-// The lease holds held in the driver's admission until the log stores its mark or it ends.
 func (d *Driver) hold(parent context.Context, sid uuid.UUID, taken sessionlog.Taken, at time.Time, held slot) *lease {
 	ctx, stop := context.WithCancel(parent)
 	l := &lease{
@@ -85,9 +59,6 @@ func (d *Driver) hold(parent context.Context, sid uuid.UUID, taken sessionlog.Ta
 	return l
 }
 
-// renew renews the held leases every Renew, and wakes as well at the earliest Stop a lease reaches
-// without a renewal, to lose it then rather than at the next interval. It returns once the driver
-// holds no lease.
 func (d *Driver) renew() {
 	defer d.wg.Done()
 	c, r := d.cfg.Clock, &d.renewer
@@ -141,7 +112,6 @@ func (d *Driver) renew() {
 	}
 }
 
-// renewBatch renews batch in one Renew, bounded by the earliest Stop among its leases.
 func (d *Driver) renewBatch(batch []*lease) {
 	if len(batch) == 0 {
 		return
@@ -165,7 +135,6 @@ func (d *Driver) renewBatch(batch []*lease) {
 		cancel()
 	}
 	r.mu.Unlock()
-	// The database runs each renewed lease from when the statement ran, at or after this.
 	sent := c.Now()
 	fenced, err := d.cfg.Log.Renew(ctx, held...)
 	r.mu.Lock()
@@ -209,9 +178,6 @@ func (d *Driver) renewBatch(batch []*lease) {
 	}
 }
 
-// mark records that the session is past the point where a death of this process counts against
-// it. A suspect's mark is stored before mark returns, so no death after it charges the session;
-// any other lease's mark rides in its next renewal.
 func (l *lease) mark(ctx context.Context) error {
 	change := l.setResumed(true)
 	if !l.suspect {
@@ -220,10 +186,6 @@ func (l *lease) mark(ctx context.Context) error {
 	return l.store(ctx, change)
 }
 
-// unmark takes the mark back before work that rebuilds from stored history, such as a
-// compaction request, so a death of this process during it counts again. A lease that let go of
-// its admission first waits for it, as a new lease does; unmark returns once the log stored the
-// change.
 func (l *lease) unmark(ctx context.Context) error {
 	r := l.r
 	r.mu.Lock()
@@ -260,7 +222,6 @@ func (l *lease) setResumed(resumed bool) uint64 {
 	return l.changed
 }
 
-// store renews at once and waits until a renewal carrying change landed.
 func (l *lease) store(ctx context.Context, change uint64) error {
 	select {
 	case l.r.now <- struct{}{}:
@@ -283,7 +244,6 @@ func (l *lease) store(ctx context.Context, change uint64) error {
 	}
 }
 
-// markStored says whether the log holds this lease's mark, so its loss charges nobody.
 func (l *lease) markStored() bool {
 	l.r.mu.Lock()
 	defer l.r.mu.Unlock()
@@ -311,7 +271,6 @@ func (l *lease) isLost() bool {
 	}
 }
 
-// end stops the lease's work and its renewals, and lets go of its admission.
 func (l *lease) end() {
 	l.stop()
 	l.r.mu.Lock()

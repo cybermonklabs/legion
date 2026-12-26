@@ -70,7 +70,6 @@ func (d *Directory) resolve(ctx context.Context, id string, current bool) (Comma
 			d.clients[id] = before
 		}
 		before.used = time.Now()
-		// A lookup is rare beside a kept client's use, so it is where idle clients are dropped.
 		for other, c := range d.clients {
 			if time.Since(c.used) > d.idle {
 				delete(d.clients, other)
@@ -85,8 +84,7 @@ type keptClient struct {
 	d              *Directory
 	id, url, token string
 	client         *Client
-	// used is when a command last resolved the client, under Directory.mu.
-	used time.Time
+	used           time.Time
 }
 
 func (c *keptClient) Run(ctx context.Context, r Run) error {

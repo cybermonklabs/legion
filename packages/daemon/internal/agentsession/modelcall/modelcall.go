@@ -27,20 +27,16 @@ import (
 // request wrote its entry. ToolChanges limit the tools the model may call without changing Tools;
 // a route whose model cannot render them fails its attempt (Call).
 type Request struct {
-	System     string
-	HeadDigest string
-	// RefusedHistory is set for a route that already rejected this window without opaque items.
-	// Keep the portable history, but do not send this window to that route again.
-	RefusedHistory bool
-	History        []agentloop.Message
-	Input          []agentloop.Message
-	Prefix         *agentloop.RequestPrefix
-	Tools          []agentloop.ToolSpec
-	ToolChoice     agentloop.ToolChoice
-	ToolChanges    []agentloop.ToolChange
-	OutputTokens   int
-	// MaxOutputTokens caps the combined answer and thinking allowance when the caller
-	// must leave room in a fixed-size context (for example a compaction summary).
+	System          string
+	HeadDigest      string
+	RefusedHistory  bool
+	History         []agentloop.Message
+	Input           []agentloop.Message
+	Prefix          *agentloop.RequestPrefix
+	Tools           []agentloop.ToolSpec
+	ToolChoice      agentloop.ToolChoice
+	ToolChanges     []agentloop.ToolChange
+	OutputTokens    int
 	MaxOutputTokens int
 	Time            time.Duration
 	OnText          func(delta string) error
@@ -122,14 +118,11 @@ type Caller func(context.Context, agentloop.CallRequest) (agentloop.CallResult, 
 // Client makes a session's model calls. A nil Model calls agentloop.Call, and a nil Tracer takes
 // the global tracer provider's.
 type Client struct {
-	Model   Caller
-	Tracer  trace.Tracer
-	Session Session
-	// CostLimit is the configured turn spend limit. Spent is its already recorded spend.
-	// A zero limit means the deployment does not use dollar budgets.
+	Model            Caller
+	Tracer           trace.Tracer
+	Session          Session
 	CostLimit, Spent float64
-	// RequirePrice also rejects unpriced routes for explicit compaction outside a turn.
-	RequirePrice bool
+	RequirePrice     bool
 }
 
 const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
@@ -306,8 +299,6 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 	return a
 }
 
-// The normalized reply limit covers prose, reasoning and arguments; the larger wire limit
-// allows for framing and providers that repeat output in the terminal event.
 const (
 	maxReplyBytes  = 8 << 20
 	maxStreamBytes = 64 << 20
@@ -321,8 +312,6 @@ func outputBudget(route Route, req Request) int {
 	switch route.Model.Effort {
 	case "none", "off", agentloop.EffortThinkingOff:
 	default:
-		// These APIs enforce a shared generation ceiling, not independent text and reasoning
-		// maxima. Add the catalog's reasoning allowance to reserve space for the answer.
 		output += route.Entry.ThinkingTokens
 	}
 	if req.MaxOutputTokens > 0 {
@@ -414,7 +403,6 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 			wire = r.Step.Native
 		}
 		if len(wire) > 0 {
-			// The array framing is ours; every provider JSON value keeps its exact bytes.
 			size := 1 + len(wire)
 			for _, item := range wire {
 				size += len(item)

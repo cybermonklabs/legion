@@ -30,8 +30,6 @@ func (m *modelRun) stop() {
 	m.cancel()
 }
 
-// modelResult is the end of a run beside the session's loop: a model call's, with the seq of each
-// attempt it recorded, in order, and any reply left for the loop, or a compaction's.
 type modelResult struct {
 	run        *modelRun
 	seqs       []int64
@@ -41,8 +39,6 @@ type modelResult struct {
 	compaction *compaction
 }
 
-// callModel starts the model call of a turn's step. Each attempt is written as a model_reply,
-// fenced, before the next route is tried. A cancellation keeps spend but not a partial reply.
 func (s *session) callModel(e core.CallModel) error {
 	if !s.stillCalling(e) {
 		return nil
@@ -60,13 +56,10 @@ func (s *session) callModel(e core.CallModel) error {
 		return err
 	}
 	if s.model != nil {
-		// The compaction runs beside the loop: the step is called once it has ended.
 		s.queue = slices.Insert(s.queue, 0, core.Effect(e))
 		return nil
 	}
 	if s.state.Compacting {
-		// A compaction the core asked for waits in the queue (a client's request read during the
-		// model call): call the step after it, compacted, not with the request that was cut.
 		if i := slices.IndexFunc(s.queue, func(eff core.Effect) bool { _, ok := eff.(core.Compact); return ok }); i >= 0 {
 			s.queue = slices.Insert(s.queue, i+1, core.Effect(e))
 			return nil
@@ -146,8 +139,6 @@ func (s *session) callModel(e core.CallModel) error {
 			if err != nil {
 				return err
 			}
-			// The session loop owns the state needed to plan a tool. Failed attempts still
-			// commit here before the client can try another route.
 			if len(written) == 0 && a.Answered() && a.Code != event.CodeOutputLimit &&
 				slices.ContainsFunc(a.Result.Step.Blocks, func(b agentloop.Block) bool { return b.Kind == agentloop.ToolCallBlock }) {
 				pending = ev
@@ -174,15 +165,6 @@ func (s *session) stillCalling(e core.CallModel) bool {
 		st.Calling && st.Turn == e.Turn && st.Step == e.Step
 }
 
-// repairRefusedHistory starts the compaction that opens a new window when a route of the session
-// refused this window's history for good: a plain history refusal, which ended an earlier turn
-// after Client.Call's one retry without opaque items. The next request to that route would be
-// refused again, so the session compacts by its order before the turn's model call. The summary
-// runs on the routes that did not refuse (none leaves only methods with no model call), and the
-// new window opens with a notice that tells the model why. A compaction that finds nothing to
-// compact, or that fails, is recorded against the refusal, so the repair runs once per refusal;
-// Client.Call then sends the window to no route that refused it. A repair that fails stops its turn
-// history_refused, as the core reads the refusal on its compaction_failed (translate).
 func (s *session) repairRefusedHistory() error {
 	if s.state.Compacting {
 		return nil
@@ -270,9 +252,6 @@ func (s *session) modelFinished(r modelResult) error {
 	return s.callModel(e)
 }
 
-// commitReplyPlan attempts the two consecutive writes the loop would normally make. If the
-// database head has moved, the reply commits alone and the loop reads the intervening events
-// before it decides what to plan. The executor's fenced start is still a separate commit.
 func (s *session) commitReplyPlan(e core.CallModel, reply event.Event) error {
 	r, err := event.Decode[event.ModelReply](reply.Body)
 	if err != nil {
@@ -303,7 +282,6 @@ func (s *session) commitReplyPlan(e core.CallModel, reply event.Event) error {
 	return err
 }
 
-// failReply records a model call that could not be made and the reason it ends the turn.
 func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) error {
 	a := modelcall.Attempt{Err: cause, Code: code}
 	if len(s.routes) > 0 {
@@ -324,23 +302,12 @@ func (s *session) failReply(e core.CallModel, code event.TurnCode, cause error) 
 func (s *session) client() modelcall.Client {
 	c := modelcall.Client{Model: s.d.cfg.Model, Tracer: s.d.cfg.Tracer, RequirePrice: s.d.cfg.CostLimit > 0,
 		Session: modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
-	// A pending cancellation runs ahead of queued work. After that stop is recorded, a
-	// compaction can still answer the session's request, outside the stopped turn's budget.
 	if s.state.Phase == core.Running && s.state.Cancel == core.CancelNone {
 		c.CostLimit, c.Spent = s.d.cfg.CostLimit, s.facts.turn.Usage.CostUSD
 	}
 	return c
 }
 
-// compactIfFull tells Step the context is full when the next request would pass the compaction
-// size, and carries out the compaction it asks for before the request is built. Two dead ends make
-// no compaction and warn once each, and the request goes ahead, as Oh My Pi's threshold check skips
-// a compaction that cannot make room: when the model's window is known and the window's fixed part
-// (system prompt, rules, skills and tool schemas) alone passes the recovery band, 80% of the
-// compaction size (#thresholdFixedContextDeadEnd); and when no method of the order would make the
-// request smaller (compactionCanShrink), as prepareCompaction finds nothing to summarize and the
-// shake nothing to drop. A request too large for the model's window still compacts, through the
-// window's own trigger (modelFinished).
 func (s *session) compactIfFull() error {
 	at := s.compactAt()
 	if at <= 0 || s.state.Compacting || s.requestTokens() <= at {
@@ -371,11 +338,6 @@ func (s *session) compactIfFull() error {
 	return nil
 }
 
-// compactionCanShrink says whether a method of the session's order would make the request smaller
-// at the boundary a ContextFull asks for now, with no model call: a shake that frees at least its
-// minimum, or a soft compaction with covered conversation to summarize. Where Step would not ask
-// for a compaction, Step's own answer stands; a soft compaction that cannot read the window says
-// yes, so the compaction reports the fault; a method this release does not run cannot.
 func (s *session) compactionCanShrink() bool {
 	_, effects := core.Step(s.state, core.ContextFull{})
 	e, ok := core.Compact{}, false
@@ -407,8 +369,6 @@ func (s *session) compactionCanShrink() bool {
 	return false
 }
 
-// compactionSize is the size a compaction works to: compactAt, or the largest route's window where
-// that is smaller or compactAt is unset.
 func (s *session) compactionSize() int {
 	at := s.compactAt()
 	if window := largestWindow(s.routes); at <= 0 || (window > 0 && window < at) {
@@ -417,7 +377,6 @@ func (s *session) compactionSize() int {
 	return at
 }
 
-// fixedTokens is the size of the head the window's requests carry.
 func (s *session) fixedTokens() int {
 	if s.window.Checkpoint != nil && s.window.Checkpoint.WindowHead != nil {
 		return windowHeadTokens(s.window.Checkpoint.WindowHead)
@@ -426,10 +385,6 @@ func (s *session) fixedTokens() int {
 	return windowHeadTokens(&head)
 }
 
-// compactAt is the request size, in estimated tokens, above which the session compacts: the
-// configured one, or by default windowShare of the context window of the model the first route
-// calls; 0 with no route, or where the model table does not give the window, as Oh My Pi's
-// shouldCompact compacts nothing automatically for an unknown window.
 func (s *session) compactAt() int {
 	if s.d.cfg.CompactAt != CompactAtWindow {
 		return s.d.cfg.CompactAt
@@ -440,17 +395,8 @@ func (s *session) compactAt() int {
 	return int(float64(s.routes[0].Entry.ContextWindow) * windowShare)
 }
 
-// defaultReserveTokens is the reserve Oh My Pi holds back for a defaulted setting
-// (DEFAULT_RESERVE_TOKENS, packages/agent/src/compaction/compaction.ts).
 const defaultReserveTokens = 16384
 
-// keepRecentTokens is how much of the window's newest part a soft compaction at compaction size at
-// keeps word for word, of the keep the deployment sets, on a model of context window window, as Oh
-// My Pi's prepareCompaction caps keepRecentTokens: the compacted request must land in the recovery
-// band, 80% of the compaction size, so the tail gets what the band leaves after the reserve floor,
-// or half the band when the floor fills it. Where the provider counted the window's newest
-// metered request at ratio times the local estimate, ratio above 1, the keep shrinks by it. An
-// unknown window leaves keep as it is; a keep of 0 keeps none.
 func keepRecentTokens(keep, at, window int, ratio float64) int {
 	if keep <= 0 {
 		return 0
@@ -470,8 +416,6 @@ func keepRecentTokens(keep, at, window int, ratio float64) int {
 	return keep
 }
 
-// reserveTokens is Oh My Pi's resolveBudgetReserveTokens for a defaulted reserve: 15% of the window
-// or 16,384, whichever is larger, or 15% where the larger leaves the window no prompt.
 func reserveTokens(window int) int {
 	proportional := max(1, window*15/100)
 	if reserve := max(window*15/100, defaultReserveTokens); reserve < window-proportional {
@@ -480,8 +424,6 @@ func reserveTokens(window int) int {
 	return proportional
 }
 
-// compaction is a compaction running beside the session's loop, and what its methods made, which
-// compactFinished writes as a checkpoint or a compaction_failed.
 type compaction struct {
 	e        core.Compact
 	options  compactionOptions
@@ -493,19 +435,12 @@ type compaction struct {
 	spent    event.Usage
 }
 
-// compactionOptions are what a caller asks of a compaction beyond the core's Compact.
-// summaryRoutes are the routes a summary may call: nil for the session's, empty for none, so no
-// model-backed method runs. notice opens the new window, before the checkpoint's items.
-// refusedReplySeq is the seq of the reply whose provider refused the session's history, when a
-// compaction recovers from that.
 type compactionOptions struct {
 	summaryRoutes   []modelcall.Route
 	notice          string
 	refusedReplySeq int64
 }
 
-// candidate is the window items one method made, the size they leave the next request at, what
-// they cost, and where the method's attempt would stand in the list of those that fell through.
 type candidate struct {
 	method  event.Method
 	items   []event.Item
@@ -514,16 +449,10 @@ type candidate struct {
 	attempt int
 }
 
-// compact starts the compaction e asks for beside the session's loop, as a model call runs; choose
-// picks what it writes. A cancel or close request the loop reads meanwhile stops it, as Oh My Pi
-// aborts a compaction; each summary call is bounded as a model attempt is (ModelTime).
-// compactFinished writes what it made.
 func (s *session) compact(e core.Compact) error {
 	return s.compactWithOptions(e, compactionOptions{})
 }
 
-// compactWithOptions is compact with what the caller asks beyond the core's Compact. It first
-// takes the lease's mark back: a compaction rebuilds from the stored window.
 func (s *session) compactWithOptions(e core.Compact, options compactionOptions) error {
 	if err := s.lease.unmark(s.ctx()); err != nil {
 		return err
@@ -549,9 +478,6 @@ func (s *session) compactWithOptions(e core.Compact, options compactionOptions) 
 	return nil
 }
 
-// compactionSizes is, in estimated tokens, the part of the next request a compaction at coversTo
-// keeps as it is (head and the events after coversTo), and the whole request before it (that and
-// the window's opening items and covered events).
 func (s *session) compactionSizes(head *event.WindowHead, coversTo int64, sizing imageEstimate) (base, before int) {
 	base = windowHeadTokens(head)
 	before = base
@@ -567,10 +493,6 @@ func (s *session) compactionSizes(head *event.WindowHead, coversTo int64, sizing
 	return base, before
 }
 
-// methodMinimum is how much smaller a method's checkpoint must make the next request: the shake's
-// MinSavings, and at least a token. Soft's own minimum is that it summarizes at least one covered
-// item, which reqctx.Soft enforces ("nothing to summarize", as Oh My Pi's prepareCompaction makes
-// no compaction then), not a size: Oh My Pi keeps a summary longer than a short conversation.
 func (s *session) methodMinimum(method event.Method) int {
 	if method == event.MethodShake {
 		return max(1, s.d.cfg.ShakeMinSavings)
@@ -578,12 +500,6 @@ func (s *session) methodMinimum(method event.Method) int {
 	return 0
 }
 
-// choose runs the compaction's methods in order until one leaves the next request inside the
-// recovery band, 80% of the compaction size, as Oh My Pi's auto-shake falls back above it, and
-// keeps the smallest result when none does. A result that does not make the request smaller than
-// before by its method's minimum is no candidate: a shake that frees nothing would only be asked
-// for again at the next step. base is the size of what the compaction keeps as it is, before the
-// request's size now; failed reports a method that fell through.
 func (c *compaction) choose(ctx context.Context, run func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error),
 	base, before, at int, size func([]event.Item) int, minimum func(event.Method) int, failed func(event.Method, error)) {
 	for _, method := range c.order {
@@ -604,8 +520,6 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
 			continue
 		}
 		current := candidate{method, items, usage, after, len(c.attempts)}
-		// As Oh My Pi's auto-shake, a method's result settles the compaction only inside the
-		// recovery band, 80% of the compaction size, so the next request does not compact again.
 		if at <= 0 || after <= at*4/5 {
 			c.best, c.have = current, true
 			break
@@ -618,9 +532,6 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
 	}
 }
 
-// compactFinished takes a compaction's end and writes what it made: the checkpoint of the method
-// that fit, or of the smallest usable one, else a compaction_failed, which names the cancel or close
-// request that stopped the compaction.
 func (s *session) compactFinished(r modelResult) error {
 	s.model = nil
 	if err := s.ctx().Err(); err != nil {
@@ -669,15 +580,12 @@ func (s *session) compactFinished(r modelResult) error {
 		order = []event.Method{}
 	}
 	failed := event.CompactionFailed{Order: order, Attempts: c.attempts, Usage: c.spent, Reason: reason}
-	// A cancel that stopped a repair is no failure of it: the next turn tries the repair again. A
-	// failure names the refused reply, and its turn ends history_refused (translate).
 	if !r.run.cancelled.Load() {
 		failed.HistoryRefusalSeq = c.options.refusedReplySeq
 	}
 	return s.write(event.KindCompactionFailed, failed)
 }
 
-// largestWindow is the largest context window of routes, 0 where none is known.
 func largestWindow(routes []modelcall.Route) int {
 	window := 0
 	for _, route := range routes {
@@ -686,8 +594,6 @@ func largestWindow(routes []modelcall.Route) int {
 	return window
 }
 
-// summaryRoutesOf is the routes a soft compaction's summary calls: summaryRoutes where not nil,
-// else the session's routes.
 func (s *session) summaryRoutesOf(summaryRoutes []modelcall.Route) []modelcall.Route {
 	if summaryRoutes != nil {
 		return summaryRoutes
@@ -695,12 +601,6 @@ func (s *session) summaryRoutesOf(summaryRoutes []modelcall.Route) []modelcall.R
 	return s.routes
 }
 
-// methods answers what runs one compaction method over the window as it stands now, beside the
-// session's loop, and answers what its model calls spent: it reads nothing the loop changes. at is
-// the compaction size, which bounds the tail a soft compaction keeps word for word; summaryRoutes
-// are the routes a summary may call, nil for the session's (compactionOptions). The summary
-// request is sized for the largest window of the routes it calls. It drops the session's cached
-// request encodings first, so a summary request is not held beside the old prompt.
 func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcall.Route) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
 	window, shake, keep := s.window.ForCompaction(), s.shakeOptions(sizing), s.keepTokens(at)
 	largest, output := largestWindow(s.summaryRoutesOf(summaryRoutes)), s.d.cfg.OutputTokens
@@ -733,8 +633,6 @@ func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcal
 	}
 }
 
-// shakeOptions is what the session's shake runs with, items sized as sizing sizes them: Oh My
-// Pi's automatic shake, which keeps the history tool's outputs and the reads of the skills' files.
 func (s *session) shakeOptions(sizing imageEstimate) reqctx.ShakeOptions {
 	var skills []string
 	for _, skill := range s.reqHead.Skills {
@@ -745,8 +643,6 @@ func (s *session) shakeOptions(sizing imageEstimate) reqctx.ShakeOptions {
 		Tokens: func(item event.Item) int { return sizing.itemTokens([]event.Item{item}) }}
 }
 
-// keepTokens is how much of the window's newest part a soft compaction at compaction size at keeps
-// word for word, on the window of the model the first route calls (keepRecentTokens).
 func (s *session) keepTokens(at int) int {
 	active := 0
 	if len(s.routes) > 0 {
@@ -755,10 +651,6 @@ func (s *session) keepTokens(at int) int {
 	return keepRecentTokens(s.d.cfg.KeepRecentTokens, at, active, s.meteredRatio())
 }
 
-// summarizer answers what asks the session's models for a soft compaction's summary, and answers
-// what the attempts spent, with the routes and the client as they stand now: summaryRoutes where
-// not nil, an empty list leaving no route, so the summary fails at once. The summary's request is
-// built when a route asks for it, so the lease is marked resumed then, before the call.
 func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Context, modelcall.Request) (string, event.Usage, error) {
 	setupErr, routes, client, kind, bound, lease := s.setupErr, s.summaryRoutesOf(summaryRoutes), s.client(), s.apiKind(), s.d.cfg.ModelTime, s.lease
 	if summaryRoutes != nil && len(routes) == 0 {

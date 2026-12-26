@@ -38,8 +38,6 @@ func TestFallbackNeverSignalsAnUnidentifiedProcessGroup(t *testing.T) {
 		t.Fatal("the unrelated group leader was not alive before the control")
 	}
 	e := &Executor{}
-	// Simulate an unaccounted-for leader and a recorded group number that
-	// now belongs to a different, live process group.
 	if err := e.stopRecordedGroup(&toolwrap.Record{Call: "lost", PID: 0, PGID: pid}); err == nil {
 		t.Fatal("cleanup was confirmed without identifying the original leader")
 	}
@@ -56,7 +54,6 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 		}
 		t.Skipf("private tool namespace unavailable: %v", err)
 	}
-	// The trapping case's grace is long enough that a stop waiting it out fails the bound below.
 	const grace = 10 * time.Second
 	for _, mode := range []string{"normal", "cancel", "timeout", "trap"} {
 		t.Run(mode, func(t *testing.T) {
@@ -143,8 +140,6 @@ func TestToolNamespaceKeepsDetachedWorkUntilStop(t *testing.T) {
 				t.Fatalf("record after %s: %+v", mode, r)
 			}
 			if mode == "trap" {
-				// SIGTERM reached the tool, which kept its own exit code, and the detached
-				// sleep in another session, so the namespace emptied before the grace ran out.
 				stopped, err := os.ReadFile(filepath.Join(work, "stopped"))
 				code := -1
 				if r.ExitCode != nil {

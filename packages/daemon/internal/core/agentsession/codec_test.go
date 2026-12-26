@@ -33,7 +33,6 @@ func TestInitReadsTheCheckpointsLayout(t *testing.T) {
 	if _, err := Init(StateVersion, append(encoded, 0)); err == nil || !strings.Contains(err.Error(), "1 bytes remain after the fields of layout") {
 		t.Fatalf("a byte after the layout's fields: %v; want it refused", err)
 	}
-	// Layout 0 ends at Lost; layout 1 adds Shown, eight bytes, after it.
 	layout0 := encoded[:len(encoded)-8]
 	old := s
 	old.Shown = 0

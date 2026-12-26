@@ -175,8 +175,7 @@ type Call struct {
 	Status    CallStatus
 	Opened    int64
 	Closed    int64
-	// EndsTurn is cleared when the call finishes unsuccessfully.
-	EndsTurn bool
+	EndsTurn  bool
 }
 
 // ToolCall is a call of a model reply.
@@ -209,9 +208,7 @@ type State struct {
 	Session    SessionState
 	EndCode    TurnCode
 	Lost       bool
-	// Shown is the newest request seq of an answered model reply: the model has read the log up to
-	// it, and no further. A compaction covers nothing above it.
-	Shown int64
+	Shown      int64
 }
 
 // Event is one input of Step: an event of the session's log, as ids, or one of the driver's own

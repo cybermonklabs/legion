@@ -98,7 +98,6 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 
 	parents := []uuid.UUID{left, right}
 	epochs := []int64{acquire(t, l, left, "left-driver"), acquire(t, l, right, "right-driver")}
-	// A descendant holds a slot while it has work: each parent's running turn holds one.
 	for j, parent := range parents {
 		mustWrite(t, l, parent, epochs[j], mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
 	}
@@ -141,8 +140,6 @@ func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
 	createAs(t, l, owner, SessionSpec{Parent: &root, Key: "freed-slot"})
 }
 
-// endAndPublish ends the child sid and records its end as delivered to its parent, after which it
-// has no work left.
 func endAndPublish(t *testing.T, l *PG, sid, parent uuid.UUID) {
 	t.Helper()
 	epoch := acquire(t, l, sid, "driver")

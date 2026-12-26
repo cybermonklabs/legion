@@ -14,9 +14,6 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// translate is a log event as the core event Step takes, or nil for one the core does not read (a
-// document revision, a failed model attempt that ends no turn). A model reply or tool result is
-// read from the body the session decoded once (replayEvent).
 func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.Event, error) {
 	if err := ev.CheckLayout(); err != nil {
 		return nil, err
@@ -46,7 +43,6 @@ func (s *session) translate(ev replayEvent, previous event.RefusalStreak) (core.
 		if b.Reason == event.ReasonNothingToCompact {
 			return nil, nil
 		}
-		// A failed repair of a refused history names the refused reply: its turn ends history_refused.
 		return core.CompactFailed{HistoryRefused: b.HistoryRefusalSeq != 0}, nil
 	case event.KindTurnStarted:
 		b, err := event.Decode[event.TurnStarted](ev.Body)
@@ -177,8 +173,6 @@ func unansweredCalls(items []event.Item) iter.Seq[event.Item] {
 	}
 }
 
-// terminalReplies finds failed model attempts that themselves ended a turn. A later
-// attempt or cancel_applied supersedes the failure; replay must let that event act instead.
 func terminalReplies(tail []event.Event) map[int64]core.Fault {
 	out := map[int64]core.Fault{}
 	for i, ev := range tail {
@@ -221,11 +215,8 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 
 var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
-// maxWireCallID is shared across routes so switching providers never changes the association.
 const maxWireCallID = 64
 
-// sessionCallIDs gives distinct calls session-wide ids, but an exact repetition by the
-// provider is one call, not another execution. Inline SDK results follow all the calls.
 func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Block {
 	first := 0
 	for first < len(blocks) && blocks[first].Kind != agentloop.ToolCallBlock && blocks[first].Kind != agentloop.ToolResultBlock {

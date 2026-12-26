@@ -169,8 +169,6 @@ func (rev revisions) read(a readArgs, out io.Writer) error {
 	path, err := filepath.EvalSymlinks(a.Path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			// Record the observation without authorizing a sibling call in
-			// this same reply to recreate the missing file.
 			if targets, unlock, lockErr := lockTargets(map[string]bool{a.Path: false}); lockErr == nil {
 				defer unlock()
 				t := targets[a.Path]

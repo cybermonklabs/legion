@@ -168,13 +168,11 @@ type CancelRequested struct {
 // produced a checkpoint: each method's attempt, what they spent together, and why it ended.
 // Every compact_requested ends in a checkpoint or one of these.
 type CompactionFailed struct {
-	Order    []Method  `json:"order"`
-	Attempts []Attempt `json:"attempts"`
-	Usage    Usage     `json:"usage"`
-	Reason   string    `json:"reason"`
-	// HistoryRefusalSeq identifies the refused model reply this failed repair was for. The turn the
-	// failure stops ends history_refused, not context_overflow.
-	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
+	Order             []Method  `json:"order"`
+	Attempts          []Attempt `json:"attempts"`
+	Usage             Usage     `json:"usage"`
+	Reason            string    `json:"reason"`
+	HistoryRefusalSeq int64     `json:"history_refusal_seq,omitempty"`
 }
 
 // ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
@@ -295,35 +293,31 @@ func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method           Method           `json:"method"`
-	CoversToSeq      int64            `json:"covers_to_seq"`
-	CoreStateVersion int              `json:"core_state_version"`
-	CoreState        []byte           `json:"core_state"`
-	WindowHead       *WindowHead      `json:"window_head,omitempty"`
-	WindowItems      []Item           `json:"window_items"`
-	Provider         *ProviderRef     `json:"provider,omitempty"`
-	Attempts         []Attempt        `json:"attempts,omitempty"`
-	Turn             *CheckpointTurn  `json:"turn,omitempty"`
-	Totals           CheckpointTotals `json:"totals"`
-	Usage            Usage            `json:"usage"`
-	// HistoryRefusalSeq identifies the refused model reply that prompted this checkpoint.
-	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
-	// ChildEnd retains a completed child's notice until it can be published to its parent.
-	ChildEnd *SessionEnded `json:"child_end,omitempty"`
+	Method            Method           `json:"method"`
+	CoversToSeq       int64            `json:"covers_to_seq"`
+	CoreStateVersion  int              `json:"core_state_version"`
+	CoreState         []byte           `json:"core_state"`
+	WindowHead        *WindowHead      `json:"window_head,omitempty"`
+	WindowItems       []Item           `json:"window_items"`
+	Provider          *ProviderRef     `json:"provider,omitempty"`
+	Attempts          []Attempt        `json:"attempts,omitempty"`
+	Turn              *CheckpointTurn  `json:"turn,omitempty"`
+	Totals            CheckpointTotals `json:"totals"`
+	Usage             Usage            `json:"usage"`
+	HistoryRefusalSeq int64            `json:"history_refusal_seq,omitempty"`
+	ChildEnd          *SessionEnded    `json:"child_end,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
 // hex SHA-256 of the JSON of both, which reqctx computes.
 type WindowHead struct {
-	SystemPrompt string     `json:"system_prompt"`
-	Tools        []ToolSpec `json:"tools"`
-	// Models are resolved selectors for this window, not role aliases. Compaction is the
-	// same definition's next-window policy. Tools holds authority before workspace checks.
-	Models          []string `json:"models,omitempty"`
-	Compaction      []Method `json:"compaction,omitempty"`
-	WorkspaceAtOpen bool     `json:"workspace_at_open,omitempty"`
-	WorkspaceTools  []string `json:"workspace_tools,omitempty"`
-	Digest          string   `json:"digest"`
+	SystemPrompt    string     `json:"system_prompt"`
+	Tools           []ToolSpec `json:"tools"`
+	Models          []string   `json:"models,omitempty"`
+	Compaction      []Method   `json:"compaction,omitempty"`
+	WorkspaceAtOpen bool       `json:"workspace_at_open,omitempty"`
+	WorkspaceTools  []string   `json:"workspace_tools,omitempty"`
+	Digest          string     `json:"digest"`
 }
 
 // ToolSpec is one tool as a model request names it.
@@ -335,12 +329,11 @@ type ToolSpec struct {
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
 type CheckpointTurn struct {
-	Turn    int           `json:"turn"`
-	Model   string        `json:"model"`
-	Usage   Usage         `json:"usage"`
-	Refusal RefusalStreak `json:"refusal,omitzero"`
-	// FinalMessage is the last assistant message a child answered with during the turn.
-	FinalMessage []Item `json:"final_message,omitempty"`
+	Turn         int           `json:"turn"`
+	Model        string        `json:"model"`
+	Usage        Usage         `json:"usage"`
+	Refusal      RefusalStreak `json:"refusal,omitzero"`
+	FinalMessage []Item        `json:"final_message,omitempty"`
 }
 
 type RefusalStreak struct {

@@ -17,7 +17,6 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// mayHaveRunText describes an unresolved call without a usable executor record.
 const mayHaveRunText = "This call may have run: the executor could not account for it, so whether it ran to its end, " +
 	"and what it did, is unknown. Check its effects before you run it again."
 
@@ -67,8 +66,6 @@ func (s *session) do(eff core.Effect) error {
 	return fmt.Errorf("an effect the driver does not know: %T", eff)
 }
 
-// stopToolScopes includes normally exited calls and workspace executors replaced
-// since they started. The session's current workspace alone cannot name them.
 func (s *session) stopToolScopes() error {
 	return s.d.stopToolScopes(s.ctx(), s.id, s.lease.epoch)
 }
@@ -110,9 +107,6 @@ func (s *session) writeEvent(ev event.Event) error {
 	return s.catchUp()
 }
 
-// commit appends evs under the lease's epoch and returns the first seq. A model reply goes to
-// the live sink at once. The loop publishes the other events after reading them back, since a
-// write of a result can return an earlier result's seq.
 func (s *session) commit(evs ...event.Event) (int64, error) {
 	ev := evs[0]
 	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, evs...)
@@ -175,8 +169,6 @@ func (s *session) runTool(call core.CallID) error {
 	run := tools.ExecutorRun(s.id, s.lease.epoch, plan, s.workspace.Dir, s.toolEnv())
 	for _, planned := range s.state.Calls {
 		if planned.ID == call {
-			// Opened is the committed model reply's sequence, shared by
-			// every call of that reply and stable across driver restarts.
 			run.Reply = planned.Opened
 			break
 		}
@@ -296,7 +288,6 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	return s.writeDriverResult(plan, outcome)
 }
 
-// writeDriverResult applies the same refusal policy to any result the driver records.
 func (s *session) writeDriverResult(plan event.ToolPlanned, outcome tools.DriverResult) error {
 	status := outcome.Status
 	if status == "" {
@@ -378,8 +369,6 @@ func (s *session) killTool(call core.CallID) error {
 		return err
 	}
 	if err == nil {
-		// An idempotent Kill also succeeds when the executor has no record. Confirm
-		// that a still-open call has a result coming, rather than wait for it forever.
 		if catchErr := s.catchUp(); catchErr != nil {
 			return catchErr
 		}

@@ -29,13 +29,10 @@ type conn struct {
 	ready     chan struct{}
 	ctx       context.Context
 	cancel    context.CancelCauseFunc
-	liveBytes atomic.Int64 // live update charges across all this client's sessions
+	liveBytes atomic.Int64
 
-	mu      sync.Mutex
-	streams map[uuid.UUID]*stream
-	// ended is each session whose stream sent its end and retired: the end the stream sent was
-	// the last, so a prompt that waits on the session reads the log for its answer (waitTurn)
-	// rather than stream the session's events to the client again.
+	mu          sync.Mutex
+	streams     map[uuid.UUID]*stream
 	ended       map[uuid.UUID]bool
 	mine        []string
 	actor       event.Actor
@@ -357,8 +354,6 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 		if definition.Name == "" || definition.Body == "" {
 			return acp.NewSessionResponse{}, invalidParams("%s needs a name and a body", legionacp.KeyAgentDefinition)
 		}
-		// A definition the driver cannot parse, a skill name that would leave the skill
-		// directories among its faults, is refused here rather than at the session's first prompt.
 		if _, err := agentdef.Parse([]byte(definition.Body)); err != nil {
 			return acp.NewSessionResponse{}, invalidParams("%s: %v", legionacp.KeyAgentDefinition, err)
 		}
@@ -562,12 +557,6 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	return resp, nil
 }
 
-// waitTurn waits for the end that answers input seq of sid: the turn_ended that lists it, or the
-// session's end. A connection that streams sid waits on its stream. One that does not starts a
-// stream from seq, so the pump reads every event after the input; for a repeat of an input that
-// may be old, or of a session whose stream already sent the end and retired, it first reads the
-// events after the input itself, and starts the stream after them, so the client is not sent the
-// session's history.
 func (c *conn) waitTurn(sid uuid.UUID, seq int64, dup bool) (turnEnd, error) {
 	c.mu.Lock()
 	s, ok := c.streams[sid]

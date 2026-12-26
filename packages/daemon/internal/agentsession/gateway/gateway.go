@@ -70,9 +70,7 @@ type Gateway struct {
 	log             Log
 	opts            Options
 	checkPromptSize bool
-	// stopped closes when the log's commit notices stop while the gateway runs: no stream moves
-	// after that, so every Serve and ServeStdio returns ErrNoticesStopped.
-	stopped chan struct{}
+	stopped         chan struct{}
 
 	mu      sync.Mutex
 	streams map[uuid.UUID]map[*stream]struct{}
@@ -100,9 +98,6 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	return g, nil
 }
 
-// follow kicks the streams of each session the log reports a commit in, and every stream on
-// uuid.Nil, which the log reports after it redialled: a notice sent while it was down is lost.
-// Notices that stop before ctx ends stop the gateway's serving.
 func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) {
 	for {
 		select {
@@ -121,8 +116,6 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 	}
 }
 
-// kick moves the streams of sid, or every stream for uuid.Nil. A notice of one session reaches
-// that session's streams alone, at the cost of one map lookup, however many sessions stream.
 func (g *Gateway) kick(sid uuid.UUID) {
 	g.kickNotice(sid, false)
 }

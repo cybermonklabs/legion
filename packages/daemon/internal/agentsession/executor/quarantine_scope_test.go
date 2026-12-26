@@ -28,8 +28,6 @@ import (
 
 func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 	ctx := testwait.Context(t)
-	// Use the real kernel namespace without remounting proc. The executor below
-	// does not launch a new call; it adopts a record left by the old executor.
 	init := exec.CommandContext(ctx, "/bin/sh", "-ec", `
 		trap 'exit 0' TERM
 		setsid /bin/sh -ec 'IFS=" " read -r pid rest </proc/self/stat; echo "$pid"; exec /bin/sleep 30' &
@@ -118,8 +116,6 @@ func TestQuarantineReconciliationEndsARetainedNamespace(t *testing.T) {
 	if err != nil || len(stops) != 1 || stops[0] != (sessionlog.ExecutorStop{Session: r.sid, Call: call, Epoch: h.Epoch}) {
 		t.Fatalf("quarantine did not persist the stop of a completed call: %+v, %v", stops, err)
 	}
-	// Do not deliver the driver's immediate stop message. A driver may have
-	// crashed just after committing the set-aside; reconciliation must suffice.
 	if _, err := r.e.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: h.Epoch}); err != nil {
 		t.Fatal(err)
 	}
@@ -186,8 +182,6 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 	start := func(call string, finished bool) (string, []unix.PollFd) {
 		t.Helper()
 		r.log.plan(t, r.sid, call)
-		// Use real namespaces and detached TCP servers without depending on a
-		// proc remount: this fixture exercises durable stops and reconciliation.
 		init := exec.CommandContext(ctx, "/bin/sh", "-ec", `trap 'exit 0' TERM; setsid "$1" -test.run=^TestRetainedNamespaceServerFixture$ & wait`, "fixture", self)
 		init.Env = []string{"PATH=/bin:/usr/bin", namespaceServerFixture + "=1", toolwrapBinEnv + "=" + toolwrapBin}
 		init.SysProcAttr = &syscall.SysProcAttr{
@@ -315,7 +309,6 @@ func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
 		}
 		return
 	}
-	// The executor has not observed a command from the new holder yet.
 	oldEpoch := r.epoch
 	r.epoch++
 	r.log.lease(t, r.sid, r.epoch)

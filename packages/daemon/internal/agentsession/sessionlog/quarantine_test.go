@@ -66,9 +66,9 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	head := seq[len(seq)-1]
 	fault(first, head)
 	fault(second, 0)
-	check(1, false) // Neither the stale epoch nor the stale history changed the count.
+	check(1, false)
 	fault(second, head)
-	check(1, false) // A new head starts a new count at one.
+	check(1, false)
 	release(second)
 	third := acquire()
 	fault(third, head)
@@ -92,7 +92,6 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The first sweep emits before it reads this commit's notification.
 	marker, _, err := l.AppendInput(ctx, healthy, testOwner, mustEvent(t, event.KindInput, event.AuthorGateway,
 		event.Input{DeliveryID: "marker", Wake: true}), AppendOpts{})
 	if err != nil {
@@ -169,7 +168,6 @@ func TestUncleanDriverLeasesExhaustOnlyTheirBuild(t *testing.T) {
 	}
 }
 
-// crashesOf reads build's death count on sid.
 func crashesOf(t *testing.T, l *PG, sid uuid.UUID, build string) int {
 	t.Helper()
 	var crashes int
@@ -182,7 +180,6 @@ func crashesOf(t *testing.T, l *PG, sid uuid.UUID, build string) int {
 	return crashes
 }
 
-// expire ends sid's lease of epoch as a dead holder's runs out: no release.
 func expire(t *testing.T, l *PG, sid uuid.UUID, epoch int64) {
 	t.Helper()
 	if err := l.fencedUpdate(testwait.Context(t), "expire a dead holder's lease", sid, epoch, "lease_expires_at = clock_timestamp()"); err != nil {

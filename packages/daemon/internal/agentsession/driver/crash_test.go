@@ -21,10 +21,6 @@ import (
 
 var errProcessGone = errors.New("test: this driver process is gone")
 
-// dyingLog is the log as one driver process reaches it. Once dead, every write fails, as for a
-// process that is gone; while browned out, renewals and ForgetLostLease fail, as for a database
-// that does not answer a live process. killOnMark, if set, kills the process just before the
-// first renewal that would store a mark, so that renewal never lands.
 type dyingLog struct {
 	sessionlog.Log
 	dead, brownout *atomic.Bool
@@ -102,7 +98,6 @@ func (l dyingLog) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoc
 	return l.Log.RecordAgentDefinition(ctx, sid, epoch, origin, digest)
 }
 
-// crashLog reads what the log holds of a session's deaths and marks.
 type crashLog struct {
 	t    *testing.T
 	pool *pgxpool.Pool
@@ -118,7 +113,6 @@ func newCrashLog(t *testing.T, r *rig) crashLog {
 	return crashLog{t, pool}
 }
 
-// crashes is the deaths every build holds against sid.
 func (c crashLog) crashes(sid uuid.UUID) int {
 	c.t.Helper()
 	var n int
@@ -129,7 +123,6 @@ func (c crashLog) crashes(sid uuid.UUID) int {
 	return n
 }
 
-// awaitMarked waits until the log stores the mark of sid's live lease.
 func (c crashLog) awaitMarked(sid uuid.UUID) {
 	c.t.Helper()
 	testwait.Eventually(c.t, "the mark of "+sid.String()+" to be stored", func() bool {
@@ -139,8 +132,6 @@ func (c crashLog) awaitMarked(sid uuid.UUID) {
 	})
 }
 
-// blockingModel answers "done" once finish is set; before, each call signals called and waits
-// for its context, a long model call.
 func blockingModel(r *rig, finish *atomic.Bool, called chan<- string) {
 	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
 		if finish.Load() {
@@ -431,14 +422,11 @@ func TestASuspectWaitsForAnUnmarkedSessionToMark(t *testing.T) {
 	}
 	fresh := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	suspect := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	// The fresh session is opened and idle, so its next resume writes nothing before its input.
 	r.send(fresh, "first", "first")
 	_, stopFirst := r.start("driver-first", nil)
 	r.awaitRelease(fresh)
 	r.await(fresh, "turn 1 to end", turnEnded(1))
 	stopFirst()
-	// The suspect's last holder died before its mark, and nothing has run it since: the next
-	// acquire finds it a suspect. A session with no input is no work for a sweep meanwhile.
 	dead, err := r.log.Acquire(ctx, suspect, "a driver that died")
 	if err != nil {
 		t.Fatal(err)
@@ -459,7 +447,7 @@ func TestASuspectWaitsForAnUnmarkedSessionToMark(t *testing.T) {
 			switch {
 			case id == fresh && slept.CompareAndSwap(false, true):
 				close(sleeping)
-				time.Sleep(1500 * time.Millisecond) // the fresh lease stays unmarked meanwhile
+				time.Sleep(1500 * time.Millisecond)
 			case id == suspect:
 				var marked bool
 				err := db.pool.QueryRow(context.Background(), `select lease_resumed and lease_owner is not null from sessions where id = $1`, fresh).Scan(&marked)
@@ -506,7 +494,6 @@ func TestSixProcessDeathsDuringASummaryDoNotCount(t *testing.T) {
 			<-ctx.Done()
 			return agentloop.CallResult{}, ctx.Err()
 		case len(req.results()) == 0:
-			// The first step leaves a window: a call and its result for the summary to cover.
 			return calls(toolCall{"c", "bash", `{"command":"printf ok"}`}), nil
 		}
 		return say("done"), nil
@@ -524,8 +511,6 @@ func TestSixProcessDeathsDuringASummaryDoNotCount(t *testing.T) {
 		if got := db.crashes(sid); got != 0 {
 			t.Fatalf("driver %d took the session with %d deaths charged, want 0", i, got)
 		}
-		// A mark lands with the next renewal, well within 10 s; without one the process dies
-		// unmarked, and the next driver's count shows it.
 		testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
 			var marked bool
 			err := db.pool.QueryRow(testwait.Context(t), `select lease_resumed and lease_owner is not null from sessions where id = $1`, sid).Scan(&marked)

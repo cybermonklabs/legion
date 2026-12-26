@@ -29,8 +29,6 @@ func (w *Window) RefusedHistory(target Target) RefusedHistory {
 	return refused
 }
 
-// rejectionFor indexes fault records once per window. A later successful retry does not
-// reinstate inputs that the provider already refused. Other routes keep their own history.
 func (w *Window) rejectionFor(target Target) rejection {
 	for i := w.refusalsRead; i < len(w.Events); i++ {
 		if ev := w.Events[i]; ev.Kind == event.KindCompactionFailed && ev.Seq > w.OpenedAt {
@@ -89,7 +87,6 @@ func (f *itemFold) checkpoint(items []event.Item) {
 			f.seenCalls[item.CallID] = true
 			f.out = append(f.out, item)
 		case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
-			// Checkpoints and forks cross prompt heads and do not retain opaque authority.
 		default:
 			f.out = append(f.out, item)
 		}

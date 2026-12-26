@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// acquireLog counts the Acquires a driver tries, by session, and closes listening once its Wake
-// listens, after which no commit goes unseen.
 type acquireLog struct {
 	sessionlog.Log
 	listening chan struct{}
@@ -82,7 +80,6 @@ func TestADriverLeavesASessionAnotherDriverHoldsToIt(t *testing.T) {
 	}
 	free := r.session(sessionlog.SessionSpec{Agent: "coder"})
 	r.send(free, "free", "answer")
-	// Notices arrive in commit order, and a driver serves them one at a time.
 	testwait.Eventually(t, "driver b to try the free session", func() bool { return log.tries(free) > 0 })
 	if n := log.tries(held); n != 0 {
 		t.Fatalf("driver b tried %d Acquires of the session driver a holds, want none", n)
@@ -203,8 +200,6 @@ func TestACheckpointLetsTheDriverForgetTheCallsItCovered(t *testing.T) {
 	}
 }
 
-// renewLog is a log of which a driver needs only the lease's length and its renewals: each Renew
-// sends what it was given on calls and answers renew's error, renewing every lease when nil.
 type renewLog struct {
 	sessionlog.Log
 	lease time.Duration
@@ -219,7 +214,6 @@ func (l renewLog) Renew(_ context.Context, held ...sessionlog.Held) ([]uuid.UUID
 	return nil, l.err
 }
 
-// awaitWake waits until the fake clock holds a timer due at at: the renewer's wait.
 func awaitWake(t *testing.T, clk *clocktest.Fake, at time.Time) {
 	t.Helper()
 	testwait.Eventually(t, "the renewer to wait until "+at.Format(time.TimeOnly), func() bool {
@@ -227,7 +221,6 @@ func awaitWake(t *testing.T, clk *clocktest.Fake, at time.Time) {
 	})
 }
 
-// unitDriver is a driver of cfg with the fields New requires that a unit test does not use.
 func unitDriver(cfg Config) (*Driver, error) {
 	cfg.Owner = "unit"
 	cfg.Agents = func(string) ([]byte, string, error) { return nil, "", nil }
@@ -298,9 +291,6 @@ func TestALeaseIsLostAtItsStopBetweenRenewals(t *testing.T) {
 	testwait.Receive(t, "the lease to be lost at its Stop", l.lost)
 }
 
-// slowRenewLog is a renewLog whose first Renew answers only after the clock moved took: the
-// database ran the renewal's statement at some time between its send and its answer. Later
-// renewals wait for their deadline, so only the first one stamps the lease.
 type slowRenewLog struct {
 	renewLog
 	clk  *clocktest.Fake
@@ -346,8 +336,6 @@ func TestARenewalCountsFromItsSend(t *testing.T) {
 	}
 }
 
-// slowAcquireLog is a renewLog whose AcquireLease answers only after the clock moved took, whose
-// Load waits for its context, and whose Release does nothing.
 type slowAcquireLog struct {
 	renewLog
 	clk  *clocktest.Fake
@@ -397,8 +385,6 @@ func TestATakenLeaseCountsFromItsAcquire(t *testing.T) {
 	}
 }
 
-// hungRenewLog is a renewLog whose Renew answers only when its context ends, as a database that
-// stopped answering.
 type hungRenewLog struct{ renewLog }
 
 func (l hungRenewLog) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
@@ -447,13 +433,12 @@ func TestNewRefusesAStopPastTheLease(t *testing.T) {
 	}
 }
 
-// readLog records each Range a driver makes, and fails every Load while failLoad is set.
 type readLog struct {
 	sessionlog.Log
 	failLoad atomic.Bool
 	loads    atomic.Int32
 	mu       sync.Mutex
-	ranges   [][2]int64 // from, and the newest seq read (from-1 when none)
+	ranges   [][2]int64
 }
 
 func (l *readLog) Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error) {
@@ -557,7 +542,6 @@ func TestLateNoticesOfASessionsOwnCommitsStartNoLoop(t *testing.T) {
 	for seq := int64(2); seq <= head; seq++ {
 		wakes <- sessionlog.Notice{Session: sid, Seq: seq, Owner: d.cfg.Owner}
 	}
-	// Run serves notices one at a time, so once this one is taken every earlier one was served.
 	wakes <- sessionlog.Notice{Session: uuid.New(), Seq: 1, Owner: "another driver"}
 	d.mu.Lock()
 	_, serving := d.sessions[sid]

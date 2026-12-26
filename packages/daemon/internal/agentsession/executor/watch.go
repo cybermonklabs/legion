@@ -31,7 +31,6 @@ const (
 	// default cap on one container's log file (containerLogMaxSize, 10 MiB), and 320 times the
 	// 32 KiB the model reads of one output.
 	StoredOutput = 10 << 20
-	// storedChunks is StoredOutput in chunks.
 	storedChunks = StoredOutput / ChunkSize
 	// HeadTail is how much of the start and of the end of a call's output the model sees as text
 	// when the output is longer than twice it.
@@ -79,7 +78,7 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 				return
 			}
 			if attempt == 2 {
-				unreadable = err // Finish from the durable exit even if reading output panics.
+				unreadable = err
 			}
 			select {
 			case <-e.ctx.Done():
@@ -100,12 +99,6 @@ func (e *Executor) tryFollow(sid uuid.UUID, call string, exited <-chan struct{},
 	return e.followCall(sid, call, exited, unreadable), false
 }
 
-// followCall follows the call until its result is in the log, the executor closes, or the log
-// refuses the call's events for good. A record or output it cannot read, or a record it cannot
-// write, is tried again after a backoff, as append's, each failure logged. Once such failures have
-// lasted FollowGiveUp the follower gives up: on the record, the executor is lost, as for a missing
-// record, so its restart registers a new incarnation and the driver reconciles the call; on the
-// output, it reads no more of it, and the call's result says so.
 func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}, unreadable error) error {
 	out := &output{e: e, sid: sid, call: call, unreadable: unreadable, resumed: exited == nil}
 	defer out.close()
@@ -162,8 +155,6 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 	}
 }
 
-// collectExited makes one recovery attempt. A failed process stop is a result,
-// not a reason to strand the turn; the saved identities keep the stop retryable.
 func (e *Executor) collectExited(out *output, path string, rec *toolwrap.Record, stop func(string, *toolwrap.Record) error) error {
 	if len(rec.GroupRemaining) != 0 {
 		s := e.lockFollowerSession(out.sid)
@@ -184,26 +175,19 @@ func (e *Executor) collectExited(out *output, path string, rec *toolwrap.Record,
 	return out.finish(rec)
 }
 
-// lookNext is what a follower does after one look at its call.
 type lookNext int
 
 const (
-	// lookWait looks again at the next poll.
 	lookWait lookNext = iota
-	// lookAgain looks again at once: the look changed the record.
 	lookAgain
-	// lookDone ends the follower: the result is in the log, or the record was removed.
 	lookDone
 )
 
-// recordError is a failure to read or write the record of a call, as against its output.
 type recordError struct{ err error }
 
 func (r *recordError) Error() string { return "the call's record: " + r.err.Error() }
 func (r *recordError) Unwrap() error { return r.err }
 
-// look reads the call's record once and acts on it: it appends the output that grew, the result
-// of a call that ended, or the end of a call whose toolwrap is gone.
 func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, error) {
 	path := recordPath(e.cfg.Dir, sid, call)
 	rec, err := toolwrap.ReadRecord(path)
@@ -251,8 +235,6 @@ func (e *Executor) look(out *output, sid uuid.UUID, call string) (lookNext, erro
 	return lookWait, nil
 }
 
-// Close joins followers but does not join a Run that holds the session's
-// command slot. A follower must be able to leave that wait on shutdown.
 func (e *Executor) lockFollowerSession(sid uuid.UUID) *session {
 	s := e.sessionEntry(sid)
 	if !s.mu.TryLock() {
@@ -297,11 +279,6 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 	return toolwrap.WriteRecord(path, rec)
 }
 
-// output is a follower's read of one call's output file. off and sent are the bytes and chunks
-// the log holds; held are the last chunks pump(true) read, which finish appends with the result.
-// A resumed follower did not start the call, so the log may already hold some of its chunks.
-// unreadable is why the follower gave up reading the file: no more of it is appended, and the
-// result says so.
 type output struct {
 	e          *Executor
 	sid        uuid.UUID
@@ -338,9 +315,6 @@ func (o *output) open() (bool, error) {
 	return true, nil
 }
 
-// resume has a resumed follower read on after the chunks the log already holds, which an earlier
-// follower of this call sent, instead of sending them again. A log it cannot read leaves it at
-// chunk 0: the log keeps the first copy of each chunk number.
 func (o *output) resume() {
 	if !o.resumed {
 		return
@@ -355,9 +329,6 @@ func (o *output) resume() {
 	o.off = int64(o.sent) * ChunkSize
 }
 
-// pump appends each whole chunk the file holds past what was sent, up to StoredOutput, at most
-// chunkBatch chunks an append. With final it also reads the last part chunk, and holds the chunks
-// of its last batch for finish, which appends them with the call's result in one transaction.
 func (o *output) pump(final bool) error {
 	if o.unreadable != nil {
 		return nil
@@ -402,8 +373,6 @@ func (o *output) pump(final bool) error {
 	return o.send(batch)
 }
 
-// send appends chunks, the next ones of the call's output, followed by any of with, in one
-// transaction, and counts the chunks as held by the log.
 func (o *output) send(chunks []event.Event, with ...event.Event) error {
 	if len(chunks)+len(with) == 0 {
 		return nil
@@ -448,8 +417,6 @@ func (e *Executor) retryAppend(sid uuid.UUID, count int, appendEvents func() err
 	}
 }
 
-// finish appends the last output and the result in one transaction. It retains the call's
-// record only if it still names processes that need to be stopped.
 func (o *output) finish(rec *toolwrap.Record) error {
 	if rec.Published {
 		return o.awaitRetained(rec)
@@ -457,8 +424,6 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	if err := o.pump(true); err != nil {
 		return err
 	}
-	// Toolwrap creates the output file before it records the tool's pid, so a call with a pid and
-	// no file lost its output, which the result must not show as a tool that printed nothing.
 	if o.file == nil && rec.PID != 0 && o.unreadable == nil {
 		o.unreadable = errors.New("its output file is gone")
 	}
@@ -501,7 +466,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: event.HarnessNotice(o.e.namespaceNotice)})
 		defer func() {
 			if !appended {
-				o.e.forgetSessions(o.sid) // the model has not seen it; a later result carries it
+				o.e.forgetSessions(o.sid)
 			}
 		}()
 	}
@@ -535,7 +500,6 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		AppendFileResult(context.Context, uuid.UUID, event.Event) (int64, error)
 	}); rec.File && status == event.StatusOK && ok {
 		fileResult = true
-		// The receipt names the file result alone, so the held output goes first.
 		if err := o.send(o.held); err != nil {
 			return err
 		}
@@ -549,7 +513,6 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	} else if err := o.send(o.held, ev); err != nil {
 		return err
 	}
-	// A file result with no receipt was not appended: the log holds another result of this call.
 	appended = !fileResult || receipt > 0
 	s := o.e.lockFollowerSession(o.sid)
 	if s == nil {
@@ -607,10 +570,6 @@ func (o *output) awaitRetained(rec *toolwrap.Record) error {
 	return nil
 }
 
-// text is the output as the model reads it: all of it up to 2*HeadTail bytes, else its first and
-// last HeadTail bytes, each cut at a whole character, around a line that says how much was left
-// out and how much of it the log keeps (stored bytes, in chunks). The result's event holds it to
-// the text rule (event.New).
 func (o *output) text(total, stored int64, chunks int) (string, error) {
 	if total == 0 || o.unreadable != nil {
 		return "", nil

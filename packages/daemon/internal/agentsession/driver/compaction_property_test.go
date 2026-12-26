@@ -18,10 +18,8 @@ import (
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
-// A 1×1 PNG, for image-heavy windows.
 const onePixelPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 
-// generatedWindow is one window an automatic compaction may meet, and how the driver is set.
 type generatedWindow struct {
 	window   reqctx.Window
 	head     event.WindowHead
@@ -32,9 +30,6 @@ type generatedWindow struct {
 	route    modelcall.Route
 }
 
-// generateWindow draws a window from rng: a fixed part small or large; exchanges of text, calls
-// and results, some results huge and some image-heavy; a boundary that leaves the newest results
-// unread, or covers everything, or almost nothing; each method order; Oh My Pi's settings or none.
 func generateWindow(t *testing.T, rng *rand.Rand) generatedWindow {
 	t.Helper()
 	g := generatedWindow{}
@@ -59,7 +54,7 @@ func generateWindow(t *testing.T, rng *rand.Rand) generatedWindow {
 	text := func(n int) string { return strings.Repeat("word ", n) }
 	built := int64(0)
 	exchanges := 1 + rng.IntN(8)
-	var reads []int64 // the seq of each result
+	var reads []int64
 	for x := range exchanges {
 		items := []event.Item{event.Text(event.RoleUser, text(5+rng.IntN(400)))}
 		if images {
@@ -88,7 +83,7 @@ func generateWindow(t *testing.T, rng *rand.Rand) generatedWindow {
 			for _, id := range ids {
 				size := 10 + rng.IntN(2000)
 				if rng.IntN(8) == 0 {
-					size = 40000 + rng.IntN(60000) // one huge result
+					size = 40000 + rng.IntN(60000)
 				}
 				result := event.CallToolResult{Content: []event.Content{{Type: "text", Text: text(size / 5)}}}
 				if images {
@@ -102,7 +97,6 @@ func generateWindow(t *testing.T, rng *rand.Rand) generatedWindow {
 			}
 		}
 	}
-	// The boundary: everything, all but the newest results (unread), or almost nothing.
 	switch rng.IntN(3) {
 	case 0:
 		g.coversTo = seq
@@ -139,7 +133,6 @@ func TestAnAutomaticCompactionShrinksTheRequestOrWritesNothing(t *testing.T) {
 	var wrote, none int
 	for seed := uint64(1); seed <= 400; seed++ {
 		g := generateWindow(t, rand.New(rand.NewPCG(seed, 0x34)))
-		// A summary's request marks the session's lease (summarizer); a bare lease of no driver takes it.
 		s := &session{d: &Driver{cfg: g.cfg}, window: g.window, routes: []modelcall.Route{g.route}, lease: &lease{r: &renewer{}}}
 		sizing := s.imageEstimate()
 		before := windowHeadTokens(&g.head) + sizing.itemTokens(g.window.Checkpoint.WindowItems)

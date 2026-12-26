@@ -122,13 +122,7 @@ type Block struct {
 	MediaType, Data           string
 	Content                   []Block
 	Phase                     string
-	// Pieces is the rest of a TextBlock's text after Text, its pieces one after another: a long
-	// text made of strings the caller holds anyway, such as a summary's transcript of a
-	// conversation, given without writing it out whole. The newest message of an Anthropic Call
-	// with a Prefix sends a user text given as valid UTF-8 pieces by reference: the transport
-	// encodes each piece as it reads the request (spliceNewest). Everywhere else the text is
-	// written out whole for the SDK. The bytes sent are the same either way.
-	Pieces []string
+	Pieces                    []string
 }
 
 type Message struct {

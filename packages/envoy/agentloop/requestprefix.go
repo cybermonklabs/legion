@@ -25,11 +25,9 @@ type RequestPrefix struct {
 	messages []provider.Message
 	groups   []wireGroup
 	reused   int
-	encoded  int // Anthropic role runs encodeHistory wrote instead of the SDK
-	spliced  int // texts of the newest Anthropic role run written here instead of the SDK (spliceNewest)
-	// pieces are the texts given as pieces (Block.Pieces) that the newest message's provider
-	// message holds a token in place of, under their tokens (textOf).
-	pieces map[string][]string
+	encoded  int
+	spliced  int
+	pieces   map[string][]string
 }
 
 type prefixKey struct {
@@ -37,30 +35,20 @@ type prefixKey struct {
 	model, system, baseURL, deployment string
 }
 
-// cachedMessage is a message and its provider message. byReference is set where the provider
-// message holds tokens in place of texts given as pieces, as only the newest message's does.
 type cachedMessage struct {
 	message     Message
 	wire        provider.Message
 	byReference bool
 }
 
-// promptShape is how a protocol's prompt array holds the request's messages.
 type promptShape uint8
 
 const (
-	// shapeTurns is Anthropic's: one wire message per run of assistant, or of other, messages.
 	shapeTurns promptShape = iota
-	// shapeItems is Responses': one item per user message, and per part of any other message.
 	shapeItems
-	// shapeMessages is Chat Completions': one wire message per message, and per tool result of a
-	// tool message.
 	shapeMessages
 )
 
-// promptFormat is the request's prompt array and its shape, "" where the cache is off. The
-// Messages and Responses adapters opt in through PromptArrayField; Chat Completions is the
-// openai-compatible provider this package builds itself (languageModel), whose array it knows.
 func promptFormat(kind Kind) (string, promptShape) {
 	var sdk any
 	shape := shapeTurns
@@ -87,11 +75,6 @@ func (p *RequestPrefix) resetFor(req CallRequest) {
 	}
 }
 
-// convert is toProvider through the cache of converted messages: msgs start at index start of
-// the request's messages, and are appended to out. Where place is set, at is where each message
-// went among those it appended, as toProvider's. newest is the index of the request's newest
-// message, the last of its Input, or -1 where it has no Input: on Anthropic, a user text of it
-// given as pieces is left to the transport (textOf), and written out whole in every other message.
 func (p *RequestPrefix) convert(out []provider.Message, msgs []Message, start, newest int, place bool) ([]provider.Message, []int, error) {
 	var at []int
 	if place {
@@ -146,19 +129,12 @@ func sameParts[T any](a, b []T) bool {
 	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
-// wireGroup is one complete Anthropic role run, or all Responses items or Chat messages from one
-// source message. The newest group always goes through the SDK, which can trim a final Anthropic
-// assistant text; an adjacent user/tool turn can also extend that group's contents on the next
-// call. A group encodeHistory wrote holds its long texts by reference: json holds the rest, and
-// each text goes at its offset in json.
 type wireGroup struct {
 	end, items int
 	json       []byte
 	texts      []groupText
 }
 
-// groupText is a text of a group's message, which the group's bytes hold at at, size bytes
-// encoded, but which json does not.
 type groupText struct {
 	at, size int
 	text     string
@@ -179,16 +155,10 @@ type wirePrompt struct {
 	messages []provider.Message
 	groups   []wireGroup
 	shared   int
-	// newest is the first of the messages in the newest group, which the SDK encodes, or -1 where
-	// a message before it is left to the SDK; texts are the newest group's texts spliceNewest
-	// takes out of the SDK's prompt.
-	newest int
-	texts  []wireText
+	newest   int
+	texts    []wireText
 }
 
-// callStreamModel keeps the request-body capture out of the live step. It
-// applies an optional wire prefix after the SDK normalizes the prompt. pieces are the prefix's
-// texts given as pieces (RequestPrefix.pieces).
 type callStreamModel struct {
 	provider.LanguageModel
 	prompt    *wirePrompt
@@ -206,15 +176,11 @@ func (m *callStreamModel) DoStream(ctx context.Context, opts provider.CallOption
 	opts.Prompt = wholeTexts(opts.Prompt, m.pieces)
 	result, err := m.LanguageModel.DoStream(ctx, opts)
 	if result != nil {
-		// Call exposes reply and usage, not the SDK's duplicate HTTP request.
 		result.Request = nil
 	}
 	return result, err
 }
 
-// wholeTexts is prompt with the text written out whole in place of each token of a text given as
-// pieces still in it, which spliceNewest did not take out: a copy where it holds one. The SDK
-// then encodes the text as it would the same text given whole.
 func wholeTexts(prompt []provider.Message, pieces map[string][]string) []provider.Message {
 	if len(pieces) == 0 {
 		return prompt
@@ -251,8 +217,6 @@ func (m *callStreamModel) trim(prompt []provider.Message) []provider.Message {
 	if m.prompt.cache.key.system != "" && len(prompt) > 0 && prompt[0].Role == provider.RoleSystem {
 		system = 1
 	}
-	// The SDK may merge adjacent tool messages. Do not index the normalized
-	// prompt using the old positions in that case.
 	if len(prompt) != len(m.prompt.messages)+system {
 		return prompt
 	}
@@ -275,17 +239,6 @@ func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) b
 		})
 }
 
-// prepare finds the wire groups of messages that come before the newest, reuses those the cache
-// holds and encodes the rest it can. marked is how many cache marks the request holds before its
-// messages, on the tools and the system prompt.
-//
-// The Anthropic adapter keeps the first four cache marks in the order it converts them: tools,
-// system prompt, then each message (convert_request.go buildParamsWithCapabilities, with
-// cache_control.go getCacheControl), and drops the rest. A request that holds at most four keeps
-// them all, so a reused or encoded group holds the marks the SDK would write, and the SDK's count
-// over the suffix keeps every mark the suffix holds. Past four, the SDK would count the suffix's
-// marks from a different place than in the whole request, and a group learned from that request
-// could lack a mark the adapter dropped there only: the SDK encodes that request whole.
 func (p *RequestPrefix) prepare(field string, shape promptShape, messages []provider.Message, marked int) (*wirePrompt, int) {
 	if len(messages) == 0 || shape == shapeTurns && marked+cacheMarks(messages) > maxCacheMarks {
 		return nil, 0
@@ -315,9 +268,6 @@ func (p *RequestPrefix) prepare(field string, shape promptShape, messages []prov
 			for _, m := range messages[start:end] {
 				count, ok := independentItems(m, shape)
 				if !ok {
-					// SDK features such as file betas, mid-conversation system messages and
-					// provider-owned tool calls may influence the request outside their
-					// message. Leave those to the SDK.
 					if shape == shapeTurns {
 						w.encodeHistory()
 					}
@@ -349,13 +299,6 @@ func (w *wirePrompt) reusedMessages() int {
 	return w.groups[w.shared-1].end
 }
 
-// independentItems recognizes text, inline images, replayed reasoning, client calls and tool
-// outputs that encode inside their own message and nowhere else, and counts the prompt items the
-// message encodes to. Responses emits one item per assistant or tool part and one per user
-// message; Chat Completions one message per user or assistant message and one per tool result;
-// Anthropic groups user and tool messages together, separately from assistant messages. A system
-// message in the history, such as a tool change's, is never independent: Anthropic sets betas
-// from it.
 func independentItems(m provider.Message, shape promptShape) (int, bool) {
 	if m.Role == provider.RoleSystem {
 		return 0, false
@@ -401,9 +344,6 @@ func independentItems(m provider.Message, shape promptShape) (int, bool) {
 	return len(m.Content), true
 }
 
-// independentOutput is a tool output that encodes inside its tool result: text, and text with
-// inline images. Each protocol keeps an image of a tool result in that result's own item
-// (TestRequestPrefixSendsTheSDKBody, images, with two results in one tool message).
 func independentOutput(out *provider.ToolResultOutput) bool {
 	switch {
 	case out == nil:
@@ -421,17 +361,10 @@ func independentOutput(out *provider.ToolResultOutput) bool {
 	return true
 }
 
-// inlineImage is an image whose bytes the request carries, which no protocol needs a beta or an
-// uploaded file for; a file reference sets Anthropic's files beta, and a PDF its PDF beta.
 func inlineImage(mediaType string, data provider.DataContent) bool {
 	return strings.HasPrefix(mediaType, "image/") && data.IsData() && !data.IsURL() && !data.IsReference() && !data.IsText()
 }
 
-// apply takes the already encoded SDK body, saves new complete groups, and inserts the reused
-// bytes before the SDK's fresh suffix. It runs before the existing HTTP retry loop. No JSON
-// object is decoded and re-encoded; document order and every encoded group stay as the SDK wrote
-// them. Responses and Chat Completions place the system message inside the same array, before
-// history.
 func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 	at, tail, ok := promptArray(body, w.field, w.shape != shapeTurns)
 	if ok {
@@ -446,10 +379,6 @@ func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 			g.json = body[start:end:end]
 			learned += end - start
 		}
-		// When the new groups are most of the body, as on the call that first learns a long
-		// history, the body itself is the cache: a copy beside it would hold the history twice
-		// while the call sends. Otherwise keep only the groups' bytes, so the cache does not hold
-		// each call's repeated system prompt, tools and newest message.
 		if learned*4 < len(body)*3 {
 			for i := w.shared; i < len(w.groups); i++ {
 				w.groups[i].json = bytes.Clone(w.groups[i].json)
@@ -482,27 +411,14 @@ func (w *wirePrompt) apply(body []byte) (wireBody, error) {
 	return b, nil
 }
 
-// wireText is one text of the newest group that spliceNewest took out of the SDK's prompt: the
-// SDK writes placeholder in its place, at body[at:end] with its quotes, and the request carries
-// there instead the text as the SDK writes it, size bytes: of its wireBody's spliced, or, for a
-// text given as pieces, the pieces themselves, encoded as the transport reads them.
 type wireText struct {
 	placeholder, text string
 	pieces            []string
 	at, end, size     int
 }
 
-// wireTextBytes is the shortest text spliceNewest takes out of the SDK's prompt, and the shortest
-// a group encodeHistory writes holds by reference.
 const wireTextBytes = 4 << 10
 
-// spliceNewest replaces each text of at least wireTextBytes, and each text given as pieces, in
-// the newest group's user and tool messages, prompt[from:], with a placeholder unique to the call,
-// in a copy of prompt, and returns the copy. The SDK then copies the placeholder through each level
-// of its encoding instead of the text, and spliceTexts puts the text where the SDK wrote the
-// placeholder. The adapter writes a user text and a text tool output as they are
-// (convertUserContent, toolResultContent); an assistant text it may trim, so assistant messages
-// stay whole.
 func (w *wirePrompt) spliceNewest(prompt []provider.Message, from int) []provider.Message {
 	w.texts = w.texts[:0]
 	nonce := rand.Uint64()
@@ -529,7 +445,6 @@ func (w *wirePrompt) spliceNewest(prompt []provider.Message, from int) []provide
 			if content == nil {
 				content = slices.Clone(m.Content)
 			}
-			// ASCII letters, digits and hyphens: the SDK writes it quoted and unescaped.
 			placeholder := fmt.Sprintf("agentloop-text-%016x-%d", nonce, len(w.texts))
 			if p.Type == provider.ContentPartTypeText {
 				content[j].Text = placeholder
@@ -551,13 +466,6 @@ func (w *wirePrompt) spliceNewest(prompt []provider.Message, from int) []provide
 	return prompt
 }
 
-// spliceTexts finds where the SDK wrote each placeholder, from the prompt array on, and encodes
-// the texts given whole one after another into one buffer for b to carry there, sized beforehand
-// with wireStringLen. Each such text's size is the bytes appendWireString wrote for it, so reopen
-// slices each text where it was written even if the two ever disagreed, which would only grow
-// the buffer. Only b holds the buffer: the wirePrompt lives as long as its call, through the
-// reply, and b no longer than the request. A text given as pieces stays in its pieces, which
-// the caller holds anyway: b carries them, and each reader encodes them as it reads.
 func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
 	if len(w.texts) == 0 {
 		return nil
@@ -598,10 +506,6 @@ func (w *wirePrompt) spliceTexts(b *wireBody, from int) error {
 	return nil
 }
 
-// wireBody lends already encoded bytes to each reader, including a transport retry: the SDK's
-// body, with the cached groups inserted at insertAt and each spliced text in place of its
-// placeholder, the texts given whole one after another in spliced. The SDK's envelope, the
-// cached groups and the texts are never written through it.
 type wireBody struct {
 	body     []byte
 	insertAt int
@@ -670,15 +574,11 @@ func (b wireBody) reopen() (io.ReadCloser, error) {
 	return io.NopCloser(&wireReader{parts: append(parts, wirePart{b: b.body[at:]})}), nil
 }
 
-// wirePart is bytes to send as they are, or, where b is empty, a text to send encoded as the SDK
-// writes a string between its quotes.
 type wirePart struct {
 	b    []byte
 	text string
 }
 
-// wireReader reads its parts one after another. It encodes a text as it reads it, straight into
-// the reader's buffer, so the request never holds a text's encoding whole.
 type wireReader struct {
 	parts []wirePart
 }
@@ -698,7 +598,6 @@ func (r *wireReader) Read(p []byte) (int, error) {
 				return n, nil
 			}
 			if size == 0 {
-				// p cannot hold the next character's encoding: it is sent from a part of its own.
 				var esc [6]byte
 				size, used = putWireText(esc[:], part.text)
 				part.text = part.text[used:]

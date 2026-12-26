@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// compiledTool is a compiled-in tool named name whose call does run.
 func compiledTool(t *testing.T, name string, deadline time.Duration, run func(context.Context) (event.CallToolResult, error)) *Registry {
 	t.Helper()
 	reg, err := NewRegistry(Tool{Name: name, Description: "A test tool.", Schema: schema(`{}`), Placement: event.PlacementDriver,
@@ -22,7 +21,6 @@ func compiledTool(t *testing.T, name string, deadline time.Duration, run func(co
 	return reg
 }
 
-// runWithin runs the call and fails the test when it has not returned within bound.
 func runWithin(t *testing.T, ctx context.Context, reg *Registry, name string, bound time.Duration) (DriverResult, error) {
 	t.Helper()
 	type outcome struct {

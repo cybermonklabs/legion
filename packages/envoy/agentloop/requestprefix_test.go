@@ -78,7 +78,6 @@ func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 					calls := []Block{{Kind: ToolCallBlock, ToolCallID: "call_" + id, Name: "read", Input: args}}
 					results := []Block{{Kind: ToolResultBlock, ToolCallID: "call_" + id, Name: "read", Text: "file <content> &"}}
 					if i%4 == 1 {
-						// Two calls in one reply: Chat Completions sends one tool message per result.
 						calls = append(calls, Block{Kind: ToolCallBlock, ToolCallID: "call_" + id + "2", Name: "read", Input: args})
 						results = append(results, Block{Kind: ToolResultBlock, ToolCallID: "call_" + id + "2", Name: "read", Text: "second file"})
 					}
@@ -120,8 +119,6 @@ func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 	}
 }
 
-// summaryPieces is a summary request's text given as pieces, as reqctx gives it: labels, the
-// window's long and short strings, an empty piece, and every escaped character class, valid UTF-8.
 func summaryPieces() []string {
 	odd := "quote \" backslash \\ <tag> & amp \u2028 \u2029 ctl \x01\x1f\x7f tab\t nl\n cr\r bs\b ff\f é 🚀 end"
 	return []string{"The conversation to summarize:\n\nuser: ", strings.Repeat("an excerpt <output> & \"quoted\"\n", 400),
@@ -129,8 +126,6 @@ func summaryPieces() []string {
 		"\n\nassistant: ", odd, "\n\n"}
 }
 
-// summaryCall is the summary's call as reqctx makes it, through s on kind: the instructions as the
-// system prompt, no tool, and one user message, the text given in blocks.
 func summaryCall(t *testing.T, s *standIn, kind Kind, blocks ...Block) CallRequest {
 	t.Helper()
 	req := callRequest(t, s, kind)
@@ -139,7 +134,6 @@ func summaryCall(t *testing.T, s *standIn, kind Kind, blocks ...Block) CallReque
 	return req
 }
 
-// summaryAnswer is a reply of kind the stand-in sends.
 func summaryAnswer(t *testing.T, kind Kind) reply {
 	switch kind {
 	case AnthropicMessages, AzureAnthropic:
@@ -233,7 +227,6 @@ func TestATextGivenAsPiecesIsWrittenOutWholeWhereNotSpliced(t *testing.T) {
 				return []Message{text(Block{Kind: TextBlock, Text: "a question"}), answer, text(Block{Kind: TextBlock, Text: "another"}), answer}
 			},
 			input: func(b Block) []Message { return []Message{text(b)} },
-			// A mark on every message: more than the adapter keeps, so prepare declines the request.
 			marks: func(m []provider.Message) {
 				for i := range m {
 					markCache(m, i)
@@ -322,8 +315,6 @@ func TestATextGivenAsPiecesIsSentAgainByteForByte(t *testing.T) {
 	}
 }
 
-// streamTwice calls DoStream twice with the same options, as the SDK's resend does, for the one
-// message block on kind, through prefix where it is not nil, and answers the bodies the provider got.
 func streamTwice(t *testing.T, kind Kind, block Block, prefix *RequestPrefix) [][]byte {
 	t.Helper()
 	s := newStandInAnsweringEvery(t, summaryAnswer(t, kind))
@@ -380,7 +371,6 @@ func TestATextGivenAsPiecesIsNotHeldOnceSent(t *testing.T) {
 		return int64(m.HeapAlloc)
 	}
 	for _, kind := range []Kind{AnthropicMessages, AzureAnthropic} {
-		// Each request's bytes read and its Content-Length.
 		read := make(chan [2]int64)
 		s := &standIn{}
 		s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -393,7 +383,6 @@ func TestATextGivenAsPiecesIsNotHeldOnceSent(t *testing.T) {
 		}))
 		t.Cleanup(s.server.Close)
 		req := summaryCall(t, s, kind, Block{Kind: TextBlock, Pieces: pieces})
-		// The call's bound ends a request the provider cannot read whole.
 		req.Prefix, req.Time = new(RequestPrefix), 20*time.Second
 		ctx, cancel := context.WithCancel(t.Context())
 		before := heap()

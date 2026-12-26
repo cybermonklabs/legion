@@ -10,7 +10,6 @@ import (
 // stop writes the code, kills each call that may have a process, and ends a turn with no open call
 // at once with the same code.
 func TestAFailedCompactionStopsItsTurnWithItsCause(t *testing.T) {
-	// The driver compacts before step 1's model call: the core called the model, and a Compact is owed.
 	calling := State{Seq: 5, Turn: 1, Phase: Running, Step: 1, Calling: true, Started: []int64{1},
 		Compacting: true, Method: "shake", CoversTo: 3}
 	running := calling

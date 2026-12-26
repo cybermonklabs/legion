@@ -16,43 +16,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// Three observed failures on one history exhaust one build's retry budget.
-// Failed I/O and unsupported event layouts never count.
 const sessionFaultLimit = 3
 const sessionCrashLimit = 5
 
-// Inputs recorded by a gateway, parent or child are not driver progress, nor is a model attempt
-// that failed: a compaction that dies after each cut attempt commits one each time.
 const driverDecisionRows = `from events where session_id = sessions.id and author = 'driver'
 	and kind not in ('input','close_requested','cancel_requested','compact_requested','workspace_set')
 	and not (kind = 'model_reply' and body ? 'fault')`
 const driverHead = `coalesce((select seq ` + driverDecisionRows + ` order by seq desc limit 1), 0)`
 
-// uncleanLease says, on a sessions row before an Acquire changes it, that the last lease ended
-// without a release, a recorded fault or a driver decision, before its holder marked the session
-// resumed: its holder's process may have died of the session. It reads driver_head, the driver
-// head the Acquire computes.
 const uncleanLease = `(lease_owner is not null and not lease_resumed and lease_build is not null
 	and lease_driver_head = h.driver_head and fault_epoch is distinct from lease_epoch)`
 
-// exhaustedEntry says that a fault_builds entry (key, value) used up either budget.
 var exhaustedEntry = fmt.Sprintf(`((value ->> 'count')::int >= %d or (value ->> 'crashes')::int >= %d)`,
 	sessionFaultLimit, sessionCrashLimit)
 
-// keptBuilds is builds with only its exhausted entries: a new history starts every other count
-// over, but a build that used up its tries stays out until an operator releases the session.
 func keptBuilds(builds string) string {
 	return `coalesce((select jsonb_object_agg(key, value) from jsonb_each(` + builds + `) where ` + exhaustedEntry + `), '{}'::jsonb)`
 }
 
-// unreadEntry says that the fault_builds entry marks a build that could not read the history at
-// fault_head, and no driver decision followed: no reader of the newer layout handled it since.
 func unreadEntry(entry string) string {
 	return `(coalesce((` + entry + `) ? 'unreadable', false) and not exists (select 1 ` + driverDecisionRows + ` and seq > fault_head))`
 }
 
-// eligibleBuild says build revision may take the session: it used up neither budget and, for a
-// driver, which reads the history (reader), the history that stopped the build did not change.
 func eligibleBuild(revision, limit, crashLimit string, reader bool) string {
 	unread := ""
 	if reader {
@@ -62,7 +47,6 @@ func eligibleBuild(revision, limit, crashLimit string, reader bool) string {
 		` and coalesce((fault_builds -> ` + revision + `::text ->> 'crashes')::int, 0) < ` + crashLimit + unread + `))`
 }
 
-// faultReason is reason as the log keeps it: valid UTF-8, without NUL, at most 512 bytes.
 func faultReason(reason string) (string, error) {
 	reason = strings.ToValidUTF8(strings.ReplaceAll(reason, "\x00", "�"), "�")
 	if reason == "" {
@@ -109,7 +93,7 @@ func (l *PG) RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head,
 			)
 			select fault_count from fault`, sid, epoch, head, reason, l.revision)).Scan(&count)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // A newer head or holder makes this observation stale.
+			return nil
 		}
 		if err != nil || count < sessionFaultLimit {
 			return err
@@ -126,8 +110,6 @@ func (l *PG) setAside(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch, faile
 		sid, unreadable, failedAt)).Scan(&parent); err != nil {
 		return err
 	}
-	// The executor already drains durable stop requests independently of any
-	// session driver. Do not parse the damaged replay or invent a tool result.
 	if _, err := tx.Exec(ctx, pg.Write(`insert into executor_stops (executor_id, session_id, call_id, epoch)
 			select e.body ->> 'executor_id', s.id, e.call_id, s.lease_epoch
 			from sessions s join events e on e.session_id = s.id
@@ -151,9 +133,6 @@ func (l *PG) setAside(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch, faile
 	return notifySessionState(ctx, tx, sid)
 }
 
-// recordUncleanLease charges the build that held the expired lease of previousEpoch, not the
-// driver that discovered it, and names the charge so that build's live driver can take it back
-// (ForgetLostLease). Acquire already holds the session row lock.
 func (l *PG) recordUncleanLease(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch, previousEpoch, driverSeq int64, build string) (bool, error) {
 	const reason = "five leases ended uncleanly without a driver decision"
 	var crashes int

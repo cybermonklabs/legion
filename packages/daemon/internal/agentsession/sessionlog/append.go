@@ -24,12 +24,11 @@ const Channel = "agentsession"
 // landed, and Owner, the holder of the session's lease when the commit locked the session's row,
 // empty when no lease was live. Follow yields one whose Session is uuid.Nil after a redial.
 type Notice struct {
-	Session uuid.UUID `json:"session"`
-	Seq     int64     `json:"seq"`
-	Owner   string    `json:"owner,omitempty"`
-	Ended   bool      `json:"ended,omitempty"`
-	// StateChanged marks an out-of-band session row change, not a new event.
-	StateChanged bool `json:"state_changed,omitempty"`
+	Session      uuid.UUID `json:"session"`
+	Seq          int64     `json:"seq"`
+	Owner        string    `json:"owner,omitempty"`
+	Ended        bool      `json:"ended,omitempty"`
+	StateChanged bool      `json:"state_changed,omitempty"`
 }
 
 type door uint8
@@ -118,8 +117,6 @@ func (l *PG) appendStepOrBatch(ctx context.Context, sid uuid.UUID, epoch *int64,
 	return seqs, err
 }
 
-// appendReplyPlan composes two existing appends after taking the session lock and checking the
-// fence. Only the plan advances the head and notifies; the reply and plan commit together.
 func (l *PG) appendReplyPlan(ctx context.Context, sid uuid.UUID, epoch, expected int64, reply, plan event.Event, call string) ([]int64, error) {
 	var seq *int64
 	stmt := pg.Write(`with locked as materialized (
@@ -201,8 +198,6 @@ func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev eve
 	if err != nil {
 		return 0, false, fmt.Errorf("event 0 (%s): %w", ev.Kind, appendCallError(err))
 	}
-	// A negative sequence is the existing result, not evidence that this
-	// particular event committed. Scalars keep the same one-statement path.
 	if seq < 0 {
 		return -seq, false, nil
 	}
@@ -343,18 +338,10 @@ type lockedHead struct {
 	workspaceSet      bool
 	chunkPlan         string
 	changed           bool
-	// holder is the owner of the session's lease while it was live when the row was locked, else
-	// empty; the commit's Notice carries it.
-	holder           string
-	quarantineReason string
+	holder            string
+	quarantineReason  string
 }
 
-// lockHead locks session sid's row and then, with epoch, judges the fence on the version the lock
-// returned, by the database's clock read after the lock, as appendStep does: a write that waited
-// behind an Acquire that raised the epoch, or behind another lock while the lease ran out, is
-// refused. Postgres reads a waiting lock's row again only when another transaction changed it, so
-// a fence judged in the locking statement itself would let a stale write that waited on a lock
-// alone commit.
 func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lockedHead, error) {
 	h := &lockedHead{sid: sid}
 	var state, owner string

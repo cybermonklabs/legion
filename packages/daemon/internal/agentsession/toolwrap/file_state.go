@@ -31,9 +31,6 @@ func openFileState(record string) (*os.File, error) {
 		path string
 		mode os.FileMode
 	}{{state, 0o755}, {filepath.Join(state, "cache"), 0o777}, {filepath.Join(state, "receipts"), 0o755}} {
-		// The enclosing executor session directory is private. Inside the
-		// passed descriptor, the tool UID owns its cache entries but cannot
-		// replace the executor's receipts directory or create receipts.
 		f, err := openPrivateToolDirectory(dir.path, dir.mode)
 		if err != nil {
 			return nil, err

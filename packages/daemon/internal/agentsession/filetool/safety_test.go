@@ -122,7 +122,6 @@ func TestInterruptedWriteNeverTruncatesTarget(t *testing.T) {
 	if mode := os.Getenv(child); mode != "" {
 		path := os.Args[len(os.Args)-1]
 		if mode == "limited" {
-			// A target-sized write must fail after writing at most one page.
 			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 4096, Max: 4096}); err != nil {
 				t.Fatal(err)
 			}
@@ -172,7 +171,6 @@ func TestConcurrentEditsDoNotLoseSuccessfulChanges(t *testing.T) {
 		t.Run(strings.Join(sides[:], "-"), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "file")
 			put(t, path, "alpha\nbeta\n")
-			// Both sessions see one revision and race to publish different edits.
 			for _, session := range sides {
 				if out, status := runSession(t, session, filetool.Read, map[string]string{"path": path}); status != 0 {
 					t.Fatal(out)
@@ -264,7 +262,7 @@ func TestRevisionVisibilityAcrossReplies(t *testing.T) {
 	call(4, filetool.Edit, edit, "")
 	call(4, filetool.Write, write("lost\n"), "in this reply")
 	call(6, filetool.Write, write("second\n"), "")
-	call(8, filetool.Write, write("third\n"), "") // No reread after a successful whole write.
+	call(8, filetool.Write, write("third\n"), "")
 	put(t, path, "external\n")
 	call(10, filetool.Read, read, "")
 	call(10, filetool.Write, write("stale\n"), "in this reply")

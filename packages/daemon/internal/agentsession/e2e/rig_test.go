@@ -142,14 +142,13 @@ type rig struct {
 	callerTokens      map[string]string
 	noAutoCompaction  bool
 	idlePressure      bool
-	// budget is what the rig's context left it when it was made; spans take shares of it.
-	budget time.Duration
+	budget            time.Duration
 
 	mu       sync.Mutex
 	procs    map[string]*proc
 	started  int
 	sessions []uuid.UUID
-	planned  float64 // the shares of budget the test's spans took so far
+	planned  float64
 }
 
 const rigTeardown = 3 * time.Second
@@ -271,21 +270,8 @@ roles:
 	return r
 }
 
-// spansPlan is the most of a rig's time a test's spans may plan together: the rest is for what no
-// span covers, such as starting the harness's processes.
 const spansPlan = 0.9
 
-// A span is one part of a test under a bound of its own: a heavy setup the test needs before it
-// measures (rig.setup), or the part it measures after them (rig.measure). Its bound is a share of
-// the rig's time, what the test binary's deadline left the rig when it was made, so a test's
-// bounds fit together under Bazel's deadline and a control mutant's slower run under its own
-// longer one alike; a test's shares may plan at most spansPlan of it. A setup runs under its
-// span's context, and one that runs past its bound fails the test as "setup ... took 14.2s, over its
-// 12.1s bound", so a slow node fails as a slow setup, never as a step or memory reading whose time
-// a setup ate. A measured part runs past its bound as an error, which leaves its own checks to run
-// and report. A span that cannot end before the rig's context does fails at its start, naming
-// both. While a span runs it writes its elapsed time to standard error once a second, so the
-// test's log keeps it when the binary is killed.
 type span struct {
 	t       *testing.T
 	name    string
@@ -359,7 +345,6 @@ func (s *span) tick() {
 	}
 }
 
-// halt stops the span's clock and ends its context.
 func (s *span) halt() {
 	s.halted.Do(func() {
 		close(s.stop)
@@ -368,8 +353,6 @@ func (s *span) halt() {
 	})
 }
 
-// end ends the span. A setup over its bound fails the test; a measured part over its bound is an
-// error.
 func (s *span) end() {
 	s.t.Helper()
 	took := time.Since(s.began).Round(time.Millisecond)
@@ -386,8 +369,6 @@ func (s *span) end() {
 	s.t.Errorf("%s took %s, over its %s bound (%s)", s.name, took, s.bound, s.of)
 }
 
-// fatalf fails the test for an error inside a setup's span: as the setup over its bound when its
-// bound ended first, else with the error alone.
 func (s *span) fatalf(format string, args ...any) {
 	s.t.Helper()
 	took, ended := time.Since(s.began).Round(time.Millisecond), s.ctx.Err() != nil
@@ -456,8 +437,6 @@ func (r *rig) args(role string) []string {
 	routes := []string{"--models-file", r.modelsFile, "--agents-dir", r.agentsDir}
 	model := routes[:len(routes):len(routes)]
 	if r.noAutoCompaction {
-		// The memory tests' model has a window no request fills and they hold every turn at once,
-		// so they turn compaction and the memory budget's admission off.
 		model = append(model, "--compact-at", "0", "--memory-budget", "0")
 	}
 	model = append(model, r.driverArgs...)

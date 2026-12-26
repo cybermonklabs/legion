@@ -103,8 +103,7 @@ type rigOptions struct {
 	operators            []string
 	maxActiveDescendants int
 	poll                 time.Duration
-	// deferRegistration lets a test register its own HTTP endpoint before the driver starts.
-	deferRegistration bool
+	deferRegistration    bool
 }
 
 func newRig(t *testing.T, opts rigOptions) *rig {
@@ -218,8 +217,6 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	return d, stop
 }
 
-// priceSyntheticModels declares prices for the fake routes used by the budget fixtures.
-// The fake model still scripts usage; the driver applies the real catalog admission rule.
 func (r *rig) priceSyntheticModels(deployment *agentdef.Deployment) {
 	r.t.Helper()
 	p := deployment.Providers["fake"]
@@ -390,7 +387,6 @@ func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.
 	m.requests = append(m.requests, r)
 	script := m.script
 	m.mu.Unlock()
-	// agentloop.Call bounds the whole call, its retry included, by req.Time.
 	ctx, cancel := context.WithTimeout(ctx, req.Time)
 	defer cancel()
 	res, err := script(ctx, r)

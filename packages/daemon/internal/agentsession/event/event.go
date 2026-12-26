@@ -26,8 +26,6 @@ type Event struct {
 	Session uuid.UUID
 	Seq     int64
 	Kind    Kind
-	// Version is the layout of this kind's body. Zero is the original layout,
-	// including the events written before the version column existed.
 	Version int
 	At      time.Time
 	Author  Author

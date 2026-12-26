@@ -24,12 +24,9 @@ type Tool struct {
 	Name, Description string
 	Schema            json.RawMessage
 	Placement         event.Placement
-	// Deadline is how long a call may run before the executor kills it, when its arguments name
-	// none. A compiled-in tool's call answers timeout at its deadline, DefaultCompiledDeadline when
-	// the tool sets none.
-	Deadline time.Duration
-	EndsTurn bool
-	Run      func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
+	Deadline          time.Duration
+	EndsTurn          bool
+	Run               func(ctx context.Context, args json.RawMessage) (event.CallToolResult, error)
 }
 
 // The built-in tools' names.

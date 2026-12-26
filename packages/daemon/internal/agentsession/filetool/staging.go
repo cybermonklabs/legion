@@ -27,8 +27,6 @@ func stageDirectory(dir *directory) string {
 	return fmt.Sprintf("stage-%x-%x", dir.id.dev, dir.id.ino)
 }
 
-// Register the created inode before filling the file. A process killed before
-// registration can leave an empty file, but cannot leave untracked payload bytes.
 func trackStage(root *os.Root, dir *directory, path string, f *os.File) (string, error) {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(f.Fd()), &st); err != nil {
@@ -48,10 +46,6 @@ func trackStage(root *os.Root, dir *directory, path string, f *os.File) (string,
 	return marker, nil
 }
 
-// Called only after taking dir's lock. Never sweep by workspace filename
-// prefix: an unrelated file may use the same prefix. A tracked name may have a
-// second link: a process killed between link and unlink in createNew leaves the
-// published file under both names. Unlinking the tracked name removes only it.
 func sweepStages(root *os.Root, dir *directory) error {
 	folder := stageDirectory(dir)
 	d, err := root.Open(folder)
@@ -91,8 +85,6 @@ func sweepStages(root *os.Root, dir *directory) error {
 			return err
 		}
 	}
-	// A change refused after this sweep publishes nothing, so remove the
-	// emptied folder here. A folder that still holds an entry stays.
 	_ = root.Remove(folder)
 	return nil
 }

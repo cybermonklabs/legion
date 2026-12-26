@@ -114,8 +114,6 @@ func (m *mockModel) forRule(t *testing.T, rule string) []modelRequest {
 	return out
 }
 
-// toolResults is each tool_result block of the request's messages: the call it answers, whether it
-// is an error, its content items and their text.
 func (r modelRequest) toolResults() []toolResultBlock {
 	var req struct {
 		Messages []struct {
@@ -152,18 +150,15 @@ func (r modelRequest) toolResults() []toolResultBlock {
 type toolResultBlock struct {
 	call    string
 	isError bool
-	// items is the block's content, every item of any type; text joins their texts.
-	items []resultItem
-	text  string
+	items   []resultItem
+	text    string
 }
 
-// resultItem is one item of a tool_result's content: its type and its text, if any.
 type resultItem struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
-// blockItems is a tool_result's content as items: a string is one text item.
 func blockItems(raw json.RawMessage) []resultItem {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {

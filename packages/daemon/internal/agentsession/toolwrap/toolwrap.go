@@ -205,7 +205,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		mode, argv = ModeFile, []string{spec.File, fileReceipt(spec.Call), strconv.FormatInt(spec.Reply, 10)}
 	}
 	var capture *outputCapture
-	var capturing bool // a started child holds the capture's write end
+	var capturing bool
 	if forms := maskForms(spec.Env, spec.SecretEnv); spec.NamespacePID > 0 || len(forms) != 0 {
 		capture, err = captureOutput(output, forms)
 		if err != nil {
@@ -230,12 +230,10 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		if cwd != "" {
 			dir = inheritedToolDirectory
 		}
-		// Use the supervisor's running image even if its executable was replaced.
 		cmd := exec.Command("/proc/self/exe", append(append(args, dir), argv...)...)
 		cmd.Args[0] = "legion-toolwrap"
 		cmd.Dir, cmd.Env = cwd, spec.Env
 		if cwd != "" && cmd.Env == nil {
-			// Keep the inherited environment, but not os/exec's synthetic PWD.
 			cmd.Env = os.Environ()
 		}
 		cmd.Stdout, cmd.Stderr = output, output
@@ -245,8 +243,6 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		if stdin != nil {
 			cmd.Stdin = stdin
 		}
-		// The child reads the gate on fd 3, the directory report on fd 4 and a file tool's state
-		// on fds 5 and 6 (RunHeld). A nil report leaves fd 4 closed.
 		cmd.ExtraFiles = []*os.File{held}
 		if report != nil || state != nil {
 			cmd.ExtraFiles = append(cmd.ExtraFiles, report)
@@ -263,7 +259,7 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		}
 		if capture != nil {
 			capture.start()
-			capturing, output = true, nil // capture owns the spool until it finishes draining
+			capturing, output = true, nil
 		}
 		return cmd, nil
 	}
@@ -296,7 +292,6 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		PID: cmd.Process.Pid, PGID: cmd.Process.Pid, Start: start, Output: spec.Output,
 	}
 	if spec.NamespacePID > 0 {
-		// The executor must never signal a namespace-local process number.
 		w.rec.Namespace = true
 		w.rec.Supervisor, w.rec.SupervisorStart = spec.NamespacePID, spec.NamespaceStart
 		w.rec.PID, w.rec.Start, w.rec.PGID = spec.NamespacePID, spec.NamespaceStart, 0
@@ -308,8 +303,6 @@ func startHeld(spec *Spec) (*wrapped, error) {
 	return w, nil
 }
 
-// startWithDirectoryHandshake lets the child resolve the recorded name under
-// its own credentials, without depending on a procfs descriptor path.
 func startWithDirectoryHandshake(dir string, fork func(string, *os.File) (*exec.Cmd, error), gate *os.File) (*exec.Cmd, error) {
 	ready, report, err := os.Pipe()
 	if err != nil {
@@ -357,8 +350,6 @@ func (w *wrapped) release() error {
 	return err
 }
 
-// supervise waits for the leader, stops the process group before recording the result,
-// and requests an early stop on cancel or deadline.
 func (w *wrapped) supervise(terms <-chan os.Signal) {
 	exited := make(chan error, 1)
 	go func() { exited <- waitToolLeader(w.rec.PID) }()
@@ -392,8 +383,6 @@ wait:
 			if err != nil {
 				stopErr = fmt.Errorf("wait for tool leader before reaping it: %w", err)
 			} else if w.rec.Ended == "" {
-				// The leader still reserves the group ID for this TERM. After
-				// reaping it, any escalation must use verified process handles.
 				signal(syscall.SIGTERM)
 				graceUntil = time.Now().Add(time.Duration(w.spec.Grace) * time.Millisecond)
 			}

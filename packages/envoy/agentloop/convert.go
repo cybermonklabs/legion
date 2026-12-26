@@ -35,8 +35,6 @@ func toProvider(messages []Message, kind Kind, place bool) (out []provider.Messa
 	return out, at, nil
 }
 
-// providerMessage is m as the SDK's provider message for kind. Where pieces is not nil, a user text
-// given as valid pieces is left out of it, a token in its place (textOf).
 func providerMessage(m Message, kind Kind, pieces map[string][]string) (provider.Message, error) {
 	switch m.Role {
 	case User:
@@ -68,7 +66,6 @@ func userParts(blocks []Block, pieces map[string][]string) ([]provider.ContentPa
 	return parts, nil
 }
 
-// wholeText is a TextBlock's text written out: Text, then its Pieces.
 func (b Block) wholeText() string {
 	if len(b.Pieces) == 0 {
 		return b.Text
@@ -86,12 +83,6 @@ func (b Block) wholeText() string {
 	return s.String()
 }
 
-// textOf is the text the provider message holds for the TextBlock b. Where pieces is not nil and
-// b's text is given as pieces that are each valid UTF-8, it is a token unique to the call, and
-// pieces holds b's pieces under it: spliceNewest puts the pieces where the SDK writes the token,
-// and DoStream writes them out whole in the token's place for a request it does not splice.
-// Valid pieces encode, one after another, to the encoding of their concatenation; a piece that
-// ends inside a character would not, so such a text is written out whole here.
 func textOf(b Block, pieces map[string][]string) string {
 	if len(b.Pieces) == 0 || pieces == nil || !utf8.ValidString(b.Text) ||
 		slices.ContainsFunc(b.Pieces, func(piece string) bool { return !utf8.ValidString(piece) }) {
@@ -101,7 +92,6 @@ func textOf(b Block, pieces map[string][]string) string {
 	if b.Text != "" {
 		all = append([]string{b.Text}, b.Pieces...)
 	}
-	// ASCII letters, digits and hyphens: the SDK writes it quoted and unescaped.
 	token := fmt.Sprintf("agentloop-pieces-%016x%016x", rand.Uint64(), rand.Uint64())
 	pieces[token] = all
 	return token
@@ -145,7 +135,6 @@ func toolOutput(b Block, anthropic bool) (*provider.ToolResultOutput, error) {
 	}
 	if !images {
 		if anthropic && len(texts) == 0 && !b.IsError {
-			// The Messages API accepts an empty result array, but not an empty text block.
 			return &provider.ToolResultOutput{Type: provider.ToolOutputContent, Content: []provider.ToolResultContentValue{}}, nil
 		}
 		kind := provider.ToolOutputText
@@ -357,8 +346,6 @@ func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
 			out := part.Output
 			switch out.Type {
 			case provider.ToolOutputText, provider.ToolOutputErrorText:
-				// A cache-marked scalar becomes an input_text block on Responses.
-				// Empty tool output is valid as a string, not as that block.
 				if strings.TrimSpace(out.Text) == "" {
 					continue
 				}

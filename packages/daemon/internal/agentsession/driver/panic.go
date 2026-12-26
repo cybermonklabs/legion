@@ -24,9 +24,6 @@ type sharedPanic struct{ cause any }
 
 func (p sharedPanic) Error() string { return fmt.Sprint(p.cause) }
 
-// Each goroutine that runs session code must catch its own panic. The model
-// worker hands its result to the session supervisor; only that supervisor may
-// count the failure. Do not persist arbitrary panic values as client text.
 func catchSessionPanic(err *error) {
 	value := recover()
 	if value == nil {

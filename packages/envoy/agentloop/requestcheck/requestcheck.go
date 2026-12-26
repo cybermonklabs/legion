@@ -191,7 +191,6 @@ func anthropicMessage(m part, state *pairs, cache *int, last bool) error {
 				return fmt.Errorf("thinking must come before other assistant content")
 			}
 		} else {
-			// A server tool result can precede another thinking segment.
 			thinkingAllowed = b.Type != "tool_result" && strings.HasSuffix(b.Type, "_tool_result")
 		}
 		if err := nonemptyText(b); err != nil {
@@ -224,7 +223,6 @@ func anthropicMessage(m part, state *pairs, cache *int, last bool) error {
 			if err := state.result(b.ToolUseID); err != nil {
 				return err
 			}
-			// An omitted result, empty string or empty array is explicitly allowed.
 			if len(b.Content) > 0 && b.Content[0] == '[' {
 				nested, err := blocks(b.Content)
 				if err != nil {
@@ -377,7 +375,6 @@ func OpenAIChatCompletions(data []byte) error {
 			if err := state.result(p.ToolCallID); err != nil {
 				return fmt.Errorf("messages[%d]: %w", i, err)
 			}
-			// The tool may return an empty result string, not an empty structured text block.
 			if len(p.Content) != 0 && p.Content[0] == '"' {
 				p.Content = nil
 			}

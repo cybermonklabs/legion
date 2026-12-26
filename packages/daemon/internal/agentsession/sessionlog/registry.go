@@ -111,7 +111,6 @@ func (l *PG) RenewExecutor(ctx context.Context, id string, incarnation uuid.UUID
 	})
 }
 
-// reapExecutors removes expired registrations, not sessions or call records.
 func (l *PG) reapExecutors(ctx context.Context) error {
 	return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		_, err := tx.Exec(ctx, pg.Write(`delete from executors where expires_at <= clock_timestamp()`))

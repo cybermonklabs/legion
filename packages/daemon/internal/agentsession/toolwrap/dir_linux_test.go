@@ -40,7 +40,6 @@ func TestForkDirectoryCannotBeRedirectedAfterResolution(t *testing.T) {
 	if out, err := cmd.Output(); err != nil || string(out) != "original" {
 		t.Fatalf("forked child read %q, %v; want the pinned workspace without the descriptor", out, err)
 	}
-	// The next call must read the recorded name again and refuse the replacement.
 	if next, err := openToolDirectory(workspace); err == nil {
 		if next >= 0 {
 			_ = syscall.Close(next)

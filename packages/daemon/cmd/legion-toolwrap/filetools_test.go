@@ -72,7 +72,6 @@ func TestHeldFileToolsKeepSessionReadAcrossProcesses(t *testing.T) {
 			t.Fatalf("%s: %q, %v; want %q", tool, out, err, wantText)
 		}
 		if wantStatus == 0 {
-			// The real executor writes this only after appending the result.
 			if err := toolwrap.CommitFileReceipt(sessionDir, callID, reply+1); err != nil {
 				t.Fatal(err)
 			}
@@ -94,8 +93,6 @@ func TestHeldFileToolsKeepSessionReadAcrossProcesses(t *testing.T) {
 	if err != nil || string(got) != "ALPHA\r\nBETA\r\n" {
 		t.Fatalf("workspace file = %q, %v", got, err)
 	}
-	// Staging records are executor-wide, so another session can reclaim a killed
-	// writer's staging file after the writer's session has ended.
 	if info, err := os.Stat(filepath.Join(records, toolwrap.FileStages)); err != nil || !info.IsDir() {
 		t.Fatalf("executor-wide staging records %s: %v, %v", toolwrap.FileStages, info, err)
 	}

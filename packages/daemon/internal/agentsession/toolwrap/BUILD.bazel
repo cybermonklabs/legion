@@ -44,8 +44,6 @@ go_test(
     ],
 )
 
-# Run a short coverage-guided fuzz pass in addition to the seed corpus above.
-# Compile mask.go into this test binary so the matcher itself is instrumented.
 # keep
 go_test(
     name = "mask_fuzz_test",

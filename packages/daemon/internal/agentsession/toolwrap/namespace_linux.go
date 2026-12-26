@@ -56,9 +56,6 @@ func CheckNamespace(ctx context.Context, binary string) error {
 	return nil
 }
 
-// superviseNamespace stops a namespaced call as supervise stops a group call: SIGTERM, then
-// SIGKILL once Spec.Grace has passed. A cancel or deadline signals the whole namespace; a normal
-// exit signals only the original process group, so processes that left it are kept.
 func (w *wrapped) superviseNamespace(terms <-chan os.Signal) {
 	leader := w.cmd.Process.Pid
 	exited := make(chan error, 1)
@@ -101,7 +98,6 @@ wait:
 	}
 	w.rec.RunNS = time.Since(w.releasedAt).Nanoseconds()
 	if w.rec.Ended == "" && stopErr == nil {
-		// The leader is not reaped yet, so its ID still names only the original group.
 		stopErr = stopOriginalGroup(leader, grace)
 	}
 	_ = w.cmd.Wait()
@@ -147,9 +143,6 @@ wait:
 	}
 }
 
-// stopOriginalGroup ends the tool's process group after its leader exited by itself. The caller
-// has not reaped the leader, so no other group can take its ID while these signals are sent. The
-// final SIGKILL also reaches a member forked during the grace. Processes that left the group stay.
 func stopOriginalGroup(leader int, grace time.Duration) error {
 	var errs, listErr error
 	signal := func(sig unix.Signal) {
@@ -221,8 +214,6 @@ func reapedNamespace() (bool, error) {
 	}
 }
 
-// signalNamespace sends sig to every process of the tool namespace except its init. Only PID 1
-// may: from any other process, kill(-1) would reach the executor's own namespace.
 func signalNamespace(sig unix.Signal) error {
 	if os.Getpid() != 1 {
 		return errors.New("cannot signal a tool namespace from outside its init")
@@ -233,7 +224,6 @@ func signalNamespace(sig unix.Signal) error {
 	return nil
 }
 
-// endNamespace reaps until the namespace is empty or until has passed, then stops what is left.
 func endNamespace(until time.Time) error {
 	WaitFor(time.Until(until), func() bool {
 		empty, err := reapedNamespace()
@@ -242,8 +232,6 @@ func endNamespace(until time.Time) error {
 	return stopNamespace()
 }
 
-// stopNamespace is called only by PID 1 after its leader was reaped. Repeat the
-// broadcast while reaping so a concurrent fork cannot survive a successful stop.
 func stopNamespace() error {
 	until := time.Now().Add(KillBound)
 	for {

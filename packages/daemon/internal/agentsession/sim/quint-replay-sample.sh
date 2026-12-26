@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Generate the replay archive outside the test deadline. Keep the 200 random traces
-# intact and add the shortest prefix from each pinned sample that reaches its witness.
 set -euo pipefail
 export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
 quint=$1
@@ -37,7 +35,6 @@ witness exRunCrash lease
 witness resendReconcile lease
 witness toolwrapDie toolwrap
 witness toolwrapGateClosed toolwrap
-# Require the late delivery itself, not just the settlement at the start of the race.
 "$jq" -cen '
     reduce inputs as $trace (null;
         $trace.states as $s |

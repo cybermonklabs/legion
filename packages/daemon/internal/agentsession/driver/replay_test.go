@@ -80,7 +80,7 @@ func FuzzReplayStoredEvents(f *testing.F) {
 			ev := &tail[i]
 			body, err := event.ValidBody(ev.Body)
 			if err != nil {
-				return // These bytes cannot be stored through the log.
+				return
 			}
 			ev.Body, ev.Seq = body, int64(i+1)
 			if ev.Kind == event.KindCheckpoint {

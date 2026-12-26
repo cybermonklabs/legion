@@ -9,10 +9,6 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
-// attemptMeter reads usage before the SDK can discard a partial or cancelled reply. It keeps
-// only the last reported value of each counter: Anthropic's message_delta values are cumulative
-// and may omit counters already sent in message_start. OpenAI reports usage on the terminal
-// Responses event or a Chat usage chunk.
 type attemptMeter struct {
 	mu          sync.Mutex
 	usage       provider.Usage
@@ -108,8 +104,6 @@ func (m *attemptMeter) observe(data []byte) {
 	u.Raw = raw
 }
 
-// meterBody observes complete SSE events without altering the bytes or finish status the SDK
-// reads. It copies only data fields, never comments, and reuses the same frame and line buffers.
 type meterBody struct {
 	io.ReadCloser
 	meter      *attemptMeter
@@ -133,8 +127,6 @@ func (b *meterBody) Read(p []byte) (int, error) {
 			b.meter.observe(b.data)
 			b.data = b.data[:0]
 		} else if field, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			// The common single-line event and its delimiter fit in this read. Use the
-			// underlying slice directly instead of copying the whole provider frame.
 			if len(b.data) == 0 && (bytes.HasPrefix(rest, []byte{'\n'}) || bytes.HasPrefix(rest, []byte{'\r', '\n'})) {
 				b.meter.observe(field)
 				b.line, left = b.line[:0], rest
@@ -152,9 +144,6 @@ func (b *meterBody) Read(p []byte) (int, error) {
 
 func estimatedTokens(n int) int { return n/4 + (n%4+3)/4 }
 
-// attemptUsage uses provider counts where available. A message_start output count is
-// provisional: use the larger of it and the estimate until the provider reports its final
-// output count. Estimate input only after acceptance or a POST written without a status.
 func (t *modelTransport) attemptUsage(price Price, generated int, complete Usage) Usage {
 	if !complete.Metered {
 		t.meter.mu.Lock()

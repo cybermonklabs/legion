@@ -22,8 +22,7 @@ type fileStateCloseFeed struct {
 	Log
 	notices chan sessionlog.Notice
 	ended   uuid.UUID
-	// gone is what EndedOrSetAside names: sessions that ended or were set aside unannounced.
-	gone []uuid.UUID
+	gone    []uuid.UUID
 }
 
 func (f fileStateCloseFeed) Follow(context.Context, string) (<-chan sessionlog.Notice, error) {

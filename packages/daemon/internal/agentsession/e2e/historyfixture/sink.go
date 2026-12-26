@@ -14,15 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-// sink is where the writer puts each event, and answers the seqs the log gives them: the log's
-// own writes, or rows that one COPY transaction stores as those writes would.
 type sink interface {
 	appendInput(ev event.Event) (int64, error)
 	write(evs ...event.Event) ([]int64, error)
 	appendResult(evs ...event.Event) ([]int64, error)
 }
 
-// logSink writes each event through the log, under the fixture's lease.
 type logSink struct {
 	ctx   context.Context
 	log   sessionlog.Log
@@ -44,16 +41,8 @@ func (s logSink) appendResult(evs ...event.Event) ([]int64, error) {
 	return s.log.AppendResult(s.ctx, s.sid, evs...)
 }
 
-// copyBatch is how many bytes of rows a copySink holds before it sends them.
 const copyBatch = 16 << 20
 
-// copySink stores the events the log's writes would store, in one transaction: each event a row
-// under the next seq with the columns the log's insert sets (a gateway event with its actor, every
-// event with the epoch it carries, which the writer gives as the log would), each output chunk an
-// output_chunks row answering seq 0, and at commit the session's head and newest checkpoint. It
-// holds only closed turns, which leave the rest of the session row as the log's writes leave it:
-// commit refuses an open turn, call or pending input. A fixture test (sink_test.go) compares what
-// it stores with what the log's writes store.
 type copySink struct {
 	ctx        context.Context
 	conn       *pgx.Conn
@@ -139,7 +128,6 @@ func (s *copySink) write(evs ...event.Event) ([]int64, error) {
 	return seqs, nil
 }
 
-// appendResult stores a chunk under (call, n), answering seq 0, and every other event as write.
 func (s *copySink) appendResult(evs ...event.Event) ([]int64, error) {
 	seqs := make([]int64, 0, len(evs))
 	for _, ev := range evs {
@@ -169,7 +157,6 @@ func (s *copySink) sendIfFull() error {
 	return s.send()
 }
 
-// send copies the rows held so far into the open transaction.
 func (s *copySink) send() error {
 	if len(s.events) > 0 {
 		if _, err := s.tx.CopyFrom(s.ctx, pgx.Identifier{"events"},
@@ -188,7 +175,6 @@ func (s *copySink) send() error {
 	return nil
 }
 
-// commit sends what is held, sets the session's head and newest checkpoint, and commits.
 func (s *copySink) commit() error {
 	if s.openTurn || len(s.openCalls) > 0 || len(s.pending) > 0 {
 		return fmt.Errorf("copy history: commit with an open turn (%v), open calls %v or pending inputs %v", s.openTurn, s.openCalls, s.pending)
@@ -206,7 +192,6 @@ func (s *copySink) commit() error {
 	return s.tx.Commit(s.ctx)
 }
 
-// close ends the connection, rolling back what commit did not commit.
 func (s *copySink) close() error {
 	err := s.tx.Rollback(s.ctx)
 	if errors.Is(err, pgx.ErrTxClosed) {

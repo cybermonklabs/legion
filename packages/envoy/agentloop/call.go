@@ -65,9 +65,7 @@ type CallRequest struct {
 	Log          *slog.Logger
 	Clock        Clock
 
-	base http.RoundTripper
-	// extraMarks marks more of the request's messages after this package's own cache marks, as
-	// only this package's tests do: a request that holds more marks than the adapter keeps.
+	base       http.RoundTripper
 	extraMarks func(messages []provider.Message)
 }
 
@@ -108,9 +106,6 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
-	// A Final schema and a tool change edit the body outside the prompt array, after the prefix
-	// is put back (modelTransport.RoundTrip); a tool change's system message is never in the
-	// prefix (independentItems), so the SDK sets the betas it needs.
 	prefix := req.Prefix
 	var field string
 	var shape promptShape

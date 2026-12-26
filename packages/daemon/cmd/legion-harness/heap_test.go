@@ -21,7 +21,6 @@ func TestHeapReleaseFollowsWorkThatNeverGoesQuiet(t *testing.T) {
 		t.Fatal("a process with no local work released its heap")
 	}
 	activity(1)
-	// A release is due one interval after the last; twenty leave room for a loaded machine.
 	bound := 20 * h.interval
 	first := testwait.ReceiveWithin(t, bound, "a release while the work continues", "work that never goes quiet must still release", released)
 	second := testwait.ReceiveWithin(t, bound, "a second release while the work continues", "a release is due every interval while work continues", released)

@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// startWindow is the PostgreSQL response bytes, on a counting proxy's total, from the commit of a
-// reply and its plan to the commit of that call's tool_started, and the log calls made between.
 type startWindow struct {
 	received *atomic.Int64
 	mu       sync.Mutex
@@ -69,8 +67,6 @@ func (w *startWindow) windows() []startEnd {
 	return slices.Clone(w.ends)
 }
 
-// driverWindowLog is the driver's log through the proxy. Its Wake reaches the database directly,
-// so the notices the LISTEN connection takes stay out of the count.
 type driverWindowLog struct {
 	sessionlog.Log
 	direct sessionlog.Log
@@ -97,7 +93,6 @@ func (l driverWindowLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, 
 	return seqs, err
 }
 
-// executorWindowLog is the executor's whole log, through the proxy.
 type executorWindowLog struct {
 	log executor.Log
 	w   *startWindow
@@ -134,12 +129,6 @@ func (l executorWindowLog) CanStopToolSession(ctx context.Context, sid uuid.UUID
 	return l.log.CanStopToolSession(ctx, sid, epoch)
 }
 
-// startWindowBytes is what the driver reads of the committed reply and plan, and what the
-// executor's fenced tool_started reads back, less the decimal transaction ID its opening batch
-// returns: a fixed workload's tool start, from the commit of the reply and plan to that of
-// tool_started. 167 of these bytes are the reply's replay_scope and replay_head, which bind its
-// history to the route that received it, and 16 are the body_version of the reply and the plan
-// (sessionlog's TestToolStartLogCallExchanges).
 const startWindowBytes = 1040
 
 // TestToolStartWireBudget runs tool steps through the real driver and executor, both on one log
@@ -151,10 +140,6 @@ func TestToolStartWireBudget(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	ctx := testwait.Context(t)
 	proxy, received := testdb.Counted(t, r.dsn)
-	// The driver and the executor each get one pooled connection through the proxy, as two
-	// processes do. The first step then prepares on that connection every statement the second
-	// uses; on a shared pool the second step's Write could land on a connection that has not
-	// prepared the append, and pay a Parse/Describe exchange (105 bytes) the count would include.
 	oneConnection := func() *sessionlog.PG {
 		u, err := url.Parse(proxy)
 		if err != nil {
@@ -179,14 +164,12 @@ func TestToolStartWireBudget(t *testing.T) {
 	r.openExecutor()
 	r.registerExecutor("http://127.0.0.1:1", "token")
 	r.agent("coder", "You code.")
-	// The first step warms the connection; the second is counted.
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if n := len(req.results()); n < 2 {
 			return calls(toolCall{fmt.Sprintf("call_%d", n), "bash", `{"command":"true"}`}), nil
 		}
 		return say("done"), nil
 	}
-	// No renewal falls inside a window.
 	r.start("wire-driver", func(c *Config) {
 		c.Log = driverWindowLog{Log: driverLog, direct: r.log, w: w}
 		c.Renew, c.Stop = 10*time.Second, 20*time.Second
@@ -206,7 +189,6 @@ func TestToolStartWireBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	// The opening batch's pg_current_xact_id() is epoch-qualified: the row's xmin in the current epoch.
 	var xid string
 	if err := pool.QueryRow(ctx, `select (div(pg_snapshot_xmax(pg_current_snapshot())::text::numeric, 4294967296) * 4294967296 + xmin::text::numeric)::text
   from events where session_id = $1 and seq = $2`, sid, got.seq).Scan(&xid); err != nil {

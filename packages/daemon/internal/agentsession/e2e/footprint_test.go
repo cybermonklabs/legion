@@ -201,7 +201,6 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	r.prepareHistoryStorage()
 	sizes := [...]int{20, 50, 200}
 	var histories [len(sizes)][turns]uuid.UUID
-	// The shares of the rig's time each history's fixture and its copies take.
 	fixtureShares, cloneShares := [len(sizes)]float64{0.06, 0.08, 0.22}, [len(sizes)]float64{0.03, 0.03, 0.05}
 	for i, size := range sizes {
 		histories[i][0], _ = r.fixture(size, fixtureShares[i], "--compressible-prefix")
@@ -232,10 +231,6 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 					t.Errorf("%s: expected a checkpoint and at least one measured row", sid)
 					continue
 				}
-				// A checkpoint covers up to the request seq of its newest answered reply, so the events
-				// after that seq, the reply among them, may come before the checkpoint's own seq. What it
-				// covers is read from the log as stored, not from the checkpoint Load returns, which a
-				// faulty loader could rewrite.
 				stored, err := r.log.Range(r.ctx, sid, snap.Head.CheckpointSeq, snap.Head.CheckpointSeq)
 				if err != nil || len(stored) != 1 {
 					t.Errorf("%s: read the newest checkpoint %d: %d events, %v", sid, snap.Head.CheckpointSeq, len(stored), err)
@@ -337,9 +332,6 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	for i := range held {
 		held[i] = r.session(c)
 	}
-	// Shares from the slowest span of the 12a7 Job, about 1.5 times over: 42 sessions 0.76 s, the
-	// 50-session readings 2.32 s, 950 sessions 16.2 s and the 1,000-session readings 10.25 s of a
-	// 49.9 s rig.
 	r.idleSessions(50-len(held), idlePreloadPrompt, 0.04)
 	s := r.measure("the driver at 50 sessions, idle and with eight model turns held", 0.08)
 	r.requireSessionCount(t, 50)
@@ -412,8 +404,6 @@ func (r *rig) memoryWithModelTurnsHeld(t *testing.T, c *client, driver *proc, si
 	return most
 }
 
-// modelHolds are turns whose model call the mock model holds until the release file of their
-// phase appears.
 type modelHolds struct {
 	r       *rig
 	dir     string
@@ -423,8 +413,6 @@ type modelHolds struct {
 	pending []*pending
 }
 
-// holdModelTurns starts turn on each of sids and answers once the mock model holds every one's
-// model call.
 func (r *rig) holdModelTurns(t *testing.T, c *client, sids []uuid.UUID, turn int) *modelHolds {
 	t.Helper()
 	h := &modelHolds{r: r, dir: r.mkdir("model-holds"), turn: turn, phase: strconv.Itoa(turn), sids: sids}
@@ -450,8 +438,6 @@ func (h *modelHolds) held(t *testing.T, sid uuid.UUID) bool {
 	return len(ofKind(evs, event.KindTurnStarted)) == h.turn && len(ofKind(evs, event.KindModelReply)) == h.turn-1
 }
 
-// stillHeld fails the test unless every turn is still held: a reading taken after one left its
-// hold did not read them all at once.
 func (h *modelHolds) stillHeld(t *testing.T) {
 	t.Helper()
 	for _, sid := range h.sids {
@@ -461,7 +447,6 @@ func (h *modelHolds) stillHeld(t *testing.T) {
 	}
 }
 
-// end releases the held turns and waits for each to end done.
 func (h *modelHolds) end(t *testing.T) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(h.dir, "release-"+h.phase), nil, 0o600); err != nil {
@@ -477,17 +462,8 @@ func (h *modelHolds) end(t *testing.T) {
 func TestDriverMemoryBusyReleaseRun(t *testing.T)   { busyReleaseMemory(t, together) }
 func TestDriverMemoryBusyReleaseSplit(t *testing.T) { busyReleaseMemory(t, apart) }
 
-// busyChurn is how many tool turns busyReleaseMemory runs while its turns stay held. A driver that
-// never returns its heap exceeds the 16 MiB bound many times over well before this count.
 const busyChurn = 450
 
-// busyReleaseMemory is a driver whose local work never ends: eight model turns stay held while
-// busyChurn tool turns run on other sessions. Its reading after the first release that follows
-// those turns, the eight still held, must stay within 16 MiB of its idle reading at 50 sessions: a
-// driver that always holds some turn holds memory for the turns in progress, not for the sessions
-// it served. As in idleReleaseMemory, percentage-driven collection is off under a runtime memory
-// target, so the heap the ended turns left stays resident unless the process returns it; with Go's
-// default policy its own collections hide a missing release at this scale.
 func busyReleaseMemory(t *testing.T, m mode) {
 	t.Helper()
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
@@ -616,15 +592,9 @@ func (r *rig) measureReadSteps(c *client) {
 	t.Logf("%s: 100 read steps: %s", r.mode, reads)
 }
 
-// c-footprint. Controls (controls.sh): driver-reads-whole-log fails both bounds;
-// executor-cost-grows-with-history fails the executor's.
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newConfiguredRig(t, m, rigOptions{untilTeardown: true})
-	// Seed before the driver subscribes to avoid waking it for every fixture
-	// commit. Compress only the history the checkpoint already covered. --copy
-	// stores the history before its last turn with COPY in one transaction, as
-	// the rows the log's own writes store (historyfixture/sink_test.go).
 	long, history := r.fixture(200, 0.3, "--compressible-prefix", "--copy")
 	r.startAll()
 	s := r.measure("50 steps on the 200 MiB history and 50 on a new session", 0.6)
@@ -651,7 +621,6 @@ func (r *rig) measureDeepSteps(c *client, long uuid.UUID, history int64) {
 	if deep.stages[4].p50 > 2*fresh.stages[4].p50+10*time.Millisecond {
 		t.Errorf("the driver's part of a step on 200 MiB of history took %s at p50, against %s on a new session: a step must cost no more as the history grows", deep.stages[4].p50, fresh.stages[4].p50)
 	}
-	// The executor's part: starting the tool, and running it to its committed result.
 	for _, i := range []int{2, 3} {
 		if deep.stages[i].p50 > 2*fresh.stages[i].p50+10*time.Millisecond {
 			t.Errorf("the executor's part of a step (%s) on 200 MiB of history took %s at p50, against %s on a new session: a step's executor cost must not grow with the history", stageNames[i], deep.stages[i].p50, fresh.stages[i].p50)
@@ -832,8 +801,6 @@ func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want 
 		if res.Status != event.StatusOK || res.Result.IsError {
 			t.Fatalf("step %d: call %q ended %s: %s", k, call, res.Status, resultText(res))
 		}
-		// A real call prints, and its output reaches the log before the next request. A step whose
-		// tool printed nothing measures a step without that cost.
 		if res.OutputRef == nil || res.OutputRef.To < 1 {
 			t.Fatalf("step %d: call %q stored no output chunk; a measured step's tool must print", k, call)
 		}
@@ -882,8 +849,6 @@ func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
 const idlePreloadPrompt = "e2e-idle: print 64 KiB."
 
-// Open n distinct sessions, each with one completed turn, eight at a time, under a setup span of
-// share of the rig's time.
 func (r *rig) idleSessions(n int, prompt string, share float64) {
 	r.t.Helper()
 	s := r.setup(fmt.Sprintf("open %d idle sessions", n), share)
@@ -928,25 +893,14 @@ func (r *rig) quickTurn(ctx context.Context, prompt string) error {
 	return nil
 }
 
-// idleMemory is p's anonymous resident memory (RssAnon) read right after p's own heap release
-// that follows its last committed event: a full collection, then every idle heap page returned to
-// the operating system, which p runs 250 ms after its local work goes quiet. That is what p holds
-// for as long as it stays without work, the memory the targets for an idle driver and executor
-// bound. It is not what p holds between releases while it works; busyMemory reads that case.
 func (r *rig) idleMemory(p *proc) int64 {
 	return r.memoryAfterRelease(p, `msg="legion-harness: idle"`, " idle_since_us=")
 }
 
-// busyMemory is p's anonymous resident memory read right after the first heap release p runs
-// while its local work continues, at least 10 s after its last, that follows its last committed
-// event.
 func (r *rig) busyMemory(p *proc) int64 {
 	return r.memoryAfterRelease(p, `msg="legion-harness: released"`, " at_us=")
 }
 
-// memoryAfterRelease waits for a log line of p holding msg whose time after key is no earlier
-// than the log's last committed event (an executor's only, for an executor), then reads p's
-// RssAnon. The workload, the database and p share one clock.
 func (r *rig) memoryAfterRelease(p *proc, msg, key string) int64 {
 	t := r.t
 	t.Helper()
@@ -1034,8 +988,6 @@ func (r *rig) sampleBusyMemory(p *proc) int64 {
 	return most
 }
 
-// fixture writes a session with size MiB of history with the historyfixture command, under a setup
-// span of share of the rig's time, and answers its id and the bytes of history it wrote.
 func (r *rig) fixture(size int, share float64, extra ...string) (uuid.UUID, int64) {
 	t := r.t
 	t.Helper()
@@ -1087,10 +1039,6 @@ func (r *rig) prepareHistoryStorage() {
 	}
 }
 
-// The measured operation is reading history, not writing it. Generate one history through the
-// log API, then copy its head, events and output chunks inside Postgres for the other held turns,
-// under a setup span of share of the rig's time. Each copy is a distinct root with the same
-// checkpoint, tail and pre-checkpoint payload.
 func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64, share float64) {
 	t := r.t
 	t.Helper()

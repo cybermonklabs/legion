@@ -59,7 +59,6 @@ func TestLargeInputIsNotDecodedAgainForTheCoreOrRequestSizing(t *testing.T) {
 }
 
 func TestSoftCompactionDiscardsTheWireCacheBeforeCallingTheModel(t *testing.T) {
-	// A summary's request marks the session's lease (summarizer); a bare lease of no driver takes it.
 	s := session{lease: &lease{ctx: t.Context(), r: &renewer{}}, d: &Driver{cfg: Config{OutputTokens: 1024}},
 		routes: []modelcall.Route{{Model: agentloop.Model{ID: "test"}}}}
 	ev, err := event.New(event.KindInput, event.AuthorGateway, event.Input{
@@ -122,7 +121,6 @@ func TestFedInputDoesNotRetainItsRawTextForCheckpointReplay(t *testing.T) {
 	if err != nil || len(built.Input) != 1 || len(built.Input[0].Blocks) != 1 || built.Input[0].Blocks[0].Text != text {
 		t.Fatalf("the decoded input did not reach the prompt: %v", err)
 	}
-	// Replaying the covered prefix cannot look up this input in the new window.
 	s.window = reqctx.Window{}
 	if got, _ := s.at(ev.Seq); !reflect.DeepEqual(got, s.state) {
 		t.Fatalf("checkpoint replay lost the input's wake: got %+v, live state %+v", got, s.state)
@@ -133,7 +131,6 @@ func TestFedInputDoesNotRetainItsRawTextForCheckpointReplay(t *testing.T) {
 // checkpoint replay share the decoded bodies, and neither keeps the log's raw bytes beside them.
 // Replaying the events after the window has moved on folds the same state and facts.
 func TestAFedReplyAndResultDoNotRetainTheirRawBodies(t *testing.T) {
-	// The lease's epoch is one no event names, so feeding hands no event to a live sink.
 	s := session{d: &Driver{}, lease: &lease{epoch: 1}, planned: map[core.CallID]event.ToolPlanned{},
 		replyCalls: map[core.CallID]event.Item{}, startedOn: map[core.CallID]string{}, terminal: map[int64]core.Fault{}}
 	s.apply(core.Opened{})

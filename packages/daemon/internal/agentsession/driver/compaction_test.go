@@ -29,13 +29,13 @@ func TestASoftCompactionKeepsTheTailOhMyPiKeeps(t *testing.T) {
 		ratio            float64
 		want             int
 	}{
-		{20000, 170000, 200000, 0, 20000}, // the band, 136,000, less 16,384 is above 20,000
-		{20000, 6800, 8000, 0, 4240},      // the band, 5,440, less 15% of the window, 1,200
-		{20000, 1000, 8000, 0, 400},       // the floor, 1,200, fills the band, 800: half of it
+		{20000, 170000, 200000, 0, 20000},
+		{20000, 6800, 8000, 0, 4240},
+		{20000, 1000, 8000, 0, 400},
 		{20000, 1, 8000, 0, 1},
 		{20000, 1, 0, 0, 20000},
 		{0, 170000, 200000, 0, 0},
-		{20000, 170000, 200000, 2, 10000}, // the provider counted twice the estimate
+		{20000, 170000, 200000, 2, 10000},
 		{20000, 170000, 200000, 0.5, 20000},
 	} {
 		if got := keepRecentTokens(c.keep, c.at, c.window, c.ratio); got != c.want {
@@ -66,8 +66,6 @@ func TestACompactionLeavesAnUnreadResultForTheModel(t *testing.T) {
 				if req.system != prompt {
 					return say("The coder made output."), nil
 				}
-				// A soft checkpoint summarizes the outputs it covers, so steps are counted, not
-				// the results a request holds.
 				mu.Lock()
 				defer mu.Unlock()
 				n := step
@@ -301,9 +299,6 @@ func TestAStepCutByTheWindowWaitsForAQueuedCompaction(t *testing.T) {
 	}
 }
 
-// softSummaryRig starts a session whose compaction is soft only and runs before every model call:
-// its first reply calls a tool, so the second step's compaction asks for a summary, which summary
-// answers.
 func softSummaryRig(t *testing.T, summary func(ctx context.Context) (agentloop.CallResult, error), tweak func(*Config)) (*rig, uuid.UUID) {
 	r := newRig(t, rigOptions{lease: 2 * time.Second})
 	const prompt = "You code."
@@ -402,8 +397,6 @@ func TestASoftSummaryCallEndsAtItsModelTime(t *testing.T) {
 	}
 }
 
-// ranCompactionFailed is ev's compaction_failed when it records a compaction that ran, not one the
-// core skipped as having nothing to compact.
 func ranCompactionFailed(t *testing.T, ev event.Event) (event.CompactionFailed, bool) {
 	if ev.Kind != event.KindCompactionFailed {
 		return event.CompactionFailed{}, false

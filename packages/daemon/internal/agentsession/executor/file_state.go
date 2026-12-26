@@ -15,18 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
-// sessionLifecycle is what the executor reads to drop what it keeps of a session beyond its calls:
-// a file session's revision state when it ends, and the sessions told the group-only notice
-// (Executor.told) when they end or are set aside.
 type sessionLifecycle interface {
 	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
 	EndedFileSessions(context.Context, []uuid.UUID) ([]uuid.UUID, error)
 	EndedOrSetAside(context.Context, []uuid.UUID) ([]uuid.UUID, error)
 }
 
-// followSessionEnds drops per-session state as sessions end or are set aside: on each commit notice
-// that says so, and by a sweep at start, after a redial (which may have missed notices) and each
-// minute.
 func (e *Executor) followSessionEnds() {
 	log, ok := e.cfg.Log.(sessionLifecycle)
 	if !ok {
@@ -65,12 +59,11 @@ func (e *Executor) followSessionEnds() {
 				case !ok:
 					notices = nil
 				case notice.Session == uuid.Nil:
-					refresh() // A listener reconnect may have missed a session end.
+					refresh()
 				case notice.Ended:
 					e.removeFileState(notice.Session)
 					e.forgetSessions(notice.Session)
 				case notice.StateChanged:
-					// Set aside or released: a released session's model is told again.
 					e.forgetSessions(notice.Session)
 				}
 			}
@@ -78,7 +71,6 @@ func (e *Executor) followSessionEnds() {
 	}()
 }
 
-// sweepTold forgets the told sessions that ended or were set aside while no notice said so.
 func (e *Executor) sweepTold(log sessionLifecycle) error {
 	e.mu.Lock()
 	told := slices.Collect(maps.Keys(e.told))
@@ -95,8 +87,6 @@ func (e *Executor) sweepTold(log sessionLifecycle) error {
 }
 
 func (e *Executor) removeFileState(session uuid.UUID) {
-	// SessionEnded is durable and there can be no new valid tool starts.
-	// Remove only this cache, not the executor's recovery or output files.
 	path := filepath.Join(sessionDir(e.cfg.Dir, session), toolwrap.FileState)
 	if err := os.RemoveAll(path); err != nil {
 		e.cfg.Logf("executor: remove closed session %s file state: %v", session, err)

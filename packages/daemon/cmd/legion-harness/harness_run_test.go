@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// runBesideWithin runs runBeside and fails the test when it has not returned within 10 s.
 func runBesideWithin(t *testing.T, drive, serve func(context.Context) error) error {
 	t.Helper()
 	done := make(chan error, 1)

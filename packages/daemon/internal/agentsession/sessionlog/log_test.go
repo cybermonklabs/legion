@@ -293,10 +293,8 @@ func TestToolStartLogCallExchanges(t *testing.T) {
 		wireBytes := received.Load() - trace.openedAt
 		head += 3
 		if i == 0 {
-			// The first read also carries its statement's description, which the cache then keeps.
 			continue
 		}
-		// 586: each of the two rows carries its body_version, a 4-byte int4 and its 4-byte length.
 		if len(trace.queries) != 4 || rangeBytes != 586 || wireBytes != 62 {
 			t.Fatalf("warm tool start: %d exchanges, %d PostgreSQL response bytes for the reply and plan, and %d for the start after BEGIN; want 4, 586 and 62; SQL: %q",
 				len(trace.queries), rangeBytes, wireBytes, trace.queries)
@@ -594,9 +592,6 @@ func acquire(t *testing.T, l *PG, sid uuid.UUID, owner string) int64 {
 	return epoch
 }
 
-// waitPastExpiry waits until the database's clock is past sid's lease expiry: the log judges
-// expiry by that clock, not the test's. A test whose write waits on a held session row needs it,
-// since expireAuditLease's update would wait on the same row.
 func waitPastExpiry(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	ctx := testwait.Context(t)

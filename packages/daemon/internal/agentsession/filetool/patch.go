@@ -26,7 +26,6 @@ type patchOp struct {
 	hunks  []hunk
 }
 
-// A hunk keeps the context/removal pattern and the original ordered rows.
 type hunk struct {
 	anchor string
 	old    []string
@@ -139,8 +138,6 @@ type plannedFile struct {
 	touched bool
 }
 
-// Resolve each section against either the input file or a prior section's
-// staged result. No file is published until every section and write is ready.
 func (rev revisions) applyPatch(text string, out io.Writer) error {
 	ops, err := parsePatch(text)
 	if err != nil {
@@ -247,8 +244,6 @@ func (rev revisions) applyPatch(text string, out io.Writer) error {
 			changes = append(changes, f.fileChange)
 		}
 	}
-	// Publish destinations before removing sources. A failed destination
-	// write hence cannot lose the only copy of a moved file.
 	for _, path := range order {
 		if f := files[path]; f.remove && f.before.info != nil {
 			changes = append(changes, f.fileChange)

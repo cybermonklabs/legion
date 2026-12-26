@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Every proof-control patch must apply without breaking any registered fault patch's context, and
-# each hunk of either that git places away from its stated line must land in the scope its header
-# names.
 set -euo pipefail
 repo=$PWD
 model=tests/models/agentsession
@@ -35,11 +32,6 @@ scratch=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 export GIT_CEILING_DIRECTORIES=${scratch%/*}
 mkdir -p -- "$scratch/$model"
-# in_scope PATCH LOG: LOG is `git apply -v` of PATCH in $scratch, not yet applied. A hunk git placed
-# away from its stated line must land in the scope its header names. The scope at a line is the
-# line git writes as the header: the nearest line above it that starts with a letter, `_` or `$`.
-# A header names each scope whose line starts with it, as git cuts it at 80 bytes. A moved hunk
-# with no header is refused, as nothing says where it aims.
 in_scope() {
   LC_ALL=C awk -v root="$scratch" -v name="${1##*/}" '
     function refuse(why) {

@@ -903,7 +903,6 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled}))[1]
 	checkStops(first, ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch})
 
-	// The same text and status in a turn without a cancel_applied must not enqueue a stop.
 	start(2, "not-cancelled")
 	mustWrite(t, l, sid, epoch, mayHaveRun("not-cancelled"),
 		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 2, Code: event.CodeDone}))
@@ -940,8 +939,6 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 		t.Fatalf("original result after stop: %+v, %v", result, err)
 	}
 
-	// If the result commits first, only an exact killed-list match from the same turn
-	// can create the obligation. The earlier turn's result still does not qualify.
 	start(3, "late-cancel", "late-cancel-extra")
 	mustAppend(t, l, sid, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
 		event.CancelRequested{DeliveryID: "cancel-turn-3"}), AppendOpts{})
@@ -1114,7 +1111,6 @@ func TestLostRunResultRefusesLateExecutorStart(t *testing.T) {
 		b.CallID = id
 		return mustEvent(t, event.KindToolStarted, event.AuthorExecutor, b)
 	}
-	// The live lease and registered executor permit a start before there is a result.
 	mustWrite(t, l, sid, epoch, plan("control"), startEvent("control"))
 	mustWrite(t, l, sid, epoch, plan("late"))
 	seqs := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolResult, event.AuthorDriver,

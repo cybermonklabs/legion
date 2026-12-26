@@ -25,18 +25,14 @@ import (
 const releaseBound = 5 * time.Second
 
 type session struct {
-	d     *Driver
-	entry *entry
-	id    uuid.UUID
-	lease *lease
-	head  sessionlog.Head
-	// historySeq is the last observed history revision, or -1 before any read.
+	d          *Driver
+	entry      *entry
+	id         uuid.UUID
+	lease      *lease
+	head       sessionlog.Head
 	historySeq int64
-	// faultSeq locates the replay operation that was in progress on failure.
-	faultSeq int64
+	faultSeq   int64
 
-	// The window's durable definition. setupErr is recorded if a model cannot be called.
-	// bound is the session row's authority limit; base is the authority of this window.
 	def        agentdef.Definition
 	routes     []modelcall.Route
 	reqHead    reqctx.Head
@@ -61,22 +57,15 @@ type session struct {
 	terminal     map[int64]core.Fault
 	queue        []core.Effect
 
-	model     *modelRun
-	modelDone chan modelResult
-	retried   core.CallModel
-	stopping  bool
-	callID    string
-	// fixedWarned is set once the driver has warned that the window's fixed part alone passes the
-	// recovery band.
-	fixedWarned bool
-	// shrinkWarned is set once the driver has warned that no method of the order finds anything to
-	// compact.
+	model        *modelRun
+	modelDone    chan modelResult
+	retried      core.CallModel
+	stopping     bool
+	callID       string
+	fixedWarned  bool
 	shrinkWarned bool
-	// scanned is the newest seq a catch-up read while a model call ran, which it fed nothing of:
-	// the next such read starts after it.
-	scanned int64
-	// wrote is set once this lease committed an event, which flushLive may owe the live sink.
-	wrote atomic.Bool
+	scanned      int64
+	wrote        atomic.Bool
 }
 
 type snap struct {
@@ -87,12 +76,6 @@ type snap struct {
 
 var errLeaseLost = errors.New("driver: the lease is lost")
 
-// runSession takes sid's lease, rebuilds the session and drives it until it has no work left, then
-// releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
-// error the lease is released too, once any session fault is recorded, so another driver can take
-// the session at once (one of a later release, say, for a checkpoint this one cannot read). The
-// release notifies no driver, so a failed session does not loop: a new notice, or Wake's next
-// sweep at most a lease later, yields it again. A panic in the session's work stays its own.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err error) {
 	defer catchSessionPanic(&err)
 	taken, at, held, err := d.take(ctx, sid)
@@ -114,7 +97,6 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 		modelDone:  make(chan modelResult, 1),
 	}
 	err = s.runHeld(ctx)
-	// Cancel any model work before recording a fault or releasing the lease.
 	l.stop()
 	switch {
 	case errors.Is(err, errLeaseLost), s.isLost(err):
@@ -123,7 +105,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 		}
 		return nil
 	case ctx.Err() != nil:
-		err = nil // An orderly shutdown releases the lease without charging a fault.
+		err = nil
 	}
 	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
 	defer cancel()
@@ -163,12 +145,6 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 	return err
 }
 
-// take acquires sid's lease within the driver's admission. It takes the exclusive slot when the
-// driver holds no other unmarked lease, so the session may be a suspect; otherwise it takes a
-// shared slot and, if the log refuses the session as a suspect, waits for the exclusive slot and
-// tries again. A suspect waiting so holds no lease, so a death of this process cannot charge it.
-// at is when the Acquire that took the lease was sent: the database runs the lease from when its
-// statement ran, at or after then.
 func (d *Driver) take(ctx context.Context, sid uuid.UUID) (taken sessionlog.Taken, at time.Time, held slot, err error) {
 	if held, err = d.admit.enterAlone(ctx); err != nil {
 		return taken, at, noSlot, err
@@ -194,9 +170,6 @@ func (d *Driver) take(ctx context.Context, sid uuid.UUID) (taken sessionlog.Take
 	return taken, at, held, nil
 }
 
-// forget tells the log that this live driver lost the lease of epoch before the log stored its
-// mark, every Renew until the log answers, or once more after ctx ends: no process died, so the
-// lease charges nobody.
 func (d *Driver) forget(ctx context.Context, sid uuid.UUID, epoch int64) {
 	for {
 		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
@@ -216,8 +189,6 @@ func (d *Driver) forget(ctx context.Context, sid uuid.UUID, epoch int64) {
 	}
 }
 
-// runHeld serves the session under its lease. run is the driver's context: the sessions a smaller
-// reservation lets in start under it, not under this lease.
 func (s *session) runHeld(run context.Context) (err error) {
 	defer catchSessionPanic(&err)
 	defer func() {
@@ -232,7 +203,6 @@ func (s *session) runHeld(run context.Context) (err error) {
 		return err
 	}
 	d, e, l := s.d, s.entry, s.lease
-	// The session's routes and window are known now: hold only what they need.
 	need := s.reservation()
 	d.mu.Lock()
 	d.reserveLocked(run, e, need)
@@ -324,7 +294,6 @@ func (s *session) resume() error {
 	}
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
 	if loaded.Checkpoint == nil {
-		// This is the first decision: the checkpoint that opens the first window.
 		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.origin.state))
 		if err != nil {
 			return err
@@ -335,13 +304,11 @@ func (s *session) resume() error {
 	}
 	s.stopAtCostLimit()
 	if s.head.State == sessionlog.StateEnded {
-		// A holder may have died before sending the children's close requests.
 		return s.closeChildren()
 	}
 	return nil
 }
 
-// restoreReplay decodes the committed window before setup reads its policy.
 func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 	for _, group := range [...][]event.Event{loaded.Tail, loaded.Inputs, loaded.Calls} {
 		for _, ev := range group {
@@ -385,12 +352,10 @@ func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 	baseFacts.child = s.head.Spec.Parent != nil
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
-	// The live state reuses its call array; the window's replay base keeps its own.
 	s.state.Calls = slices.Clone(s.state.Calls)
 	return nil
 }
 
-// replay feeds the tail in order without running any of its effects.
 func (s *session) replay(loaded sessionlog.Snapshot) error {
 	for _, ev := range slices.Concat(loaded.Calls, loaded.Tail) {
 		s.index(ev)
@@ -415,7 +380,6 @@ func (s *session) setup() {
 		s.depth = s.d.cfg.Depth
 	}
 	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil && len(cp.WindowHead.Models) != 0 {
-		// Restore the running window from the committed definition, not from mutable files.
 		return
 	}
 	def, err := s.definition(spec.Agent, spec.AgentDigest)
@@ -467,7 +431,6 @@ func (s *session) definition(name, digest string) (agentdef.Definition, error) {
 	return def, nil
 }
 
-// refreshAllowed installs a newly committed window's definition and tool authority.
 func (s *session) refreshAllowed() {
 	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil && cp.WindowHead != s.policyHead {
 		s.policyHead = cp.WindowHead
@@ -494,8 +457,6 @@ func (s *session) workspaceTools(names []string) []string {
 	return workspace
 }
 
-// newWindowHead reads one definition and resolves the entire next-window policy from it.
-// A definition that cannot be read now leaves the last usable window policy in place.
 func (s *session) newWindowHead() event.WindowHead {
 	head, base, routes, order := s.reqHead, s.base, s.routes, s.def.Compaction
 	if s.policyHead != nil {
@@ -526,9 +487,6 @@ func (s *session) newWindowHead() event.WindowHead {
 	return snapshot
 }
 
-// reconcile reads unfinished calls under the new lease. A failed request is not evidence
-// that a started call is missing: leave it open and ask again on renewal. Acquiring the
-// lease already fences a late start from a prior epoch.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {
@@ -587,7 +545,6 @@ func (s *session) reconcile() (executor.Reconciliation, error) {
 	return out, nil
 }
 
-// reconcileOnce bounds a registry lookup and command together, for callers outside acquire.
 func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliation, error) {
 	ctx, cancel := s.d.cfg.Clock.WithTimeout(s.ctx(), DefaultExecutorCallTimeout)
 	defer cancel()
@@ -672,8 +629,6 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 			s.queue = append(s.queue, effects...)
 		}
 	}
-	// Replaying an input for a checkpoint reads the wake flag only. Neither
-	// its text nor its persisted JSON belongs in the replay slice.
 	if in, ok := ce.(core.Input); ok {
 		replay.Event.Body = nil
 		replay.wake = in.Wake
@@ -734,9 +689,6 @@ func (s *session) index(ev event.Event) {
 	}
 }
 
-// replayEvent is a fed event as the session keeps it to replay at a checkpoint: an input's wake
-// flag only, and a model reply or tool result as its decoded body, which the window shares, without
-// the log's raw bytes.
 type replayEvent struct {
 	event.Event
 	wake   bool
@@ -744,9 +696,6 @@ type replayEvent struct {
 	result *event.ToolResult
 }
 
-// decoded is ev to translate, fold and replay: a model reply or tool result decoded once, by the
-// window, which holds ev unless it is a checkpoint. Where ev's body does not decode, it keeps it,
-// so translate reports the error as before.
 func (s *session) decoded(ev event.Event) replayEvent {
 	out := replayEvent{Event: ev}
 	switch ev.Kind {
@@ -804,9 +753,6 @@ func (s *session) rebase(coversTo int64) {
 	s.since = slices.Clone(s.since[i:])
 }
 
-// forget drops what the session keeps of each call the core let go at a checkpoint, which covered
-// its reply and its result, and of each failed reply the checkpoint covered: no later event names
-// them. So these maps hold the window's calls, not every call of a lease held for long.
 func (s *session) forget(coversTo int64) {
 	held := make(map[core.CallID]bool, len(s.state.Calls))
 	for _, c := range s.state.Calls {
@@ -857,8 +803,6 @@ func historyFault(err error) error {
 	return fmt.Errorf("%w: %w", sessionlog.ErrHistory, err)
 }
 
-// drain carries out the queued effects in order, stopping at the first that fails. A model call
-// or compaction waits in the queue while the other runs beside the loop.
 func (s *session) drain() error {
 	for len(s.queue) > 0 && !s.state.Lost {
 		eff := s.queue[0]
@@ -873,8 +817,6 @@ func (s *session) drain() error {
 	return nil
 }
 
-// runsBeside says whether eff starts a run beside the session's loop: a model call or a
-// compaction.
 func runsBeside(eff core.Effect) bool {
 	switch eff.(type) {
 	case core.CallModel, core.Compact:
@@ -883,9 +825,6 @@ func runsBeside(eff core.Effect) bool {
 	return false
 }
 
-// idle says whether the session has nothing to do until a new event: no turn, no call, no
-// compaction or end on its way, and no model call running. A waiting input is work only while the
-// session is open: a closing or ended session starts no turn, and the log keeps the input.
 func (s *session) idle() bool {
 	st := s.state
 	waits := st.Session == core.SessionOpen && len(st.Waiting) > 0

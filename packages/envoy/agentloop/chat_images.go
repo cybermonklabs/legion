@@ -8,10 +8,6 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
-// chatToolImages keeps a batch of tool messages adjacent, then adds one user message
-// containing its images. Chat Completions does not accept image parts in tool messages;
-// leaving them in the output would send a JSON string of base64 instead of an image.
-// This is a wire-only adaptation, like pi's OpenAI Chat Completions conversion.
 func chatToolImages(messages []provider.Message) []provider.Message {
 	var out []provider.Message
 	var attachments []provider.ContentPart

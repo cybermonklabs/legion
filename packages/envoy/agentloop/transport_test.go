@@ -795,8 +795,6 @@ func TestA401IsSentOnceMoreWithTheTokenReadAgain(t *testing.T) {
 }
 
 func TestUnchangedRequestDoesNotCopyItsBodyForARetry(t *testing.T) {
-	// A 200k-token text request (using the harness estimate) must be replayed,
-	// but the provider SDK's request already has an independent reader factory.
 	payload := []byte(`{"text":"` + strings.Repeat("a", 800_000) + `"}`)
 	base := &bodyReadingBase{want: int64(len(payload))}
 	transport := &modelTransport{base: base, kind: AnthropicMessages, clock: clock.Real(), token: func(context.Context) (string, error) {
@@ -932,8 +930,6 @@ func TestAStreamingReplyDoesNotHoldTheSplicedTexts(t *testing.T) {
 	}
 }
 
-// streamingReply reads and drops the request, and answers with body, whose first read waits until
-// release closes: a reply that is still streaming.
 type streamingReply struct {
 	body             []byte
 	reading, release chan struct{}
@@ -1013,7 +1009,6 @@ func TestReviewHTTP2ClosesTheBodyWhileItIsRead(t *testing.T) {
 	}
 }
 
-// slowReader never ends and yields a byte at a time.
 type slowReader struct{}
 
 func (slowReader) Read(p []byte) (int, error) {

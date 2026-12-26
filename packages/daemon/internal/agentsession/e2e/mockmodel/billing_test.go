@@ -75,8 +75,6 @@ func TestRecordedSpendMatchesMockBillingAtStreamCuts(t *testing.T) {
 	if start <= 2 || stop <= start {
 		t.Fatal("the mock did not send its separate start and terminal usage frames")
 	}
-	// Read the actual text bytes in the mock's complete emitted frames, independently
-	// of the SDK and the harness's usage accumulator.
 	type delta struct{ end, size int }
 	var deltas []delta
 	at := 0

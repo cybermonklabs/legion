@@ -45,9 +45,6 @@ func AdmissionTokens(req Request, kind agentloop.Kind, entry agentdef.ModelEntry
 	return n
 }
 
-// Admission has no provider tokenizer. Keep the prose estimate based on byte length,
-// and account for structural delimiters in code or JSON when they dominate it. The text is text
-// and then pieces, one after another (agentloop.Block.Pieces).
 func admissionTextTokens(text string, pieces ...string) int {
 	size, symbols := 0, 0
 	count := func(s string) {
@@ -134,8 +131,6 @@ func blockTokens(blocks []agentloop.Block, kind agentloop.Kind) int {
 	return n
 }
 
-// textTokens is TextTokens of text and then pieces, one after another (agentloop.Block.Pieces),
-// counted without writing them out.
 func textTokens(text string, pieces ...string) int {
 	runes := utf8.RuneCountInString(text)
 	for _, piece := range pieces {

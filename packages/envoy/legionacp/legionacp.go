@@ -210,9 +210,8 @@ type WorkspaceRef struct {
 // LoadResult is KeyLoad's value: the seq session/load replayed to, and whether it opened with the
 // newest checkpoint.
 type LoadResult struct {
-	HeadSeq        int64 `json:"headSeq"`
-	FromCheckpoint bool  `json:"fromCheckpoint"`
-	// ReplayStoppedAt names the first unreadable event when replay is partial.
+	HeadSeq         int64 `json:"headSeq"`
+	FromCheckpoint  bool  `json:"fromCheckpoint"`
 	ReplayStoppedAt int64 `json:"replayStoppedAt,omitempty"`
 }
 

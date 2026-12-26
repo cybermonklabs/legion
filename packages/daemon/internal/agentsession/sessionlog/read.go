@@ -377,8 +377,6 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	return h, nil
 }
 
-// eventColumns is the select list in scanEvents's scan order. It reads the size of raw, not raw:
-// no reader of a range or a snapshot uses the bytes, and a reply's can be large (Raw reads them).
 const eventColumns = "seq, kind, at, author, epoch, body, coalesce(octet_length(raw), 0), coalesce(actor, ''), coalesce(actor_via, ''), body_version"
 
 type storeRead struct {
@@ -395,7 +393,6 @@ func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, arg
 	return scanEvents(sid, rows)
 }
 
-// scanEvents reads session sid's events and counts the bytes of their bodies.
 func scanEvents(sid uuid.UUID, rows interface {
 	Next() bool
 	Scan(dest ...any) error

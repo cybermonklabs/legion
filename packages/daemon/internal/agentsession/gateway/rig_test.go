@@ -94,11 +94,6 @@ func (h hookedLog) AppendInput(ctx context.Context, sid uuid.UUID, actor event.A
 	return h.Log.AppendInput(ctx, sid, actor, in, opts)
 }
 
-// outsideBubbleLog keeps the real PostgreSQL calls outside synctest: a pgx pool made outside a
-// bubble must not open a connection from inside one (sync: WaitGroup.Add called from inside and
-// outside synctest bubble). It holds the real log in a field rather than embedding it, so each
-// gateway Log method is routed here, and a new one does not compile until it is. Its channels
-// must be created outside the bubble so waiting on the database is not quiescence.
 type outsideBubbleLog struct {
 	inner Log
 	ctx   context.Context

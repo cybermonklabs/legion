@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// renewOne renews one lease and answers ErrFenced when the log did not renew it.
 func renewOne(ctx context.Context, l *PG, sid uuid.UUID, epoch int64) error {
 	fenced, err := l.Renew(ctx, Held{Session: sid, Epoch: epoch})
 	if err == nil && len(fenced) != 0 {
@@ -35,10 +34,8 @@ func renewOne(ctx context.Context, l *PG, sid uuid.UUID, epoch int64) error {
 // committed in the holder's transaction, and every case waits out its lease at the same time.
 func TestAWriteThatWaitedOnARowLockPastItsLeaseIsFenced(t *testing.T) {
 	t.Parallel()
-	// Long enough for a write to start waiting under its renewed lease, short enough to wait out.
 	const lease = 2 * time.Second
 	ctx := testwait.Context(t)
-	// One pool holds every case's holder, waiting write and takeover at once.
 	cfg := openLog(t, lease).pool.Config()
 	cfg.MaxConns = 40
 	raw, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -53,7 +50,7 @@ func TestAWriteThatWaitedOnARowLockPastItsLeaseIsFenced(t *testing.T) {
 	planned := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "c", Placement: event.PlacementExecutor})
 	writes := []struct {
 		name  string
-		plan  bool // the session needs call c planned before the write
+		plan  bool
 		write func(ctx context.Context, sid uuid.UUID, epoch int64) error
 	}{
 		{name: "append", write: func(ctx context.Context, sid uuid.UUID, epoch int64) error {
@@ -221,8 +218,6 @@ func TestAWriteThatWaitedOnARowLockPastItsLeaseIsFenced(t *testing.T) {
 	}
 }
 
-// rowWaiters reads the backends of the test's database that wait on a lock one of pids holds or
-// waits ahead for, and whether sid's lease was live by the database's clock at that reading.
 func rowWaiters(t *testing.T, l *PG, sid uuid.UUID, pids ...int32) ([]int32, bool) {
 	t.Helper()
 	var (

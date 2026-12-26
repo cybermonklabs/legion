@@ -37,14 +37,13 @@ type harnessConfig struct {
 	MaxActiveDescendants yaml.Node `yaml:"max_active_descendants"`
 	maxActiveDescendants *int
 	CostLimit            *float64 `yaml:"cost_limit"`
-	// MemoryBudgetMiB is --memory-budget.
-	MemoryBudgetMiB *int     `yaml:"memory_budget_mib"`
-	Operators       []string `yaml:"operators"`
-	StdioActor      string   `yaml:"stdio_actor"`
-	RecordDir       string   `yaml:"record_dir"`
-	OutputDir       string   `yaml:"output_dir"`
-	Toolwrap        string   `yaml:"toolwrap"`
-	Executor        struct {
+	MemoryBudgetMiB      *int     `yaml:"memory_budget_mib"`
+	Operators            []string `yaml:"operators"`
+	StdioActor           string   `yaml:"stdio_actor"`
+	RecordDir            string   `yaml:"record_dir"`
+	OutputDir            string   `yaml:"output_dir"`
+	Toolwrap             string   `yaml:"toolwrap"`
+	Executor             struct {
 		ID        string `yaml:"id"`
 		Workdir   string `yaml:"workdir"`
 		ToolUser  string `yaml:"tool_user"`

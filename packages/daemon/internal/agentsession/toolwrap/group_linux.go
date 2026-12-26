@@ -11,9 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// finishToolGroup follows the leader's reap with a bounded wait for its descendants. A group ID
-// can then be reused, so only the supervisor's own Unix session supplies targets and
-// each signal uses a process file descriptor bound to the checked member.
 func finishToolGroup(rec *Record, grace time.Duration) error {
 	gone := func() bool {
 		for {
@@ -43,7 +40,7 @@ func finishToolGroup(rec *Record, grace time.Duration) error {
 			return fmt.Errorf("process group %d still has surviving members", rec.PGID)
 		}
 		if err := stopMembers(rec, members, 0); err != nil {
-			gone() // Reap any newly exited adopted children.
+			gone()
 			return err
 		}
 		if gone() {
@@ -70,7 +67,6 @@ func StopExitedGroup(rec *Record, grace time.Duration) error {
 			return err
 		}
 		if !Alive(rec.Supervisor, rec.SupervisorStart) && !Alive(rec.PID, rec.Start) {
-			// The old Unix session could have ended while we enumerated it.
 			members = rec.GroupRemaining
 		}
 	}

@@ -206,8 +206,6 @@ func AppendMessages(out []agentloop.Message, items []event.Item) ([]agentloop.Me
 
 var invalidToolChar = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
-// A legacy event can predate the wire cap. Rewrite both sides of its pair without
-// changing the executor's log identity or shortening the name the registry saw.
 func wireCallID(id string) string {
 	if len(id) > 0 && len(id) <= 64 && !invalidToolChar.MatchString(id) {
 		return id
@@ -216,8 +214,6 @@ func wireCallID(id string) string {
 	return "h_" + hex.EncodeToString(hash[:31])
 }
 
-// The registry does not execute a call with an invalid name. Its error still needs a
-// legal tool call on the wire, and must not masquerade as a different registered tool.
 func wireToolName(name string) string {
 	if len(name) > 0 && len(name) <= 64 && !invalidToolChar.MatchString(name) {
 		return name

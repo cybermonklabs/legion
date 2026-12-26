@@ -34,8 +34,6 @@ SIM_PART_TESTS = [
     for part in range(count)
 ]
 
-# Every part reads the same pre-generated sample and the named recovery witnesses.
-# Build them before starting the test deadline.
 # keep
 genrule(
     name = "quint_replay_traces",
