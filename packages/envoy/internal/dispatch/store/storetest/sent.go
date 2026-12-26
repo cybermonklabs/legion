@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const PoolPing = "-- ping"
@@ -234,14 +235,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 		for _, option := range options {
 			option(config)
 		}
-		config.ConnConfig.TLSConfig = nil
-		for _, fallback := range config.ConnConfig.Fallbacks {
-			fallback.TLSConfig = nil
-		}
-		dial := config.ConnConfig.DialFunc
-		if dial == nil {
-			dial = (&net.Dialer{}).DialContext
-		}
+		dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
 		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial(ctx, network, address)
 			if err != nil {

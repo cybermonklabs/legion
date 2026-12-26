@@ -111,7 +111,34 @@ const (
 	LegacyAdvisory
 	LegacySeedOverload
 	LegacyTextCast
+	LegacyTextArrayUnnest
 )
+
+// WithLegacyTextArrayUnnest installs the contrasting single-array binding for compatibility tests.
+func WithLegacyTextArrayUnnest(t testing.TB, database *store.Store) *store.Store {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		create function public.unnest(pg_catalog.text[]) returns setof pg_catalog.text
+		language sql immutable as $$
+			select pg_catalog.textcat('legacy:', tied.login)
+			from pg_catalog.unnest($1) as tied(login)
+		$$`); err != nil {
+		t.Fatal(err)
+	}
+	database = Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
+	})
+	var contrasts bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select array(select tied.login from unnest(array['bob', 'alice', 'bob']::pg_catalog.text[]) as tied(login))
+				= array['legacy:bob', 'legacy:alice', 'legacy:bob']::pg_catalog.text[]
+			and array(select tied.login from pg_catalog.unnest(array['bob', 'alice', 'bob']::pg_catalog.text[]) as tied(login))
+				= array['bob', 'alice', 'bob']::pg_catalog.text[]
+	`).Scan(&contrasts); err != nil || !contrasts {
+		t.Fatalf("the public text-array unnest preserves order and duplicates with prefixed logins: %t, %v", contrasts, err)
+	}
+	return database
+}
 
 // RequireLegacyLockBindings checks ordinary resolution separately from each
 // applicable public-first binding, including a contrasting result for the fixture.
@@ -170,6 +197,7 @@ func RequireLegacyLockBindings(t *testing.T, locks []LegacyLock) {
 				language sql immutable as $$ select pg_catalog.hashtext($1::pg_catalog.text) # (-1) $$`,
 			contrast: `select hashtext('lock-key'::text) <> pg_catalog.hashtext('lock-key'::pg_catalog.text)`,
 		},
+		{name: "public text-array unnest", category: LegacyTextArrayUnnest},
 	} {
 		var applicable []LegacyLock
 		for _, lock := range locks {
@@ -182,7 +210,9 @@ func RequireLegacyLockBindings(t *testing.T, locks []LegacyLock) {
 		}
 		t.Run(binding.name, func(t *testing.T) {
 			database := Open(t)
-			if binding.category != 0 {
+			if binding.category == LegacyTextArrayUnnest {
+				database = WithLegacyTextArrayUnnest(t, database)
+			} else if binding.category != 0 {
 				if _, err := database.Pool.Exec(t.Context(), binding.setup); err != nil {
 					t.Fatal(err)
 				}

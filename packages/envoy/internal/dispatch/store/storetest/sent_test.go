@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -744,6 +746,37 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 			}
 			if _, ok := query.Strings(1); ok {
 				t.Fatal("Strings(1) read an argument that was not bound")
+			}
+		})
+	}
+}
+
+func TestSentStoreRefusesTLSBeforeDial(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"require", "allow", "prefer", "verify-ca", "verify-full"} {
+		t.Run(mode, func(t *testing.T) {
+			config, err := pgxpool.ParseConfig("host=127.0.0.1 user=observer sslmode=" + mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			var dials atomic.Int32
+			config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, errors.New("the recorder dialed a protected fixture")
+			}
+			base, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer base.Close()
+			recorded := SentStore(t, &store.Store{Pool: store.NewPool(base)}, &SentStatements{})
+			conn, err := recorded.Pool.Acquire(t.Context())
+			if conn != nil {
+				conn.Release()
+			}
+			if err == nil || dials.Load() != 0 {
+				t.Fatalf("TLS-configured recorder: error=%v, dials=%d; want refusal before dial", err, dials.Load())
 			}
 		})
 	}

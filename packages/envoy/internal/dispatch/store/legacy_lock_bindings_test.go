@@ -208,6 +208,30 @@ func legacyBindingBegin(t *testing.T, pool *Pool) pgx.Tx {
 	return tx
 }
 
+func legacyBindingBaseline(t *testing.T, database *Store, statement string, args ...any) legacyBindingIdentity {
+	t.Helper()
+	conn, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = conn.Conn().Close(context.Background())
+	}()
+	if _, err := tx.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatal(err)
+	}
+	held := legacyBindingLocks(t, database.Pool, conn.Conn().PgConn().PID(), true)
+	if len(held) != 1 {
+		t.Fatalf("the ordinary previous statement holds %v, want one advisory identity", held)
+	}
+	return held[0]
+}
+
 func legacyBindingExclude(t *testing.T, database *Store, pool *Pool, hold, wait func(context.Context, pgx.Tx) error, whileHeld func([]legacyBindingIdentity)) legacyBindingIdentity {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -313,6 +337,7 @@ func TestRestoredTransactionLocksExcludeTheirPreviousForms(t *testing.T) {
 	ledger := legacyBindingLedger{}
 	for _, family := range families {
 		t.Run(family.name, func(t *testing.T) {
+			ledger[family.name+"/"] = legacyBindingBaseline(t, database, family.previous, family.args...)
 			previous := func(ctx context.Context, tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, family.previous, family.args...)
 				return err
@@ -505,6 +530,11 @@ func legacyBindingGraphQLCurrentHolds(t *testing.T, database *Store, pool *Pool,
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	held := legacyBindingLaneLock(t, database.Pool, bulk)
 	previous := legacyBindingSession(t, pool)
 	answered, exited := make(chan error, 1), make(chan struct{})
@@ -517,6 +547,7 @@ func legacyBindingGraphQLCurrentHolds(t *testing.T, database *Store, pool *Pool,
 		cancel()
 		if release != nil {
 			release()
+			release = nil
 		}
 		<-exited
 	}()
@@ -554,6 +585,10 @@ func TestRestoredGraphQLSlotExcludesItsPreviousForm(t *testing.T) {
 	t.Log("previous statements: main 69fb9505be6f08b24993bef3f2ac4f61ff609cd4")
 	database := openTestStore(t)
 	ledger := legacyBindingLedger{}
+	for _, bulk := range []bool{false, true} {
+		family := fmt.Sprintf("GraphQL bulk=%t", bulk)
+		ledger[family+"/"] = legacyBindingBaseline(t, database, legacyBindingGraphQLSQL, legacyBindingInstallation, bulk)
+	}
 	for _, category := range legacyBindingCategories([]string{"hashtextextended", "seed overload", "operator", "session advisory", "text domain"}) {
 		name := category
 		if category == "" {

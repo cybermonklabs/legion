@@ -144,6 +144,14 @@ A batch failure closes the session because a lock can be granted before the stat
 Lock expressions retain their search-path resolution across builds, including key derivation, overload selection, try, shared, release, held-lock inspection and ordering operations.
 Transaction waits whose resolution is not proved relation-free take the conservative preparation split, including pull-request heads and the single-owner write-phase retake.
 
+## Wire-observed test fixtures
+
+The raw socket observers used by session-lock tests and `storetest.SentStore` require a separately configured local PostgreSQL fixture with `sslmode=disable`.
+They refuse primary or fallback TLS settings before dialing, without changing certificate verification or authentication settings.
+Plaintext TCP destinations must resolve to a loopback address; Unix sockets are local fixtures too.
+The observers wrap the socket rather than `Frontend.Trace` because `pgconn.ExecBatch` writes directly to the connection.
+A post-TLS connection wrapper is unsuitable: pgx needs the concrete `*tls.Conn` for SCRAM channel binding.
+
 ## Migration guardrails
 
 There is no pre-deploy migration census, and the loader refuses migration-census companions.

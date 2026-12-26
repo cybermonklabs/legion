@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type deliveryBindingCategory uint8
+type deliveryBindingCategory uint16
 
 const (
 	deliveryBindingHashtext deliveryBindingCategory = 1 << iota
@@ -23,13 +23,17 @@ const (
 	deliveryBindingConcat
 	deliveryBindingAdvisory
 	deliveryBindingOverload
+	deliveryBindingNumberText
+	deliveryBindingStoredTextArray
+	deliveryBindingParkingUnnest
 )
 
 type deliveryBindingMode struct {
-	name     string
-	category deliveryBindingCategory
-	setup    string
-	contrast string
+	name         string
+	category     deliveryBindingCategory
+	setup        string
+	contrast     string
+	contrastArgs []any
 }
 
 var deliveryBindingModes = []deliveryBindingMode{
@@ -73,6 +77,55 @@ var deliveryBindingModes = []deliveryBindingMode{
 			language sql immutable as $$ select pg_catalog.hashtextextended($1, $2::pg_catalog.int8) # (-1)::pg_catalog.int8 $$`,
 		contrast: `select hashtextextended('lock-key', 0) <> pg_catalog.hashtextextended('lock-key', 0)`,
 	},
+	{
+		name: "number-text-cast", category: deliveryBindingNumberText,
+		setup: `create domain public.text as pg_catalog.text;
+			create function public.lock_binding_number_textcat(pg_catalog.text, public.text) returns pg_catalog.text
+			language sql immutable as $$
+				select pg_catalog.textcat(pg_catalog.textcat($1, $2::pg_catalog.text), ':public-number-text')
+			$$;
+			create operator public.|| (leftarg = pg_catalog.text, rightarg = public.text,
+				function = public.lock_binding_number_textcat)`,
+		contrast: `select pg_catalog.pg_typeof(number::text) = 'public.text'::pg_catalog.regtype
+			and number::text::pg_catalog.text = '7'::pg_catalog.text
+			and ('head#'::pg_catalog.text || number::text) = 'head#7:public-number-text'::pg_catalog.text
+			and pg_catalog.pg_typeof(number::pg_catalog.text) = 'pg_catalog.text'::pg_catalog.regtype
+			and ('head#'::pg_catalog.text || number::pg_catalog.text) = 'head#7'::pg_catalog.text
+			from (values ($1::bigint)) pr(number)`,
+		contrastArgs: []any{7},
+	},
+	{
+		name: "stored-text-array-cast", category: deliveryBindingStoredTextArray,
+		setup: `create domain public.text as pg_catalog.text;
+			create function public.lower(public.text) returns pg_catalog.text
+			language sql immutable as $$
+				select pg_catalog.textcat(pg_catalog.lower($1::pg_catalog.text), ':public-array-lower')
+			$$`,
+		contrast: `select pg_catalog.pg_typeof($1::text[]) = 'public.text[]'::pg_catalog.regtype
+			and pg_catalog.pg_typeof(pr.repo) = 'public.text'::pg_catalog.regtype
+			and pr.repo::pg_catalog.text = 'Example/Repo'::pg_catalog.text
+			and pg_catalog.pg_typeof(lower(pr.repo)) = 'pg_catalog.text'::pg_catalog.regtype
+			and lower(pr.repo) = 'example/repo:public-array-lower'::pg_catalog.text
+			and pg_catalog.pg_typeof($1::pg_catalog.text[]) = 'pg_catalog.text[]'::pg_catalog.regtype
+			and lower(pr.repo::pg_catalog.text) = 'example/repo'::pg_catalog.text
+			and pg_catalog.pg_typeof(pr.number) = 'pg_catalog.int8'::pg_catalog.regtype
+			and pr.number = 7
+			from unnest($1::text[], $2::bigint[]) as pr(repo, number)`,
+		contrastArgs: []any{[]string{"Example/Repo"}, []int{7}},
+	},
+	{
+		name: "parking-unnest", category: deliveryBindingParkingUnnest,
+		setup: `create function public.unnest(pg_catalog.int8[]) returns setof pg_catalog.int8
+			language sql immutable as $$
+				select number OPERATOR(pg_catalog.+) 1000 from pg_catalog.unnest($1) as pr(number)
+			$$`,
+		contrast: `select pg_catalog.pg_typeof(resolved) = 'pg_catalog.int8[]'::pg_catalog.regtype
+			and resolved = array[1019, 1007, 1011, 1007]::pg_catalog.int8[]
+			and catalog = array[19, 7, 11, 7]::pg_catalog.int8[]
+			from (select array(select number from unnest($1::bigint[]) as pr(number)) as resolved,
+				array(select number from pg_catalog.unnest($1::bigint[]) as pr(number)) as catalog) numbers`,
+		contrastArgs: []any{[]int64{19, 7, 11, 7}},
+	},
 }
 
 func deliveryBindingPool(t *testing.T, mode deliveryBindingMode) *store.Pool {
@@ -87,10 +140,13 @@ func deliveryBindingPool(t *testing.T, mode deliveryBindingMode) *store.Pool {
 	pool := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 16
 		config.ConnConfig.RuntimeParams["search_path"] = "public,pg_catalog"
+		if mode.category&(deliveryBindingNumberText|deliveryBindingStoredTextArray) != 0 {
+			config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+		}
 	}).Pool
 	if mode.contrast != "" {
 		var contrasts bool
-		if err := pool.QueryRow(t.Context(), mode.contrast).Scan(&contrasts); err != nil || !contrasts {
+		if err := pool.QueryRow(t.Context(), mode.contrast, mode.contrastArgs...).Scan(&contrasts); err != nil || !contrasts {
 			t.Fatalf("the %s binding contrasts with the catalog binding: %t, %v", mode.name, contrasts, err)
 		}
 	}
@@ -266,6 +322,9 @@ func TestDeliveryLockBindingsKeepEarlierParticipantsExcluded(t *testing.T) {
 		},
 	}
 	for _, mode := range deliveryBindingModes {
+		if mode.category&(deliveryBindingNumberText|deliveryBindingStoredTextArray|deliveryBindingParkingUnnest) != 0 {
+			continue
+		}
 		t.Run(mode.name, func(t *testing.T) {
 			pool := deliveryBindingPool(t, mode)
 			for _, participant := range participants {
@@ -298,6 +357,8 @@ func TestDeliveryLockBindingsKeepEarlierParticipantsExcluded(t *testing.T) {
 	}
 }
 
+const priorPullRequestHeadBindingsSHA = "854c264ee3aa8477c7c4077acd9e76796c06094d"
+
 const priorPullRequestHeadLock = `select pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)) from (values ($2::bigint)) pr(number)`
 
 const priorPullRequestHeadsLock = `select pg_advisory_xact_lock(key)
@@ -309,19 +370,20 @@ const priorPullRequestHeadRowsLock = `select pg_advisory_xact_lock(key)
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
 
 func pullRequestBindingParticipants() []deliveryBindingParticipant {
+	const common = deliveryBindingExtended | deliveryBindingLower | deliveryBindingConcat | deliveryBindingAdvisory | deliveryBindingOverload | deliveryBindingNumberText
 	return []deliveryBindingParticipant{
 		{
-			name: "head publication", prior: deliveryBindingSQL(priorPullRequestHeadLock, "Example/Repo", 7),
+			name: "head publication", category: common, prior: deliveryBindingSQL(priorPullRequestHeadLock, "Example/Repo", 7),
 			current: func(ctx context.Context, tx pgx.Tx) error { return lockHeadLinkReadOf(ctx, tx, "Example/Repo", 7) },
 		},
 		{
-			name: "parking", prior: deliveryBindingSQL(priorPullRequestHeadsLock, "Example/Repo", []int64{19, 7, 11, 7}),
+			name: "parking", category: common | deliveryBindingParkingUnnest, prior: deliveryBindingSQL(priorPullRequestHeadsLock, "Example/Repo", []int64{19, 7, 11, 7}),
 			current: func(ctx context.Context, tx pgx.Tx) error {
 				return lockParkableLinkReadsOf(ctx, tx, "Example/Repo", []int64{19, 7, 11, 7})
 			},
 		},
 		{
-			name: "stored attribution", prior: deliveryBindingSQL(priorPullRequestHeadRowsLock, []string{"Example/Repo", "Example/Repo", "Example/Repo", "Example/Repo"}, []int{19, 7, 11, 7}),
+			name: "stored attribution", category: common | deliveryBindingStoredTextArray, prior: deliveryBindingSQL(priorPullRequestHeadRowsLock, []string{"Example/Repo", "Example/Repo", "Example/Repo", "Example/Repo"}, []int{19, 7, 11, 7}),
 			current: func(ctx context.Context, tx pgx.Tx) error {
 				return lockStoredPullRequestHeads(ctx, tx, []string{"Example/Repo", "Example/Repo", "Example/Repo", "Example/Repo"}, []int{19, 7, 11, 7})
 			},
@@ -331,6 +393,7 @@ func pullRequestBindingParticipants() []deliveryBindingParticipant {
 
 func TestPullRequestHeadLockBindingsKeepEarlierWritersExcluded(t *testing.T) {
 	t.Parallel()
+	t.Logf("earlier PR-head SQL from %s", priorPullRequestHeadBindingsSHA)
 	participants := pullRequestBindingParticipants()
 	for _, mode := range deliveryBindingModes {
 		if mode.category == deliveryBindingHashtext {
@@ -339,7 +402,13 @@ func TestPullRequestHeadLockBindingsKeepEarlierWritersExcluded(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			pool := deliveryBindingPool(t, mode)
 			for _, holder := range participants {
+				if mode.category != 0 && holder.category&mode.category == 0 {
+					continue
+				}
 				for _, waiter := range participants {
+					if mode.category != 0 && waiter.category&mode.category == 0 {
+						continue
+					}
 					for _, currentFirst := range []bool{false, true} {
 						t.Run(fmt.Sprintf("%s/%s/current-first=%t", holder.name, waiter.name, currentFirst), func(t *testing.T) {
 							requireDeliveryBindingPair(t, pool, holder, waiter, currentFirst)
@@ -353,6 +422,7 @@ func TestPullRequestHeadLockBindingsKeepEarlierWritersExcluded(t *testing.T) {
 
 func TestPullRequestHeadWritersTakeDistinctKeysInEarlierOrder(t *testing.T) {
 	t.Parallel()
+	t.Logf("earlier PR-head SQL from %s", priorPullRequestHeadBindingsSHA)
 	for _, mode := range deliveryBindingModes {
 		if mode.category == deliveryBindingHashtext {
 			continue
@@ -360,6 +430,9 @@ func TestPullRequestHeadWritersTakeDistinctKeysInEarlierOrder(t *testing.T) {
 		t.Run(mode.name, func(t *testing.T) {
 			pool := deliveryBindingPool(t, mode)
 			for _, participant := range pullRequestBindingParticipants()[1:] {
+				if mode.category != 0 && participant.category&mode.category == 0 {
+					continue
+				}
 				for _, currentFirst := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/current-first=%t", participant.name, currentFirst), func(t *testing.T) {
 						ctx, cancel := context.WithCancel(t.Context())
@@ -373,9 +446,23 @@ func TestPullRequestHeadWritersTakeDistinctKeysInEarlierOrder(t *testing.T) {
 							tx := beginDeliveryBinding(t, pool)
 							var err error
 							if currentFirst {
-								err = lockHeadLinkReadOf(ctx, tx, "Example/Repo", int(number))
+								switch mode.category {
+								case deliveryBindingStoredTextArray:
+									err = lockStoredPullRequestHeads(ctx, tx, []string{"Example/Repo"}, []int{int(number)})
+								case deliveryBindingParkingUnnest:
+									err = lockParkableLinkReadsOf(ctx, tx, "Example/Repo", []int64{number})
+								default:
+									err = lockHeadLinkReadOf(ctx, tx, "Example/Repo", int(number))
+								}
 							} else {
-								_, err = tx.Exec(ctx, priorPullRequestHeadLock, "Example/Repo", number)
+								switch mode.category {
+								case deliveryBindingStoredTextArray:
+									_, err = tx.Exec(ctx, priorPullRequestHeadRowsLock, []string{"Example/Repo"}, []int{int(number)})
+								case deliveryBindingParkingUnnest:
+									_, err = tx.Exec(ctx, priorPullRequestHeadsLock, "Example/Repo", []int64{number})
+								default:
+									_, err = tx.Exec(ctx, priorPullRequestHeadLock, "Example/Repo", number)
+								}
 							}
 							if err != nil {
 								t.Fatal(err)
