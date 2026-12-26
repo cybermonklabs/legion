@@ -5,10 +5,12 @@ go_library(
     srcs = [
         "bustest.go",
         "client.go",
+        "exact_absence.go",
         "fixture.go",
         "legacy.go",
         "narrow.go",
         "provision.go",
+        "unreadable.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
     visibility = ["//packages/envoy:__subpackages__"],
