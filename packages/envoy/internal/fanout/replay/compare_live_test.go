@@ -290,16 +290,20 @@ func (r *replay) excuse(st modelState, c string, arm []entry) ([]entry, []int) {
 
 // lateMarker is the model mailbox position of context c's stream_replaced marker that
 // lateReplacedMarker stored by state through, and the registration record it follows, the record
-// that copy step handled; 0 for none. A copy step stores a stream_replaced marker only there
-// (promise's copyStep), always after the trace's one restore, so its position stands from then on.
+// that copy or rebuild step handled; 0 for none. A step stores a stream_replaced marker only there
+// (promise's copyStep, and its rebuildStep, which writes what the copy step writes up to the
+// restore boundary), always after the trace's one restore, so its position stands from then on.
 func lateMarker(states []modelState, through int, c string) (q, p int) {
 	for i := 1; i < len(states) && states[i].index <= through; i++ {
 		before, s := states[i-1], states[i]
-		if s.action != "copyStep" {
+		if s.action != "copyStep" && s.action != "rebuildStep" {
 			continue
 		}
 		for j := len(before.items); j < len(s.items); j++ {
 			if s.items[j].ctx == c && s.items[j].kind == native.GapKindStreamReplaced {
+				if s.action == "rebuildStep" {
+					return j + 1, before.fanout.rebuildAt
+				}
 				t, _ := s.pickInt("t")
 				return j + 1, before.fanout.procs[t].cur
 			}

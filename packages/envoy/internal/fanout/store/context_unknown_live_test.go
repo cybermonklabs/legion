@@ -32,7 +32,7 @@ func lossResolvedAt(t *testing.T, src protocol.Source) *listenerwire.CatchupReso
 
 func lossCoreAt(t *testing.T, state protocol.State) *protocol.Partition {
 	t.Helper()
-	p, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: privateProjects{}}, state)
+	p, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, state)
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}

@@ -374,7 +374,7 @@ func TestARestoredMailboxStartsBelowItsDiscardedTip(t *testing.T) {
 	if _, err := cw.Store(ctx, copyTo(fourth, sid(0), ctxN(1)), fourth); !errors.Is(err, store.ErrRecoverInPlace) {
 		t.Fatalf("the copy before recovery answered %v, want ErrRecoverInPlace", err)
 	}
-	rec, err := cw.RecoverInPlace(ctx)
+	rec, err := cw.RecoverInPlace(ctx, third.Position())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,4 +463,187 @@ func TestATermMarkerRefusedAsAWrongLastSequenceTakesItsOwnStoredMarker(t *testin
 		t.Fatalf("%s holds %v, the copy at %d; want %v, the copy at %d", c1.Mailbox, kinds, msgs[len(msgs)-1].Sequence, want, copied)
 	}
 	requireTermMarker(t, msgs[0], c1.Mailbox, 0)
+}
+
+// A term marker whose publish got no answer may still be stored, so before the writer stores
+// another on the mailbox it reads the mailbox at its leader: where the last message is that marker,
+// under its own Nats-Msg-Id and the writer's ENVOY_MAILBOXES identity, it is the tip, and no other
+// marker is stored. A marker the writer stores after such a read expects the last message the read
+// found, so where the unanswered one lands first that expectation refuses the second, and the read
+// before the next attempt takes the first as the tip. On each of three mailboxes, the answer to
+// owner A's first term marker is lost in its own way: the stream stores the marker and the proxy
+// drops its answer; the proxy drops the publish, so it never reaches the server; the proxy holds
+// the publish until A's next attempt has sent its own marker, and then sends both. A's write fails
+// and is stored again, and the mailbox holds one term marker, expecting the empty mailbox, and the
+// copy naming it.
+func TestATermMarkerWhoseAnswerIsLostIsReadBackNotStoredAgain(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	a, _, proxy := w.acquire(t, 0, config(p, holderA))
+	aw := writerOf(t, a, 0)
+	s1 := w.storedSource(t, w.source(t, p))
+	w.advanceTo(t, a, s1.Seq-1)
+	term := native.HeaderMarker + ": " + native.MarkerTerm
+	type rig struct {
+		write   protocol.Write
+		markers *testnats.RecordedPublishes
+	}
+	for i, row := range []struct {
+		name      string
+		lose      func(t *testing.T, r rig) uint64
+		published int
+		standing  int
+	}{
+		{
+			name: "the stream stores the marker and its answer is lost",
+			lose: func(t *testing.T, r rig) uint64 {
+				lost := proxy.LoseAnswers(r.write.Mailbox, term, 1, 0)
+				abandonStore(t, aw, r.write, s1, "the proxy's drop of the answer to A's first term marker", lost.Lost())
+				return storeOne(t, aw, r.write, s1)
+			},
+			published: 1,
+			standing:  0,
+		},
+		{
+			name: "the marker never reaches the server",
+			lose: func(t *testing.T, r rig) uint64 {
+				held := proxy.Withhold(r.write.Mailbox, term)
+				t.Cleanup(held.Release)
+				abandonStore(t, aw, r.write, s1, "A's first term marker, held at the proxy", held.Held())
+				held.Drop()
+				return storeOne(t, aw, r.write, s1)
+			},
+			published: 2,
+			standing:  1,
+		},
+		{
+			name: "the marker reaches the server only after the next attempt sends another",
+			lose: func(t *testing.T, r rig) uint64 {
+				held := proxy.Withhold(r.write.Mailbox, term)
+				t.Cleanup(held.Release)
+				abandonStore(t, aw, r.write, s1, "A's first term marker, held at the proxy", held.Held())
+				type result struct {
+					seq uint64
+					err error
+				}
+				done := make(chan result, 1)
+				go func() {
+					seq, err := aw.Store(testnats.Context(t), r.write, s1)
+					done <- result{seq, err}
+				}()
+				testwait.UntilBeforeAnswer(t, "A's second term marker, held behind its first", "A's write again", done, func() (int, bool) {
+					n := len(termMarkerIDs(t, r.markers))
+					return n, n == 2
+				})
+				held.Release()
+				stored := testwait.Receive(t, "A's write once both markers reach the server", done)
+				if stored.err != nil {
+					t.Fatalf("A's write again: %v", stored.err)
+				}
+				return stored.seq
+			},
+			published: 2,
+			standing:  0,
+		},
+	} {
+		c := copyTo(s1, sid(p), ctxN(i+1))
+		t.Run(row.name, func(t *testing.T) {
+			markers := proxy.RecordPublishes(c.Mailbox)
+			copied := row.lose(t, rig{write: c, markers: markers})
+
+			msgs, kinds := requirePredecessorChain(t, w, c.Mailbox)
+			if want := []string{native.MarkerTerm, "copy"}; !slices.Equal(kinds, want) || msgs[1].Sequence != copied {
+				t.Fatalf("%s holds %v, the copy at %d; want %v, the copy at %d", c.Mailbox, kinds, msgs[len(msgs)-1].Sequence, want, copied)
+			}
+			requireTermMarker(t, msgs[0], c.Mailbox, 0)
+			ids := termMarkerIDs(t, markers)
+			if stored := natsgo.Header(msgs[0].Header).Get(native.HeaderNatsMsgID); len(ids) != row.published || ids[row.standing] != stored {
+				t.Fatalf("A published the term markers %q and %s holds %s; want %d published, the one at %d stored", ids, c.Mailbox, stored, row.published, row.standing)
+			}
+		})
+	}
+}
+
+// A term marker that got no answer is the mailbox's tip only under the ENVOY_MAILBOXES identity it
+// was sent under: after a restore that gave the stream another identity, the next write to the
+// mailbox comes after a term marker under the new identity. Owner A's first term marker on a
+// mailbox loses its answer while the stream stores it, so the mailbox holds that marker alone;
+// ENVOY_MAILBOXES is restored from a snapshot that holds it, under another identity, and A recovers
+// in place. A's write then comes after a second term marker, under the new identity, that expects
+// the first and names it.
+func TestAnUnansweredTermMarkerIsNoTipUnderARestoredMailboxIdentity(t *testing.T) {
+	r := startRestoreRig(t)
+	a, conn, proxy := r.acquireReconnecting(t, 0, config(0, holderA))
+	cw := writerOf(t, a, 0)
+	first := r.storedSource(t, r.source(t, 0))
+	r.advanceTo(t, a, first.Seq-1)
+	write := copyTo(first, sid(0), ctxN(1))
+	lost := proxy.LoseAnswers(write.Mailbox, native.HeaderMarker+": "+native.MarkerTerm, 1, 0)
+	abandonStore(t, cw, write, first, "the proxy's drop of the answer to A's first term marker", lost.Lost())
+	before := r.messagesOn(t, native.MailboxStream, write.Mailbox)
+	if len(before) != 1 {
+		t.Fatalf("%s holds %d messages before the restore, want A's unanswered term marker alone", write.Mailbox, len(before))
+	}
+	snapshot := r.snapshot(t, native.MailboxStream)
+	reconnects := conn.Stats().Reconnects
+	proxy.Cut()
+	testwait.Until(t, "A's storage connection to drop", func() (bool, bool) {
+		return conn.IsConnected(), !conn.IsConnected()
+	})
+	const identity = "mailbox-unanswered-marker-restored"
+	fanouttest.RestoreMailbox(t, r.ops, snapshot, identity)
+	proxy.Restore()
+	testwait.Until(t, "A's storage connection to reconnect", func() (uint64, bool) {
+		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects
+	})
+	ctx := testnats.Context(t)
+	if _, err := cw.Store(ctx, write, first); !errors.Is(err, store.ErrRecoverInPlace) {
+		t.Fatalf("A's write before its recovery answered %v, want ErrRecoverInPlace", err)
+	}
+	rec, err := cw.RecoverInPlace(ctx, protocol.Position{StreamID: first.StreamID, Seq: first.Seq - 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cw.Rebuild(ctx, rec, r.arm(t, cw, rec.Chain, protocol.State{Applied: rec.After})); err != nil {
+		t.Fatal(err)
+	}
+	copied := storeOne(t, cw, write, first)
+
+	msgs, kinds := requirePredecessorChain(t, r.world, write.Mailbox)
+	if want := []string{native.MarkerTerm, native.MarkerTerm, "copy"}; !slices.Equal(kinds, want) || msgs[2].Sequence != copied {
+		t.Fatalf("%s holds %v, the copy at %d; want %v, the copy at %d", write.Mailbox, kinds, msgs[len(msgs)-1].Sequence, want, copied)
+	}
+	requireTermMarker(t, msgs[1], write.Mailbox, before[0].Sequence)
+	requireHeader(t, "the term marker after the restore", &msgs[1], native.HeaderMailboxStreamID, identity)
+}
+
+func abandonStore(t *testing.T, cw *store.CopyWriter, write protocol.Write, src protocol.Source, what string, sent <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := cw.Store(ctx, write, src)
+		done <- err
+	}()
+	testwait.Receive(t, what, sent)
+	cancel()
+	if err := testwait.Receive(t, "the write once its context ends", done); err == nil {
+		t.Fatal("a write whose term marker got no answer answered stored")
+	}
+}
+
+func termMarkerIDs(t *testing.T, recorded *testnats.RecordedPublishes) []string {
+	t.Helper()
+	var ids []string
+	for _, publish := range recorded.Publishes() {
+		h, err := natsgo.DecodeHeadersMsg(publish.Header)
+		if err != nil {
+			t.Fatalf("decode the header block of the publish on %s: %v", publish.Subject, err)
+		}
+		if h.Get(native.HeaderMarker) == native.MarkerTerm {
+			ids = append(ids, h.Get(native.HeaderNatsMsgID))
+		}
+	}
+	return ids
 }

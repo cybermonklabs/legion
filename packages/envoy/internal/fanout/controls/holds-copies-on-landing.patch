@@ -7,9 +7,9 @@ the second at its own wait for the copy of s2:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -674,6 +674,10 @@
- 			r.rec.bound(through)
- 		default:
+@@ -694,6 +694,10 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
+ 				go r.awaitBoundary(r.ctx)
+ 			}
  		}
 +		// Control holds-copies-on-landing: no source is handed while the boundary waits.
 +		if !r.rec.bounded() {

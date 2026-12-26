@@ -1,0 +1,12 @@
+diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -375,7 +375,7 @@
+ 
+   action rebuildCommit(t: int): bool = all {
+     rebuildCommitEnabled(t),
+-    fanout' = { ...fanout, cp: rebuildCheckpoint(t, fanout.rebuildAt - 1), progress: fanout.rebuildAt - 1 },
++    fanout' = { ...fanout, cp: rebuildCheckpoint(t, fanout.rebuildAt), progress: fanout.rebuildAt },
+     env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+   }
+ 

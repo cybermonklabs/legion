@@ -23,6 +23,18 @@
 // recipient: one storage connection serves every partition of a replica, and one durable on
 // ENVOY_NOTIFICATIONS and one on each bucket each partition.
 //
+// # Retried acquisitions
+//
+// An arm attempts each partition no live owner holds at its next liveness round, unless its last
+// attempts at the partition stored their copy fence's version and made no owner
+// (store.ErrCopyFenceStored): each such failure extends a streak that sets when the next attempt
+// may start (AcquisitionRetries), 1, 2, 4 and 8 s after the starts of the attempts that failed, then
+// each 10 s until 120 s from the streak's first failure, then each 15 minutes, with at most one fast
+// phase in any hour, so a partition that fails at every attempt costs at most 20 copy-fence
+// versions in an hour of each replica. The liveness reads keep their rhythm meanwhile, and an
+// attempt that stored nothing waits for nothing. A liveness read that finds another replica holding
+// the partition, and the end of an owner of the replica's that held it for an hour, end the streak.
+//
 // # A source's two steps
 //
 // Each source is processed in two steps, which the model of delivery promises names and its
@@ -54,14 +66,70 @@
 // A context's head reaches the core only through the store's head-record adapter
 // (store.HeadRecords), which each owner reads envoy_context_records through, at the bucket stream's
 // leader on the owner's own connection: a message on a head subject is a record only when the
-// bucket's source stored it, and a head the context takes copies by waits until its authority parts
-// and its topics' texts are read, holding its source as every held read does. An owner recovers
-// each context's state from envoy_fanout, its topics by digest, and reads its scope and texts again
-// from the bucket. The epoch of the bucket's source the adapter knows is the one ENVOY_NOTIFICATIONS'
-// source names, by catch-up's rule (store.ReadContextEpoch), which the owner reads at its activation
-// and again at each recovery in place; a head of an epoch past it holds its source. A registration
-// the core would apply with no position is confirmed first; a
-// confirmation the head key does not settle yet holds its source too.
+// bucket's source stored it, and a head the context takes copies by needs its authority parts and
+// its topics' texts read. An owner recovers each context's state from envoy_fanout, its topics by
+// digest, and reads its scope and texts again from the bucket. The epoch of the bucket's source the
+// adapter knows is the one ENVOY_NOTIFICATIONS' source names, by catch-up's rule
+// (store.ReadContextEpoch), which the owner reads at its activation and again at each recovery in
+// place. A registration the core would apply with no position is confirmed first; a confirmation
+// the head key does not settle yet holds its source, and the partition with it, until it is
+// stored, since it is no head the resolver cannot resolve. A head of a session of the partition
+// whose reads the bucket does not answer yet holds its session (below), not the partition.
+//
+// # Session holds
+//
+// A session has at most one hold, whatever holds it, carrying its causes, each keyed by its cause
+// (protocol.HoldCauses) and the context it names (Partition.HoldSession, Partition.EndHoldCause):
+// unavailable stands on a context whose head the owner cannot resolve, from that head on, until
+// the head resolves, a registration that replaces the context commits after it, or it resolves
+// unknown; hydration stands on a saved registered context whose authority or topic text could not
+// yet be verified from the bucket: it begins unpositioned at activation, positions at the first
+// real source above the checkpoint, keeps the durable replay baseline intact while CurrentState and
+// CurrentContext reconstruct live heads through the checkpoint, and clears once hydration verifies
+// or ordered replay supersedes the context. While a cause stands, the owner decides every source
+// as ever and stores none of the session's copies and markers, and puts none of the session's
+// heads into the replay baseline, so the session's
+// state stays as it was at the hold position; the session's queued writes not stored yet leave the
+// queue and enter the hold. Each context a cause began on records the hold position, the earliest
+// source the hold holds back, and its start in its value in envoy_fanout (hold_stream_id,
+// hold_seq, hold_at), written in the checkpoint batch that passes the held source and in every
+// batch after: so the checkpoint and the acknowledgements go on past held sources, which a crash
+// before that batch leaves unacknowledged. A cause that ends while another stands changes neither.
+// Once the last cause ends, the drain decides the held sources again, from the session's lowest
+// hold position on, in order, with a core of the session's own (protocol.Partition.ForkSession),
+// whose state is the session's at the hold position and which takes each pass after a repository
+// event to decide it; it reads them beside the owner's steps, so a long hold delays no other
+// session; its writes go through the write path of live ones, a write a full stream refuses
+// waiting unsettled; a context whose cause a replacing registration ended copies nothing until that
+// registration; and once retention has passed the held source and the retention marker of its gap
+// is stored in each registered mailbox of the session, the hold position is the first retained
+// source. The session leaves the hold only once the drain has decided every source through the
+// partition's live position and every write it made is stored, when the session's state becomes
+// the drain's (protocol.Partition.JoinSession); the hold positions leave the values only in the
+// first checkpoint batch whose state holds that. Causes are not stored: each activation resolves
+// again the head at each stored hold position, through its checkpoint, before its first decision,
+// and begins the cause again on each context that still cannot resolve, keeping the stored
+// position and start; a resolution whose read fails is read again and ends no hold. A hold whose
+// causes all resolved drains from its stored position. Partition.HoldPosition answers the lowest
+// hold position, stored or not.
+//
+// A session is pending while a mark of it at a source is undecided (Partition.SetPending,
+// Partition.EndPending): its absence retirement requests wait, the retire step's still publish and
+// it calls the retire-end hook as for any session (Partition.Retire), its wakes are as any
+// session's, and the checkpoint does not pass the mark's source until EndPending or until the
+// window holds Config.Batch sources above the checkpoint, where it passes it, calls
+// Config.BatchBoundReached with the session, and the session stays pending; a mark's source the
+// checkpoint has passed already holds nothing. The view is not stored.
+//
+// # The retire route
+//
+// Each owner, in either arm, subscribes its partition's retire route (RetireSubject) at the end of
+// Start and drains it at Close, so a partition no owner runs has no responder there. A retire that
+// reaches the owner, on the route or from its own arm (Arm.Retire), waits for the owner's next turn
+// (Run, Turn) and takes the retire step on the owner's goroutine (Partition.Retire), which answers
+// it; a retire the owner does not take before it closes gets no answer. Arm.Retire is the replica's
+// retire of a session: the step of its own owner of the session's partition, or a request on the
+// partition's route to the replica that owns it, where no responder or no answer is not done.
 package scan
 
 import (
@@ -160,10 +228,9 @@ type Config struct {
 	// Records reads the chains of recovery records, nil for each stream's configuration
 	// (store.WriterConfig.Records).
 	Records store.RecoveryRecords
-	// ScopePermits is the contracts' scope predicate (native.ScopePermits) and Visibility the
-	// reader of each project's visibility the core asks it with; both required.
+	// ScopePermits is the contracts' scope predicate (native.ScopePermits), which the core asks with
+	// each project's visibility from the pass records; required.
 	ScopePermits protocol.ScopePermits
-	Visibility   protocol.VisibilityReader
 	// SourceCheck and PublisherSourceAllowed are the core's publisher-source check and the lane
 	// table it judges by (protocol.Config.SourceCheck, protocol.Config.PublisherSourceAllowed),
 	// which each owner the replica runs takes; the table is required while the check is on.
@@ -226,6 +293,17 @@ type Config struct {
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
 	// MarksHooks, which only a test sets, are each owner's test seams of its reads (MarksHooks).
 	MarksHooks MarksHooks
+	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
+	// (HoldHooks).
+	HoldHooks HoldHooks
+	// RetireEnd is the replica's retire-end hook, which each owner's retire step calls on its
+	// goroutine with the session once its heads view holds the session's contexts retired
+	// (Partition.Retire); nil answers done.
+	RetireEnd func(ctx context.Context, sid string) (bool, error)
+	// BatchBoundReached is the replica's batch-bound hook, which each owner calls on its goroutine
+	// with each pending session (Partition.SetPending) whose mark's source the batch bound lets its
+	// checkpoint pass before EndPending, once for each pending view; nil does nothing.
+	BatchBoundReached func(sid string)
 	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
 	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
 	LagReadEvery time.Duration
@@ -295,8 +373,8 @@ func (cfg Config) check() error {
 		return errors.New("scan: the arm's configuration names no partition count")
 	case cfg.Holder == "":
 		return errors.New("scan: the arm's configuration names no holder")
-	case cfg.ScopePermits == nil || cfg.Visibility == nil:
-		return errors.New("scan: the arm's configuration has no scope predicate or no project visibility reader")
+	case cfg.ScopePermits == nil:
+		return errors.New("scan: the arm's configuration has no scope predicate")
 	case cfg.RetryEvery < 0 || cfg.ContendEvery < 0 || cfg.Batch < 0:
 		return errors.New("scan: an interval or the batch of the arm's configuration is negative")
 	}
@@ -402,9 +480,10 @@ type Arm struct {
 	// under way; ended counts what the partitions it ran before counted; damaged holds each
 	// partition whose owner stopped at a broken lead.
 	owned     map[uint32]*Partition
-	acquiring map[uint32]bool
+	acquiring map[uint32]time.Time
 	ended     Counts
 	damaged   map[uint32]*store.DamageHold
+	retries   AcquisitionRetries
 	runs      sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
@@ -417,7 +496,7 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 		return nil, err
 	}
 	cfg = cfg.withShared()
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, acquiring: map[uint32]bool{}, damaged: map[uint32]*store.DamageHold{}}, nil
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Partition{}, acquiring: map[uint32]time.Time{}, damaged: map[uint32]*store.DamageHold{}}, nil
 }
 
 // ClockSkew is the replica's reading of its clock against the NATS servers', which every owner the
@@ -523,8 +602,10 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 // for, unless one of partition's is under way already.
 func (a *Arm) acquire(ctx context.Context, partition uint32) {
 	a.mu.Lock()
-	busy := a.acquiring[partition]
-	a.acquiring[partition] = true
+	_, busy := a.acquiring[partition]
+	if !busy {
+		a.acquiring[partition] = a.cfg.clock().Now()
+	}
 	a.mu.Unlock()
 	if busy {
 		return
@@ -547,11 +628,11 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 	p, err := activate(ctx, a.conn, a.cfg, partition, false, true)
 	if err != nil {
 		if ctx.Err() == nil {
-			a.log.Info("the scan arm did not acquire a partition; it contends again next round",
-				"partition", partition, "holder", a.cfg.Holder, "error", err)
+			a.failed(partition, err)
 		}
 		return
 	}
+	acquired := a.cfg.clock().Now()
 	a.mu.Lock()
 	a.owned[partition] = p
 	a.mu.Unlock()
@@ -575,11 +656,26 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 		a.mu.Lock()
 		delete(a.owned, partition)
 		a.ended.add(p.Counts())
+		a.retries.OwnerEnded(partition, acquired, a.cfg.clock().Now())
 		if damaged {
 			a.damaged[partition] = hold
 		}
 		a.mu.Unlock()
 	}()
+}
+
+func (a *Arm) failed(partition uint32, err error) {
+	if !errors.Is(err, store.ErrCopyFenceStored) {
+		a.log.Info("the scan arm did not acquire a partition; it contends again next round",
+			"partition", partition, "holder", a.cfg.Holder, "error", err)
+		return
+	}
+	a.mu.Lock()
+	attempted := a.acquiring[partition]
+	next := a.retries.Failed(partition, attempted)
+	a.mu.Unlock()
+	a.log.Info("the scan arm did not acquire a partition once it had stored its copy fence; it contends for the partition again once its wait ends",
+		"partition", partition, "holder", a.cfg.Holder, "attempted", attempted, "next", next, "error", err)
 }
 
 // release reads again the lead of each damaged partition whose read is due
@@ -641,6 +737,13 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 			live[uint32(p)] = r.holder
 		}
 	}
+	a.mu.Lock()
+	for p, holder := range live {
+		if holder != a.cfg.Holder {
+			a.retries.Reset(p)
+		}
+	}
+	a.mu.Unlock()
 	return live, true
 }
 
@@ -651,7 +754,7 @@ func (a *Arm) free(live map[uint32]string, partition uint32) bool {
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
 	_, held := a.damaged[partition]
-	return !mine && !owned && !held
+	return !mine && !owned && !held && a.retries.Due(partition, a.cfg.clock().Now())
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start

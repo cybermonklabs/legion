@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -406,14 +407,20 @@ func subjects(crossings []Crossing, account string) []string {
 // FanoutGrant is the grant of each of fan-out's users, reading through durables of
 // ENVOY_NOTIFICATIONS and the reader durables of partitions partitions: it publishes each subject of
 // its crossings (fanoutCrossings), partition 0's control fence and pass subject in ENVOY_CONTROL,
-// each by its literal subject under the lane-wide import of fan-out's part of that stream, and the
-// router arm's route requests and their answers, under FanoutInboxPrefix, which stay inside its
-// account, and subscribes to its own inbox prefix and to the route requests.
+// each by its literal subject under the lane-wide import of fan-out's part of that stream, the
+// router arm's route requests, each partition's retire route among them (scan.RetireSubject), and
+// their answers, under FanoutInboxPrefix, which stay inside its account, and the answers of its
+// move-back endpoint under _R_., where nats-server sends the reply of a request that crossed an
+// account's import; and it subscribes to its own inbox prefix, to the route requests and to the
+// move-back endpoint, listenerwire.MoveBackSubject, in its queue group, listenerwire.MoveBackQueue,
+// alone.
 func FanoutGrant(durables []string, partitions uint32) (publish, subscribe []string) {
 	publish = append(subjects(fanoutCrossings(FanoutAccount, durables, partitions, nil), FanoutAccount),
-		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>")
-	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes}
+		topology.ControlFanoutPrefix+"fence.0", topology.ControlFanoutPrefix+"pass", fanoutRoutes, FanoutInboxPrefix+".>", serviceImportReplies)
+	return publish, []string{FanoutInboxPrefix + ".>", fanoutRoutes, listenerwire.MoveBackSubject + " " + listenerwire.MoveBackQueue}
 }
+
+const serviceImportReplies = "_R_.>"
 
 // RoleServiceGrant is the role-service stand-in's grant: it publishes role mailbox copies and
 // sender notices, the role service's writes fan-out reads or must leave alone, and takes their
@@ -458,6 +465,10 @@ type Layout struct {
 	Sessions []Session
 	// Placement is the case's starting state of the stores, nil for AccountOf's.
 	Placement Placement
+	// MoveBackImporters are the accounts the fan-out account exports fan-out's move-back endpoint
+	// (listenerwire.MoveBackSubject) to, as a service, none for no export: each an account the caller
+	// declares beside the rendered ones, with its own import of the endpoint.
+	MoveBackImporters []string
 }
 
 // Session is a session user of SessionAccount: its session id and public nkey.
@@ -484,8 +495,9 @@ var ErrFanoutWithJetStream = errors.New("nativeaccounts: fan-out's users sit in 
 // operator, StoreAccount also the ready user, and each serving account with JetStream disabled
 // holding its users, fan-out's in layout.FanoutAccount alone. The accounts cross only through
 // Crossings: each store account exports each subject a serving account imports from it, to those
-// importers alone, and each serving account imports it under its own name. It refuses a layout
-// whose fan-out account has JetStream (ErrFanoutWithJetStream) or holds another identity.
+// importers alone, and each serving account imports it under its own name. The fan-out account
+// exports the move-back endpoint to layout.MoveBackImporters alone. It refuses a layout whose
+// fan-out account has JetStream (ErrFanoutWithJetStream) or holds another identity.
 func Accounts(layout Layout) (string, error) {
 	if len(layout.Fanout) == 0 {
 		return "", errors.New("nativeaccounts: a layout names no fan-out user")
@@ -550,6 +562,9 @@ func Accounts(layout Layout) (string, error) {
 
 	if err := cross(accounts, Crossings(layout.FanoutAccount, layout.Durables, layout.Partitions, layout.Placement)); err != nil {
 		return "", err
+	}
+	if len(layout.MoveBackImporters) > 0 {
+		fanout.exports = append(fanout.exports, fmt.Sprintf("{ service: %q, accounts: [%s] }", listenerwire.MoveBackSubject, quoted(layout.MoveBackImporters)))
 	}
 	var block strings.Builder
 	block.WriteString("accounts {\n")

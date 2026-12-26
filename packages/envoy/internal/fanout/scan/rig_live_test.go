@@ -126,7 +126,6 @@ func (w *world) config(holder string) scan.Config {
 		Holder:       holder,
 		ContextCap:   contextCap,
 		ScopePermits: native.ScopePermits,
-		Visibility:   privateProjects{},
 		Authority: store.AuthorityConfig{
 			Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{},
 			PassEvery: 500 * time.Millisecond,
@@ -241,7 +240,8 @@ func (w *world) awaitOwned(t *testing.T, arm *scan.Arm, what string) {
 	})
 }
 
-// privateProjects is the project visibility reader the arms take: every project private.
+// privateProjects is the authority writer's reader of each project's visibility the arms take:
+// every project private.
 type privateProjects struct{}
 
 func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {

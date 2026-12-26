@@ -1,0 +1,16 @@
+Control hold-stays-at-expired-source: the hold position stays at the source retention passed once its retention gap is written.
+It must fail TestRetentionPastAHeldSourceMovesTheHoldToTheFirstRetainedSource:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestRetentionPastAHeldSourceMovesTheHoldToTheFirstRetainedSource$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -625,7 +625,8 @@
+ 		if !o.settled() {
+ 			break
+ 		}
+-		if o.retained != 0 {
++		// Control hold-stays-at-expired-source: the hold position stays at the source retention passed.
++		if o.retained != 0 && o.src.Seq == 0 {
+ 			for ctx, m := range h.marks {
+ 				if m.position.Seq < o.retained {
+ 					m.position.Seq = o.retained

@@ -1,0 +1,15 @@
+Control pending-other-identity-holds: a SetPending at a source of another identity of the stream is weighed by its sequence alone, so it holds the checkpoint at this identity's sources from that sequence on until the bound.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -206,7 +206,7 @@
+ // checkpoint has not passed it. The view is not stored. It runs on the partition's goroutine, from
+ // within a hook the owner calls there too.
+ func (p *Partition) SetPending(sid string, pos protocol.Position) {
+-	passed := pos.StreamID != p.identity || pos.Seq <= p.settled
++	passed := pos.Seq <= p.settled // Control pending-other-identity-holds: another identity's source weighed by its sequence.
+ 	if v, ok := p.pending[sid]; ok && !v.passed && (passed || v.pos.Seq <= pos.Seq) {
+ 		return
+ 	}

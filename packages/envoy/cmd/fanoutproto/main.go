@@ -23,18 +23,15 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -115,17 +112,12 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		return 1
 	}
 	defer conn.Close()
-	js, err := jetstream.New(conn)
-	if err != nil {
-		logger.Error("fan-out prototype connection failed", "error", err)
-		return 1
-	}
 	registry, unreadable := unreadableCounter()
 	trace := &decisionTrace{logger: logger}
 	// The pinned connection stays available until the arm has drained, not only until its run ends.
 	pinned := store.KeepPinnedClient(context.WithoutCancel(parent), name, v.natsURLs, seed, logger)
 	defer pinned.Close()
-	arm, err := newArm(conn, v, js, pinned, logger, unreadable, trace)
+	arm, err := newArm(conn, v, pinned, logger, unreadable, trace)
 	if err != nil {
 		logger.Error("fan-out prototype settings refused", "error", err)
 		return 2
@@ -188,8 +180,8 @@ wait:
 
 // newArm is the arm of v's layout on conn, configured by armConfig, whose owners confirm each
 // registration on pinned.
-func newArm(conn *nats.Conn, v values, js jetstream.JetStream, pinned *store.PinnedClient, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) (layoutArm, error) {
-	cfg := armConfig(v, js, logger, unreadable, trace)
+func newArm(conn *nats.Conn, v values, pinned *store.PinnedClient, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) (layoutArm, error) {
+	cfg := armConfig(v, logger, unreadable, trace)
 	cfg.Pinned = pinned
 	if v.layout == layoutRouter {
 		a, err := router.New(conn, router.Config{Config: cfg})
@@ -334,20 +326,19 @@ func credentials(v values) (string, error) {
 // armConfig is the owners' configuration of v, which the router arm's router runs with too: its
 // partition count and holder, its Batch, the context cap, the agent-input cut, partition 0's
 // authority writer reading v's projects from Cipher, and each project's visibility from Dispatch's
-// project records, as the projected token each token file holds, and the contracts' scope predicate
-// with the private projects bucket's visibility; the publisher-source check as v sets it, judging
-// by the contracts' lane table; its fence refresh interval; every other interval
-// the store's and the arm's own constant. Each owner reads envoy_context_records through the
-// store's head-record adapter, from the first epoch of the bucket's source, counts the guard's
+// project records, as the projected token each token file holds, and the contracts' scope predicate,
+// which the core asks with each project's visibility from the pass records; the publisher-source
+// check as v sets it, judging by the contracts' lane table; its fence refresh interval; every other
+// interval the store's and the arm's own constant. Each owner reads envoy_context_records through
+// the store's head-record adapter, from the first epoch of the bucket's source, counts the guard's
 // unreadable subjects on unreadable, logs on logger, and hands each source it decides to trace.
-func armConfig(v values, js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) scan.Config {
+func armConfig(v values, logger *slog.Logger, unreadable *metrics.Counter, trace *decisionTrace) scan.Config {
 	return scan.Config{
 		Partitions:             v.partitions,
 		Holder:                 v.holder,
 		ContextCap:             v.contextCap,
 		Batch:                  v.batch,
 		ScopePermits:           native.ScopePermits,
-		Visibility:             &privateProjects{js: js},
 		SourceCheck:            v.sourceCheck,
 		PublisherSourceAllowed: native.PublisherSourceAllowed,
 		AgentInputAfter:        v.agentInputAfter,
@@ -400,60 +391,6 @@ func logDecision(logger *slog.Logger, d scan.Decision) {
 	}
 	logger.Info("fan-out decided a source", "arm", d.Arm, "partition", d.Partition, "seq", d.Seq, "subject", d.Subject,
 		"family", d.Family, "decision", d.Decision, "reason", d.Reason, "recipients", recipients, "withheld", withheld)
-}
-
-// visibilityFor is how long privateProjects keeps a project's visibility before it reads it again.
-const visibilityFor = 30 * time.Second
-
-// privateProjects reads each project's visibility from the private projects bucket
-// (bus.PrivateProjectsBucket), which holds a key of each private project: a project with a key is
-// private, one with none public, and a read that fails is its error, which the core takes as
-// unknown, which the scope predicate permits only to a scope that names it. The bucket holds no
-// revision of Dispatch's project record, so each answer names none. It keeps each answer, a failure
-// among them, visibilityFor.
-type privateProjects struct {
-	js jetstream.JetStream
-
-	mu     sync.Mutex
-	bucket jetstream.KeyValue
-	read   map[string]visibility
-}
-
-// visibility is one project's visibility, or the failure of its read, and when it was read.
-type visibility struct {
-	value native.ProjectVisibility
-	err   error
-	at    time.Time
-}
-
-func (p *privateProjects) Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if v, ok := p.read[project]; ok && time.Since(v.at) < visibilityFor {
-		return protocol.ProjectVisibility{Visibility: v.value}, v.err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	v := visibility{at: time.Now()}
-	if p.bucket == nil {
-		p.bucket, v.err = p.js.KeyValue(ctx, bus.PrivateProjectsBucket)
-	}
-	if p.bucket != nil {
-		_, err := p.bucket.Get(ctx, project)
-		switch {
-		case err == nil:
-			v.value = native.ProjectVisibilityPrivate
-		case errors.Is(err, jetstream.ErrKeyNotFound):
-			v.value = native.ProjectVisibilityPublic
-		default:
-			v.err = err
-		}
-	}
-	if p.read == nil {
-		p.read = map[string]visibility{}
-	}
-	p.read[project] = v
-	return protocol.ProjectVisibility{Visibility: v.value}, v.err
 }
 
 func usage(w io.Writer) {

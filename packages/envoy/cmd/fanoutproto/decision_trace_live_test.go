@@ -47,7 +47,7 @@ func TestTheDecisionHookLogsADecisionOnlyWhileTheTraceIsOn(t *testing.T) {
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewJSONHandler(&logs, nil))
 			trace := &decisionTrace{logger: logger}
-			cfg := armConfig(v, nil, logger, nil, trace)
+			cfg := armConfig(v, logger, nil, trace)
 			if cfg.OnDecided == nil {
 				t.Fatal("the arm's configuration has no decision hook")
 			}

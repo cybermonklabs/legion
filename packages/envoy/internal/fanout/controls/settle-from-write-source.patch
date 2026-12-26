@@ -1,0 +1,20 @@
+Control settle-from-write-source of fanout-v-ids: a backfill's copy or marker that is stored again
+under a nonce settles with the older source the write names, not with the registration that owns
+it, so a checkpoint that passes a source below the still unsettled registration purges the key, and
+the owner that takes the partition over stores the copy again under a fresh nonce: a second copy.
+It must fail TestABackfillCopyStoredAgainUnderANonceSettlesWithItsRegistration:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestABackfillCopyStoredAgainUnderANonceSettlesWithItsRegistration$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -111,7 +111,9 @@
+ 		if write.Kind == protocol.WriteCopy && src.Seq == 0 {
+ 			return seqs, fmt.Errorf("store: the backfill owes a copy of the source at %d, which it did not read", write.Source.Seq)
+ 		}
+-		seq, err := w.storeOwned(ctx, write, src, b.result.Source.Seq)
++		// Control settle-from-write-source: a backfill write's nonce key settles with the older
++		// source the write names, not with the registration that owns it.
++		seq, err := w.Store(ctx, write, src)
+ 		if err != nil {
+ 			return seqs, err
+ 		}

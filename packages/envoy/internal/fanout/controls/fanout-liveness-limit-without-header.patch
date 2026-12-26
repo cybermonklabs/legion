@@ -1,0 +1,18 @@
+Control fanout-liveness-limit-without-header: envoy_fanout_liveness's value limit is the liveness
+record's encoded maximum alone, 290 bytes, without the header block of the compare-and-set by which
+an owner renews its key, which nats-server counts against the same max_msg_size, so the stream
+refuses a renewal of the largest liveness record with err_code 10054.
+It must fail the envoy_fanout_liveness case of TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestEachFanoutBucketStoresItsLargestValueUnderItsWritesHeaderAtItsLimit$/^envoy_fanout_liveness$' ./topology/
+
+--- a/packages/envoy/topology/fixed_infra-8633.go
++++ b/packages/envoy/topology/fixed_infra-8633.go
+@@ -93,7 +93,7 @@
+ 			Bucket:       FanoutLivenessBucket,
+ 			History:      1,
+ 			TTL:          fanoutLivenessAge,
+-			MaxValueSize: int32(listenerwire.FanoutLivenessMaxBytes + fanoutLivenessHeaderBytes()),
++			MaxValueSize: listenerwire.FanoutLivenessMaxBytes, // Control fanout-liveness-limit-without-header: the largest value alone.
+ 			Storage:      nats.FileStorage,
+ 			Replicas:     3,
+ 		},

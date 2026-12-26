@@ -1,0 +1,20 @@
+Control confirmation-holds-session: a registration's confirmation that envoy_context_records' stream
+did not store holds only its session, as a head the resolver cannot resolve does, so the partition
+copies the sources past it to its other sessions with the confirmation unstored.
+It must fail TestThePartitionCopiesNothingPastAnUnstoredConfirmation:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -timeout 300s -run '^TestThePartitionCopiesNothingPastAnUnstoredConfirmation$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1500,9 +1500,8 @@
+ 					if stop := p.stopped(ctx); stop != nil {
+ 						return stop
+ 					}
+-					p.log.Warn("the owner could not settle a registration's confirmation; the source is held and confirmed again on the same revision", "seq", src.Seq, "subject", src.Subject, "revision", rec.Revision, "error", err)
+-					p.held = &heldSource{src: src, head: true}
+-					return nil
++					// Control confirmation-holds-session: an unstored confirmation holds only its session.
++					return p.holdHead(ctx, src, cls, err)
+ 				}
+ 				rec = confirmed
+ 			}

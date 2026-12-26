@@ -298,19 +298,10 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 	if cls.Class != protocol.ClassContextRecord {
 		return nil, fmt.Errorf("store: %s is no context's head subject", src.Subject)
 	}
-	at, ok, err := h.sourced(ctx, src.Header)
-	if err != nil || !ok {
-		return nil, err
+	rec, err := h.Head(ctx, src)
+	if err != nil || rec == nil || rec.Head == nil {
+		return rec, err
 	}
-	rec := &protocol.ContextRecord{Epoch: at.Epoch, Revision: at.Revision}
-	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](src.Data); err == nil {
-		return rec, nil
-	}
-	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
-	if err != nil {
-		return nil, fmt.Errorf("%w: the head at %d of %s: %w", ErrHeadRefused, src.Seq, src.Subject, err)
-	}
-	rec.Head = &head
 	if err := h.readHead(ctx, cls.Session, cls.Context, rec, known, fmt.Sprintf("the head at %d of %s", src.Seq, src.Subject)); err != nil {
 		return nil, err
 	}
@@ -387,10 +378,12 @@ func (h *HeadRecords) StartState(ctx context.Context, client *bus.Client, identi
 		return protocol.ContextState{}, false, nil
 	}
 	value := protocol.ContextRecord{Epoch: h.Epoch(), Revision: key.Revision, Head: key.Head}
-	if err := h.readHead(ctx, key.Session, key.Context, &value, nil, fmt.Sprintf("the head key of %s/%s at revision %d", key.Session, key.Context, key.Revision)); err != nil {
-		return protocol.ContextState{}, false, err
+	hydrationErr := h.readHead(ctx, key.Session, key.Context, &value, nil, fmt.Sprintf("the head key of %s/%s at revision %d", key.Session, key.Context, key.Revision))
+	if hydrationErr != nil && key.Head.Status != listenerwire.CatchupStatusRegistered {
+		return protocol.ContextState{}, false, hydrationErr
 	}
 	inForce, _ := protocol.ApplyHead(protocol.ContextState{}, false, value, at)
+	inForce.Unhydrated = hydrationErr != nil
 	subject, err := native.ContextSubject(key.Session, key.Context)
 	if err != nil {
 		return protocol.ContextState{}, false, err
@@ -740,45 +733,85 @@ func (h *HeadRecords) topic(ctx context.Context, sid, cid, digest string, revisi
 	return text, true, nil
 }
 
-// Resume is the core's state of sid's context cid from its stored value in envoy_fanout: what the
-// value holds, the scope its authority parts hold and the text of each topic it follows, each read
-// from the bucket. A registered context waits for each read; a retired or lost one reads what
-// the bucket holds.
+// HydrateTopics reads only routing hints; it cannot grant copy authority.
+func (h *HeadRecords) HydrateTopics(ctx context.Context, sid, cid string, st protocol.ContextState) (protocol.ContextState, error) {
+	topics := make([]string, 0, len(st.Follows))
+	for _, digest := range st.Follows {
+		text, ok, err := h.topic(ctx, sid, cid, digest, st.Revision)
+		if err != nil {
+			return st, err
+		}
+		if !ok {
+			return st, fmt.Errorf("store: no routing text for %s/%s's topic %s", sid, cid, digest)
+		}
+		topics = append(topics, text)
+	}
+	st.Topics = topics
+	return st, nil
+}
+
+// Resume recovers saved context metadata without reading mutable authority or topic keys.
+// Hydrate verifies those reads before a registered context can take copies.
 func (h *HeadRecords) Resume(ctx context.Context, sid, cid string, value listenerwire.FanoutContextState) (protocol.ContextState, error) {
 	st := protocol.ContextState{
-		Status:       value.Status,
-		Change:       value.Change,
-		UnknownUntil: value.UnknownUntil,
-		Cut:          value.Cut,
-		Revision:     value.Revision,
-		Epoch:        value.Epoch,
-		Parts:        value.Parts,
-		Accepted:     slices.Clone(value.Accepted),
-		Follows:      slices.Clone(value.Follows),
-		Absence:      time.Duration(value.AbsenceMs) * time.Millisecond,
+		Status:             value.Status,
+		Change:             value.Change,
+		UnknownUntil:       value.UnknownUntil,
+		CutStreamID:        value.CutStreamID,
+		RegistrationOrigin: value.RegistrationOrigin,
+		Accepted:           slices.Clone(value.Accepted),
+		Follows:            slices.Clone(value.Follows),
+		Absence:            time.Duration(value.AbsenceMs) * time.Millisecond,
+		Unhydrated:         value.Status == listenerwire.FanoutContextStatusRegistered,
+	}
+	if value.Cut != nil {
+		st.Cut = *value.Cut
+	}
+	if value.RegistrationRevision != nil {
+		st.RegistrationRevision = *value.RegistrationRevision
 	}
 	if value.RetiredSeq != nil {
 		st.RetiredSeq = *value.RetiredSeq
 	}
-	needed := value.Status == listenerwire.FanoutContextStatusRegistered
-	scope, err := h.scope(ctx, sid, cid, value.Parts, needed, value.Revision)
+	if value.Revision != nil {
+		st.Revision = *value.Revision
+	}
+	if value.Epoch != nil {
+		st.Epoch = *value.Epoch
+	}
+	if value.Parts != nil {
+		st.Parts = *value.Parts
+	}
+	return st, nil
+}
+
+// Hydrate reads the scope and followed topic texts required by st, preserving its saved metadata
+// on every failed read. An absent key is no evidence of retirement or registration loss.
+func (h *HeadRecords) Hydrate(ctx context.Context, sid, cid string, st protocol.ContextState) (protocol.ContextState, error) {
+	needed := st.Status == listenerwire.FanoutContextStatusRegistered
+	if !needed {
+		return st, nil
+	}
+	scope, err := h.scope(ctx, sid, cid, st.Parts, needed, st.Revision)
 	if err != nil {
-		return protocol.ContextState{}, err
+		return st, err
+	}
+	var topics []string
+	for _, digest := range st.Follows {
+		text, ok, err := h.topic(ctx, sid, cid, digest, st.Revision)
+		switch {
+		case err != nil:
+			return st, err
+		case ok:
+			topics = append(topics, text)
+		case needed:
+			return st, fmt.Errorf("store: the bucket holds no text of the topic %s that %s/%s follows", digest, sid, cid)
+		}
 	}
 	if scope != nil {
 		st.Scope = *scope
 	}
-	for _, digest := range st.Follows {
-		text, ok, err := h.topic(ctx, sid, cid, digest, value.Revision)
-		switch {
-		case err != nil:
-			return protocol.ContextState{}, err
-		case ok:
-			st.Topics = append(st.Topics, text)
-		case needed:
-			return protocol.ContextState{}, fmt.Errorf("store: the bucket holds no text of the topic %s that %s/%s follows", digest, sid, cid)
-		}
-	}
+	st.Topics, st.Unhydrated = topics, false
 	return st, nil
 }
 
@@ -793,14 +826,20 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		Status:       st.Status,
 		Change:       st.Change,
 		UnknownUntil: st.UnknownUntil,
-		Cut:          st.Cut,
-		Revision:     st.Revision,
-		Epoch:        st.Epoch,
-		Parts:        st.Parts,
+		Revision:     new(st.Revision),
+		Epoch:        new(st.Epoch),
+		Parts:        new(st.Parts),
 		Accepted:     slices.Clone(st.Accepted),
 		Follows:      slices.Clone(st.Follows),
 		PresenceAt:   presenceAt,
 		AbsenceMs:    uint64(st.Absence / time.Millisecond),
+	}
+	if st.Cut != 0 {
+		cut := st.Cut
+		value.Cut = &cut
+	}
+	if st.CutStreamID != "" {
+		value.CutStreamID, value.RegistrationOrigin, value.RegistrationRevision = st.CutStreamID, st.RegistrationOrigin, new(st.RegistrationRevision)
 	}
 	if st.RetiredSeq != 0 {
 		seq := st.RetiredSeq
@@ -813,6 +852,59 @@ func ContextStateValue(st protocol.ContextState, presenceAt time.Time) (listener
 		value.Follows = []string{}
 	}
 	return value, true
+}
+
+// Head authenticates and decodes src without reading the context's authority parts or topic
+// texts. Its source epoch, revision and head have the same meaning as Record's; a creation
+// record has no head, a message not stored by the bucket's source has no record, and a value the
+// head codec refuses answers ErrHeadRefused.
+func (h *HeadRecords) Head(ctx context.Context, src protocol.Source) (*protocol.ContextRecord, error) {
+	at, ok, err := h.sourced(ctx, src.Header)
+	if err != nil || !ok {
+		return nil, err
+	}
+	rec := &protocol.ContextRecord{Epoch: at.Epoch, Revision: at.Revision}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](src.Data); err == nil {
+		return rec, nil
+	}
+	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](src.Data)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the head at %d of %s: %w", ErrHeadRefused, src.Seq, src.Subject, err)
+	}
+	rec.Head = &head
+	return rec, nil
+}
+
+// UnresolvedValue is the held value of a context whose head src the owner could not resolve and
+// has not put in force: the status, change, revision, epoch, parts and topics src's head holds,
+// and no cut, which only its resolution gives. It is false where src holds no head: no record, or
+// a creation record. A header the adapter cannot read is an error, as Record's is.
+func (h *HeadRecords) UnresolvedValue(ctx context.Context, src protocol.Source) (listenerwire.FanoutContextState, bool, error) {
+	rec, err := h.Head(ctx, src)
+	if errors.Is(err, ErrHeadRefused) {
+		return listenerwire.FanoutContextState{}, false, nil
+	}
+	if err != nil || rec == nil || rec.Head == nil {
+		return listenerwire.FanoutContextState{}, false, err
+	}
+	head := rec.Head
+	at := SourcedHead{Epoch: rec.Epoch, Revision: rec.Revision}
+	value := listenerwire.FanoutContextState{
+		Status:   listenerwire.FanoutContextStatus(head.Status),
+		Change:   head.Change.ID,
+		Revision: new(at.Revision),
+		Epoch:    new(at.Epoch),
+		Parts:    new(head.Parts),
+		Accepted: slices.Sorted(slices.Values(head.Registration.Accepted)),
+		Follows:  slices.Sorted(slices.Values(head.Follows)),
+	}
+	if value.Accepted == nil {
+		value.Accepted = []string{}
+	}
+	if value.Follows == nil {
+		value.Follows = []string{}
+	}
+	return value, true, nil
 }
 
 // headKeyPrefix begins the subject of every head key of envoy_context_records, h.<sid>.<ctx>, and

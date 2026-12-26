@@ -1,0 +1,28 @@
+Control replaced-at-rebuild-start of the stream_replaced marker of a replaced identity of
+ENVOY_NOTIFICATIONS: the rebuild stores it at its start in every context whose head key holds a
+head, so a context whose registration committed before the restore and that the partition applies
+only in the rebuild gets it before its registration marker, not right after it, where the
+delivery-promise model's lateReplacedMarker puts it.
+It must fail TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegistrationMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestAContextAppliedOnlyInTheRebuildGetsStreamReplacedAfterItsRegistrationMarker$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -634,8 +634,16 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
+ 			return nil, err
+ 		}
+ 	}
++	// Control replaced-at-rebuild-start: the stream_replaced marker of a replaced identity goes
++	// into every context whose head key holds a head at the rebuild's start, before any copy.
++	if rec.replaced != nil {
++		if err := w.storeIn(ctx, owed, *rec.replaced); err != nil {
++			w.setHeld(nil, 0)
++			return nil, err
++		}
++	}
+ 	w.setHeld(rec.held, rec.owning())
+-	w.oweReplaced(owed, rec.replaced)
++	w.oweReplaced(nil, nil)
+ 	r.ctx, r.end = context.WithCancel(w.owner.Context())
+ 	return r, nil
+ }

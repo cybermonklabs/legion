@@ -4,6 +4,7 @@ package store_test
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -200,6 +201,119 @@ func TestARefreshRefusedForRoomForADayAlerts(t *testing.T) {
 	if err := owner.Err(); err != nil {
 		t.Fatalf("the owner stopped: %v", err)
 	}
+}
+
+// A stop at damage the owner records while its fence refresh waits for room stands. With
+// ENVOY_NOTIFICATIONS full and the refresh seen waiting on a store refused for room, its retry
+// armed on the owner's fake clock, a skipped source that reads no message and that the stream's
+// deleted list does not name, read once and again DamageRecheck later (Owner.ReadSkipped), stops
+// the owner at damage, writing its owner key in the phase damaged. Once the stream has room and the
+// refresh ends, the owner key still holds the phase damaged with that damage beside the fences the
+// owner holds.
+func TestADamageStopDuringARefreshStands(t *testing.T) {
+	w := startWorldOf(t, fanouttest.Options{Partitions: readerPartitions, NotificationsMaxBytes: roomLimit})
+	const p = 0
+	ctx := testnats.Context(t)
+	fake := clocktest.New(time.Now())
+	cfg := config(p, holderA)
+	cfg.Clock = fake
+	owner, _, proxy := w.acquire(t, 0, cfg)
+	before, skipped, after := w.source(t, p), w.source(t, p), w.source(t, p)
+	stores := proxy.RecordAnswers(native.CopyFenceSubject(p), "")
+	w.fillNotifications(t)
+	refreshed := make(chan error, 1)
+	go func() { refreshed <- owner.RefreshFences(ctx) }()
+	testwait.Until(t, "the refresh's copy-fence store to be refused for room", func() (int, bool) {
+		n := refusedForRoom(stores.Answers())
+		return n, n >= 1
+	})
+	fake.AwaitArmed(t, "the refresh's wait for room", 1)
+
+	proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(skipped), testnats.UntilReleased)
+	if _, _, err := owner.ReadSkipped(ctx, sourceSubjectOf(p), before, after); !errors.Is(err, store.ErrUndecided) {
+		t.Fatalf("the first read of the skipped source at %d answered %v, want it undecided", skipped, err)
+	}
+	fake.Advance(store.DamageRecheck)
+	fake.AwaitArmed(t, "the refresh's wait for room after its retry", 1)
+	if _, _, err := owner.ReadSkipped(ctx, sourceSubjectOf(p), before, after); !errors.Is(err, store.ErrDamaged) {
+		t.Fatalf("the read of the skipped source at %d %v later answered %v, want the owner's stop at damage", skipped, store.DamageRecheck, err)
+	}
+	requireDamaged := func(what string) listenerwire.FanoutOwner {
+		t.Helper()
+		key, ok := w.ownerKey(t, p)
+		if !ok || key.Phase != listenerwire.FanoutPhaseDamaged || key.Damaged == nil || key.Damaged.Seq != skipped {
+			t.Fatalf("%s the owner key holds %+v, want the phase damaged at %d", what, key, skipped)
+		}
+		return key
+	}
+	requireDamaged("after the stop at damage")
+	select {
+	case err := <-refreshed:
+		t.Fatalf("the refresh ended (%v) with %s full", err, bus.Stream)
+	default:
+	}
+
+	w.makeRoomIn(t, bus.Stream)
+	fake.AwaitArmed(t, "the refresh's wait for room", 1)
+	fake.Advance(time.Second)
+	if err := testwait.Receive(t, "the refresh once the stream has room", refreshed); err != nil {
+		t.Fatalf("the refresh once the stream has room: %v", err)
+	}
+	if key := requireDamaged("after the refresh"); namedFences(key) != heldFences(owner) {
+		t.Fatalf("after the refresh the owner key names the fences %v, want the owner's %v", namedFences(key), heldFences(owner))
+	}
+}
+
+// fillStream stores filler in stream until it refuses one byte more of it, as fillNotifications
+// does: into ENVOY_NOTIFICATIONS as the test writer, and into ENVOY_MAILBOXES as its operator, on
+// partition 1's mailbox, which no test of partition 0 reads.
+func (w *world) fillStream(t *testing.T, stream string) {
+	t.Helper()
+	if stream == bus.Stream {
+		w.fillNotifications(t)
+		return
+	}
+	subject, _ := mailbox(t, 1)
+	js := w.ops.JetStream(stream)
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			if _, err := js.Publish(testnats.Context(t), subject, make([]byte, size)); err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, stream)
+				}
+				break
+			}
+		}
+	}
+}
+
+// makeRoomIn doubles stream's byte limit, as its operator: the stream has room again.
+func (w *world) makeRoomIn(t *testing.T, stream string) {
+	t.Helper()
+	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
+	}
+	cfg := s.CachedInfo().Config
+	cfg.MaxBytes *= 2
+	if _, err := w.ops.JetStream(stream).UpdateStream(testnats.Context(t), cfg); err != nil {
+		t.Fatalf("raise %s's byte limit to %d: %v", stream, cfg.MaxBytes, err)
+	}
+}
+
+// namedFences are the copy, mailbox and control fence sequences record names, 0 for a control
+// fence it names none of.
+func namedFences(record listenerwire.FanoutOwner) [3]uint64 {
+	control := uint64(0)
+	if record.ControlFenceSeq != nil {
+		control = *record.ControlFenceSeq
+	}
+	return [3]uint64{record.CopyFenceSeq, record.MailboxFenceSeq, control}
+}
+
+// heldFences are the copy, mailbox and control fence sequences owner holds.
+func heldFences(owner *store.Owner) [3]uint64 {
+	return [3]uint64{owner.CopyFence().Seq, owner.MailboxFence().Seq, owner.ControlFence().Seq}
 }
 
 // A refresh that finds no version of a fence while the fence's subject is a record its stream's

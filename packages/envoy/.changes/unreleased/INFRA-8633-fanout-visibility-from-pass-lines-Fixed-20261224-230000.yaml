@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  Fan-out's protocol core takes each origin project's visibility from partition 0's pass records,
+  not from the private projects bucket. The newest trusted pass line that names the project at or
+  before the source decides, while its pass's covered time lies within the freshness window before
+  the source; a line with no visibility, of a failed read or one the writer's lagging rule emptied,
+  makes the visibility unknown, and an older public line does not outlive it. A held GitHub source
+  takes each project's visibility from the pass that decides it, and a backfilled one from the
+  passes that decide it at its position. Each partition keeps the line in force in the project's
+  authority state (`FanoutAuthorityState.pass_visibility`, `pass_visibility_revision` and the new
+  `pass_visibility_at`, the line's covered time), cleared under new identities of
+  ENVOY_NOTIFICATIONS or ENVOY_CONTROL, so `fanout_applied_revision` confirms a revision every
+  partition decides by. `protocol.Config.Visibility`, `scan.Config.Visibility` and
+  `protocol.VisibilityReader` are gone, and with them the service's and `envoy-fanoutproto`'s reader
+  of the bucket; partition 0's authority writer reads Dispatch through `store.VisibilityReader`.
+time: 2026-12-24T23:00:00Z
+custom:
+  Issue: INFRA-8633

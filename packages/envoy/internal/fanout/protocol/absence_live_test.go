@@ -156,6 +156,57 @@ func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 	}
 }
 
+// A retirement request a tick answered stays owed while the core holds its context registered at
+// the revision it names and the session shows no presence (Partition.RetirementOwed): a presence
+// record, a head that moves the revision and the retirement's commit each end it, and a context
+// whose absence has not reached the limit owes none.
+func TestARetirementRequestStaysOwedWhileItsSessionStaysAbsentAtItsRevision(t *testing.T) {
+	const sid = "ses_a"
+	ctx := ctxID(1)
+	head := func(h float64, next func(r *absenceRun) protocol.Source) func(*absenceRun) {
+		return func(r *absenceRun) {
+			r.seq++
+			src := next(r)
+			src.StoredAt = hours(h)
+			step(r.t, r.p, src)
+		}
+	}
+	register := head(0, func(r *absenceRun) protocol.Source { return r.h.register(r.seq) })
+	follow := head(72.1, func(r *absenceRun) protocol.Source { return r.h.follow(r.seq, "notifications.team.alpha") })
+	retire := head(72.1, func(r *absenceRun) protocol.Source { return r.h.retire(r.seq) })
+	presence := func(r *absenceRun) { r.p.Presence(sid, hours(72.5)) }
+	tick := func(h float64) func(*absenceRun) {
+		return func(r *absenceRun) { r.p.Tick(hours(h)) }
+	}
+	absent := []func(*absenceRun){register, func(r *absenceRun) { r.p.Presence(sid, hours(0)) }, func(r *absenceRun) { r.p.PresenceTailRead() }, tick(0), tick(72)}
+	for _, row := range []struct {
+		name string
+		ops  []func(*absenceRun)
+		owed map[uint64]bool
+	}{
+		{"the request a tick answered is owed", absent, map[uint64]bool{1: true, 2: false}},
+		{"a presence record ends it", append(slices.Clone(absent), presence), map[uint64]bool{1: false}},
+		{"a head that moves the revision ends it", append(slices.Clone(absent), follow), map[uint64]bool{1: false, 2: false}},
+		{"the next tick owes the request of the revision the head moved to", append(slices.Clone(absent), follow, tick(73)), map[uint64]bool{1: false, 2: true}},
+		{"the retirement's commit ends it", append(slices.Clone(absent), retire), map[uint64]bool{1: false, 2: false}},
+		{"a context absent under the limit owes none", absent[:4:4], map[uint64]bool{1: false}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				run := &absenceRun{t: t, p: onePartition(t, protocol.Config{}), h: newContext(t, sid, ctx, scope("INFRA"))}
+				for _, op := range row.ops {
+					op(run)
+				}
+				for revision, want := range row.owed {
+					if got := run.p.RetirementOwed(sid, ctx, revision); got != want {
+						t.Errorf("the request naming revision %d is owed %t, want %t", revision, got, want)
+					}
+				}
+			})
+		})
+	}
+}
+
 // timeAndSeq names a retirement by its tick's hour and the record it names.
 func timeAndSeq(h float64, seq uint64) string {
 	return time.Duration(h*float64(time.Hour)).String() + " names " + string(rune('0'+seq))

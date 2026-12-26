@@ -7,8 +7,6 @@
 package protocol_test
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -51,36 +49,33 @@ func scope(projects ...string) protocol.Scope {
 	return protocol.Scope{Scope: native.ProjectScopePerson, Projects: projects}
 }
 
-// The projects the tests' visibility reader answers for: one public, one it cannot read, and every
-// other one private.
+// The projects whose visibility each line of the tests' pass records names (passRecordShaped): one
+// public, one whose read of Dispatch fails, so its line names none, and every other one private.
 const (
 	publicProject  = "OPEN"
 	unreadProject  = "DARK"
 	privateProject = "INFRA"
 )
 
-// testVisibility is the project visibility reader the tests give the core.
-type testVisibility struct{}
-
-func (testVisibility) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
+func passLine(project string, outcome listenerwire.CatchupPassOutcome) listenerwire.CatchupPassProject {
+	line := listenerwire.CatchupPassProject{Project: project, Outcome: outcome}
+	var revision uint64
 	switch project {
-	case publicProject:
-		return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPublic}, nil
 	case unreadProject:
-		return protocol.ProjectVisibility{}, errors.New("the tests' visibility reader cannot read this project")
+	case publicProject:
+		line.Visibility, line.VisibilityRevision = native.ProjectVisibilityPublic, &revision
+	default:
+		line.Visibility, line.VisibilityRevision = native.ProjectVisibilityPrivate, &revision
 	}
-	return protocol.ProjectVisibility{Visibility: native.ProjectVisibilityPrivate}, nil
+	return line
 }
 
 // config is cfg of partition among partitions, with the contracts' native.ScopePermits, which
-// production binds, and the tests' visibility reader unless cfg names its own.
+// production binds, unless cfg names its own predicate.
 func config(cfg protocol.Config, partition, partitions uint32) protocol.Config {
 	cfg.Partition, cfg.Partitions = partition, partitions
 	if cfg.ScopePermits == nil {
 		cfg.ScopePermits = native.ScopePermits
-	}
-	if cfg.Visibility == nil {
-		cfg.Visibility = testVisibility{}
 	}
 	return cfg
 }
@@ -605,10 +600,10 @@ func passRecordShaped(t *testing.T, seq, predecessor, index uint64, storedAt tim
 	t.Helper()
 	lines := []listenerwire.CatchupPassProject{}
 	for _, project := range read {
-		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded})
+		lines = append(lines, passLine(project, listenerwire.CatchupPassSucceeded))
 	}
 	for _, project := range failed {
-		lines = append(lines, listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassFailed})
+		lines = append(lines, passLine(project, listenerwire.CatchupPassFailed))
 	}
 	slices.SortFunc(lines, func(a, b listenerwire.CatchupPassProject) int { return strings.Compare(a.Project, b.Project) })
 	rec := listenerwire.CatchupPassRecord{

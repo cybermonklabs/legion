@@ -49,7 +49,8 @@ const (
 )
 
 // fanoutField is one field of a shape, or a list's item, which has no name. A maxItems of 0 is no
-// count of the list's own; every list names each item, or each item's by field, once.
+// count of the list's own; every list names each item, or each object item's values of its by
+// fields together, once.
 type fanoutField struct {
 	json, goName string
 	kind         fanoutKind
@@ -61,7 +62,7 @@ type fanoutField struct {
 	minItems     int
 	maxItems     int
 	sorted       bool
-	by           string
+	by           []string
 	optional     bool
 }
 
@@ -70,15 +71,17 @@ type fanoutField struct {
 // its enum field holds its word and not at all otherwise, each rule of onlyWith holds its fields
 // only where its field is held, each rule of onlyWhen holds its fields only where its enum field
 // holds its word, and each pair of ordered names two sequence fields, the first required, the
-// first at most the second where the value holds it.
+// first at most the second where the value holds it. Each group of requiredUnless is held whole,
+// or not at all where the value holds one field and lacks another.
 type fanoutShape struct {
-	maxBytes int
-	together [][]string
-	heldWhen []fanoutHeldWhen
-	onlyWith []fanoutOnlyWith
-	onlyWhen []fanoutOnlyWhen
-	ordered  [][2]string
-	fields   []fanoutField
+	maxBytes       int
+	together       [][]string
+	heldWhen       []fanoutHeldWhen
+	onlyWith       []fanoutOnlyWith
+	onlyWhen       []fanoutOnlyWhen
+	ordered        [][2]string
+	requiredUnless []fanoutRequiredUnless
+	fields         []fanoutField
 }
 
 // fanoutHeldWhen is a group of optional fields, by their JSON names, that a value holds exactly
@@ -98,6 +101,14 @@ type fanoutOnlyWhen struct {
 	fields      []string
 }
 
+// fanoutRequiredUnless is a group of optional fields, by their JSON names, that a value holds all
+// of, or none of where it holds the field held and lacks the field lacks (FanoutRequiredUnless in
+// the TypeScript).
+type fanoutRequiredUnless struct {
+	held, lacks string
+	fields      []string
+}
+
 // errFanout is every refusal of the fan-out codec.
 var errFanout = errors.New("listenerwire: a fan-out record is refused")
 
@@ -109,8 +120,9 @@ func fanoutFail(what, format string, args ...any) error {
 // Unknown. It refuses text the TypeScript twin refuses: not one JSON object, a missing or malformed
 // field, a value past its bound, some but not all of a group of fields that come together, a group
 // of fields held where its enum field does not hold its word or lacking where it does, a field held
-// without the field it is held only with, a pair of sequences out of order, and an encoding past
-// its type's bound.
+// without the field it is held only with, a group of fields lacking in part, or lacking whole where
+// the value does not hold the one field and lack the other that allow it, a pair of sequences out
+// of order, and an encoding past its type's bound.
 func DecodeFanout[T FanoutWireType](raw []byte) (T, error) {
 	var v T
 	name := reflect.TypeOf(v).Name()
@@ -144,8 +156,9 @@ func EncodeFanout[T FanoutWireType](v T) ([]byte, error) {
 
 // decodeFanoutShape reads raw, an object of shape name, into v, a struct of that type: each field
 // the shape declares by its type, then each group of fields that come together, each group held
-// by its enum field's word, each group held only with its field and each pair of ordered
-// sequences, then each field it does not know into Unknown.
+// by its enum field's word, each group held only with its field, each pair of ordered sequences
+// and each group required unless the value holds one field and lacks another, then each field it
+// does not know into Unknown.
 func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) error {
 	shape := fanoutShapes[name]
 	var members map[string]json.RawMessage
@@ -213,6 +226,19 @@ func decodeFanoutShape(what, name string, raw json.RawMessage, v reflect.Value) 
 		}
 		if v.FieldByName(fanoutGoName(name, pair[0])).Uint() > high.Uint() {
 			return fanoutFail(what, "holds %s above %s", pair[0], pair[1])
+		}
+	}
+	for _, rule := range shape.requiredUnless {
+		held := 0
+		for _, name := range rule.fields {
+			if _, ok := members[name]; ok {
+				held++
+			}
+		}
+		_, holds := members[rule.held]
+		_, lacks := members[rule.lacks]
+		if held != len(rule.fields) && (held != 0 || !holds || lacks) {
+			return fanoutFail(what, "holds some of %s, or none where it lacks %s or holds %s", strings.Join(rule.fields, ", "), rule.held, rule.lacks)
 		}
 	}
 	var unknown FanoutUnknown
@@ -309,7 +335,9 @@ func validFanoutText(field fanoutField, text string) (string, bool) {
 }
 
 // decodeFanoutList reads raw, a list of field's items, into out: a count within field's bounds,
-// each item or each item's by field once, and in ascending order of their bytes when sorted.
+// each item or each item's values of its by fields together once, and in ascending order of their
+// bytes, field by field in by's order, when sorted. The values are joined by a NUL character, which
+// no field a by names holds.
 func decodeFanoutList(what string, field fanoutField, raw json.RawMessage, out reflect.Value) error {
 	var items []json.RawMessage
 	if native.IsJSONNull(raw) || json.Unmarshal(raw, &items) != nil {
@@ -326,18 +354,22 @@ func decodeFanoutList(what string, field fanoutField, raw json.RawMessage, out r
 		if err := decodeFanoutValue(fmt.Sprintf("%s[%d]", what, i), *field.item, item, element); err != nil {
 			return err
 		}
-		key := element
-		if field.by != "" {
-			key = element.FieldByName(fanoutGoName(field.item.shape, field.by))
+		key := element.String()
+		if len(field.by) > 0 {
+			values := make([]string, len(field.by))
+			for j, name := range field.by {
+				values[j] = element.FieldByName(fanoutGoName(field.item.shape, name)).String()
+			}
+			key = strings.Join(values, "\x00")
 		}
-		if seen[key.String()] {
+		if seen[key] {
 			return fanoutFail(what, "names an item twice")
 		}
-		if field.sorted && i > 0 && key.String() <= previous {
+		if field.sorted && i > 0 && key <= previous {
 			return fanoutFail(what, "not each once in ascending order")
 		}
-		seen[key.String()] = true
-		previous = key.String()
+		seen[key] = true
+		previous = key
 	}
 	out.Set(list)
 	return nil

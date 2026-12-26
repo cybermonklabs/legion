@@ -1,0 +1,15 @@
+Control hold-drops-held-copies: the drain starts at the live position, so the held copies and markers are skipped, not written in order.
+It must fail TestAHeldSessionResumesInOrderWhenItsContextResolves:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHeldSessionResumesInOrderWhenItsContextResolves$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -412,6 +412,8 @@
+ 		if !ok {
+ 			return fmt.Errorf("scan: session %s's hold holds no position", sid)
+ 		}
++		// Control hold-drops-held-copies: the drain starts at the live position, skipping the held sources.
++		start.Seq = p.liveThrough() + 1
+ 		core, err := p.core.ForkSession(sid, protocol.Position{StreamID: p.identity, Seq: start.Seq - 1})
+ 		if err != nil {
+ 			return err

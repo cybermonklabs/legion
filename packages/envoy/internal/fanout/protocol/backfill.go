@@ -102,17 +102,17 @@ func (p *Partition) resumeBackfill(read Read) (Result, error) {
 		item := backfillItem{src: src, cls: cls, project: cls.Project}
 		switch {
 		case cls.Class == ClassAgentInput:
-			if cls.Session != key.Session || !p.aboveCut(src) || !p.permits(st, cls.Project, src.Subject) {
+			if cls.Session != key.Session || !p.aboveCut(src) || !p.permits(st, cls.Project, src) {
 				continue
 			}
 		case !backfillFollowed(followed, start, src):
 			continue
 		case cls.Class == ClassTopic:
-			if !p.permits(st, cls.Project, src.Subject) {
+			if !p.permits(st, cls.Project, src) {
 				continue
 			}
 		case cls.Class == ClassDirect || cls.Class == ClassProjectlessDirect:
-			if cls.Session != key.Session || laneRefusal(src, cls) != nil || !p.permits(st, cls.Project, src.Subject) {
+			if cls.Session != key.Session || laneRefusal(src, cls) != nil || !p.permits(st, cls.Project, src) {
 				continue
 			}
 		case cls.Class == ClassGitHub:
@@ -221,6 +221,7 @@ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubD
 	fresh := func(project string) bool {
 		return slices.ContainsFunc(window, func(pass chainPass) bool { return pass.read[project] })
 	}
+	lines := window
 	setAt := src.Seq
 	if len(window) == 0 {
 		// A "no message" proves nothing, so only the first sequence's stored time after the
@@ -233,6 +234,7 @@ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubD
 		}
 		setAt = deciding.src.Seq
 		fresh = func(project string) bool { return deciding.read[project] }
+		lines = []chainPass{deciding}
 	}
 	var set []string
 	key := item.repository.key()
@@ -245,7 +247,7 @@ func (p *Partition) authorityAt(item backfillItem, c chains, read Read) (githubD
 			return notRetained, true, nil
 		}
 	}
-	admitted, reason, marked := p.authorityFor(p.held.context, src, set, fresh)
+	admitted, reason, marked := p.authorityFor(p.held.context, src, set, fresh, newestLineVisibility(lines))
 	return githubDecision{admitted: admitted, reason: reason, marked: marked}, true, nil
 }
 

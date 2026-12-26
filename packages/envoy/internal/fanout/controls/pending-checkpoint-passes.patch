@@ -1,0 +1,25 @@
+Control pending-checkpoint-passes: the checkpoint passes a pending mark's source before EndPending or the batch bound.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1623,7 +1623,8 @@
+ // enqueue queues o behind the decided sources, or, with none unsettled before it, nothing to store
+ // and no pending view holding the checkpoint below it, settles it at once.
+ func (p *Partition) enqueue(o *owed) {
+-	if len(p.queue) == 0 && len(o.writes) == 0 && p.settles(o.src.Seq) {
++	// Control pending-checkpoint-passes: the checkpoint passes a pending mark.
++	if len(p.queue) == 0 && len(o.writes) == 0 {
+ 		p.settled = o.src.Seq
+ 		return
+ 	}
+@@ -1714,7 +1715,7 @@
+ 			break
+ 		}
+ 	}
+-	for len(p.queue) > 0 && p.queue[0].settled() && p.settles(p.queue[0].src.Seq) {
++	for len(p.queue) > 0 && p.queue[0].settled() {
+ 		p.settled = p.queue[0].src.Seq
+ 		p.queue[0] = nil
+ 		p.queue = p.queue[1:]

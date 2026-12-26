@@ -26,12 +26,17 @@ import (
 // last sequence and the second the owner key's revision. A former owner therefore creates no key
 // after a successor's compare-and-set on the owner key, and an existing nonce is reused, never
 // replaced. The owner purges the key, in a state batch the owner key's
-// revision conditions, once a checkpoint it committed reaches the key's settle_seq: the source
-// whose processing owed the re-store has settled then, and no owner writes that copy or marker
-// again. An owner processes its partition's sources in order and advances its checkpoint to each
-// once every write of it is stored, so that source is above the checkpoint in force when the nonce
-// is recorded, and the first checkpoint at or past one above it is one that settled it; settle_seq
-// is the source's own sequence where the write names it, and never below one above that checkpoint.
+// revision conditions, once a checkpoint it committed reaches the key's owning source, which its
+// settle_seq holds: the source whose processing owed the re-store has settled then, and no owner
+// writes that copy or marker again. An owner processes its partition's sources in order and
+// advances its checkpoint to each once every write of it is stored, so the owning source is above
+// the checkpoint in force when the nonce is recorded. The owning source is the source whose
+// processing owes the write, never an older source the write names: the source the arm hands the
+// writer with the write, the registration for each copy and marker of its backfill, and for each
+// write of a rebuild the later of that and the first source past the rebuild's end as far as the
+// rebuild knows it (Recovery), which no commit during the rebuild reaches while the write is still
+// owed. A write that no source owns, as a live owner's retention marker, takes one above the
+// checkpoint in force.
 //
 // The purge marker carries Nats-TTL nonceMarkerTTL, so envoy_fanout, which has no age limit, keeps
 // nothing of a settled key: the marker rolls up the key's subject, so each replica drops the key's
@@ -55,11 +60,11 @@ func noncePrefix(partition uint32) string {
 	return "nonce." + listenerwire.PartitionToken(partition) + "."
 }
 
-// recordedNonce is one nonce key's value: the nonce, and the source sequence a committed checkpoint
-// must reach to settle it.
+// recordedNonce is one nonce key's value: the nonce, and its owning source, which a committed
+// checkpoint must reach to settle it.
 type recordedNonce struct {
-	nonce     string
-	settleSeq uint64
+	nonce  string
+	owning uint64
 }
 
 // heldNonce is the nonce msg, the newest message on a nonce key's subject, holds, and whether it
@@ -72,11 +77,11 @@ func heldNonce(msg bus.SubjectMessage) (recordedNonce, bool, error) {
 	if err != nil {
 		return recordedNonce{}, false, fmt.Errorf("nonce key %s at %d: %w", msg.Subject, msg.Sequence, err)
 	}
-	return recordedNonce{nonce: value.Nonce, settleSeq: value.SettleSeq}, true, nil
+	return recordedNonce{nonce: value.Nonce, owning: value.SettleSeq}, true, nil
 }
 
 // settleFloorLocked is one above the checkpoint in force, the pending one or else the accepted one:
-// the lowest settle_seq a nonce recorded now takes.
+// the owning source of a nonce recorded now for a write that no source owns.
 func (o *Owner) settleFloorLocked() uint64 {
 	if o.pending != nil {
 		return o.pending.sourceSeq + 1
@@ -92,8 +97,8 @@ func (o *Owner) nonceFor(id string) (string, bool) {
 	return n.nonce, ok
 }
 
-// recordNonce records nonce as the nonce of a re-store of id, a copy or marker of the source at
-// source (0 where it names none), by creating its key before it returns, and answers the nonce in
+// recordNonce records nonce as the nonce of a re-store of id, a copy or marker the source at owning
+// owns (0 where no source owns it), by creating its key before it returns, and answers the nonce in
 // force: nonce, or the one a key of id already holds, which another activation of the partition
 // created. Creation goes through the expect-empty guard (bus.CreateIfAbsent), so its batch expects
 // the last sequence envoy_fanout's leader holds on the key, 0 or a purge marker's, and commits only
@@ -102,7 +107,7 @@ func (o *Owner) nonceFor(id string) (string, bool) {
 // owner goes on; a refused batch reads the owner key and stops the owner where another revision
 // holds it. Each attempt reads again, maxAttempts times in all. A stopped owner records nothing
 // and answers its stop.
-func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64) (string, error) {
+func (o *Owner) recordNonce(ctx context.Context, id, nonce string, owning uint64) (string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if stop := o.stopped.Load(); stop != nil {
@@ -112,8 +117,11 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 		return n.nonce, nil
 	}
 	key := NonceKey(o.cfg.Partition, id)
-	record := recordedNonce{nonce: nonce, settleSeq: max(source, o.settleFloorLocked())}
-	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: record.nonce, SettleSeq: record.settleSeq})
+	record := recordedNonce{nonce: nonce, owning: owning}
+	if owning == 0 {
+		record.owning = o.settleFloorLocked()
+	}
+	value, err := listenerwire.EncodeFanout(listenerwire.FanoutNonce{Nonce: record.nonce, SettleSeq: record.owning})
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +180,7 @@ func (o *Owner) noteLiveNoncesLocked() {
 	}
 }
 
-// purgeSettledNoncesLocked purges each nonce key whose settle_seq the accepted checkpoint reaches,
+// purgeSettledNoncesLocked purges each nonce key whose owning source the accepted checkpoint reaches,
 // by a marker that leaves the stream nonceMarkerTTL after it is stored, in state batches of at most
 // maxBatchMessages markers, each message conditional on the owner key's revision as every state
 // batch's is (commitOwnedLocked), and forgets each key it purged. A batch that fails stops the
@@ -184,7 +192,7 @@ func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
 	o.noteLiveNoncesLocked()
 	var settled []string
 	for id, n := range o.nonces {
-		if n.settleSeq <= o.accepted {
+		if n.owning <= o.accepted {
 			settled = append(settled, id)
 		}
 	}

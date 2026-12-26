@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A fan-out rebuild after a restore stores again the registration marker of each registration it
+  decides again that the partition's recovered state already holds, as it stores the marker of a
+  registration it applies: under the marker's copy id, so the restored mailbox stream answers it as
+  a duplicate of a marker the restore kept and stores once a marker the restore lost, before
+  rebuild_complete.
+time: 2026-12-25T08:00:00Z
+custom:
+    Issue: INFRA-8633

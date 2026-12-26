@@ -1,0 +1,18 @@
+Control window-from-held-checkpoint: the checkpoint stays at the activation's value while a held session stands, so decision 30's window counts from it.
+It must fail TestALongHoldDelaysNoOtherSessionsCopiesAfterATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestALongHoldDelaysNoOtherSessionsCopiesAfterATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1000,6 +1000,11 @@ func (p *Partition) CommitStep(ctx context.Context) error {
+ // reached in place, and the first commit after the rebuild carries none.
+ func (p *Partition) commitProgress(ctx context.Context) error {
+ 	through, state := p.checkpointState()
++	if len(p.holds) > 0 && p.committed {
++		// Control window-from-held-checkpoint: the checkpoint stays at the activation's while a
++		// held session stands.
++		return nil
++	}
+ 	identity, mailboxes := p.identity, ""
+ 	if k := p.kept; k != nil {
+ 		through, state, identity, mailboxes = k.through, k.state, k.source, k.mailboxes

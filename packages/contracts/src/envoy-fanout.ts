@@ -76,6 +76,11 @@ export type FanoutDamageStream = (typeof FANOUT_DAMAGE_STREAMS)[number];
 export const FANOUT_CONTEXT_STATUSES = ["registered", "retired", "unknown"] as const;
 export type FanoutContextStatus = (typeof FANOUT_CONTEXT_STATUSES)[number];
 
+/** The writer a context's writer record names: a `drain`, the held session's writes again from its
+ *  hold position, or a `backfill`, a registration's copies of the sources before it. */
+export const FANOUT_WRITER_KINDS = ["drain", "backfill"] as const;
+export type FanoutWriterKind = (typeof FANOUT_WRITER_KINDS)[number];
+
 /**
  * The kinds of marker fan-out writes into a session mailbox: the frame contract's
  * `registration`, `rebuild_complete` and `term` markers, and a `gap` marker of each session gap
@@ -169,9 +174,10 @@ export const FANOUT_LIMITS = {
    *  lists, which the settings refuse past and envoy_fanout's wake-key capacity row is sized with.
    *  A wake for a project outside that list is counted, not kept. */
   wake_projects: 25,
-  /** The restores whose rebuild_complete one rebuild owes (FanoutOpenRebuild): the newest restore
-   *  of each of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES and envoy_fanout's stream. An earlier restore
-   *  on a stream's path owes none: the later one's rebuild takes its place. */
+  /** The restores whose rebuild_complete one rebuild owes (FanoutOpenRebuild), and a held session's
+   *  owed end phase (FanoutContextState): the newest restore of each of ENVOY_NOTIFICATIONS,
+   *  ENVOY_MAILBOXES and envoy_fanout's stream. An earlier restore on a stream's path owes none:
+   *  the later one's rebuild takes its place. */
   rebuild_restores: 3,
   /** The gap markers one rebuild owes before any later copy (FanoutOpenRebuild): at most a
    *  stream_replaced marker for each of ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS and a retention
@@ -201,7 +207,7 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  * - FanoutCheckpoint: eleven stream identities of STREAM_ID_MAX_BYTES each (the source, the
  *   mailboxes, the cut, the applied pass's two, the lowest held source, the first unlinked
  *   position, the first withheld source, both readers' buckets and the cursor's head source),
- *   thirteen sequences, a last pass time, a start wait time, the cursor's longest phase
+ *   fourteen sequences, a last pass time, a start wait time, the cursor's longest phase
  *   `rebuild_complete`, a mailbox hash of 64 characters and a recovery id of
  *   FANOUT_LIMITS.recovery_id_bytes bytes each one JSON writes as two; and an open rebuild at its
  *   longest: a stream identity, three sequences, its cursor's phase `rebuild_complete` and mailbox
@@ -214,11 +220,16 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
  *   STREAM_ID_MAX_BYTES and sequence, each at its longest (a `drain` with its session hash of 64
  *   characters is shorter).
  * - FanoutContextState: the status `unknown` with the change whose record ends a start's unknown
- *   state (`unknown_until`), a change id, a cut, a retirement sequence, a
- *   revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics accepted and
- *   as many followed topic digests of 64 characters each, a presence time and an absence clock. It
- *   holds digests, never a topic's text or the authority's bytes, which an owner reads again from
- *   `envoy_context_records`.
+ *   state (`unknown_until`), a change id, a cut, its registration marker's stream identity and
+ *   registration origin of STREAM_ID_MAX_BYTES each and registration revision, a retirement
+ *   sequence, a revision, an epoch and a count of authority parts, FANOUT_LIMITS.context_topics
+ *   accepted and as many followed topic digests of 64 characters each, a presence time, an absence
+ *   clock, a hold position of a stream identity of STREAM_ID_MAX_BYTES and a sequence with its
+ *   hold time, an owed end phase of a stream identity of STREAM_ID_MAX_BYTES, a sequence and
+ *   FANOUT_LIMITS.rebuild_restores recovery ids of FANOUT_LIMITS.recovery_id_bytes bytes each one
+ *   JSON writes as two, and a writer record of the kind `backfill`, two stream identities of
+ *   STREAM_ID_MAX_BYTES, three sequences and a settled time. It holds digests, never a topic's
+ *   text or the authority's bytes, which an owner reads again from `envoy_context_records`.
  * - FanoutWake: a session id of ENVOY_NATIVE_SESSION_ID_MAX_BYTES, a stream identity of
  *   STREAM_ID_MAX_BYTES and FANOUT_LIMITS.wake_projects owed wakes, each a project key of
  *   PROJECT_KEY_MAX_BYTES, the kind `followed_topic` and a sequence. It stays within the 4,099 value
@@ -227,9 +238,9 @@ export const FANOUT_HOLDER_PATTERN = new RegExp(
 export const FANOUT_OWNER_MAX_BYTES = 587;
 export const FANOUT_FENCE_MAX_BYTES = 339;
 export const FANOUT_LIVENESS_MAX_BYTES = 290;
-export const FANOUT_CHECKPOINT_MAX_BYTES = 4471;
+export const FANOUT_CHECKPOINT_MAX_BYTES = 4510;
 export const FANOUT_NONCE_MAX_BYTES = 439;
-export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34653;
+export const FANOUT_CONTEXT_STATE_MAX_BYTES = 37086;
 export const FANOUT_WAKE_MAX_BYTES = 3990;
 
 /**
@@ -278,14 +289,15 @@ export type FanoutFieldType =
   /** An object of another shape of FANOUT_SHAPES, by its name. */
   | { readonly of: "object"; readonly shape: string }
   /** A list of minItems to maxItems items (no count of its own without maxItems), each its value
-   *  once, or each `by` field once, and in ascending order of their UTF-8 bytes when sorted. */
+   *  once, or each object item's values of the `by` fields once together, and in ascending order of
+   *  their UTF-8 bytes, field by field in `by`'s order, when sorted. */
   | {
       readonly of: "list";
       readonly item: FanoutFieldType;
       readonly minItems: number;
       readonly maxItems?: number;
       readonly sorted?: true;
-      readonly by?: string;
+      readonly by?: readonly string[];
     };
 
 /** One field: its JSON name, its Go name, its type, whether it may be absent, and what it holds. */
@@ -317,6 +329,9 @@ export interface FanoutShape {
   /** Pairs of sequence fields, the first required, a value holds with the first at most the second
    *  where it holds the second. */
   readonly ordered?: readonly (readonly [string, string])[];
+  /** Groups of optional fields a value holds all of, or none of only where it holds the field
+   *  `held` and lacks the field `lacks`. */
+  readonly requiredUnless?: readonly FanoutRequiredUnless[];
   readonly doc: string;
   readonly fields: readonly FanoutField[];
 }
@@ -342,6 +357,14 @@ export interface FanoutOnlyWhen {
   readonly fields: readonly string[];
 }
 
+/** A group of optional fields a value holds all of, or none of where it holds one field and lacks
+ *  another (FanoutShape). */
+export interface FanoutRequiredUnless {
+  readonly held: string;
+  readonly lacks: string;
+  readonly fields: readonly string[];
+}
+
 /** The closed lists a field may name, by the name the codecs and the generator read. */
 export type FanoutClosedListName =
   | "phase"
@@ -352,7 +375,8 @@ export type FanoutClosedListName =
   | "rebuild_gap_kind"
   | "cursor_phase"
   | "project_visibility"
-  | "nonce_writer";
+  | "nonce_writer"
+  | "writer_kind";
 
 /** The words of each closed list a field names. */
 export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]> = {
@@ -365,6 +389,7 @@ export const FANOUT_CLOSED_LISTS: Record<FanoutClosedListName, readonly string[]
   cursor_phase: FANOUT_CURSOR_PHASES,
   project_visibility: PROJECT_VISIBILITIES,
   nonce_writer: FANOUT_NONCE_WRITERS,
+  writer_kind: FANOUT_WRITER_KINDS,
 };
 
 const seq = (min: 0 | 1): FanoutFieldType => ({ of: "seq", min });
@@ -512,6 +537,13 @@ export const FANOUT_SHAPES = {
         type: seq(1),
         optional: true,
         doc: "The coverage position of the partition's copy pieces: the highest acknowledged copy sequence in ENVOY_MAILBOXES under mailbox_stream_id; absent before any.",
+      },
+      {
+        name: "open_copy_floor_seq",
+        go: "OpenCopyFloorSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The lowest sequence in ENVOY_MAILBOXES under mailbox_stream_id of a copy that a writer still open has stored, a held session's drain, a backfill or a rebuild: set in the first batch after such a writer stores its first copy, kept by the next owner, and absent once the batch that settles the last such writer commits.",
       },
       {
         name: "recovery_id",
@@ -775,9 +807,9 @@ export const FANOUT_SHAPES = {
           item: { of: "object", shape: "FanoutRebuildGap" },
           minItems: 0,
           maxItems: FANOUT_LIMITS.rebuild_gaps,
-          by: "stream_id",
+          by: ["kind", "stream_id"],
         },
-        doc: "Each gap marker the rebuild owes before any later copy, in the order it stores them, each stream identity once, at most FanoutRebuildGapsMax.",
+        doc: "Each gap marker the rebuild owes before any later copy, in the order it stores them, each kind of gap once for each stream identity, at most FanoutRebuildGapsMax.",
       },
     ],
   },
@@ -887,19 +919,41 @@ export const FANOUT_SHAPES = {
   FanoutContextState: {
     kind: "record",
     onlyWhen: [{ field: "status", word: "unknown", fields: ["unknown_until"] }],
-    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the revision and epoch of the newest head read, and the context's absence clock. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, and no follow history.",
+    together: [
+      ["cut_stream_id", "registration_origin", "registration_revision"],
+      ["hold_stream_id", "hold_seq"],
+      ["rebuild_end_stream_id", "rebuild_end_seq", "rebuild_end_recovery_ids"],
+      [
+        "writer_kind",
+        "writer_stream_id",
+        "writer_start_seq",
+        "writer_mailbox_stream_id",
+        "writer_first_seq",
+        "writer_last_seq",
+      ],
+    ],
+    requiredUnless: [
+      {
+        held: "hold_seq",
+        lacks: "cut",
+        fields: ["status", "change", "revision", "epoch", "parts"],
+      },
+    ],
+    doc: "The value of envoy_fanout's key context.<partition>.<sid>.<ctx>, or the router's private key routing.router.<sid>.<ctx>: the head in force of the context's head key in envoy_context_records at the writer's checkpoint (the change in force, the registration's cut, the retirement in force, the digests of the accepted and followed topics and the number of authority parts), the position and identity the registration's marker names, the revision and epoch of the newest head read, the context's absence clock, the hold position of a session hold that this context began, the end phase of a rebuild that its held session still owes, and the range the context's last drain or backfill wrote into its mailbox. A held, unread value, of a context whose head at its hold position the owner could not read, holds its hold position and none of status, change, cut, revision, epoch and parts. It holds digests and a count, never a topic's text or the authority's bytes, which the reader loads from envoy_context_records, no follow history and no hold cause, which an owner derives again at each activation.",
     fields: [
       {
         name: "status",
         go: "Status",
         type: { of: "enum", list: "context_status" },
-        doc: "What the head in force says of the context.",
+        optional: true,
+        doc: "What the head in force says of the context; absent only from a held, unread value.",
       },
       {
         name: "change",
         go: "Change",
         type: { of: "random_id" },
-        doc: "The id of the change in force: a later head whose newest change is this one (a confirmation, a collection record, or the same head a restore stores again) takes no effect.",
+        optional: true,
+        doc: "The id of the change in force: a later head whose newest change is this one (a confirmation, a collection record, or the same head a restore stores again) takes no effect. Absent only from a held, unread value.",
       },
       {
         name: "unknown_until",
@@ -912,7 +966,29 @@ export const FANOUT_SHAPES = {
         name: "cut",
         go: "Cut",
         type: seq(1),
-        doc: "The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at which its commit's sourced head landed.",
+        optional: true,
+        doc: "The registration in force's cut, its registration_seq: the sequence in ENVOY_NOTIFICATIONS at which its commit's sourced head landed. Absent from a held value whose head the owner has not put in force: the head at the hold position, which it could not resolve, whose status, change, revision, epoch, parts and topics the value then holds, or none of them where the owner could not read that head (a held, unread value).",
+      },
+      {
+        name: "cut_stream_id",
+        go: "CutStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS that cut is a sequence of, in the partition's chain of recovery records: the identity whose registration stream the resolved pair names, or the registration record's own where the resolver gave no pair. With cut it is the position the registration's marker names: the cut always equals that marker's sequence, since a head that moves the cut of a registered context owes a marker at the new pair. Present, with registration_origin and registration_revision, only while the context is registered and its owner knows that marker exactly: from the marker the registration owed, or from a later head that carries the registration's identity revision and resolved pair. A value written before these fields lacks all three, as does a registered context whose first head an owner read lacked either, and a held value with no cut.",
+      },
+      {
+        name: "registration_origin",
+        go: "RegistrationOrigin",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The origin of the registration in force's identity (listenerwire.CatchupHeadIdentity), which the registration's marker id derives from.",
+      },
+      {
+        name: "registration_revision",
+        go: "RegistrationRevision",
+        type: seq(1),
+        optional: true,
+        doc: "The revision of the registration in force's identity, its commit's first record's head-key revision where the head names none: with registration_origin, cut_stream_id and cut, what a rebuild needs to store the registration's marker again without the registration's record.",
       },
       {
         name: "retired_seq",
@@ -925,19 +1001,22 @@ export const FANOUT_SHAPES = {
         name: "revision",
         go: "Revision",
         type: seq(1),
-        doc: "The head key's revision that the newest head the owner read holds, which a retirement request names.",
+        optional: true,
+        doc: "The head key's revision that the newest head the owner read holds, which a retirement request names; absent only from a held, unread value.",
       },
       {
         name: "epoch",
         go: "Epoch",
         type: seq(1),
-        doc: "The epoch of the bucket's source that stored that head: a head of an earlier epoch is a record from before that restore.",
+        optional: true,
+        doc: "The epoch of the bucket's source that stored that head: a head of an earlier epoch is a record from before that restore. Absent only from a held, unread value.",
       },
       {
         name: "parts",
         go: "Parts",
         type: seq(1),
-        doc: "The number of the context's authority parts, <ckey>.authority.<n> for each n below it, whose concatenation hashes to ctx and holds the context's scope, read_only and projects.",
+        optional: true,
+        doc: "The number of the context's authority parts, <ckey>.authority.<n> for each n below it, whose concatenation hashes to ctx and holds the context's scope, read_only and projects; absent only from a held, unread value.",
       },
       {
         name: "accepted",
@@ -976,6 +1055,102 @@ export const FANOUT_SHAPES = {
         type: seq(0),
         doc: "The absence clock: milliseconds of stream time the session has been absent while an owner was active, paused across owner outages; at 72 hours the owner requests the context's retirement.",
       },
+      {
+        name: "hold_stream_id",
+        go: "HoldStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS that hold_seq is a sequence of; absent, with hold_seq, while this context began no hold of its session that is still stored.",
+      },
+      {
+        name: "hold_seq",
+        go: "HoldSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The context's hold position: the earliest source of its session that the hold this context began holds back, or the stream's first retained source once retention passed it and its retention gap is written. The session's copies and markers are written again from the lowest such position of its contexts, in order, when the hold ends; the owner writes it in the checkpoint batch that first passes it and removes it only in the checkpoint batch stored after the hold's drain has caught up and every source the drain read has settled.",
+      },
+      {
+        name: "hold_at",
+        go: "HoldAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "When the hold this context began started: the earliest start of its causes on this context, kept across restarts and takeovers until the hold position is removed.",
+      },
+      {
+        name: "rebuild_end_stream_id",
+        go: "RebuildEndStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS that rebuild_end_seq is a sequence of.",
+      },
+      {
+        name: "rebuild_end_seq",
+        go: "RebuildEndSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The restore boundary of a rebuild whose end phase this context's held session still owes. Its release writes, in source order, the held copies up to the boundary, the registration marker that cut_stream_id, cut, registration_origin and registration_revision name, which the core does not change while the session is held, a rebuild_complete marker of each of rebuild_end_recovery_ids in their order, then the later copies. Present, with rebuild_end_stream_id and rebuild_end_recovery_ids, only while the end phase is owed: the batch that records the stored rebuild_complete markers removes it, a later restore's rebuild moves it to its own boundary, and its absence owes nothing.",
+      },
+      {
+        name: "rebuild_end_recovery_ids",
+        go: "RebuildEndRecoveryIDs",
+        type: {
+          of: "list",
+          item: { of: "text", maxBytes: FANOUT_LIMITS.recovery_id_bytes },
+          minItems: 1,
+          maxItems: FANOUT_LIMITS.rebuild_restores,
+        },
+        optional: true,
+        doc: "The recovery id of each restore whose rebuild_complete marker the owed end phase writes, the newest of each restored stream's chain, as a mailbox not held gets them: each once, in the order the rebuild stores them, at most FanoutRebuildRestoresMax. A later restore of a stream replaces its chain's id, and a restore of another stream adds its own.",
+      },
+      {
+        name: "writer_kind",
+        go: "WriterKind",
+        type: { of: "enum", list: "writer_kind" },
+        optional: true,
+        doc: "The writer whose range the record names: drain, the session's writes again from its hold position, or backfill, the registration's copies of the sources before it. Absent, with the rest of the record, before such a writer stored a write into this context's mailbox, and once a key written 96 hours after the writer settled drops it.",
+      },
+      {
+        name: "writer_stream_id",
+        go: "WriterStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_NOTIFICATIONS that writer_start_seq is a sequence of.",
+      },
+      {
+        name: "writer_start_seq",
+        go: "WriterStartSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The source the writer started from: a drain's hold position, or the backfill's registration. A recovery decides this context alone again from it.",
+      },
+      {
+        name: "writer_mailbox_stream_id",
+        go: "WriterMailboxStreamID",
+        type: { of: "stream_id" },
+        optional: true,
+        doc: "The identity of ENVOY_MAILBOXES that writer_first_seq and writer_last_seq are sequences of.",
+      },
+      {
+        name: "writer_first_seq",
+        go: "WriterFirstSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The first acknowledged sequence in ENVOY_MAILBOXES of a write of the writer into this context's mailbox: a recovery reads this context's kept copies from it.",
+      },
+      {
+        name: "writer_last_seq",
+        go: "WriterLastSeq",
+        type: seq(1),
+        optional: true,
+        doc: "The last acknowledged sequence in ENVOY_MAILBOXES of a write of the writer into this context's mailbox: a restore whose restored_through is below it lost a write of the writer.",
+      },
+      {
+        name: "writer_settled_at",
+        go: "WriterSettledAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "When the batch that settled the writer committed, by the owner's clock; absent while the writer is open. A key the owner writes 96 hours after it drops the record.",
+      },
     ],
   },
   FanoutAuthorityState: {
@@ -983,9 +1158,10 @@ export const FANOUT_SHAPES = {
     maxBytes: FANOUT_AUTHORITY_STATE_MAX_BYTES,
     together: [
       ["pass_seq", "pass_at"],
-      ["pass_visibility", "pass_visibility_revision"],
+      ["pass_visibility", "pass_visibility_revision", "pass_visibility_at"],
+      ["floor_visibility", "floor_revision"],
     ],
-    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force and its last successful pass, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
+    doc: "The value of envoy_fanout's key authority.<partition>.<project>: one project's repository keys in force, its last successful pass and its visibility in force, as the partition's owner read them from the authority change and pass records at its own source position, so each partition's state matches its own checkpoint, and, on partition 0, the project's visibility floor, which its authority writer stores before the pass record that carries the line and which no restore of ENVOY_NOTIFICATIONS rolls back. It holds no other project's set. Its encoding is at most FanoutAuthorityStateMaxBytes, which bounds its keys, and the encoder refuses a longer one.",
     fields: [
       {
         name: "project",
@@ -1018,7 +1194,7 @@ export const FANOUT_SHAPES = {
         go: "PassVisibility",
         type: { of: "enum", list: "project_visibility" },
         optional: true,
-        doc: "The project's visibility in force for this partition: the visibility of the newest trusted pass line for the project that the partition read; absent where that line carries none. Not partition 0's floor.",
+        doc: "The project's visibility in force for this partition: the visibility of the newest trusted pass line for the project that the partition read, whatever that line's read of the project's repositories; absent where that line carries none, and after a pass under new identities of ENVOY_NOTIFICATIONS or ENVOY_CONTROL. Not partition 0's floor.",
       },
       {
         name: "pass_visibility_revision",
@@ -1026,6 +1202,34 @@ export const FANOUT_SHAPES = {
         type: seq(0),
         optional: true,
         doc: "The visibility_revision of that pass line, which only rises; present exactly where pass_visibility is.",
+      },
+      {
+        name: "pass_visibility_at",
+        go: "PassVisibilityAt",
+        type: { of: "time" },
+        optional: true,
+        doc: "The covered time (covered_at) of that pass line's record, from which the visibility holds for the freshness window; present exactly where pass_visibility is. pass_at serves only a line that read the project's repositories.",
+      },
+      {
+        name: "floor_visibility",
+        go: "FloorVisibility",
+        type: { of: "enum", list: "project_visibility" },
+        optional: true,
+        doc: "On partition 0, the visibility of the highest line of the project the authority writer wrote in a pass record, with floor_revision; absent before any.",
+      },
+      {
+        name: "floor_revision",
+        go: "FloorRevision",
+        type: seq(0),
+        optional: true,
+        doc: "That line's visibility_revision: no line the writer writes later is below it.",
+      },
+      {
+        name: "emptied_revision",
+        go: "EmptiedRevision",
+        type: seq(0),
+        optional: true,
+        doc: "The revision of the public line the writer empties while Dispatch answers the project private or closing below it: the writer's lines name no visibility until Dispatch answers at or above it. Absent while no line is emptied.",
       },
     ],
   },
@@ -1059,7 +1263,7 @@ export const FANOUT_SHAPES = {
           minItems: 1,
           maxItems: FANOUT_LIMITS.wake_projects,
           sorted: true,
-          by: "project",
+          by: ["project"],
         },
         doc: "Each wake owed, one for each project, in ascending order of the projects, at most FanoutWakeProjectsMax.",
       },
@@ -1144,6 +1348,7 @@ export interface FanoutCheckpoint extends Kept {
   readonly source_seq: number;
   readonly mailbox_stream_id: string;
   readonly covered_copy_seq?: number;
+  readonly open_copy_floor_seq?: number;
   readonly recovery_id?: string;
   readonly restored_through?: number;
   readonly cut_stream_id?: string;
@@ -1204,18 +1409,34 @@ export interface FanoutNonce extends Kept {
 }
 
 export interface FanoutContextState extends Kept {
-  readonly status: FanoutContextStatus;
-  readonly change: string;
+  readonly status?: FanoutContextStatus;
+  readonly change?: string;
   readonly unknown_until?: string;
-  readonly cut: number;
+  readonly cut?: number;
+  readonly cut_stream_id?: string;
+  readonly registration_origin?: string;
+  readonly registration_revision?: number;
   readonly retired_seq?: number;
-  readonly revision: number;
-  readonly epoch: number;
-  readonly parts: number;
+  readonly revision?: number;
+  readonly epoch?: number;
+  readonly parts?: number;
   readonly accepted: readonly string[];
   readonly follows: readonly string[];
   readonly presence_at?: string;
   readonly absence_ms: number;
+  readonly hold_stream_id?: string;
+  readonly hold_seq?: number;
+  readonly hold_at?: string;
+  readonly rebuild_end_stream_id?: string;
+  readonly rebuild_end_seq?: number;
+  readonly rebuild_end_recovery_ids?: readonly string[];
+  readonly writer_kind?: FanoutWriterKind;
+  readonly writer_stream_id?: string;
+  readonly writer_start_seq?: number;
+  readonly writer_mailbox_stream_id?: string;
+  readonly writer_first_seq?: number;
+  readonly writer_last_seq?: number;
+  readonly writer_settled_at?: string;
 }
 
 export interface FanoutAuthorityState extends Kept {
@@ -1225,6 +1446,10 @@ export interface FanoutAuthorityState extends Kept {
   readonly pass_at?: string;
   readonly pass_visibility?: (typeof PROJECT_VISIBILITIES)[number];
   readonly pass_visibility_revision?: number;
+  readonly pass_visibility_at?: string;
+  readonly floor_visibility?: (typeof PROJECT_VISIBILITIES)[number];
+  readonly floor_revision?: number;
+  readonly emptied_revision?: number;
 }
 
 export interface FanoutLiveness extends Kept {
@@ -1462,8 +1687,11 @@ function decodeValue(what: string, type: FanoutFieldType, raw: string): unknown 
       fail(what, `not a list of ${type.minItems} to ${max} items`);
     }
     const values = items.map((item, i) => decodeValue(`${what}[${i}]`, type.item, item));
+    const by = type.by;
     const keys = values.map((value) =>
-      type.by === undefined ? (value as string) : ((value as Fields)[type.by] as string)
+      by === undefined
+        ? (value as string)
+        : by.map((name) => (value as Fields)[name] as string).join("\u0000")
     );
     for (let i = 1; i < keys.length; i++) {
       if (type.sorted && compareUTF8(keys[i - 1] as string, keys[i] as string) >= 0) {
@@ -1562,6 +1790,16 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
       fail(what, `holds ${low} above ${high}`);
     }
   }
+  for (const rule of shape.requiredUnless ?? []) {
+    const held = rule.fields.filter((name) => name in out).length;
+    const mayLack = rule.held in out && !(rule.lacks in out);
+    if (held !== rule.fields.length && (held !== 0 || !mayLack)) {
+      fail(
+        what,
+        `holds some of ${rule.fields.join(", ")}, or none where it lacks ${rule.held} or holds ${rule.lacks}`
+      );
+    }
+  }
   const known = new Set(shape.fields.map((field) => field.name));
   const unknown: Record<string, string> = {};
   for (const [name, value] of members) {
@@ -1577,7 +1815,9 @@ function decodeShape(what: string, shapeName: string, raw: string): Fields {
  * field, a value past its bound, some but not all of a group of fields that come together, a group
  * of fields held where its enum field does not hold its word or lacking where it does, a field held
  * without the field it is held only with, a field held where its enum field does not hold the word
- * it is held only with, a pair of sequences out of order, and an encoding past its type's bound.
+ * it is held only with, a group of fields lacking in part, or lacking whole where the value does
+ * not hold the one field and lack the other that allow it, a pair of sequences out of order, and
+ * an encoding past its type's bound.
  */
 export function decodeFanout<K extends FanoutWireTypeName>(
   type: K,

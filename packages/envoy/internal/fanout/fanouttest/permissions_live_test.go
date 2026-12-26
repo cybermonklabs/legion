@@ -28,7 +28,10 @@ import (
 // literally, while its account's import of that part is lane-wide; on a context's head subject in
 // ENVOY_NOTIFICATIONS, on a context's authority part in envoy_context_records and on a key deeper
 // than a head key there, h.<sid>.<ctx>.x; a delete of a message of ENVOY_NOTIFICATIONS; and its
-// reads of envoy_transfers, a subscription to the bucket's keys and a direct get of one.
+// reads of envoy_transfers, a subscription to the bucket's keys and a direct get of one. The server
+// admits the user's subscription to the move-back endpoint, listenerwire.MoveBackSubject, in its
+// queue group, listenerwire.MoveBackQueue, and its publish of an answer under _R_., where
+// nats-server sends the reply of a request that crossed an account's import.
 // JetStream stores the user's put of a head key, h.<sid>.<ctx>, and of the sync key, h.sync, in
 // envoy_context_records, and a project's wake on the project's public lane and on its private
 // one, each crossing from fan-out's serving account into the Notifications account through the
@@ -88,6 +91,16 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 		sent = append(sent, subject)
 	}
 	requireSubscriptionRefused(t, conn, "$KV."+native.TransfersBucket+".>")
+	if _, err := conn.QueueSubscribeSync(listenerwire.MoveBackSubject, listenerwire.MoveBackQueue); err != nil {
+		t.Fatalf("send the subscription to %s in %s: %v", listenerwire.MoveBackSubject, listenerwire.MoveBackQueue, err)
+	}
+	requireAdmitted(t, conn, "Subscription to", listenerwire.MoveBackSubject)
+	const answer = "_R_.moveback.answer"
+	if err := conn.Publish(answer, []byte("{}")); err != nil {
+		t.Fatalf("send the publish on %s: %v", answer, err)
+	}
+	requireAdmitted(t, conn, "Publish to", answer)
+	sent = append(sent, answer)
 
 	public, err := listenerwire.ProjectWakeSubject("INFRA", false)
 	if err != nil {
@@ -165,6 +178,16 @@ func requireRefusal(t *testing.T, conn *natsgo.Conn, kind, subject string) {
 	}
 	if err := conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), kind+` "`+subject+`"`) {
 		t.Fatalf("after the %s %s the connection's last error is %v, want the server's permissions violation for it", kind, subject, err)
+	}
+}
+
+func requireAdmitted(t *testing.T, conn *natsgo.Conn, kind, subject string) {
+	t.Helper()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush after the %s %s: %v", kind, subject, err)
+	}
+	if err := conn.LastError(); err != nil && strings.Contains(err.Error(), kind+` "`+subject+`"`) {
+		t.Fatalf("the server refused the %s %s: %v", kind, subject, err)
 	}
 }
 

@@ -4,7 +4,23 @@
 // never creates, then runs the scan arm (internal/fanout/scan), which contends for each partition of
 // the partition count that no live owner holds and runs each it acquires. Health reports where the
 // replica is, Handler serves that report on /healthz and /readyz with the service's metrics on
-// /metrics, and Drain ends it.
+// /metrics, and Drain ends it. Each of its hooks (RegisterStandingMark, RegisterMoveBack,
+// RegisterRetireEnd and RegisterBatchBoundReached) is registered once per replica, before the arm
+// runs, so no partition runs on a built-in answer the registration replaces: a second
+// registration, or one after that, fails the service's start or stops it, and never replaces a
+// hook a partition runs with.
+//
+// The move-back endpoint is the handler registered on RegisterMoveBack, served on
+// listenerwire.MoveBackSubject in listenerwire.MoveBackQueue; with none registered, the replica
+// subscribes no such subject. A replica subscribes it once it has read its stores and frozen its
+// hooks, the hub check running before this subscription, and before it reports healthy, and drops
+// the subscription when its run ends, at Drain or where the arm stopped on its own, so a replica
+// that does not serve answers nothing. It passes the handler, with the arm as its MoveOps
+// (scan.Arm.Retire), only a request whose raw header block listenerwire.CheckMoveBackSender
+// accepts, that block's length being Msg.Size() less the subject, the reply and the payload, since
+// nats.go keeps no raw block on a core subscription; it answers any other request empty, with
+// nothing done, since a CLIENTS client's answer aimed at the subject also reaches it as a request.
+// A handler that fails, and a request handled once the run has ended, get no answer.
 package service
 
 import (
@@ -20,8 +36,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
@@ -59,6 +75,12 @@ type Options struct {
 	// AuthorityRewriteEvery the longest a key's sets in force go without a record,
 	// protocol.AuthorityRewriteInterval, 24 hours.
 	AuthorityPassEvery, AuthorityRewriteEvery time.Duration
+	// Clock, which only a test sets, is the clock every owner's intervals run on; nil is the wall
+	// clock.
+	Clock clock.Clock
+	// HoldHooks, which only a test sets, are each owner's test seams of its session holds
+	// (scan.HoldHooks).
+	HoldHooks scan.HoldHooks
 }
 
 // check refuses options the service cannot run with, naming what is wrong: settings outside their
@@ -103,13 +125,13 @@ var omit func(subject string, seq uint64) bool
 
 // armConfig is the scan arm's configuration of o: the settings' partition count, holder, Batch,
 // context cap, agent-input cut and publisher-source check, judging by the contracts' lane table
-// (native.PublisherSourceAllowed); the contracts' scope predicate with the private projects
-// bucket's visibility; partition 0's authority writer reading the settings' projects from Cipher
-// and each project's visibility from Dispatch's membership answer, as the projected token each
-// token file holds; o's times; the pinned connection; the guard's unreadable subjects counted on
-// unreadable; each owner's landing waits set on landingWait; and the omitted-source fault's hook,
-// omit.
-func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadable *metrics.Counter, landingWait *metrics.FixedGauge) scan.Config {
+// (native.PublisherSourceAllowed); the contracts' scope predicate, which the core asks with each
+// project's visibility from the pass records; partition 0's authority writer reading the settings'
+// projects from Cipher and each project's visibility from Dispatch's membership answer, as the
+// projected token each token file holds; o's times; the pinned connection; the guard's unreadable
+// subjects counted on unreadable; each owner's landing waits set on landingWait; the omitted-source
+// fault's hook, omit; and the replica's hooks, h.
+func (o Options) armConfig(logger *slog.Logger, unreadable *metrics.Counter, landingWait *metrics.FixedGauge, h *hooks) scan.Config {
 	v := o.Settings
 	return scan.Config{
 		Partitions:             v.Partitions,
@@ -118,7 +140,6 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		TTL:                    o.CopyTTL,
 		Batch:                  v.Batch,
 		ScopePermits:           native.ScopePermits,
-		Visibility:             &privateProjects{js: js},
 		SourceCheck:            v.SourceCheck,
 		PublisherSourceAllowed: native.PublisherSourceAllowed,
 		AgentInputAfter:        v.AgentInputAfter,
@@ -134,11 +155,15 @@ func (o Options) armConfig(js jetstream.JetStream, logger *slog.Logger, unreadab
 		LivenessEvery:     o.LivenessEvery,
 		FenceRefreshEvery: o.FenceRefreshEvery,
 		ContendEvery:      o.ContendEvery,
+		Clock:             o.Clock,
 		Logger:            logger,
 		Pinned:            o.Pinned,
 		Unreadable:        unreadable,
 		LandingWait:       landingWait,
 		Omit:              omit,
+		HoldHooks:         o.HoldHooks,
+		RetireEnd:         h.retire,
+		BatchBoundReached: h.batchBoundReached,
 	}
 }
 
@@ -180,7 +205,9 @@ type Service struct {
 	health   listenerwire.Health
 	draining bool
 	// err is why the arm stopped on its own, nil while it runs or once it ended at the drain.
-	err error
+	err     error
+	hooks   hooks
+	failRun context.CancelCauseFunc
 }
 
 // Run starts the service on conn, the replica's storage connection as fan-out's storage user
@@ -189,29 +216,29 @@ type Service struct {
 // runs the scan arm until Drain. It refuses options it cannot run with (Options.check), and runs
 // with the guard's unreadable subjects exported at 0 for each stream fan-out guards
 // (store.RegisterUnreadableSeries) from its start, and envoy_fanout_landing_wait_seconds at 0 for
-// each partition of the settings and each wait (landingWaitGauge).
+// each partition of the settings and each wait (landingWaitGauge). Its hooks (RegisterStandingMark,
+// RegisterMoveBack, RegisterRetireEnd, RegisterBatchBoundReached) register between Run's return and
+// the arm's run: a registration that fails stops the service, which Err then names.
 func Run(conn *nats.Conn, opts Options) (*Service, error) {
 	if err := opts.check(); err != nil {
 		return nil, err
 	}
 	logger := cmp.Or(opts.Logger, slog.Default())
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return nil, fmt.Errorf("service: open JetStream: %w", err)
-	}
 	registry := metrics.New()
 	unreadable := bus.RegisterUnreadableSubjects(registry)
 	store.RegisterUnreadableSeries(unreadable)
-	arm, err := scan.New(conn, opts.armConfig(js, logger, unreadable, landingWaitGauge(registry, opts.Settings.Partitions)))
-	if err != nil {
-		return nil, err
-	}
 	s := &Service{
-		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger, arm: arm,
+		conn: conn, client: &bus.Client{Conn: conn}, pinned: opts.Pinned, settings: opts.Settings, log: logger,
 		registry: registry, stop: make(chan struct{}), done: make(chan struct{}),
 		health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the fan-out service has not read its stores yet"},
 	}
-	ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+	var err error
+	if s.arm, err = scan.New(conn, opts.armConfig(logger, unreadable, landingWaitGauge(registry, opts.Settings.Partitions), &s.hooks)); err != nil {
+		return nil, err
+	}
+	stopped, cancel := serviceboot.FromStop(context.Background(), s.stop)
+	ctx, failRun := context.WithCancelCause(stopped)
+	s.failRun = failRun
 	go func() {
 		defer close(s.done)
 		defer cancel()
@@ -222,13 +249,10 @@ func Run(conn *nats.Conn, opts Options) (*Service, error) {
 
 // run reads the stores, then runs the arm until ctx ends, reporting each step in health.
 func (s *Service) run(ctx context.Context) {
-	if err := s.awaitStores(ctx); err != nil {
-		return
-	}
-	s.report(listenerwire.HealthHealthy, "")
-	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
-	err := s.arm.Run(ctx)
-	if ctx.Err() != nil {
+	err := s.serve(ctx)
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		err = cause
+	} else if ctx.Err() != nil {
 		return
 	}
 	if err == nil {
@@ -239,6 +263,25 @@ func (s *Service) run(ctx context.Context) {
 	s.health = listenerwire.Health{Status: listenerwire.HealthUnhealthy, Error: err.Error()}
 	s.mu.Unlock()
 	s.log.Error("fan-out's arm stopped", "error", err)
+}
+
+func (s *Service) serve(ctx context.Context) error {
+	if err := s.awaitStores(ctx); err != nil {
+		return err
+	}
+	if err := s.hooks.freeze(); err != nil {
+		return err
+	}
+	moveBack, err := s.subscribeMoveBack(ctx)
+	if err != nil {
+		return err
+	}
+	if moveBack != nil {
+		defer func() { _ = moveBack.Unsubscribe() }()
+	}
+	s.report(listenerwire.HealthHealthy, "")
+	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
+	return s.arm.Run(ctx)
 }
 
 // storeRead is one store the service reads before it runs the arm: how Health names it, and its

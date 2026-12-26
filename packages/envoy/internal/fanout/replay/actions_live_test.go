@@ -51,6 +51,7 @@ var actions = map[string]row{
 	"installMailboxFence": {apply: (*replay).installMailboxFence},
 	"activate":            {apply: (*replay).activate},
 	"rebuildStep":         {apply: (*replay).rebuildStep},
+	"rebuildCommit":       {apply: (*replay).rebuildCommit},
 	"writerCopy":          {apply: (*replay).writerCopy},
 	"writerPass":          {apply: (*replay).writerPass},
 	// The clients. A heartbeat or a connection of a context whose record in force is a retirement

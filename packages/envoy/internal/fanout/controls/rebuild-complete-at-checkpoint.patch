@@ -20,4 +20,4 @@ TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete:
 +	return r.rec.After.Seq, true, nil
  }
  
- // setHeld sets the copies the rebuild under way takes as stored (Recovery.held); nil outside one.
+ // setHeld sets the copies the rebuild under way takes as stored (Recovery.held) and the source that

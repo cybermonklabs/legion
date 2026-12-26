@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/fanout/service"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -113,6 +114,21 @@ func TestEverySettingRefusesAMalformedValueByName(t *testing.T) {
 					t.Errorf("the settings with %s %s were refused: %v", name, label(value), err)
 				}
 			})
+		}
+	}
+}
+
+// ENVOY_FANOUT_PROJECTS is checked by the authority writer's own rule, store.CheckAuthorityProjects,
+// so the settings and the writer refuse one list alike: an empty list and lists that name a project
+// twice are each refused naming the setting, with that rule's reason.
+func TestTheProjectListIsCheckedByTheAuthorityWritersRule(t *testing.T) {
+	for _, list := range [][]string{nil, {"INFRA", "INFRA"}, {"INFRA", "CORE", "INFRA"}} {
+		environ := validSettings(t)
+		environ[service.ProjectsSetting] = strings.Join(list, ",")
+		_, err := service.ReadSettings(environList(environ))
+		want := store.CheckAuthorityProjects(list)
+		if err == nil || want == nil || !strings.Contains(err.Error(), service.ProjectsSetting) || !strings.Contains(err.Error(), want.Error()) {
+			t.Errorf("the settings with %s=%q were refused with %v; want a refusal naming %s with %v", service.ProjectsSetting, environ[service.ProjectsSetting], err, service.ProjectsSetting, want)
 		}
 	}
 }

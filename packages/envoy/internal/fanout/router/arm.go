@@ -10,10 +10,12 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
@@ -35,8 +37,9 @@ type Arm struct {
 	// router's; ended counts what the routers and owners it ran before counted.
 	router    *Router
 	owned     map[uint32]*Owner
-	acquiring map[uint32]bool
+	acquiring map[uint32]time.Time
 	ended     Counts
+	retries   scan.AcquisitionRetries
 	runs      sync.WaitGroup
 	// running is whether Run is running.
 	running atomic.Bool
@@ -50,7 +53,7 @@ func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 		return nil, err
 	}
 	cfg = cfg.withShared()
-	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Owner{}, acquiring: map[uint32]bool{}}, nil
+	return &Arm{conn: conn, cfg: cfg, log: cfg.logger(), owned: map[uint32]*Owner{}, acquiring: map[uint32]time.Time{}}, nil
 }
 
 // ClockSkew is the replica's reading of its clock against the NATS servers', which its router and
@@ -170,8 +173,10 @@ func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
 // of slot's is under way already.
 func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Context)) {
 	a.mu.Lock()
-	busy := a.acquiring[slot]
-	a.acquiring[slot] = true
+	_, busy := a.acquiring[slot]
+	if !busy {
+		a.acquiring[slot] = a.cfg.clock().Now()
+	}
 	a.mu.Unlock()
 	if busy {
 		return
@@ -192,7 +197,7 @@ func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Conte
 func (a *Arm) mayRoute() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.router == nil
+	return a.router == nil && a.retries.Due(listenerwire.RouterSlot, a.cfg.clock().Now())
 }
 
 // startRouter acquires the router and runs it until it stops or ctx ends; a router that stops
@@ -201,10 +206,11 @@ func (a *Arm) startRouter(ctx context.Context) {
 	r, err := activateRouter(ctx, a.conn, a.cfg, true)
 	if err != nil {
 		if ctx.Err() == nil {
-			a.log.Info("the arm did not acquire the router; it contends again next round", "holder", a.cfg.Holder, "error", err)
+			a.failed(listenerwire.RouterSlot, err)
 		}
 		return
 	}
+	acquired := a.cfg.clock().Now()
 	a.mu.Lock()
 	a.router = r
 	a.ended.RouterTerms++
@@ -222,6 +228,7 @@ func (a *Arm) startRouter(ctx context.Context) {
 		a.mu.Lock()
 		a.router = nil
 		a.ended.add(r.Counts())
+		a.retries.OwnerEnded(listenerwire.RouterSlot, acquired, a.cfg.clock().Now())
 		a.mu.Unlock()
 	}()
 }
@@ -232,10 +239,11 @@ func (a *Arm) startOwner(ctx context.Context, partition uint32) {
 	o, err := activateOwner(ctx, a.conn, a.cfg, partition, true)
 	if err != nil {
 		if ctx.Err() == nil {
-			a.log.Info("the arm did not acquire a partition; it contends again next round", "partition", partition, "holder", a.cfg.Holder, "error", err)
+			a.failed(partition, err)
 		}
 		return
 	}
+	acquired := a.cfg.clock().Now()
 	a.mu.Lock()
 	a.owned[partition] = o
 	a.mu.Unlock()
@@ -252,8 +260,32 @@ func (a *Arm) startOwner(ctx context.Context, partition uint32) {
 		a.mu.Lock()
 		delete(a.owned, partition)
 		a.ended.addOwner(o.Counts())
+		a.retries.OwnerEnded(partition, acquired, a.cfg.clock().Now())
 		a.mu.Unlock()
 	}()
+}
+
+func (a *Arm) failed(slot uint32, err error) {
+	counted := errors.Is(err, store.ErrCopyFenceStored)
+	var attempted, next time.Time
+	if counted {
+		a.mu.Lock()
+		attempted = a.acquiring[slot]
+		next = a.retries.Failed(slot, attempted)
+		a.mu.Unlock()
+	}
+	switch {
+	case slot == listenerwire.RouterSlot && counted:
+		a.log.Info("the arm did not acquire the router once it had stored its copy fence; it contends for the router again once its wait ends",
+			"holder", a.cfg.Holder, "attempted", attempted, "next", next, "error", err)
+	case slot == listenerwire.RouterSlot:
+		a.log.Info("the arm did not acquire the router; it contends again next round", "holder", a.cfg.Holder, "error", err)
+	case counted:
+		a.log.Info("the arm did not acquire a partition once it had stored its copy fence; it contends for the partition again once its wait ends",
+			"partition", slot, "holder", a.cfg.Holder, "attempted", attempted, "next", next, "error", err)
+	default:
+		a.log.Info("the arm did not acquire a partition; it contends again next round", "partition", slot, "holder", a.cfg.Holder, "error", err)
+	}
 }
 
 // readLiveness returns the round's candidate-selection snapshot. A missing value is not an
@@ -286,12 +318,21 @@ func (a *Arm) readLiveness(ctx context.Context, liveness jetstream.KeyValue) (ma
 	}
 	readers.Wait()
 	live := map[uint32]string{}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	for i, r := range reads {
 		if !r.ok {
 			return nil, false, false
 		}
+		slot := listenerwire.RouterSlot
+		if i > 0 {
+			slot = uint32(i - 1)
+		}
+		if r.held && r.holder != a.cfg.Holder {
+			a.retries.Reset(slot)
+		}
 		if i > 0 && r.held {
-			live[uint32(i-1)] = r.holder
+			live[slot] = r.holder
 		}
 	}
 	return live, reads[0].held, true
@@ -303,7 +344,7 @@ func (a *Arm) free(live map[uint32]string, partition uint32) bool {
 	defer a.mu.Unlock()
 	_, mine := a.owned[partition]
 	_, owned := live[partition]
-	return !mine && !owned
+	return !mine && !owned && a.retries.Due(partition, a.cfg.clock().Now())
 }
 
 // order is every partition, starting from one the holder's name chooses, so replicas that start

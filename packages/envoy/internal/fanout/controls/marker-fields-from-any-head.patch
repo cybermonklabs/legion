@@ -1,0 +1,16 @@
+Control marker-fields-from-any-head: a core that resumes a registered context whose state does not
+name its registration marker derives the three registration fields from a later head that carries
+the resolved pair but not the registration's identity revision, so they name a guessed marker.
+It must fail TestAResumedContextTakesItsRegistrationMarkerOnlyFromAHeadThatCarriesItsIdentityAndPair,
+its row with no registration revision:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAResumedContextTakesItsRegistrationMarkerOnlyFromAHeadThatCarriesItsIdentityAndPair$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -415,5 +415,5 @@
+ 
+ func carriesRegistration(rec ContextRecord) bool {
+ 	_, resolved := rec.resolvedPair()
+-	return resolved && rec.Head.Registration.Identity.Revision != nil
++	return resolved
+ }

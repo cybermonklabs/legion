@@ -7,7 +7,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,7 +104,7 @@ func TestAnOwnerRecoveredInPlaceRefreshesItsMailboxFenceUnderTheRestoredIdentity
 	if found, err := aw.Restored(testnats.Context(t)); err != nil || !found {
 		t.Fatalf("A's writer reports a restore since its last read: %t, %v; want one", found, err)
 	}
-	if _, err := aw.RecoverInPlace(testnats.Context(t)); err != nil {
+	if _, err := aw.RecoverInPlace(testnats.Context(t), protocol.Position{StreamID: r.streamID(t, bus.Stream)}); err != nil {
 		t.Fatalf("A's recovery in place: %v", err)
 	}
 	replaced := a.MailboxFence().Seq

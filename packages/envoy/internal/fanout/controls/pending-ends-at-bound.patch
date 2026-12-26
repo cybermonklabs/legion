@@ -1,0 +1,16 @@
+Control pending-ends-at-bound: the batch bound ends the pending view.
+It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRetireHook$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -239,7 +239,8 @@
+ 	var reached []string
+ 	for sid, v := range p.pending {
+ 		if !v.passed && v.pos.Seq <= seq {
+-			v.passed = true
++			// Control pending-ends-at-bound: the bound ends the pending view.
++			delete(p.pending, sid)
+ 			reached = append(reached, sid)
+ 		}
+ 	}

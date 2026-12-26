@@ -6,33 +6,27 @@ It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
 
 --- a/packages/envoy/internal/fanout/store/recovery.go
 +++ b/packages/envoy/internal/fanout/store/recovery.go
-@@ -574,6 +574,7 @@
+@@ -678,6 +678,7 @@
+ 	arm      RebuildArm
  	boundary chan uint64
+ 	reading  atomic.Bool
++	registered []string
  	next     uint64
  	done     bool
-+	registered []string
- }
- 
- // StartRebuild starts the rebuild of the partition's copies from rec through arm: it stores rec's
-@@ -599,6 +600,7 @@
+ 	// ctx is the rebuild's own context, under which the boundary read beside the steps runs, so a
+@@ -714,6 +715,7 @@
  	if err != nil {
  		return nil, err
  	}
 +	r.registered = registered
- 	for i, m := range rec.Gaps {
- 		mailboxes := registered
- 		if i+1 == rec.sourceGap {
-@@ -709,8 +711,11 @@
- 			completes = append(completes, m)
+ 	var owed []string
+ 	if rec.replaced != nil {
+ 		if owed, err = w.headMailboxes(ctx, arm, registered); err != nil {
+@@ -861,6 +863,7 @@
+ 				return false, fmt.Errorf("store: store the registration marker in %s: %w", m.Mailbox, err)
+ 			}
  		}
- 	}
--	if err := r.w.storeInRegistered(ctx, r.arm, completes); err != nil {
--		return false, err
-+	// Control context-left-out: rebuild_complete goes only into the mailboxes registered when the rebuild started.
-+	for _, m := range completes {
-+		if err := r.w.storeIn(ctx, r.registered, m); err != nil {
-+			return false, err
-+		}
- 	}
- 	r.w.setHeld(nil)
- 	r.done = true
++		mailboxes = r.registered
+ 		for _, id := range end.RecoveryIDs {
+ 			if err := r.w.storeIn(ctx, mailboxes, Marker{Kind: native.MarkerRebuildComplete, RecoveryID: id}); err != nil {
+ 				return false, err

@@ -1,0 +1,30 @@
+Control moveback-answers-not-serving: a replica keeps its move-back subscription when its run ends and answers past that end, so a replica that has stopped serving answers a retire.
+It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/moveback.go
++++ b/packages/envoy/internal/fanout/service/moveback.go
+@@ -18,7 +18,8 @@
+ 	if handle == nil {
+ 		return nil, nil
+ 	}
+-	sub, err := s.conn.QueueSubscribe(listenerwire.MoveBackSubject, listenerwire.MoveBackQueue, func(msg *nats.Msg) { s.moveBack(ctx, handle, msg) })
++	// Control moveback-answers-not-serving: the subscription answers past the run's end.
++	sub, err := s.conn.QueueSubscribe(listenerwire.MoveBackSubject, listenerwire.MoveBackQueue, func(msg *nats.Msg) { s.moveBack(context.WithoutCancel(ctx), handle, msg) })
+ 	if err != nil {
+ 		return nil, fmt.Errorf("service: subscribe to %s: %w", listenerwire.MoveBackSubject, err)
+ 	}
+--- a/packages/envoy/internal/fanout/service/service.go
++++ b/packages/envoy/internal/fanout/service/service.go
+@@ -266,9 +266,8 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if moveBack != nil {
+-		defer func() { _ = moveBack.Unsubscribe() }()
+-	}
++	// Control moveback-answers-not-serving: the subscription is kept when the run ends.
++	_ = moveBack
+ 	s.report(listenerwire.HealthHealthy, "")
+ 	s.log.Info("fan-out serves", "holder", s.settings.Holder, "partitions", s.settings.Partitions)
+ 	return s.arm.Run(ctx)

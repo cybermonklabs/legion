@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Fan-out serves the move-back endpoint, `envoy.fanout.v1.moveback` (`listenerwire.MoveBackSubject`),
+  in one queue group across its replicas, `envoy-fanout` (`listenerwire.MoveBackQueue`), once a
+  handler is registered on `RegisterMoveBack`: a replica subscribes once it has read its stores and
+  frozen its hooks, before it reports healthy, and drops the subscription when its run ends, at the
+  drain or where its arm stops, so a replica that does not serve answers nothing. It passes the
+  handler only a request whose raw header block `listenerwire.CheckMoveBackSender` accepts, the
+  operator entry of `BROKER_NATS_SERVICES`, and answers any other with nothing done. The handler's
+  `MoveOps.Retire` takes the retire step on the owner of the session's partition, on its goroutine,
+  and a replica that does not own that partition forwards it on `envoy.fanout.v1.route.retire.<p>`,
+  which each partition's owner subscribes from its activation to its deactivation, in either arm; it
+  answers done only where the step does, and not done where no owner answers.
+  `nativeaccounts.FanoutGrant` gains the queue subscription on the endpoint and the publish of its
+  answers on `_R_.>`, and `nativeaccounts.Layout` an export of the endpoint;
+  `fanouttest.RigConfig.Clients` adds a `CLIENTS` account under an auth callout with a shared import
+  of it.
+time: 2026-12-25T12:00:00Z
+custom:
+  Issue: INFRA-8633

@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Fan-out caps the copy-fence versions it stores outside daily refreshes and takeovers. An arm
+  (`scan.Arm`, `router.Arm`) whose attempt at a slot stored its copy fence and made no owner
+  (`store.ErrCopyFenceStored`) waits before it attempts that slot again
+  (`scan.AcquisitionRetries`): 1, 2, 4 and 8 s from the starts of the attempts that failed, then
+  each 10 s until 120 s from the streak's first failure, then each 15 minutes, with at most one fast
+  phase in any hour of a slot, so a slot that fails at every attempt stores at most 20 copy-fence
+  versions an hour on each replica. The liveness reads keep their one-second rhythm, an attempt
+  that stored nothing waits for nothing, and a read that finds another replica holding the slot, or
+  the end of an owner of the replica's that held it for an hour, starts the next attempt at once.
+  `store.Owner.RequestRetirement` sends a request once: one whose answer does not come is kept
+  rather than read back and sent again at once, and `store.Owner.ResolveRetirements`, which each
+  owner's absence check calls, renews the copy fence once for every kept request once the oldest is
+  an hour old, reads each back, and answers those found nowhere to be sent again, at most once each
+  `store.RetirementResolveEvery`. A stored request whose retirement has not landed an hour later is
+  answered to be published again, and the absence check sends each answered request again while
+  the core still owes it (`protocol.Partition.RetirementOwed`: its context registered at the
+  revision it names, and no presence of its session since).
+time: 2026-12-24T14:00:00Z
+custom:
+  Issue: INFRA-8633

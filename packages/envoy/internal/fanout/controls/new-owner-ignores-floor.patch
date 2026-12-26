@@ -1,0 +1,22 @@
+Control new-owner-ignores-floor of fanout-v-eligibility: a new owner of partition 0 takes no floor
+from the authority state its activation recovered, so it takes each project's line from the pass
+records alone: it writes a public line over an emptied one, and below the floor after a restore of
+ENVOY_NOTIFICATIONS.
+It must fail (TestANewPartitionZeroOwnerKeepsEachProjectsFloor|TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain):
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestANewPartitionZeroOwnerKeepsEachProjectsFloor|TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/authority.go
++++ b/packages/envoy/internal/fanout/store/authority.go
+@@ -356,11 +356,7 @@
+ 			if stored.PassSeq != nil {
+ 				standing.lastPass = *stored.PassSeq
+ 			}
+-			if stored.FloorRevision != nil {
+-				standing.written = protocol.ProjectVisibility{Visibility: native.ProjectVisibility(stored.FloorVisibility), Revision: *stored.FloorRevision}
+-				standing.emptied = stored.EmptiedRevision != nil
+-				standing.persisted = floor{line: standing.written, emptied: standing.emptied}
+-			}
++			// Control new-owner-ignores-floor: the writer takes no floor from the stored authority state.
+ 		}
+ 		a.standing[project] = standing
+ 	}

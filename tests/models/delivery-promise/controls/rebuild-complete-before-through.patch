@@ -1,0 +1,49 @@
+Control rebuild-complete-before-through of the delivery-promise model: the rebuild after a restore
+ends at the source the owner had reached (each live restore) or at its checkpoint (the forced
+restart), not at Through, so fan-out stores rebuild_complete before it copies every source up to
+Through, and a registration it reaches after that boundary gets its marker after rebuild_complete.
+Apply it with `git apply` at the repository root. It must fail these scenario runs of
+deliveryPromise, each by its own command, with the pinned Quint:
+  quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^markerAboveRestoreActivationTest$' tests/models/delivery-promise/delivery_promise.qnt
+  quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^relandedRegistrationTest$' tests/models/delivery-promise/delivery_promise.qnt
+  quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^forcedRestartTest$' tests/models/delivery-promise/delivery_promise.qnt
+  quint test --main deliveryPromise --seed 0x51a7 --max-samples 1 --match '^restartFanoutRestoreTest$' tests/models/delivery-promise/delivery_promise.qnt
+
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -715,7 +715,7 @@
+       if (fencedOut) all {
+         fanout' = {
+           ...restarted(stoppedProc, n, fanout.cp.seq + 1),
+-          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: NO_RESTORE, progress: from - 1,
++          rebuildAt: from, rebuildTo: fanout.cp.seq + 1, rebuildKept: NO_RESTORE, progress: from - 1,
+         },
+         mailbox' = { ...fenced, items: out._1 },
+         env' = env, clients' = out._2,
+@@ -826,7 +826,7 @@
+         fanout' = {
+           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
+           cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
+-          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: boundary(p) - 1,
++          rebuildAt: from, rebuildTo: boundary(p), rebuildKept: boundary(p) - 1,
+           progress: from - 1, contextRecordsThrough: stream.length(),
+         },
+       } else all {
+@@ -859,7 +859,7 @@
+         fanout' = {
+           ...fanout, copyFences: copyFences, barredFrom: barredFrom,
+           cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev },
+-          rebuildAt: from, rebuildTo: landed.length() + 1, rebuildKept: boundary(p) - 1,
++          rebuildAt: from, rebuildTo: boundary(p), rebuildKept: boundary(p) - 1,
+           progress: from - 1, contextRecordsThrough: stream.length(),
+         },
+       } else all {
+@@ -883,7 +883,7 @@
+       fanout' = if (key == fanout.owner) {
+         ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
+         cp: { seq: boundary(p) - 1, applied: p.applied, term: t, rev: checkpointRev }, cpBefore: fanout.cp.seq,
+-        rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: boundary(p) - 1, progress: from - 1, barredFrom: barredFrom,
++        rebuildAt: from, rebuildTo: boundary(p), rebuildKept: boundary(p) - 1, progress: from - 1, barredFrom: barredFrom,
+       } else {
+         ...setProc(t, { ...p, role: "stopped" }),
+         owner: key, cp: restored, cpBefore: fanout.cp.seq, barredFrom: barredFrom,

@@ -1,0 +1,50 @@
+Control hook-second-registration-replaces: a second registration of a hook replaces the first, which would drop a held session of another partition from the gauge.
+It must fail TestAHookRegisteredTwiceFailsTheServicesStart:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestAHookRegisteredTwiceFailsTheServicesStart$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/service/hooks.go
++++ b/packages/envoy/internal/fanout/service/hooks.go
+@@ -45,9 +45,7 @@
+ // registration, or one after that, returns ErrHookRegistered and stops the service.
+ func (s *Service) RegisterStandingMark(read func() ([]StandingMark, error)) error {
+ 	return s.register("RegisterStandingMark", read == nil, func(h *hooks) bool {
+-		if h.standingMark != nil {
+-			return false
+-		}
++		// Control hook-second-registration-replaces: a second registration replaces the first.
+ 		h.standingMark = read
+ 		return true
+ 	})
+@@ -60,9 +58,7 @@
+ // ErrHookRegistered and stops the service.
+ func (s *Service) RegisterMoveBack(handle func(ctx context.Context, req []byte, ops MoveOps) ([]byte, error)) error {
+ 	return s.register("RegisterMoveBack", handle == nil, func(h *hooks) bool {
+-		if h.moveBack != nil {
+-			return false
+-		}
++		// Control hook-second-registration-replaces: a second registration replaces the first.
+ 		h.moveBack = handle
+ 		return true
+ 	})
+@@ -76,9 +72,7 @@
+ // ErrHookRegistered and stops the service.
+ func (s *Service) RegisterRetireEnd(end func(ctx context.Context, sid string) (bool, error)) error {
+ 	return s.register("RegisterRetireEnd", end == nil, func(h *hooks) bool {
+-		if h.retireEnd != nil {
+-			return false
+-		}
++		// Control hook-second-registration-replaces: a second registration replaces the first.
+ 		h.retireEnd = end
+ 		return true
+ 	})
+@@ -92,9 +86,7 @@
+ // registration, or one after that, returns ErrHookRegistered and stops the service.
+ func (s *Service) RegisterBatchBoundReached(reached func(sid string)) error {
+ 	return s.register("RegisterBatchBoundReached", reached == nil, func(h *hooks) bool {
+-		if h.batchBound != nil {
+-			return false
+-		}
++		// Control hook-second-registration-replaces: a second registration replaces the first.
+ 		h.batchBound = reached
+ 		return true
+ 	})

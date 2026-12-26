@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A fan-out nonce key now settles with the source that owns its write, not with the older source
+  the write names. A backfill's copies and markers settle with their registration, and a rebuild's
+  writes, its gap and rebuild_complete markers among them, with the later of their own source and
+  the first source past the rebuild's end as far as the rebuild knows it: past the checkpoint it
+  recovers from or the source a live owner had reached, and past its boundary once it has read it.
+  Before, a checkpoint that passed a source below a still unsettled registration, or a commit
+  during a rebuild in place, purged the key of a copy stored again under a nonce, and the owner that
+  took the partition over stored that copy again under a fresh nonce, so the mailbox held it twice.
+time: 2026-12-24T20:28:37Z
+custom:
+  Issue: INFRA-8633

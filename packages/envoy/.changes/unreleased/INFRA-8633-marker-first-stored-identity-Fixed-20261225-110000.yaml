@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A fan-out marker that names a position of ENVOY_NOTIFICATIONS, a registration marker its
+  registration's pair and a repository_withheld or retention marker its gap, names in its id the
+  identity that first stored that position, as a copy's publication id does. A rebuild after a
+  restore of ENVOY_NOTIFICATIONS under a new identity that stores again such a marker of a position
+  the restore kept stores it under the id it was first stored under: the mailbox keeps the marker
+  it holds rather than gaining a second one beside it.
+time: 2026-12-25T11:00:00Z
+custom:
+    Issue: INFRA-8633

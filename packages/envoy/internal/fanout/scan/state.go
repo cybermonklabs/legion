@@ -7,7 +7,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -36,11 +35,6 @@ func contextKey(partition uint32, key protocol.ContextKey) string {
 	return store.ContextPrefix(partition) + key.Session + "." + key.Context
 }
 
-// authorityKey is the key of envoy_fanout that holds project's authority as partition applied it.
-func authorityKey(partition uint32, project string) string {
-	return "authority." + strconv.FormatUint(uint64(partition), 10) + "." + project
-}
-
 // saved are the state keys of envoy_fanout as the owner last read or committed them: each
 // context's value, and each project's authority as encoded.
 type saved struct {
@@ -48,10 +42,8 @@ type saved struct {
 	authority map[string][]byte
 }
 
-// readState decodes the raw state snapshot the owner's acquisition joined: one witnessed
-// checkpoint and its own partition's context, authority and nonce keys. Each context's scope and
-// topics come from envoy_context_records; a registered context whose reads the bucket does not
-// answer fails the activation, which a later acquisition makes again.
+// readState decodes the witnessed saved state before reading mutable context keys. Incomplete
+// registered hydration keeps its metadata and is re-derived as a session hold before any decision.
 func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protocol.State, saved, error) {
 	checkpoint := rec.Checkpoint
 	state := protocol.State{
@@ -73,7 +65,7 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 			state.Cut = &protocol.Position{StreamID: checkpoint.CutStreamID, Seq: *checkpoint.CutSeq}
 		}
 	}
-	contextPrefix, authorityPrefix := store.ContextPrefix(p.partition), authorityKey(p.partition, "")
+	contextPrefix, authorityPrefix := store.ContextPrefix(p.partition), store.AuthorityKey(p.partition, "")
 	keys, err := p.owner.RecoveredState()
 	if err != nil {
 		return protocol.State{}, saved{}, err
@@ -96,9 +88,20 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context state %s: %w", p.partition, key, err)
 		}
 		ck := protocol.ContextKey{Session: sid, Context: ctxID}
+		if p.storedHold(sid, ctxID, value) {
+			kept.contexts[ck] = value
+			continue
+		}
 		st, err := p.heads.Resume(ctx, sid, ctxID, value)
 		if err != nil {
 			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context %s/%s: %w", p.partition, sid, ctxID, err)
+		}
+		if hydrated, hydrationErr := p.heads.Hydrate(ctx, sid, ctxID, st); hydrationErr == nil {
+			st = hydrated
+		} else if st.Status == listenerwire.FanoutContextStatusRegistered {
+			p.log.Warn("the saved context is recovered without copy authority; hydration will retry", "session", sid, "context", ctxID, "error", hydrationErr)
+		} else {
+			return protocol.State{}, saved{}, fmt.Errorf("scan: partition %d's context %s/%s: %w", p.partition, sid, ctxID, hydrationErr)
 		}
 		state.Contexts[ck] = st
 		kept.contexts[ck] = value
@@ -124,28 +127,54 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 // changes are the state keys a state batch carrying state writes, each with its encoded value, and
 // the keys as they stand once it commits: each context a head put in force whose state changed,
 // or whose presence or absence clock moved stateQuantum or more since it was written, and each
-// project whose authority changed.
-func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, error) {
+// project whose authority changed. A context of a held session carries its hold position, and a
+// held context whose head is not in force its held value, in each batch through, the batch's
+// checkpoint, until the hold's drain has caught up and through passes it.
+func (p *Partition) changes(state protocol.State, through uint64) (map[string][]byte, saved, error) {
 	changed := map[string][]byte{}
 	next := saved{contexts: maps.Clone(p.saved.contexts), authority: maps.Clone(p.saved.authority)}
+	write := func(key protocol.ContextKey, value listenerwire.FanoutContextState) error {
+		if h := p.holds[key.Session]; h != nil && h.baselineWire != nil && !(h.caughtUp && through >= h.joinedAt) {
+			if baseline, ok := h.baselineWire[key.Context]; ok {
+				baseline.PresenceAt = value.PresenceAt
+				value = baseline
+			}
+		}
+		p.markValue(&value, key, through)
+		if before, ok := next.contexts[key]; ok {
+			// A field a later release wrote is kept and written back unchanged.
+			value.Unknown = before.Unknown
+			if !moved(before, value) {
+				return nil
+			}
+		}
+		encoded, err := listenerwire.EncodeFanout(value)
+		if err != nil {
+			return fmt.Errorf("scan: partition %d's state of %s/%s: %w", p.partition, key.Session, key.Context, err)
+		}
+		changed[contextKey(p.partition, key)] = encoded
+		next.contexts[key] = value
+		return nil
+	}
 	for key, st := range state.Contexts {
 		value, ok := store.ContextStateValue(st, state.Presence[key.Session])
 		if !ok {
 			continue
 		}
-		if before, ok := next.contexts[key]; ok {
-			// A field a later release wrote is kept and written back unchanged.
-			value.Unknown = before.Unknown
-			if !moved(before, value) {
+		if err := write(key, value); err != nil {
+			return nil, saved{}, err
+		}
+	}
+	for sid, h := range p.holds {
+		for ctx, value := range h.values {
+			key := protocol.ContextKey{Session: sid, Context: ctx}
+			if _, ok := state.Contexts[key]; ok {
 				continue
 			}
+			if err := write(key, value); err != nil {
+				return nil, saved{}, err
+			}
 		}
-		encoded, err := listenerwire.EncodeFanout(value)
-		if err != nil {
-			return nil, saved{}, fmt.Errorf("scan: partition %d's state of %s/%s: %w", p.partition, key.Session, key.Context, err)
-		}
-		changed[contextKey(p.partition, key)] = encoded
-		next.contexts[key] = value
 	}
 	for project, value := range state.Authority {
 		encoded, err := listenerwire.EncodeFanout(value)
@@ -155,7 +184,7 @@ func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, err
 		if bytes.Equal(next.authority[project], encoded) {
 			continue
 		}
-		changed[authorityKey(p.partition, project)] = encoded
+		changed[store.AuthorityKey(p.partition, project)] = encoded
 		next.authority[project] = encoded
 	}
 	return changed, next, nil

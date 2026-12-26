@@ -1,12 +1,15 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -690,7 +690,7 @@
+@@ -714,8 +714,9 @@
      all {
        if (fencedOut) all {
          fanout' = {
 -          ...restarted(stoppedProc, n, fanout.cp.seq + 1),
+-          rebuildAt: from, rebuildTo: stream.length() + 1, rebuildKept: NO_RESTORE, progress: from - 1,
 +          ...restarted(stoppedProc, n, boundary(proc(stoppedProc))),
-           rebuildAt: if (mailbox.restoredThrough != NO_RESTORE) rebuildFromCopy(items) else rebuildFrom(items),
-           rebuildTo: fanout.cp.seq + 1,
++          rebuildAt: boundary(proc(stoppedProc)), rebuildTo: stream.length() + 1, rebuildKept: NO_RESTORE,
++          progress: boundary(proc(stoppedProc)) - 1,
          },
+         mailbox' = { ...fenced, items: out._1 },
+         env' = env, clients' = out._2,

@@ -1,0 +1,25 @@
+Control rebuild-before-first-decision: the activation reads the held sources below its checkpoint before its first decision.
+It must fail TestALongHoldDelaysNoOtherSessionsCopiesAfterATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestALongHoldDelaysNoOtherSessionsCopiesAfterATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -505,6 +505,18 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
+ 			return nil, err
+ 		}
+ 	}
++	// Control rebuild-before-first-decision: the activation reads the held sources below its
++	// checkpoint before its first decision.
++	for sid, h := range p.holds {
++		for len(h.causes) == 0 && !h.caughtUp {
++			if err := p.drainSession(ctx, sid, h); err != nil {
++				return nil, err
++			}
++			if err := p.clock.Sleep(ctx, p.retryEvery()); err != nil {
++				return nil, err
++			}
++		}
++	}
+ 	p.rec, p.rebuilding = rec, true
+ 	if err := p.storeOpenRebuild(ctx, rec); err != nil {
+ 		return nil, err

@@ -1,7 +1,7 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -844,7 +844,7 @@
+@@ -851,7 +851,7 @@
      val t = fanout.owner.term
      val p = proc(t)
      val applied = fanout.cp.applied.filter(i => i <= s)

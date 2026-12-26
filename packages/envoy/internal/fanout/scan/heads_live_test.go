@@ -106,21 +106,24 @@ func TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch(t *testing.T)
 	w.awaitCopies(t, "the registration and the follow of epoch 2", after, ctxN(1), sB, sC)
 }
 
-// A head whose key its stream lists but does not hand over stops the owner's step at that head,
-// and nothing is decided on it: every read of a registration's followed topic's text answers no
-// message while envoy_context_records' information filtered to the key counts a message of it. The
-// owner logs the key unavailable (store.ErrKeyUnavailable) as an error naming the stream, the key
-// and the head's revision, again at its read after each retry interval, holds the head and the
-// source after it, and stores no marker and no copy. Once the key answers, the owner applies the
-// registration and copies the source it held.
+// A head whose key its stream lists but does not hand over holds that head's session, not the
+// owner's step, and nothing is decided on it: every read of a registration's followed topic's text
+// answers no message while envoy_context_records' information filtered to the key counts a message
+// of it. The owner logs the key unavailable (store.ErrKeyUnavailable) as an error naming the
+// stream, the key and the head's revision, again at its read after each retry interval, stores no
+// marker and no copy of the held session, and copies the source after the head to another session
+// of the partition meanwhile. Once the key answers, the owner applies the registration and copies
+// the source it held.
 func TestAnOwnerHoldsAHeadWhoseKeyItsStreamListsButDoesNotHandOver(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
-	sid := w.sessionIn(t, "ses_unavailable", 0)
+	sid, other := w.sessionIn(t, "ses_unavailable", 0), w.sessionIn(t, "ses_available", 0)
 	key := fanouttest.TopicKey(t, sid, contextOf(t, sid, ctxN(1)), alpha)
 	var logs logtest.Recorder
 	cfg := w.config("replica-a")
 	cfg.Logger = slog.New(&logs)
 	arm := w.startArm(t, 0, cfg)
+	w.register(t, other, ctxN(1), alpha)
+	w.awaitMarker(t, other, ctxN(1))
 	missing := fanouttest.NoMessageForKey(t, arm.proxy, key, testnats.UntilReleased)
 	cut := w.register(t, sid, ctxN(1), alpha)
 	held := w.topic(t, alpha)
@@ -130,20 +133,21 @@ func TestAnOwnerHoldsAHeadWhoseKeyItsStreamListsButDoesNotHandOver(t *testing.T)
 	}
 	revision := fanouttest.SourcedRevision(t, commit.Header)
 
-	alerts := testwait.Until(t, "the owner to report "+key+" unavailable at two reads", func() ([]map[string]slog.Value, bool) {
-		got := fanouttest.KeyUnavailable(logs.Records(), key)
+	alerts := testwait.Until(t, "the owner to report "+key+" unavailable at two reads of the registration's head", func() ([]map[string]slog.Value, bool) {
+		var got []map[string]slog.Value
+		for _, alert := range fanouttest.KeyUnavailable(logs.Records(), key) {
+			if alert["stream"].String() == store.ContextRecordsStream && alert["revision"].Kind() == slog.KindUint64 && alert["revision"].Uint64() == revision {
+				got = append(got, alert)
+			}
+		}
 		return got, len(got) >= 2
 	})
-	for _, alert := range alerts {
-		if got := alert["stream"].String(); got != store.ContextRecordsStream || alert["revision"].Kind() != slog.KindUint64 || alert["revision"].Uint64() != revision {
-			t.Fatalf("the owner's alert for %s names the stream %s and the revision %v, want %s and the registration's %d", key, got, alert["revision"], store.ContextRecordsStream, revision)
-		}
-	}
+	w.awaitCopies(t, "the other session while "+key+" is unavailable", other, ctxN(1), held)
 	w.requireCopies(t, "while "+key+" is unavailable", sid, ctxN(1))
 	if got := w.markers(t, sid, ctxN(1)); len(got) != 0 {
 		t.Fatalf("the mailbox holds the markers %v while %s is unavailable, want none", got, key)
 	}
-	t.Logf("the owner reported %s unavailable %d times and copied nothing", key, len(alerts))
+	t.Logf("the owner reported %s unavailable %d times and copied nothing of the held session", key, len(alerts))
 	missing.Release()
 	w.awaitMarker(t, sid, ctxN(1))
 	w.awaitCopies(t, "once "+key+" answers", sid, ctxN(1), held)

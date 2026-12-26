@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,7 +96,13 @@ type WriterConfig struct {
 // time, and takes only an acknowledgement that is not a duplicate. A deposed leader's older answer,
 // a "no message" answer while the subject holds one among them, fails the marker's expectation, and
 // the writer reads and stores again, so the term's first write names a predecessor the leader
-// checked. The marker holds no data and decides nothing, so it gives up the fence's condition.
+// checked. A marker whose publish got no answer (a timeout, a reconnect, no responders) may still
+// reach the stream later, so the writer keeps its Nats-Msg-Id until the mailbox has a tip, and its
+// next read takes the subject's last message at the leader as the tip, storing no other marker,
+// where that message is such a marker under the writer's identity. Every marker expects the last
+// message its read found, never a marker the writer sent unanswered, so once one of those markers
+// is stored the stream refuses the others: a lost answer adds no term marker to the mailbox. The
+// marker holds no data and decides nothing, so it gives up the fence's condition.
 type CopyWriter struct {
 	owner  *Owner
 	js     jetstream.JetStream
@@ -127,9 +134,20 @@ type CopyWriter struct {
 	// held are the copies the rebuild under way takes as stored, each sequence by copy id
 	// (Recovery.held); nil outside a rebuild.
 	held map[string]uint64
+	// rebuildOwning is the source that owns the rebuild under way's writes as far as the rebuild
+	// knows its end (Recovery.owning); 0 outside a rebuild.
+	rebuildOwning uint64
+	// replaced are, by mailbox, the stream_replaced marker the rebuild under way owes a context its
+	// core did not hold as registered at the rebuild's start (StartRebuild); nil outside a rebuild.
+	replaced map[string]Marker
+	rebuilt  []string
 	// tips are the newest messages stored or confirmed on each mailbox subject since its latest
 	// term marker, including a marker after an in-place restore (tipOf).
-	tips map[string]mailboxTip
+	tips       map[string]mailboxTip
+	unanswered map[string][]string
+
+	newestIdentity string
+	newest         uint64
 
 	foreignDuplicates     atomic.Uint64
 	unconfirmedDuplicates atomic.Uint64
@@ -150,7 +168,7 @@ func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, 
 	if cfg.TTL != 0 && cfg.TTL < time.Second {
 		return nil, fmt.Errorf("store: a copy writer's TTL is %s, below the second a stream takes", cfg.TTL)
 	}
-	w := &CopyWriter{owner: o, js: o.h.js, client: o.h.client, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records}
+	w := &CopyWriter{owner: o, js: o.h.js, client: o.h.client, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records, unanswered: map[string][]string{}}
 	if w.records == nil {
 		w.records = StreamRecords(o.h.client)
 	}
@@ -173,6 +191,22 @@ func (w *CopyWriter) MailboxStreamID(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return w.identity, nil
+}
+
+// NewestWrite is the identity of ENVOY_MAILBOXES the writer last stored under and the sequence of
+// the newest copy or marker it stored, or confirmed as its own, under that identity; 0 before any.
+// A writer that takes another identity after a restore starts again from 0.
+func (w *CopyWriter) NewestWrite() (string, uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.newestIdentity, w.newest
+}
+
+func (w *CopyWriter) noteWriteLocked(seq uint64) {
+	if w.newestIdentity != w.identity {
+		w.newestIdentity, w.newest = w.identity, 0
+	}
+	w.newest = max(w.newest, seq)
 }
 
 // ForeignDuplicates counts duplicate answers whose exact read found another subject or identity.
@@ -201,23 +235,51 @@ func (w *CopyWriter) countRefused(position protocol.Position) {
 	w.msgIDRefused.Add(1)
 }
 
+func (w *CopyWriter) rebuiltMarkerIDs() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.rebuilt
+}
+
+func (w *CopyWriter) setRebuilt(ids []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.rebuilt = ids
+}
+
 // Store stores write, a copy or marker the protocol core owed, into its session mailbox, and
 // answers the sequence of ENVOY_MAILBOXES that holds it. A copy copies src, the source at
 // write.Source, whose stored subject is write.OriginSubject: its publication digest is computed
 // from src's stated sender (native.StatedSender), its publication id (native.SourcePublicationID)
 // of its position in the stream that first stored it (firstStored) and that subject, read for the
-// digest alone. A marker is write's registration or repository_withheld marker. A stopped owner
-// stores nothing and answers its stop.
+// digest alone. A marker is write's registration or repository_withheld marker; during a rebuild a
+// registration marker is followed by the stream_replaced marker the rebuild owes its mailbox
+// (StartRebuild). src owns the write: a nonce key the write needs settles with it, or, during a
+// rebuild, with the later of it and the source past the rebuild's end (recordNonce, Recovery). A
+// stopped owner stores nothing and answers its stop.
 func (w *CopyWriter) Store(ctx context.Context, write protocol.Write, src protocol.Source) (uint64, error) {
+	return w.storeOwned(ctx, write, src, src.Seq)
+}
+
+func (w *CopyWriter) storeOwned(ctx context.Context, write protocol.Write, src protocol.Source, owning uint64) (uint64, error) {
 	switch write.Kind {
 	case protocol.WriteCopy:
 		mw, err := w.copyOf(ctx, write, src)
 		if err != nil {
 			return 0, err
 		}
+		mw.owning = owning
 		return w.store(ctx, mw)
 	case protocol.WriteMarker:
-		return w.StoreMarker(ctx, markerOf(write))
+		m := markerOf(write)
+		if ids := w.rebuiltMarkerIDs(); ids != nil && m.Kind == native.MarkerRegistration {
+			m.RebuildPlace, m.RebuildRecoveryIDs = native.RebuildPlaceRebuilt, ids
+		}
+		seq, err := w.storeMarker(ctx, m, owning)
+		if err != nil || write.Marker != native.MarkerRegistration {
+			return seq, err
+		}
+		return seq, w.storeReplaced(ctx, write.Mailbox)
 	}
 	return 0, fmt.Errorf("store: a %s write goes to no session mailbox", write.Kind)
 }
@@ -241,6 +303,15 @@ type Marker struct {
 	// GapContext and GapLoss are a context_unknown gap marker's context and loss identity.
 	GapContext string
 	GapLoss    string
+	// RebuildPlace and RebuildRecoveryIDs name a registration marker a rebuild stores
+	// (native.FanoutMarker.RebuildPlace): native.RebuildPlaceEnd at the rebuild's end, before each
+	// rebuild_complete, or native.RebuildPlaceRebuilt at the registration's own place in a rebuild
+	// after a restore of ENVOY_MAILBOXES, with the recovery id of each rebuild_complete the rebuild
+	// stores, in its order. Its id is then new for each rebuild and the same for each retry of it,
+	// so it lands as a new message within ENVOY_MAILBOXES' duplicate window with no nonce, and a
+	// rebuild stored again after a crash stores it once. Empty for every other marker.
+	RebuildPlace       string
+	RebuildRecoveryIDs []string
 }
 
 func markerOf(write protocol.Write) Marker {
@@ -258,10 +329,20 @@ func markerOf(write protocol.Write) Marker {
 
 // StoreMarker stores m into its mailbox, under the id native.FanoutMarkerID derives from its kind,
 // its kind's inputs and its mailbox, so a marker stored again is the same message, and answers the
-// sequence of ENVOY_MAILBOXES that holds it. A registration marker names ENVOY_NOTIFICATIONS'
-// identity in the writer's chain of recovery records as the one its pair was resolved under. A
-// stopped owner stores nothing and answers its stop.
+// sequence of ENVOY_MAILBOXES that holds it. A marker that names a position of ENVOY_NOTIFICATIONS,
+// a registration marker its registration's pair and a repository_withheld or retention marker its
+// gap's first sequence, names the identity that first stored that position, walking back through
+// the writer's chain of recovery records (listenerwire.RecoveryChain.FirstStored), as a copy's
+// publication id does; a registration marker names as the ENVOY_NOTIFICATIONS identity its pair was
+// resolved under the chain's identity walked back the same way. So a rebuild that decides again a
+// position a restore kept stores its marker under the id it was first stored under. A stopped owner
+// stores nothing and answers its stop. No source owns the marker: a nonce key it needs settles one
+// above the checkpoint in force, or, during a rebuild, past the rebuild's end.
 func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) {
+	return w.storeMarker(ctx, m, 0)
+}
+
+func (w *CopyWriter) storeMarker(ctx context.Context, m Marker, owning uint64) (uint64, error) {
 	in := native.FanoutMarker{
 		Kind:                 m.Kind,
 		MailboxSubject:       m.Mailbox,
@@ -274,32 +355,32 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 		GapFirstSeq:          m.Gap.Seq,
 		GapContext:           m.GapContext,
 		GapLoss:              m.GapLoss,
+		RebuildPlace:         m.RebuildPlace,
+		RebuildRecoveryIDs:   m.RebuildRecoveryIDs,
 		FencePartition:       uint64(w.owner.cfg.Partition),
 	}
-	if m.Kind == native.MarkerRegistration {
-		notifications, err := w.notificationsIdentity(ctx)
+	switch m.Kind {
+	case native.MarkerRegistration:
+		pair, notifications, err := w.firstStoredIdentities(ctx, m.Registration)
 		if err != nil {
 			return 0, err
 		}
-		in.NotificationsStreamID = notifications
+		in.SourceStreamID, in.NotificationsStreamID = pair, notifications
+	case native.GapKindRepositoryWithheld, native.GapKindRetention:
+		first, err := w.firstStored(ctx, m.Gap)
+		if err != nil {
+			return 0, err
+		}
+		in.GapStreamID = first.StreamID
 	}
 	markerID, err := native.FanoutMarkerID(in)
 	if err != nil {
 		return 0, err
 	}
-	// A registration marker and a repository_withheld marker name a source of
-	// ENVOY_NOTIFICATIONS; another marker names none a nonce can settle with.
-	var source uint64
-	switch m.Kind {
-	case native.MarkerRegistration:
-		source = m.Registration.Seq
-	case native.GapKindRepositoryWithheld:
-		source = m.Gap.Seq
-	}
 	return w.store(ctx, mailboxWrite{
 		mailbox: m.Mailbox,
 		id:      markerID,
-		source:  source,
+		owning:  owning,
 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutMarkerHeader(in)
@@ -312,12 +393,12 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 }
 
 // mailboxWrite is one copy or marker the writer stores: its mailbox, its id, the source of
-// ENVOY_NOTIFICATIONS it names (0 for none), its header for an identity, a mailbox-fence sequence
-// and a nonce ("" for none), its body, and whether a stored message is this write.
+// ENVOY_NOTIFICATIONS that owns it (0 for none), its header for an identity, a mailbox-fence
+// sequence and a nonce ("" for none), its body, and whether a stored message is this write.
 type mailboxWrite struct {
 	mailbox string
 	id      string
-	source  uint64
+	owning  uint64
 	header  func(identity string, fenceSeq uint64, nonce string) (native.Headers, error)
 	data    []byte
 	ours    func(msg bus.SubjectMessage) bool
@@ -362,7 +443,6 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src proto
 	return mailboxWrite{
 		mailbox: write.Mailbox,
 		id:      copyID,
-		source:  write.Source.Seq,
 		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutCopyHeader(in)
@@ -393,7 +473,8 @@ func (w *CopyWriter) store(ctx context.Context, mw mailboxWrite) (uint64, error)
 	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {
 		return seq, err
 	}
-	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), mw.source); err != nil {
+	owning := max(mw.owning, w.rebuildOwning)
+	if nonce, err = w.owner.recordNonce(ctx, mw.id, id.New(), owning); err != nil {
 		return 0, err
 	}
 	return w.storeUnder(ctx, mw, nonce)
@@ -436,6 +517,7 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 	}
 	if !ack.Duplicate {
 		w.tips[mw.mailbox] = w.acknowledgedTip(ack.Sequence, published)
+		w.noteWriteLocked(ack.Sequence)
 		return ack.Sequence, nil
 	}
 	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
@@ -451,6 +533,7 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		if ack.Sequence >= tip.seq {
 			w.tips[mw.mailbox] = mailboxTip{seq: ack.Sequence, unixMs: predecessorMillis(msg.Time)}
 		}
+		w.noteWriteLocked(ack.Sequence)
 		return ack.Sequence, nil
 	}
 	w.foreignDuplicates.Add(1)
@@ -574,16 +657,20 @@ func (w *CopyWriter) tipOf(ctx context.Context, mw mailboxWrite) (mailboxTip, er
 			w.tips = map[string]mailboxTip{}
 		}
 		w.tips[mw.mailbox] = tip
+		delete(w.unanswered, mw.mailbox)
 		return tip, nil
 	}
 	return mailboxTip{}, fmt.Errorf("%w: the term marker on %s proved no tip in %d attempts", ErrUndecided, mw.mailbox, maxAttempts)
 }
 
 // storeTermMarker reads mw's mailbox subject's last message at the stream's leader, at Q (0 where
-// the leader holds none), and stores a term marker there expecting Q, under a fresh nonce,
-// naming Q and its stored time, and answers the marker as the mailbox's tip, at the writer's clock
-// when its acknowledgement arrived. The read follows the guard's reader rule (readLast), so a
-// mailbox the leader lists and cannot read stores no marker and answers ErrKeyUnavailable. A
+// the leader holds none). Where Q is a term marker the writer sent there with no answer
+// (unansweredMarker), the stream stored it, and it is the tip, at its stored time. Otherwise it
+// stores a term marker there expecting Q, under a fresh nonce, naming Q and its stored time, and
+// answers the marker as the mailbox's tip, at the writer's clock when its acknowledgement arrived;
+// a publish with no answer keeps the marker's Nats-Msg-Id for the next read. The read follows the
+// guard's reader rule (readLast), so a mailbox the leader lists and cannot read stores no marker
+// and answers ErrKeyUnavailable. A
 // refused expectation, a wrong last sequence (JetStream 10071 or 10164), does not prove that
 // another write landed, so the mailbox is read again: where its last message is this marker, under
 // its own Nats-Msg-Id, the stream stored it and it is the tip, at its stored time; otherwise, and
@@ -594,6 +681,8 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	switch {
 	case err != nil:
 		return mailboxTip{}, fmt.Errorf("store: read the last message on %s for its term marker: %w", mw.mailbox, err)
+	case found && w.unansweredMarker(mw.mailbox, last):
+		return mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}, nil
 	case found:
 		expected = mailboxTip{seq: last.Sequence, unixMs: predecessorMillis(last.Time)}
 	}
@@ -617,6 +706,10 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 	pub := &nats.Msg{Subject: mw.mailbox, Header: h}
 	published := w.owner.clock.Now()
 	ack, err := w.js.PublishMsg(ctx, pub)
+	var answered *jetstream.APIError
+	if err != nil && !errors.As(err, &answered) {
+		w.unanswered[mw.mailbox] = append(w.unanswered[mw.mailbox], h.Get(jetstream.MsgIDHeader))
+	}
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
@@ -638,6 +731,11 @@ func (w *CopyWriter) storeTermMarker(ctx context.Context, mw mailboxWrite) (mail
 		return mailboxTip{}, fmt.Errorf("%w: answered as a duplicate at %d", errTermMarkerRefused, ack.Sequence)
 	}
 	return w.acknowledgedTip(ack.Sequence, published), nil
+}
+
+func (w *CopyWriter) unansweredMarker(mailbox string, msg bus.SubjectMessage) bool {
+	h := nats.Header(msg.Header)
+	return h.Get(native.HeaderMailboxStreamID) == w.identity && slices.Contains(w.unanswered[mailbox], h.Get(jetstream.MsgIDHeader))
 }
 
 // readAfterHold reads the chains of recovery records, ENVOY_MAILBOXES' identity and
@@ -755,15 +853,17 @@ func (w *CopyWriter) firstStored(ctx context.Context, position protocol.Position
 	return protocol.Position{StreamID: w.streams.notifications.FirstStored(position.StreamID, position.Seq), Seq: position.Seq}, nil
 }
 
-// notificationsIdentity is ENVOY_NOTIFICATIONS' identity in its chain of recovery records, read
-// again first where a writer hold may have come since the last read.
-func (w *CopyWriter) notificationsIdentity(ctx context.Context) (string, error) {
+// firstStoredIdentities is the identity that first stored position and, walked back the same way,
+// ENVOY_NOTIFICATIONS' identity, from the chain of recovery records read again first where a
+// writer hold may have come since the last read.
+func (w *CopyWriter) firstStoredIdentities(ctx context.Context, position protocol.Position) (string, string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err := w.readAfterHold(ctx); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return w.streams.notifications.Identity, nil
+	chain := w.streams.notifications
+	return chain.FirstStored(position.StreamID, position.Seq), chain.FirstStored(chain.Identity, position.Seq), nil
 }
 
 // readMailboxIdentity reads ENVOY_MAILBOXES' identity from its metadata

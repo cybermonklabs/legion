@@ -1,7 +1,6 @@
 package protocol
 
 import (
-	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -19,14 +18,6 @@ type Scope struct {
 	ReadOnly    bool
 	ApproveOnly bool
 	Projects    []string
-}
-
-// VisibilityReader reads a project's visibility from Dispatch's project record: the core reads it
-// for the scope predicate, and partition 0's authority writer for each project's line of its pass
-// record. A read that fails answers its error, which the core takes as
-// native.ProjectVisibilityUnknown and the writer as a line that names no visibility.
-type VisibilityReader interface {
-	Visibility(ctx context.Context, project string) (ProjectVisibility, error)
 }
 
 // ProjectVisibility is one read of a project's visibility: native.ProjectVisibilityPublic or
@@ -118,12 +109,28 @@ type ContextState struct {
 	// (ContextRecord.Resolution), or of its record where it gave none; RetiredSeq the sequence the
 	// retirement in force took effect at, 0 while none is.
 	Cut, RetiredSeq uint64
+	// CutStreamID, RegistrationOrigin and RegistrationRevision are, with Cut, what the registration
+	// in force's marker names (Write.Source, Write.RegistrationOrigin and Write.RegistrationRevision),
+	// so a rebuild can store that marker again without the registration's record: set while the
+	// context is registered, from the marker its registration owed, or from a later head that
+	// carries the registration's identity revision and resolved pair, so they name that marker
+	// exactly; empty where no head gave them so, and once the context is no longer registered. A
+	// head that moves a registered context's cut owes a marker at the new pair, so Cut stays that
+	// marker's sequence.
+	CutStreamID          string
+	RegistrationOrigin   string
+	RegistrationRevision uint64
 	// Revision and Epoch are those of the newest head the owner read of the context, the revision a
 	// retirement request names.
 	Revision, Epoch uint64
 	// Parts is the number of the context's authority parts, and Scope what they hold.
 	Parts uint64
 	Scope Scope
+	// Unhydrated keeps valid saved metadata nonforwarding until its scope and every followed
+	// topic text have been verified. It is derived from bucket reads, never serialized or a loss.
+	Unhydrated bool
+	// LivePending means the saved replay baseline has not yet reconstructed the current head.
+	LivePending bool
 	// Accepted is the digest of each topic of the registration in force's accepted set, and Follows
 	// of each topic the head in force follows, each in ascending order; Topics is the text of each
 	// of Follows, in the same order.

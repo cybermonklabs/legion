@@ -1,0 +1,16 @@
+Control moveback-retire-done-on-publish: the retire step answers done once it has published its requests, while the partition's heads view still holds a context registered.
+It must fail TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheMoveBackEndpointRetiresForTheOperatorAloneWhileServing$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -280,7 +280,8 @@
+ 		}
+ 	}
+ 	if !held || registered {
+-		return !held, nil
++		// Control moveback-retire-done-on-publish: done once the requests are published.
++		return true, nil
+ 	}
+ 	if end := p.cfg.RetireEnd; end != nil {
+ 		return end(ctx, sid)

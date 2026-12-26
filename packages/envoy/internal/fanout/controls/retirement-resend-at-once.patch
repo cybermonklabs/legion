@@ -1,0 +1,19 @@
+Control retirement-resend-at-once of the retirement read-back: an owner resolves each retirement
+request whose answer did not come at its next check, renewing its copy fence and sending the
+request again there, rather than once the oldest kept request is an hour old, so the requests a
+stream does not answer cost a copy-fence version each check.
+It must fail TestUnansweredRetirementRequestsShareOneCopyFenceRenewalAnHour:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestUnansweredRetirementRequestsShareOneCopyFenceRenewalAnHour$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/retirement.go
++++ b/packages/envoy/internal/fanout/store/retirement.go
+@@ -103,7 +103,8 @@
+ 	if now.Before(o.resolveRetirementsAt) {
+ 		return nil, nil
+ 	}
+-	due := func(kept keptRetirement) bool { return !now.Before(kept.sent.Add(RetirementResolveEvery)) }
++	// Control retirement-resend-at-once: every kept request is due at the owner's next check.
++	due := func(kept keptRetirement) bool { return true }
+ 	var resolve, renew bool
+ 	for _, kept := range o.retirements {
+ 		if due(kept) {

@@ -183,7 +183,7 @@ func largestFanoutOwner() listenerwire.FanoutOwner {
 // rollback to this release still reads the owner key and the checkpoint a later release wrote and
 // writes their fields back unchanged. Each holds every field this release knows at its longest and
 // beside them the later release's field at its longest: on the owner key the marks gate record,
-// two stream identities of StreamIDMaxBytes and a generation, a count of held sessions and a term
+// two stream identities of StreamIDMaxBytes and a reconcile_gen, a count of held sessions and a term
 // of JSONSequenceMax; on the checkpoint ends_frontier_at, a time with nine fraction digits.
 func TestAFanoutValuePastItsBoundOnlyByUnknownFieldsRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -191,7 +191,7 @@ func TestAFanoutValuePastItsBoundOnlyByUnknownFieldsRoundTrips(t *testing.T) {
 	owner := largestFanoutOwner()
 	gated := owner
 	gated.Unknown = listenerwire.FanoutUnknown{
-		"gate": `{"fanout_stream_id":"` + maximalStreamID + `","generation":` + seq + `,"held_sessions":` + seq +
+		"gate": `{"fanout_stream_id":"` + maximalStreamID + `","reconcile_gen":` + seq + `,"held_sessions":` + seq +
 			`,"marks_stream_id":"` + maximalStreamID + `","term":` + seq + `}`,
 	}
 	requireFanoutRoundTripPastBound(t, owner, gated, listenerwire.FanoutOwnerMaxBytes)
@@ -309,6 +309,7 @@ func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
 		SourceSeq:           maximalSeq,
 		MailboxStreamID:     maximalStreamID,
 		CoveredCopySeq:      &maximalSeq,
+		OpenCopyFloorSeq:    &maximalSeq,
 		RecoveryID:          wideText(listenerwire.FanoutRecoveryIDMaxBytes),
 		RestoredThrough:     &maximalSeq,
 		CutStreamID:         maximalStreamID,
@@ -336,6 +337,16 @@ func largestFanoutCheckpoint() listenerwire.FanoutCheckpoint {
 		BackfillThrough:     &maximalSeq,
 		RetentionFirstSeq:   &maximalSeq,
 	}
+}
+
+// largestRecoveryIDs is FanoutRebuildRestoresMax recovery ids of FanoutRecoveryIDMaxBytes bytes each
+// one JSON writes as two, each its own.
+func largestRecoveryIDs() []string {
+	ids := make([]string, 0, listenerwire.FanoutRebuildRestoresMax)
+	for i := range listenerwire.FanoutRebuildRestoresMax {
+		ids = append(ids, wideToken(i, 2, listenerwire.FanoutRecoveryIDMaxBytes))
+	}
+	return ids
 }
 
 // A checkpoint holds each of its pairs whole or not at all: the identity and the sequence of the
@@ -422,13 +433,12 @@ func TestTheLargestFanoutNonceEncodesWithinItsStatedBytes(t *testing.T) {
 	requireFanoutRefused(t, "a mailbox hash one character past its length", nonce)
 }
 
-// The context state with every field at its longest, the status unknown with the change whose
-// record ends a start's unknown state, a change id, a cut, a retirement sequence, a revision, an
-// epoch, a count of authority parts and an absence clock of JSONSequenceMax, FanoutContextTopicsMax
-// accepted and as many followed topic digests, and a presence time with nine fraction digits,
-// encodes to exactly FanoutContextStateMaxBytes, which holds no topic's text. One digest more in
-// either set is refused, and so is a digest that is not 64 lowercase hexadecimal characters, and an
-// unknown_until beside the status registered.
+// The held context state with every field at its longest has the status unknown and unknown_until,
+// the registration marker's identity, its hold position and start, the owed rebuild end phase and
+// the last backfill's writer record. Its encoding is exactly FanoutContextStateMaxBytes. One digest
+// more in either set is refused, as are malformed digests, unknown_until beside registered, an
+// incomplete hold position, registration marker identity, end phase or writer record, an empty or
+// overlong recovery-id list, and a writer kind outside its closed list.
 func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	digests := func(n int) []string {
@@ -439,18 +449,34 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 		return out
 	}
 	state := listenerwire.FanoutContextState{
-		Status:       listenerwire.FanoutContextStatusUnknown,
-		Change:       strings.Repeat("f", 32),
-		UnknownUntil: strings.Repeat("e", 32),
-		Cut:          maximalSeq,
-		RetiredSeq:   &maximalSeq,
-		Revision:     maximalSeq,
-		Epoch:        maximalSeq,
-		Parts:        maximalSeq,
-		Accepted:     digests(listenerwire.FanoutContextTopicsMax),
-		Follows:      digests(listenerwire.FanoutContextTopicsMax),
-		PresenceAt:   maximalTime,
-		AbsenceMs:    maximalSeq,
+		Status:                listenerwire.FanoutContextStatusUnknown,
+		Change:                strings.Repeat("f", 32),
+		UnknownUntil:          strings.Repeat("e", 32),
+		Cut:                   &maximalSeq,
+		CutStreamID:           maximalStreamID,
+		RegistrationOrigin:    maximalStreamID,
+		RegistrationRevision:  &maximalSeq,
+		RetiredSeq:            &maximalSeq,
+		Revision:              &maximalSeq,
+		Epoch:                 &maximalSeq,
+		Parts:                 &maximalSeq,
+		Accepted:              digests(listenerwire.FanoutContextTopicsMax),
+		Follows:               digests(listenerwire.FanoutContextTopicsMax),
+		PresenceAt:            maximalTime,
+		AbsenceMs:             maximalSeq,
+		HoldStreamID:          maximalStreamID,
+		HoldSeq:               &maximalSeq,
+		HoldAt:                maximalTime,
+		RebuildEndStreamID:    maximalStreamID,
+		RebuildEndSeq:         &maximalSeq,
+		RebuildEndRecoveryIDs: largestRecoveryIDs(),
+		WriterKind:            listenerwire.FanoutWriterKindBackfill,
+		WriterStreamID:        maximalStreamID,
+		WriterStartSeq:        &maximalSeq,
+		WriterMailboxStreamID: maximalStreamID,
+		WriterFirstSeq:        &maximalSeq,
+		WriterLastSeq:         &maximalSeq,
+		WriterSettledAt:       maximalTime,
 	}
 	size := fanoutEncodedSize(t, state)
 	t.Logf("the largest context state encodes to %d bytes", size)
@@ -469,13 +495,44 @@ func TestTheLargestFanoutContextStateEncodesWithinItsStatedBytes(t *testing.T) {
 	registered := state
 	registered.Status = listenerwire.FanoutContextStatusRegistered
 	requireFanoutRefused(t, "a context state that holds unknown_until beside the status registered", registered)
+	unresolved := state
+	unresolved.Cut, unresolved.CutStreamID, unresolved.RegistrationOrigin, unresolved.RegistrationRevision = nil, "", "", nil
+	raw, err := listenerwire.EncodeFanout(unresolved)
+	if err != nil {
+		t.Fatalf("EncodeFanout(a held value with no cut): %v", err)
+	}
+	if back, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](raw); err != nil || back.Cut != nil || back.HoldSeq == nil || *back.HoldSeq != maximalSeq {
+		t.Errorf("a held value with no cut reads back as %+v, %v; want its hold position and no cut", back, err)
+	}
+	half := state
+	half.HoldStreamID = ""
+	requireFanoutRefused(t, "a context state whose hold sequence has no stream identity", half)
+	halfRegistration := state
+	halfRegistration.RegistrationRevision = nil
+	requireFanoutRefused(t, "a context state whose registration marker's identity has no revision", halfRegistration)
+	halfWriter := state
+	halfWriter.WriterLastSeq = nil
+	requireFanoutRefused(t, "a context state whose writer record has no last sequence", halfWriter)
+	halfEnd := state
+	halfEnd.RebuildEndRecoveryIDs = nil
+	requireFanoutRefused(t, "a context state whose owed end phase has no recovery ids", halfEnd)
+	emptyEnd := state
+	emptyEnd.RebuildEndRecoveryIDs = []string{}
+	requireFanoutRefused(t, "a context state whose owed end phase has an empty list of recovery ids", emptyEnd)
+	fourthEnd := state
+	fourthEnd.RebuildEndRecoveryIDs = append(largestRecoveryIDs(), "restore-4")
+	requireFanoutRefused(t, "a context state whose owed end phase names a fourth recovery id", fourthEnd)
+	otherWriter := state
+	otherWriter.WriterKind = "rebuild"
+	requireFanoutRefused(t, "a context state whose writer is of a kind outside its closed list", otherWriter)
 }
 
 // One project's authority state is bounded by its encoding rather than by a count of keys: a state
-// with its pass and its visibility in force at their longest, the visibility private and its
-// revision JSONSequenceMax, whose keys bring it to exactly FanoutAuthorityStateMaxBytes is written
-// and read back, and one key more is refused by the encoder, and one byte more by the decoder, each
-// naming the record and its bound.
+// with its pass and its visibility in force at their longest, the visibility private, its revision
+// JSONSequenceMax and its covered time with nine fraction digits, and partition 0's floor at its
+// longest, a private visibility and two revisions of JSONSequenceMax, whose keys bring it to
+// exactly FanoutAuthorityStateMaxBytes, is written and read back, and one key more is refused by
+// the encoder, and one byte more by the decoder, each naming the record and its bound.
 func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	state := listenerwire.FanoutAuthorityState{
@@ -485,6 +542,10 @@ func TestTheLargestFanoutAuthorityStateEncodesWithinItsStatedBytes(t *testing.T)
 		PassAt:                 maximalTime,
 		PassVisibility:         listenerwire.FanoutProjectVisibilityPrivate,
 		PassVisibilityRevision: &maximalSeq,
+		PassVisibilityAt:       maximalTime,
+		FloorVisibility:        listenerwire.FanoutProjectVisibilityPrivate,
+		FloorRevision:          &maximalSeq,
+		EmptiedRevision:        &maximalSeq,
 	}
 	key := func(i int) string { return fmt.Sprintf("o%07d.r", i) }
 	base := fanoutEncodedSize(t, state)

@@ -9,13 +9,13 @@ and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
 
 --- a/packages/envoy/internal/fanout/protocol/route.go
 +++ b/packages/envoy/internal/fanout/protocol/route.go
-@@ -371,7 +371,8 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) (Result, error) {
+@@ -366,7 +366,8 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result)
  		return result, nil
  	}
  	p.storeContext(key, st, wasRegistered, src)
--	if registration || moved {
+-	if registration || moved || again {
 +	// Control drop-registration-marker: no registration gets its registration marker.
-+	if (registration || moved) && false {
++	if (registration || moved || again) && false {
  		marker, err := p.registrationMarker(key, src)
  		if err != nil {
  			return Result{}, err

@@ -172,11 +172,13 @@ func (p *Partition) applyChange(src Source) error {
 }
 
 // applyPass applies a pass record that decides at its own position (decides): the partition's
-// newest deciding pass, and the last successful pass of each project it read, each at its covered
-// time. A pass that names other identities than the source's of ENVOY_CONTROL or
+// newest deciding pass, the last successful pass of each project it read, and the line of each
+// project it names, each at its covered time. A line's visibility replaces the project's visibility
+// in force, and a line with none clears it, whatever the line's read of the project's
+// repositories. A pass that names other identities than the source's of ENVOY_CONTROL or
 // ENVOY_NOTIFICATIONS applies nothing, and one under new identities clears every project's last
-// successful pass, which was under earlier ones. A validation record of the pass subject is no
-// pass and applies nothing.
+// successful pass and visibility, which were under earlier ones. A validation record of the pass
+// subject is no pass and applies nothing.
 func (p *Partition) applyPass(src Source) error {
 	rec, validation, err := passOf(src)
 	if err != nil || validation || !decides(rec, src.StreamID, src.ControlStreamID) {
@@ -189,6 +191,7 @@ func (p *Partition) applyPass(src Source) error {
 	if last != nil && !current(*last, rec.NotificationsStreamID, rec.ControlStreamID) {
 		for project, state := range p.state.Authority {
 			state.PassSeq, state.PassAt = nil, time.Time{}
+			state.PassVisibility, state.PassVisibilityRevision, state.PassVisibilityAt = "", nil, time.Time{}
 			p.state.Authority[project] = state
 		}
 		last = nil
@@ -199,15 +202,24 @@ func (p *Partition) applyPass(src Source) error {
 	}
 	p.state.LastPass = &Pass{Seq: src.Seq, At: covered, Control: rec.ControlStreamID, Notifications: rec.NotificationsStreamID}
 	for _, line := range rec.Projects {
-		if line.Outcome != listenerwire.CatchupPassSucceeded {
+		read := line.Outcome == listenerwire.CatchupPassSucceeded
+		visible := line.Visibility != native.ProjectVisibilityUnknown && line.VisibilityRevision != nil
+		state, ok := p.state.Authority[line.Project]
+		if !ok && !read && !visible {
 			continue
 		}
-		state, ok := p.state.Authority[line.Project]
 		if !ok {
 			state = listenerwire.FanoutAuthorityState{Project: line.Project, Keys: []string{}}
 		}
-		seq := src.Seq
-		state.PassSeq, state.PassAt = &seq, rec.CoveredAt
+		if read {
+			seq := src.Seq
+			state.PassSeq, state.PassAt = &seq, rec.CoveredAt
+		}
+		state.PassVisibility, state.PassVisibilityRevision, state.PassVisibilityAt = "", nil, time.Time{}
+		if visible {
+			revision := *line.VisibilityRevision
+			state.PassVisibility, state.PassVisibilityRevision, state.PassVisibilityAt = listenerwire.FanoutProjectVisibility(line.Visibility), &revision, rec.CoveredAt
+		}
 		p.state.Authority[line.Project] = state
 	}
 	return nil
@@ -258,6 +270,30 @@ func (p *Partition) within(stored, source time.Time) bool {
 // names none.
 func (p *Partition) freshnessWindow() time.Duration {
 	return cmp.Or(p.cfg.FreshnessWindow, FreshnessWindow)
+}
+
+func (p *Partition) visibilityAt(project string, src Source) native.ProjectVisibility {
+	state, ok := p.state.Authority[project]
+	if !ok || state.PassVisibilityRevision == nil || !p.within(state.PassVisibilityAt, src.StoredAt) {
+		return native.ProjectVisibilityUnknown
+	}
+	return native.ProjectVisibility(state.PassVisibility)
+}
+
+func newestLineVisibility(passes []chainPass) func(project string) native.ProjectVisibility {
+	return func(project string) native.ProjectVisibility {
+		for _, pass := range slices.Backward(passes) {
+			at := slices.IndexFunc(pass.rec.Projects, func(line listenerwire.CatchupPassProject) bool { return line.Project == project })
+			switch {
+			case at < 0:
+				continue
+			case pass.rec.Projects[at].VisibilityRevision == nil:
+				return native.ProjectVisibilityUnknown
+			}
+			return pass.rec.Projects[at].Visibility
+		}
+		return native.ProjectVisibilityUnknown
+	}
 }
 
 // github decides a GitHub source by the authority rule for each context it would reach: each that
@@ -313,7 +349,8 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		state, ok := p.state.Authority[project]
 		return ok && state.PassSeq != nil && p.within(state.PassAt, src.StoredAt)
 	}
-	if err := p.decideGitHub(src, followers, p.setInForce(repository), fresh, &result); err != nil {
+	visibility := func(project string) native.ProjectVisibility { return p.visibilityAt(project, src) }
+	if err := p.decideGitHub(src, followers, p.setInForce(repository), fresh, visibility, &result); err != nil {
 		return Result{}, err
 	}
 	p.state.Applied = src.Position()
@@ -365,7 +402,7 @@ func (p *Partition) resumePass(read Read) (Result, error) {
 		}
 	}
 	fresh := func(project string) bool { return deciding.read[project] }
-	if err := p.decideGitHub(h.source, h.followers, set, fresh, &result); err != nil {
+	if err := p.decideGitHub(h.source, h.followers, set, fresh, newestLineVisibility([]chainPass{deciding}), &result); err != nil {
 		return Result{}, err
 	}
 	p.held = nil
@@ -486,11 +523,11 @@ func (l chainLink) setOf(r eventRepo) []string {
 
 // decideGitHub decides src for each following context by authorityFor: a copy, or a withholding
 // with its repository_withheld marker where it owes one.
-func (p *Partition) decideGitHub(src Source, followers []ContextKey, set []string, fresh func(string) bool, result *Result) error {
+func (p *Partition) decideGitHub(src Source, followers []ContextKey, set []string, fresh func(string) bool, visibility func(string) native.ProjectVisibility, result *Result) error {
 	var recipients []recipient
 	var markers []Write
 	for _, key := range followers {
-		admitted, reason, marked := p.authorityFor(p.state.Contexts[key], src, set, fresh)
+		admitted, reason, marked := p.authorityFor(p.state.Contexts[key], src, set, fresh, visibility)
 		if len(admitted) > 0 {
 			recipients = append(recipients, recipient{key: key, wake: admitted})
 			continue
@@ -514,12 +551,12 @@ func (p *Partition) decideGitHub(src Source, followers []ContextKey, set []strin
 
 // authorityFor decides a GitHub source src for a context of state st, under the set in force of the
 // repository its event names and the projects fresh for the source: the projects of set that are
-// fresh and that the context's scope permits, which admit a copy; else why it is withheld, and
-// whether it owes a repository_withheld marker, which it does when a project of the context's scope
-// is stale.
-func (p *Partition) authorityFor(st ContextState, src Source, set []string, fresh func(string) bool) (admitted []string, reason WithheldReason, marked bool) {
+// fresh and that the context's scope permits, asked with each one's visibility, which admit a copy;
+// else why it is withheld, and whether it owes a repository_withheld marker, which it does when a
+// project of the context's scope is stale.
+func (p *Partition) authorityFor(st ContextState, src Source, set []string, fresh func(string) bool, visibility func(string) native.ProjectVisibility) (admitted []string, reason WithheldReason, marked bool) {
 	for _, project := range set {
-		if fresh(project) && p.permits(st, project, src.Subject) {
+		if fresh(project) && p.permitsScope(st.Scope, project, src.Subject, visibility(project)) {
 			admitted = append(admitted, project)
 		}
 	}

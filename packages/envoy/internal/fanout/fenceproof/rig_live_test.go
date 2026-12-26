@@ -710,7 +710,7 @@ type armRun struct{ stop func() }
 func (w *world) startArm(fake *clocktest.Fake) *armRun {
 	w.t.Helper()
 	cfg := scan.Config{Partitions: 1, Holder: "real-" + w.arm,
-		ContextCap: 8, ScopePermits: native.ScopePermits, Visibility: privateProjects{}, Authority: w.authority,
+		ContextCap: 8, ScopePermits: native.ScopePermits, Authority: w.authority,
 		Pinned: w.hub.KeepPinned(w.t, w.hub.URLs()...)}
 	if fake != nil {
 		cfg.Clock = fake

@@ -8,9 +8,7 @@
 package store_test
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -49,7 +49,7 @@ func startMembership(t *testing.T) *membership {
 	t.Helper()
 	m := &membership{records: map[string]membershipRecord{}, failing: map[string]bool{}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v2/projects/{key}/membership", m.serve)
+	mux.HandleFunc("GET /api/v1/projects/{key}/membership", m.serve)
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	m.url = server.URL
@@ -155,24 +155,11 @@ func requireVisibility(t *testing.T, what string, lines map[string]listenerwire.
 	}
 }
 
-// linesVisibility is a project visibility reader that answers each project's visibility as its
-// line names it, and an error for a line that names none: the visibility every delivery path takes
-// from the pass record.
-type linesVisibility map[string]listenerwire.CatchupPassProject
-
-func (l linesVisibility) Visibility(_ context.Context, project string) (protocol.ProjectVisibility, error) {
-	line, ok := l[project]
-	if !ok || line.VisibilityRevision == nil {
-		return protocol.ProjectVisibility{}, errors.New("the pass record names no visibility of the project")
-	}
-	return protocol.ProjectVisibility{Visibility: line.Visibility, Revision: *line.VisibilityRevision}, nil
-}
-
 // (case 1) A project Dispatch answers closing, its visibility kept public while its switch to
 // private closes, is written private at its revision: F1's line names private at 7. A GitHub event
-// of F1's repository, decided by the protocol core from the stored records with F1's visibility as
-// that line names it, is copied to the context whose token lists F1, and to no context whose token
-// does not list it: a public scope's.
+// of F1's repository, decided by the protocol core from the stored records, which takes F1's
+// visibility from that line, is copied to the context whose token lists F1, and to no context
+// whose token does not list it: a public scope's.
 func TestAClosingProjectIsWrittenPrivateAtItsRevisionAndCopiesNothingToAnUnlistedContext(t *testing.T) {
 	w := startWorld(t)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
@@ -197,7 +184,7 @@ func TestAClosingProjectIsWrittenPrivateAtItsRevisionAndCopiesNothingToAnUnliste
 		stored = append(stored, w.storedSource(t, rec.msg.Sequence))
 	}
 
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: linesVisibility(lines)}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
@@ -291,6 +278,151 @@ func TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls(t *testing.T) {
 	}
 }
 
+// A line names fanout_applied_revision r only once every partition has decided a source after the
+// first pass record that names r by that record's line, and committed a checkpoint past it. Each
+// partition's core decides from the stored records, with each project's visibility from the pass
+// lines alone, and has one context that lists F1 and one whose public scope lists G1 alone, each
+// following F1's issue topic. Pass 1 names F1 public at 4, and each partition copies the topic's
+// next source to both contexts and commits past it. Dispatch makes F1 private at 5, which pass 2
+// names, applying 4. Partition 0 decides the topic's next source by that line, copying it to its
+// listed context alone, and commits past it. Partition 1 decides it the same way, but the rig's
+// proxy holds its copy, so its checkpoint stays behind pass 2: pass 3 still applies 4, and neither
+// of partition 1's mailboxes holds a copy of that source. Once the proxy lets the copy through and
+// partition 1 commits past the source, pass 4 applies 5, and partition 1's public context still
+// holds no copy of it. TestTheAppliedRevisionWaitsForEveryPartitionAndNeverFalls moves each
+// checkpoint itself and decides no source, so it shows the writer's rule and not this premise.
+func TestAConfirmationNamesARevisionOnlyAfterEveryPartitionDecidedASourceByALineAtOrAboveIt(t *testing.T) {
+	const partitions = 2
+	const topic, subject = "notifications.dispatch.>", "notifications.dispatch.issue.F1.F1-1.updated"
+	w := startWorld(t)
+	type partitionRig struct {
+		owner *store.Owner
+		proxy *testnats.Proxy
+		core  *protocol.Partition
+		cw    *store.CopyWriter
+		sid   string
+	}
+	sessionOf := func(partition uint32) string {
+		for n := range uint32(10000) {
+			if candidate := sid(n); native.FanoutPartition(candidate, partitions) == partition {
+				return candidate
+			}
+		}
+		t.Fatalf("no fixture session belongs to partition %d", partition)
+		return ""
+	}
+	rigs := make([]partitionRig, partitions)
+	for p := range uint32(partitions) {
+		owner, _, proxy := w.acquire(t, int(p), config(p, holderA))
+		core, err := protocol.New(protocol.Config{Partition: p, Partitions: partitions, ScopePermits: native.ScopePermits}, protocol.State{})
+		if err != nil {
+			t.Fatalf("protocol.New(partition %d): %v", p, err)
+		}
+		rigs[p] = partitionRig{owner: owner, proxy: proxy, core: core, cw: writerOf(t, owner, 0), sid: sessionOf(p)}
+	}
+	cipher := startCipher(t, "F1")
+	cipher.dispatch.answer("F1", "acme/f1")
+	m := startMembership(t)
+	m.set("F1", "public", false, 4)
+	a := m.writer(t, rigs[0].owner, cipher, store.AuthorityConfig{Partitions: partitions}, "F1")
+
+	listedCtx, publicCtx := ctxN(1), ctxN(2)
+	var first []protocol.Source
+	for _, r := range rigs {
+		listed, public := registrationOf(topic), registrationOf(topic)
+		listed.Scope = &protocol.Scope{Scope: native.ProjectScopePerson, Projects: []string{"F1"}}
+		public.Scope = &protocol.Scope{Scope: native.ProjectScopePublic, Projects: []string{"G1"}}
+		first = append(first, w.contextRecord(t, r.sid, listedCtx, listed), w.contextRecord(t, r.sid, publicCtx, public))
+	}
+	pass := func(what, want string) []protocol.Source {
+		t.Helper()
+		after := w.lastSeq(t)
+		_, lines := w.visibilityPass(t, what, a)
+		requireVisibility(t, what, lines, "F1", want)
+		var records []protocol.Source
+		for _, rec := range w.authorityRecords(t, after) {
+			records = append(records, w.storedSource(t, rec.msg.Sequence))
+		}
+		return records
+	}
+	topicSource := func() protocol.Source {
+		t.Helper()
+		return w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: subject, Data: []byte(`{"test":"F1's issue"}`)}))
+	}
+	type owed struct {
+		write protocol.Write
+		src   protocol.Source
+	}
+	decide := func(r partitionRig, sources []protocol.Source) []owed {
+		t.Helper()
+		var copies []owed
+		for _, src := range sources {
+			for _, write := range mailboxWrites(t, r.core, src) {
+				if write.Kind == protocol.WriteCopy {
+					copies = append(copies, owed{write: write, src: src})
+				}
+			}
+		}
+		return copies
+	}
+	requireCopies := func(what string, r partitionRig, listed, public []uint64) {
+		t.Helper()
+		for _, c := range []struct {
+			name, ctx string
+			want      []uint64
+		}{{"listed", listedCtx, listed}, {"public", publicCtx, public}} {
+			if got := w.copiedSources(t, &fanouttest.HeadContext{SID: r.sid, Ctx: c.ctx}); !slices.Equal(got, c.want) {
+				t.Errorf("%s: %s's %s context holds copies of the sources %v, want %v", what, r.sid, c.name, got, c.want)
+			}
+		}
+	}
+
+	first = append(first, pass("pass 1, F1 public at 4", "public at 4")...)
+	publicSource := topicSource()
+	first = append(first, publicSource)
+	for p, r := range rigs {
+		for _, o := range decide(r, first) {
+			storeOne(t, r.cw, o.write, o.src)
+		}
+		w.advanceTo(t, r.owner, publicSource.Seq)
+		requireCopies(fmt.Sprintf("partition %d, the source after pass 1", p), r, []uint64{publicSource.Seq}, []uint64{publicSource.Seq})
+	}
+
+	m.set("F1", "private", false, 5)
+	second := pass("pass 2, F1 private at 5", "private at 5, applied 4")
+	privateSource := topicSource()
+	second = append(second, privateSource)
+	for _, o := range decide(rigs[0], second) {
+		storeOne(t, rigs[0].cw, o.write, o.src)
+	}
+	w.advanceTo(t, rigs[0].owner, privateSource.Seq)
+	requireCopies("partition 0, the source after pass 2", rigs[0], []uint64{publicSource.Seq, privateSource.Seq}, []uint64{publicSource.Seq})
+
+	held := rigs[1]
+	hold := held.proxy.Withhold(mailboxOf(t, held.sid, listedCtx), "")
+	t.Cleanup(hold.Release)
+	copies := decide(held, second)
+	if len(copies) != 1 || copies[0].write.Context != listedCtx || copies[0].src.Seq != privateSource.Seq {
+		t.Fatalf("partition 1 owes the copies %+v after pass 2, want one copy of the source at %d to its listed context", copies, privateSource.Seq)
+	}
+	stored := make(chan error, 1)
+	go func() {
+		_, err := held.cw.Store(testnats.Context(t), copies[0].write, copies[0].src)
+		stored <- err
+	}()
+	testwait.Receive(t, "partition 1's copy of the source after pass 2 to reach the proxy", hold.Held())
+	pass("pass 3, partition 1's copy held", "private at 5, applied 4")
+	requireCopies("partition 1, its copy held", held, []uint64{publicSource.Seq}, []uint64{publicSource.Seq})
+
+	hold.Release()
+	if err := testwait.Receive(t, "partition 1's held copy to be stored", stored); err != nil {
+		t.Fatalf("store partition 1's copy of the source at %d: %v", privateSource.Seq, err)
+	}
+	w.advanceTo(t, held.owner, privateSource.Seq)
+	pass("pass 4, both partitions past pass 2", "private at 5, applied 5")
+	requireCopies("partition 1, past the source after pass 2", held, []uint64{publicSource.Seq, privateSource.Seq}, []uint64{publicSource.Seq})
+}
+
 // (case 3) Where the writer's last line for a project is public and Dispatch answers it private or
 // closing at a lower revision, the writer writes the line with no visibility, no revision and no
 // applied revision, in that pass and each later one, until Dispatch answers at or above the line's
@@ -342,16 +474,119 @@ func TestALowerPrivateAnswerEmptiesAPublicLineUntilTheRevisionReturns(t *testing
 	}
 }
 
-// (case 4) A new owner of partition 0 writes no project's line below the line of the newest
-// trusted pass record that names the project's visibility. Pass 1 writes G1 public at 10, H1
-// private at 10 and J1 public at 5. The owner changes three times between two passes: after a pass
-// in which Dispatch answers H1 public at 8, which keeps H1 private at 10, the new owner keeps H1
-// private at 10; after a pass that empties G1's line, Dispatch answering it private at 8, the next
-// keeps G1's line empty until Dispatch answers G1 at 10; and right after a pass whose read of J1
-// failed, the last writes J1 public at 5, the line of the newest record that read J1, though
-// Dispatch answers J1 public at 3.
+func (w *world) storedAuthority(t *testing.T, projects ...string) map[string]listenerwire.FanoutAuthorityState {
+	t.Helper()
+	stored := map[string]listenerwire.FanoutAuthorityState{}
+	for _, project := range projects {
+		raw, _, ok := w.stateAt(t, store.AuthorityKey(0, project))
+		if !ok {
+			continue
+		}
+		state, err := listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](raw)
+		if err != nil {
+			t.Fatalf("partition 0's authority state of %s: %v", project, err)
+		}
+		stored[project] = state
+	}
+	return stored
+}
+
+func floorOf(state listenerwire.FanoutAuthorityState) string {
+	if state.FloorRevision == nil {
+		return "none"
+	}
+	out := fmt.Sprintf("%s at %d", state.FloorVisibility, *state.FloorRevision)
+	if state.EmptiedRevision != nil {
+		out += fmt.Sprintf(", emptied at %d", *state.EmptiedRevision)
+	}
+	return out
+}
+
+// Partition 0's authority writer stores each project's floor in the project's authority state,
+// authority.0.<project> of envoy_fanout, by the time its pass record is stored: the highest line it
+// wrote with its visibility, and the revision of a public line its lagging rule empties. Pass 1
+// stores G1 public at 10 and H1 private at 10. Dispatch then answers G1 private at 8 and fails
+// H1's read: pass 2 stores G1's floor public at 10, emptied at 10, and keeps H1's. Once Dispatch
+// answers G1 private at 11, pass 3 stores G1 private at 11, no longer emptied.
+func TestTheWriterStoresEachProjectsFloorBeforeItsPassRecord(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	projects := []string{"G1", "H1"}
+	cipher := startCipher(t, projects...)
+	for _, project := range projects {
+		cipher.dispatch.answer(project, "acme/"+strings.ToLower(project))
+	}
+	m := startMembership(t)
+	m.set("G1", "public", false, 10)
+	m.set("H1", "private", false, 10)
+	a := m.writer(t, owner, cipher, store.AuthorityConfig{}, projects...)
+	floors := func(what string, want map[string]string) {
+		t.Helper()
+		w.visibilityPass(t, what, a)
+		stored := w.storedAuthority(t, projects...)
+		for project, floor := range want {
+			if got := floorOf(stored[project]); got != floor {
+				t.Errorf("%s: %s's authority state holds the floor %s, want %s", what, project, got, floor)
+			}
+		}
+	}
+	floors("pass 1", map[string]string{"G1": "public at 10", "H1": "private at 10"})
+	m.set("G1", "private", false, 8)
+	m.fail("H1")
+	floors("pass 2, which empties G1's line and fails H1's read", map[string]string{"G1": "public at 10, emptied at 10", "H1": "private at 10"})
+	m.set("G1", "private", false, 11)
+	floors("pass 3, Dispatch's answer of G1 at 11", map[string]string{"G1": "private at 11", "H1": "private at 10"})
+}
+
+// A state batch of partition 0's owner carries the floor its authority writer last stored, so the
+// batch never overwrites it: a pass stores G1's floor public at 10, and then the owner advances to a
+// checkpoint whose state holds G1's authority state as the protocol core read it from the stored
+// records, with its keys and its last pass and no floor, and commits it. G1's authority state then
+// holds those keys and that pass, and the floor public at 10.
+func TestAStateBatchCarriesTheFloorTheWriterLastStored(t *testing.T) {
+	w := startWorld(t)
+	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	cipher := startCipher(t, "G1")
+	cipher.dispatch.answer("G1", "acme/g1")
+	m := startMembership(t)
+	m.set("G1", "public", false, 10)
+	a := m.writer(t, owner, cipher, store.AuthorityConfig{}, "G1")
+	seq, _ := w.visibilityPass(t, "the pass", a)
+
+	passAt := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	core, err := listenerwire.EncodeFanout(listenerwire.FanoutAuthorityState{Project: "G1", Keys: []string{"acme.g1"}, PassSeq: &seq, PassAt: passAt})
+	if err != nil {
+		t.Fatalf("encode the core's authority state of G1: %v", err)
+	}
+	if err := owner.Advance(testnats.Context(t), w.checkpointAt(t, seq), map[string][]byte{store.AuthorityKey(0, "G1"): core}); err != nil {
+		t.Fatalf("advance to the pass: %v", err)
+	}
+	if err := owner.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatalf("commit the state batch: %v", err)
+	}
+	state := w.storedAuthority(t, "G1")["G1"]
+	if got := floorOf(state); got != "public at 10" {
+		t.Errorf("G1's authority state after the state batch holds the floor %s, want public at 10", got)
+	}
+	if !slices.Equal(state.Keys, []string{"acme.g1"}) || state.PassSeq == nil || *state.PassSeq != seq || !state.PassAt.Equal(passAt) {
+		t.Errorf("G1's authority state after the state batch is %+v, want the core's keys and its pass at %d", state, seq)
+	}
+}
+
+// (case 4) A new owner of partition 0 takes each project's floor from its authority state, as its
+// activation recovered it, and, for a project with no floor, the line of the newest trusted pass
+// record that names the project's visibility, and writes no line below it. Pass 1 writes G1 public
+// at 10, H1 private at 10 and J1 public at 5, envoy_fanout having been snapshotted before it. The
+// owner changes three times between two passes: after a pass in which Dispatch answers H1 public
+// at 8, which keeps H1 private at 10, the new owner keeps H1 private at 10; after a pass that
+// empties G1's line, Dispatch answering it private at 8, the next keeps G1's line empty, though
+// Dispatch answers G1 public at 9, until Dispatch answers G1 at 10; and right after a pass whose read
+// of J1 failed and a restore of envoy_fanout from the snapshot, which holds no floor, the last
+// writes J1 public at 5, the line of the newest record that read J1, though Dispatch answers J1
+// public at 3.
 func TestANewPartitionZeroOwnerKeepsEachProjectsFloor(t *testing.T) {
 	w := startWorld(t)
+	r := &restoreRig{world: w}
 	projects := []string{"G1", "H1", "J1"}
 	cipher := startCipher(t, projects...)
 	for _, project := range projects {
@@ -363,7 +598,7 @@ func TestANewPartitionZeroOwnerKeepsEachProjectsFloor(t *testing.T) {
 	m.set("J1", "public", false, 5)
 	writerAt := func(member int, holder string) *store.AuthorityWriter {
 		owner, _, _ := w.acquire(t, member, config(0, holder))
-		return m.writer(t, owner, cipher, store.AuthorityConfig{}, projects...)
+		return m.writer(t, owner, cipher, store.AuthorityConfig{Stored: w.storedAuthority(t, projects...)}, projects...)
 	}
 	passed := func(what string, a *store.AuthorityWriter, want map[string]string) {
 		t.Helper()
@@ -374,6 +609,7 @@ func TestANewPartitionZeroOwnerKeepsEachProjectsFloor(t *testing.T) {
 	}
 
 	a := writerAt(0, holderA)
+	snap := r.snapshot(t, stateStream)
 	passed("pass 1", a, map[string]string{"G1": "public at 10", "H1": "private at 10", "J1": "public at 5"})
 	m.set("H1", "public", false, 8)
 	passed("the pass of H1's lagging answer", a, map[string]string{"H1": "private at 10"})
@@ -382,6 +618,7 @@ func TestANewPartitionZeroOwnerKeepsEachProjectsFloor(t *testing.T) {
 
 	m.set("G1", "private", false, 8)
 	passed("the pass that empties G1's line", b, map[string]string{"G1": "none"})
+	m.set("G1", "public", false, 9)
 	c := writerAt(2, holderC)
 	passed("the first pass of the owner after G1's line was emptied", c, map[string]string{"G1": "none"})
 	m.set("G1", "private", false, 10)
@@ -390,46 +627,60 @@ func TestANewPartitionZeroOwnerKeepsEachProjectsFloor(t *testing.T) {
 	m.fail("J1")
 	passed("the pass whose read of J1 fails", c, map[string]string{"J1": "none"})
 	m.set("J1", "public", false, 3)
+	r.restore(t, stateStream, snap, "fanout-state-restored", "restore-state-1")
 	d := writerAt(0, holderA)
-	passed("the first pass of the owner after J1's failed read", d, map[string]string{"J1": "public at 5"})
+	passed("the first pass of the owner after J1's failed read and envoy_fanout's restore", d, map[string]string{"J1": "public at 5"})
 }
 
-// (case 5) A restore of ENVOY_NOTIFICATIONS rolls no project's line back, and the first pass after
-// partition 0 adopts the restored stream stores every key's repository set in force again. Pass 1
-// writes K1 private at 5; ENVOY_NOTIFICATIONS is snapshotted; pass 2 raises K1 to private at 9; the
-// stream is restored from the snapshot, which holds pass 1 alone, and partition 0's arm adopts it
-// (store.AuthorityWriter.Forget, as the arm's recovery in place does). Dispatch then answers K1
-// private at 6, below the raised revision: the next pass stores a record of each key, acme/k1's and
-// acme/m1's, and writes K1 private at 9.
+// (case 5) A restore of ENVOY_NOTIFICATIONS rolls no project's line back. Pass 1 writes K1 private
+// at 5; ENVOY_NOTIFICATIONS is snapshotted; pass 2 raises K1 to private at 9; the stream is
+// restored from the snapshot, which holds pass 1 alone, and Dispatch then answers K1 private at 6,
+// below the raised revision. Where partition 0's arm adopts the restored stream
+// (store.AuthorityWriter.Forget, as the arm's recovery in place does), the next pass stores a record
+// of each key, acme/k1's and acme/m1's, and writes K1 private at 9. Where a new owner takes
+// partition 0 after the restore, it takes K1's floor from its authority state and writes K1
+// private at 9 too.
 func TestARestoreOfNotificationsKeepsTheFloorAndStoresEveryRepositorySetAgain(t *testing.T) {
-	w := startWorld(t)
-	r := &restoreRig{world: w}
-	owner, _, _ := w.acquire(t, 0, config(0, holderA))
-	cipher := startCipher(t, "K1", "M1")
-	cipher.dispatch.answer("K1", "acme/k1")
-	cipher.dispatch.answer("M1", "acme/m1")
-	m := startMembership(t)
-	m.set("K1", "private", false, 5)
-	m.set("M1", "public", false, 1)
-	a := m.writer(t, owner, cipher, store.AuthorityConfig{}, "K1", "M1")
-
-	_, lines := w.visibilityPass(t, "pass 1", a)
-	requireVisibility(t, "pass 1", lines, "K1", "private at 5")
-	snap := r.snapshot(t, bus.Stream)
-	m.set("K1", "private", false, 9)
-	_, lines = w.visibilityPass(t, "pass 2, which raises K1", a)
-	requireVisibility(t, "pass 2, which raises K1", lines, "K1", "private at 9")
-	r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications")
-	a.Forget()
-
-	m.set("K1", "private", false, 6)
-	after := w.lastSeq(t)
-	pass(t, a)
-	records := w.authorityRecords(t, after)
-	requirePass(t, "the first pass after the restore", records, owner.CopyFence(),
-		[]change{{"acme.k1", []string{"K1"}}, {"acme.m1", []string{"M1"}}},
-		[]listenerwire.CatchupPassProject{read("K1"), read("M1")})
-	requireVisibilities(t, "the first pass after the restore", records, "K1 private at 9; M1 public at 1; ")
+	start := func(t *testing.T) (*world, *store.Owner, *cipherRig, *membership, *store.AuthorityWriter) {
+		t.Helper()
+		w := startWorld(t)
+		r := &restoreRig{world: w}
+		owner, _, _ := w.acquire(t, 0, config(0, holderA))
+		cipher := startCipher(t, "K1", "M1")
+		cipher.dispatch.answer("K1", "acme/k1")
+		cipher.dispatch.answer("M1", "acme/m1")
+		m := startMembership(t)
+		m.set("K1", "private", false, 5)
+		m.set("M1", "public", false, 1)
+		a := m.writer(t, owner, cipher, store.AuthorityConfig{}, "K1", "M1")
+		_, lines := w.visibilityPass(t, "pass 1", a)
+		requireVisibility(t, "pass 1", lines, "K1", "private at 5")
+		snap := r.snapshot(t, bus.Stream)
+		m.set("K1", "private", false, 9)
+		_, lines = w.visibilityPass(t, "pass 2, which raises K1", a)
+		requireVisibility(t, "pass 2, which raises K1", lines, "K1", "private at 9")
+		r.restore(t, bus.Stream, snap, "notifications-restored", "restore-notifications")
+		m.set("K1", "private", false, 6)
+		return w, owner, cipher, m, a
+	}
+	t.Run("adopted in place", func(t *testing.T) {
+		w, owner, _, _, a := start(t)
+		a.Forget()
+		after := w.lastSeq(t)
+		pass(t, a)
+		records := w.authorityRecords(t, after)
+		requirePass(t, "the first pass after the restore", records, owner.CopyFence(),
+			[]change{{"acme.k1", []string{"K1"}}, {"acme.m1", []string{"M1"}}},
+			[]listenerwire.CatchupPassProject{read("K1"), read("M1")})
+		requireVisibilities(t, "the first pass after the restore", records, "K1 private at 9; M1 public at 1; ")
+	})
+	t.Run("a new owner after the restore", func(t *testing.T) {
+		w, _, cipher, m, _ := start(t)
+		next, _, _ := w.acquire(t, 1, config(0, holderB))
+		b := m.writer(t, next, cipher, store.AuthorityConfig{Stored: w.storedAuthority(t, "K1", "M1")}, "K1", "M1")
+		_, lines := w.visibilityPass(t, "the new owner's first pass after the restore", b)
+		requireVisibility(t, "the new owner's first pass after the restore", lines, "K1", "private at 9")
+	})
 }
 
 // The authority writer starts with a list of 256 projects, the most a pass record names

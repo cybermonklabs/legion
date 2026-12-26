@@ -1,0 +1,15 @@
+Control end-marker-skipped-as-standing: the end-phase registration marker takes the registration's own id, so a
+marker of the pair that already stands in the mailbox, as the restore kept it, answers it as a duplicate and the rebuild stores none.
+It must fail TestARebuildStoresANewEndPhaseMarkerWhereTheRestoreKeptTheRegistrationsMarker:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestARebuildStoresANewEndPhaseMarkerWhereTheRestoreKeptTheRegistrationsMarker$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -603,7 +603,6 @@
+ 		Kind: native.MarkerRegistration, Mailbox: mailbox,
+ 		Registration:       protocol.Position{StreamID: st.CutStreamID, Seq: st.Cut},
+ 		RegistrationOrigin: st.RegistrationOrigin, RegistrationRevision: st.RegistrationRevision,
+-		RebuildPlace: native.RebuildPlaceEnd, RebuildRecoveryIDs: recoveryIDs,
+ 	}, true
+ }
+ 

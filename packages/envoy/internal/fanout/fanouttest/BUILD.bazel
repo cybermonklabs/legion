@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "fanouttest",
     srcs = [
+        "clients.go",
         "cluster.go",
         "control.go",
         "deposed.go",
@@ -49,7 +50,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/clock",
@@ -63,7 +66,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/clock",
@@ -77,7 +82,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/clock",
@@ -91,7 +98,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/clock",
@@ -105,7 +114,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/clock",
@@ -119,7 +130,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/clock",
@@ -133,7 +146,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/clock",
@@ -147,7 +162,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/clock",
@@ -161,7 +178,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/clock",
@@ -175,7 +194,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/clock",
@@ -189,7 +210,9 @@ go_library(
             "//packages/envoy/internal/topology",
             "//packages/envoy/listenerwire/native",
             "//packages/envoy/topology",
+            "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
+            "@com_github_nats_io_nkeys//:nkeys",
         ],
         "//conditions:default": [],
     }),

@@ -3,7 +3,6 @@ package protocol
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -106,7 +105,7 @@ func (p *Partition) resume(read Read) (Result, error) {
 // registered reports whether st takes copies of a source at seq: its record in force registers it,
 // and seq is above its cut.
 func registered(st ContextState, seq uint64) bool {
-	return st.Status == listenerwire.FanoutContextStatusRegistered && seq > st.Cut
+	return st.Status == listenerwire.FanoutContextStatusRegistered && !st.Unhydrated && !st.LivePending && seq > st.Cut
 }
 
 // follows reports whether one of topics holds subject (TopicHolds).
@@ -129,22 +128,14 @@ func TopicHolds(topic, subject string) bool {
 	return bus.SubjectContains(topic, subject) && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(topic))
 }
 
-// permits asks the contracts' predicate whether st's scope permits a copy of project and subject.
-func (p *Partition) permits(st ContextState, project, subject string) bool {
-	return p.permitsScope(st.Scope, project, subject)
+// permits asks the contracts' predicate whether st's scope permits a copy of src of project.
+func (p *Partition) permits(st ContextState, project string, src Source) bool {
+	return p.permitsScope(st.Scope, project, src.Subject, p.visibilityAt(project, src))
 }
 
 // permitsScope asks the contracts' predicate whether scope permits a copy of project and subject,
-// with the project's visibility from the reader, unknown where its read fails; a copy of no project
-// has no visibility to read.
-func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
-	visibility := native.ProjectVisibilityUnknown
-	if project != "" {
-		// The core decides with no context of its own: the reader bounds its own read.
-		if read, err := p.cfg.Visibility.Visibility(context.Background(), project); err == nil {
-			visibility = read.Visibility
-		}
-	}
+// with the project's visibility; a copy of no project has none.
+func (p *Partition) permitsScope(scope Scope, project, subject string, visibility native.ProjectVisibility) bool {
 	return p.cfg.ScopePermits(scope.Scope, scope.ReadOnly, scope.ApproveOnly, scope.Projects, project, subject, visibility)
 }
 
@@ -262,7 +253,7 @@ func (p *Partition) sessionRecipients(src Source, cls Classification, notice boo
 	var out []recipient
 	for _, key := range p.sessionContexts(cls.Session) {
 		st := p.state.Contexts[key]
-		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src.Subject)) {
+		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src)) {
 			continue
 		}
 		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
@@ -276,7 +267,7 @@ func (p *Partition) topicRecipients(src Source, cls Classification) []recipient 
 	var out []recipient
 	for _, key := range p.order {
 		st := p.state.Contexts[key]
-		if !registered(st, src.Seq) || !follows(st.Topics, src.Subject) || !p.permits(st, cls.Project, src.Subject) {
+		if !registered(st, src.Seq) || !follows(st.Topics, src.Subject) || !p.permits(st, cls.Project, src) {
 			continue
 		}
 		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
@@ -385,6 +376,22 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 	registration := applied && st.Status == listenerwire.FanoutContextStatusRegistered && src.Context.IsRegistration()
 	moved := applied && wasRegistered && st.Status == listenerwire.FanoutContextStatusRegistered && st.Cut != before.Cut && src.Context.Resolution != nil
 	lost := applied && st.Status == StatusLost && src.Context.Head.Lost == ""
+	// Only a rebuild decides again the record that committed the registration in force: it owes
+	// that registration's marker again, under the same copy id, which the restored mailbox stream
+	// drops where it kept the marker and stores where it lost it.
+	again := !applied && wasRegistered && src.Context.IsRegistration() && src.Context.Head.Change.ID == before.Change && src.Seq == before.Cut
+	var marker *Write
+	if registration || moved || again {
+		m, err := p.registrationMarker(key, src)
+		if err != nil {
+			return Result{}, err
+		}
+		marker = &m
+	}
+	st, err := p.markedState(key, st, before, applied, src, marker)
+	if err != nil {
+		return Result{}, err
+	}
 	if registration && !wasRegistered && src.Context.Head.Registration.Transfer != nil {
 		pending := p.backfillPending(src, key, *src.Context.Head.Registration.Transfer)
 		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}
@@ -392,12 +399,8 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 		return result, nil
 	}
 	p.storeContext(key, st, wasRegistered, src)
-	if registration || moved {
-		marker, err := p.registrationMarker(key, src)
-		if err != nil {
-			return Result{}, err
-		}
-		result.Writes = append(result.Writes, marker)
+	if marker != nil {
+		result.Writes = append(result.Writes, *marker)
 	}
 	if lost {
 		markers, err := p.contextUnknown(key, src)
@@ -408,6 +411,32 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 	}
 	p.state.Applied = src.Position()
 	return result, nil
+}
+
+func (p *Partition) markedState(key ContextKey, st, before ContextState, applied bool, src Source, marker *Write) (ContextState, error) {
+	switch {
+	case st.Status != listenerwire.FanoutContextStatusRegistered:
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = "", "", 0
+	case marker != nil:
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = marker.Source.StreamID, marker.RegistrationOrigin, marker.RegistrationRevision
+	case !applied:
+	case before.Status == listenerwire.FanoutContextStatusRegistered && before.Cut == st.Cut && before.CutStreamID != "":
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = before.CutStreamID, before.RegistrationOrigin, before.RegistrationRevision
+	case !carriesRegistration(*src.Context):
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = "", "", 0
+	default:
+		m, err := p.registrationMarker(key, src)
+		if err != nil {
+			return ContextState{}, err
+		}
+		st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision = m.Source.StreamID, m.RegistrationOrigin, m.RegistrationRevision
+	}
+	return st, nil
+}
+
+func carriesRegistration(rec ContextRecord) bool {
+	_, resolved := rec.resolvedPair()
+	return resolved && rec.Head.Registration.Identity.Revision != nil
 }
 
 // storeContext stores key's new state st, applied at src: a context that becomes registered starts

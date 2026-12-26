@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/modelreplay"
@@ -32,7 +33,7 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv(modelreplay.TraceCacheEnv) != "" {
-		os.Exit(m.Run())
+		os.Exit(testwait.Run(m))
 	}
 	// Direct go test runs need the same source-keyed cache that the model runner supplies,
 	// otherwise the second arm generates every module again.
@@ -46,7 +47,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "set the replay trace cache:", err)
 		os.Exit(1)
 	}
-	code := m.Run()
+	code := testwait.Run(m)
 	if err := os.RemoveAll(cache); err != nil {
 		fmt.Fprintln(os.Stderr, "remove the replay trace cache:", err)
 		code = 1
@@ -273,9 +274,8 @@ type replay struct {
 	terms   map[uint64]int
 	orev    map[int]uint64
 	retired map[int]bool
-	// rebuilding is each model term whose owner runs a rebuild the replay steps, and starting each
-	// of those whose activation starts its owner once that rebuild ends (reactivate).
-	rebuilding, starting map[int]bool
+	// rebuilding is each model term whose owner runs a rebuild the replay steps.
+	rebuilding map[int]bool
 	// absorbed is set while the router arm's owner has run, within its own run, a rebuild the model
 	// is still stepping: the comparison waits for the model's rebuild to end.
 	absorbed bool
@@ -352,7 +352,7 @@ func replayStates(t *testing.T, kind, name string, states []modelState, rg *rig,
 	r := &replay{
 		t: t, w: w, kind: kind, name: name, profile: states[0].profile, trace: states,
 		baseline: map[uint64]bool{}, expired: map[uint64]bool{}, terms: map[uint64]int{}, orev: map[int]uint64{},
-		retired: map[int]bool{}, rebuilding: map[int]bool{}, starting: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
+		retired: map[int]bool{}, rebuilding: map[int]bool{}, mailboxSnaps: map[int]mailboxSnap{},
 		notificationSnaps: map[int]testnats.StreamSnapshot{}, stateSnaps: map[int]testnats.StreamSnapshot{},
 		restartedMailboxSnaps: map[int]mailboxSnap{}, restartedNotificationSnaps: map[int]testnats.StreamSnapshot{},
 		unrouted: unroutedSources(kind, states), excused: map[int]bool{}, deposed: map[int]bool{}, turnPass: map[streamSeq]bool{},

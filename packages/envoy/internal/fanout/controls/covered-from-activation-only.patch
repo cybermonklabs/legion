@@ -1,0 +1,19 @@
+Control covered-from-activation-only of the checkpoint's covered copy sequence: each commit covers
+only what the activation started from, the recovered coverage or the term's mailbox-fence version,
+and none of the partition's later writes.
+It must fail TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMovesNoPointsHead:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheCheckpointCoversThePartitionsNewestWriteAndAHeldSessionMovesNoPointsHead$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1117,9 +1117,7 @@
+ 	if p.coveredIdentity == mailboxes {
+ 		covered = p.covered
+ 	}
+-	if identity, newest := p.cw.NewestWrite(); identity == mailboxes {
+-		covered = max(covered, newest)
+-	}
++	// Control covered-from-activation-only: the coverage stays where the activation started it.
+ 	if covered == 0 {
+ 		return nil
+ 	}

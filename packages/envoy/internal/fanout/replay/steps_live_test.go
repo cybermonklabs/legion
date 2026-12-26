@@ -462,10 +462,10 @@ func (r *replay) recover(term int, after modelState, met bool) error {
 
 // reactivate replaces old's process, which a restore stopped, with a new model term n's: the arm
 // stops old's owner, and n's holder acquires, its arm term exactly one above old's. Its activation
-// recovers from the restore, storing the gap markers, and its rebuild ends at its checkpoint: the
-// scan arm's steps are the model's rebuild steps, and the owner starts once the rebuild ends; the
-// router arm's owner rebuilds whole and starts at once, and the comparison waits for the model's
-// rebuild to end.
+// recovers from the restore, storing the gap markers: the scan arm's owner starts at once, as an
+// activation starts its owner before it finishes the rebuild (scan.Acquisition's activate), and
+// its rebuild's steps are the model's rebuild steps; the router arm's owner rebuilds whole and
+// starts at once, and the comparison waits for the model's rebuild to end.
 func (r *replay) reactivate(old, n int, after modelState) error {
 	prev := r.arm.armTerm(old)
 	r.arm.stop(old)
@@ -501,7 +501,11 @@ func (r *replay) reactivate(old, n int, after modelState) error {
 		r.orev[n] = r.ownerRevision()
 		return nil
 	}
-	r.rebuilding[n], r.starting[n] = true, true
+	if err := r.arm.start(n); err != nil {
+		return err
+	}
+	r.orev[n] = r.ownerRevision()
+	r.rebuilding[n] = true
 	return nil
 }
 
@@ -524,10 +528,11 @@ func (r *replay) rebuildCompletes(after modelState) []string {
 
 // rebuildStep takes the live owner's rebuild through the model's rebuild step: each arm record
 // through the arm's record of the model's record at rebuildAt, or, once rebuildAt reaches the
-// restore boundary, every arm record left and the rebuild_complete markers. A record a restore lost
-// is no source of the arm's rebuild. Where the arm's rebuild has ended before the model's, the step
-// takes nothing, and the comparison reports it. The router arm's owner ran its rebuild whole within
-// its run.
+// restore boundary, every arm record left and the rebuild_complete markers, and then the commit
+// through the rebuild's end that ends an owner's rebuild (scan.Partition.FinishRebuild). A record a
+// restore lost is no source of the arm's rebuild. Where the arm's rebuild has ended before the
+// model's, the step takes nothing, and the comparison reports it. The router arm's owner ran its
+// rebuild whole within its run.
 func (r *replay) rebuildStep(before, after modelState) error {
 	term, err := after.pickInt("t")
 	if err != nil {
@@ -563,13 +568,27 @@ func (r *replay) rebuildStep(before, after modelState) error {
 	}
 	if done {
 		delete(r.rebuilding, term)
-		if r.starting[term] {
-			delete(r.starting, term)
-			if err := r.arm.start(term); err != nil {
-				return err
-			}
-			r.orev[term] = r.ownerRevision()
+		if err := r.arm.commit(term); err != nil && r.arm.stopped(term) == nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// rebuildCommit takes term's commit during its rebuild, which the scan arm's owner makes as it
+// makes each commit while its rebuild runs (scan.Partition.CommitStep): the rebuild's progress
+// with the rebuild's decision, under the source a live owner had reached where it recovers in
+// place. The router arm's owner commits within its own run, which runs the rebuild whole.
+func (r *replay) rebuildCommit(before, after modelState) error {
+	term, err := after.pickInt("t")
+	if err != nil {
+		return err
+	}
+	if !r.rebuilding[term] {
+		return nil
+	}
+	if err := r.arm.commit(term); err != nil && r.arm.stopped(term) == nil {
+		return err
 	}
 	return nil
 }

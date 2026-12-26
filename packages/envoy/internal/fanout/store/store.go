@@ -87,6 +87,23 @@
 // the rebuild passes the restore boundary (CopyWriter.Rebuild). The core maps the agent-input cut
 // through the same chain (Recovery.Chain).
 //
+// # Recovery points
+//
+// A partition's owner keeps a series of recovery points in envoy_fanout, from which a recovery after
+// a restore of ENVOY_MAILBOXES picks where to start. Each is the head of a checkpoint the owner
+// committed: the source the checkpoint names, or an open rebuild's progress, or its start before any
+// progress, where that is lower (the rebuild in place's checkpoint names the source the owner had
+// reached), with the open rebuild's floor (listenerwire.FanoutCheckpoint.OpenCopyFloorSeq). A held
+// session or a backfill moves no point's head. Its key, PointKey, names the checkpoint's identity of
+// ENVOY_MAILBOXES, the head's identity of ENVOY_NOTIFICATIONS and the checkpoint's covered copy
+// sequence, the newest write of the partition in ENVOY_MAILBOXES under that identity, so a point
+// whose covered copy sequence is at or below a restore's restored_through came after no write the
+// restored stream lacks. The owner stores one point in each minute of its clock in which it commits,
+// in the checkpoint's own state batch, or, where nothing is pending, at its checkpoint tick, alone
+// in a batch of its own conditional on its revision as every state batch is; the router slot stores
+// none. A point keeps its Nats-TTL of 24 hours, and the first in each hour of the owner's clock one
+// of 96 hours, the oldest snapshot the default chooser restores, so a partition keeps 1,440 + 72.
+//
 // # Context heads
 //
 // A context's state reaches the protocol core only through the head-record adapter (HeadRecords),

@@ -630,9 +630,6 @@ func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T
 	if stop := bOwner.Err(); !errors.Is(stop, store.ErrFenceRefused) {
 		t.Fatalf("B's stop = %v, want store.ErrFenceRefused at its first fenced write", stop)
 	}
-	if n := len(readsOfR.Answers()); n != 1 {
-		t.Fatalf("after its release, B read R %d times, want once", n)
-	}
 
 	copies := passLinks(t, w, topology.ControlStream, store.ControlPassSubject)
 	var copied fanouttest.PassLink
@@ -660,6 +657,22 @@ func TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver(t *testing.T
 		!records[3].validation || records[3].names != records[2].msg.Sequence ||
 		records[4].pass == nil || !fanouttest.SameDecided(*records[4].pass, copied.Record) || records[4].names != records[1].msg.Sequence {
 		t.Fatalf("ENVOY_NOTIFICATIONS' pass subject holds %+v after the cut, want C's repair of pass k, C's validation record, B's repair of copy k+1 and B's validation record, and C's pass k+1 naming C's validation record over B's two", records)
+	}
+	var answered []uint64
+	for _, answer := range readsOfR.Answers() {
+		var got struct {
+			Message struct {
+				Seq uint64 `json:"seq"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(answer.Data, &got); err != nil {
+			t.Fatalf("B's read of R answered %q: %v", answer.Data, err)
+		}
+		answered = append(answered, got.Message.Seq)
+	}
+	if len(answered) != 2 || answered[0] != records[1].msg.Sequence || answered[1] < records[3].msg.Sequence {
+		t.Fatalf("after its release, B's reads of R answered %v, want two: its takeover's read of the lead, answered C's validation record at %d, then its proof's read of the newest pass's lines (readLines), answered at or past B's validation record at %d",
+			answered, records[1].msg.Sequence, records[3].msg.Sequence)
 	}
 	for _, p := range passLinks(t, w, bus.Stream, native.AuthorityPassSubject) {
 		if p.Validation {
@@ -1816,6 +1829,7 @@ func TestARestoreOfNotificationsWaitsForTheFirstNewPass(t *testing.T) {
 			r := &restoreRig{world: w}
 			cipher := startCipher(t, "P01")
 			cipher.dispatch.answer("P01", "acme/pub")
+			cipher.records.Set("P01", "public", 1)
 			var snap testnats.StreamSnapshot
 			if row.early {
 				snap = r.snapshot(t, bus.Stream)
@@ -1917,7 +1931,7 @@ func requireCopiedAfterThePasses(t *testing.T, w *world, owner *store.Owner) {
 	cw := writerOf(t, owner, 0)
 	reg := registrationOf(contracts.GithubRepositoryPrefix("acme", "pub") + ".>")
 	reg.Scope = &protocol.Scope{Scope: native.ProjectScopePublic}
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: publicProjects{"P01"}}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
@@ -2025,7 +2039,7 @@ type freshness struct {
 // context now.
 func newFreshness(t *testing.T, w *world, owner *store.Owner, window time.Duration) *freshness {
 	t.Helper()
-	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: publicProjects{"P01"}, FreshnessWindow: window}, protocol.State{})
+	core, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, FreshnessWindow: window}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
@@ -2137,6 +2151,7 @@ func TestASourceAfterANotificationsRestoreWaitsForTheFirstNewPass(t *testing.T) 
 	r := &restoreRig{world: w}
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")
+	cipher.records.Set("P01", "public", 1)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
 	pass(t, a)
@@ -2190,6 +2205,7 @@ func TestALatePassIsNotFresh(t *testing.T) {
 			w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
 			cipher := startCipher(t, "P01")
 			cipher.dispatch.answer("P01", "acme/pub")
+			cipher.records.Set("P01", "public", 1)
 			owner, _, _ := w.acquire(t, 0, config(0, holderA))
 			a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
 			f := newFreshness(t, w, owner, window)
@@ -2238,6 +2254,7 @@ func TestASlowPassCoversOnlyWhatItsReadsSaw(t *testing.T) {
 	w := startWorld(t)
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")
+	cipher.records.Set("P01", "public", 1)
 	owner, _, _ := w.acquire(t, 0, config(0, holderA))
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{ReadTimeout: time.Minute}, "P01")
 	f := newFreshness(t, w, owner, window)
@@ -2275,6 +2292,7 @@ func TestASourceBeforeAWaitingPassIsHeldForAFreshOne(t *testing.T) {
 	w := startWorldOf(t, fanouttest.Options{NotificationsMaxBytes: roomLimit})
 	cipher := startCipher(t, "P01")
 	cipher.dispatch.answer("P01", "acme/pub")
+	cipher.records.Set("P01", "public", 1)
 	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
 	a := authorityWriter(t, owner, cipher, store.AuthorityConfig{}, "P01")
 	f := newFreshness(t, w, owner, window)

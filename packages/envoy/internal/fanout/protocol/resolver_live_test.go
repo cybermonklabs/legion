@@ -114,6 +114,117 @@ func TestAMarkerAtANewPairStartsTheContextAtThatPair(t *testing.T) {
 	}
 }
 
+// A registered context's state carries, beside its cut, the rest of what its registration marker
+// names (protocol.Write): the stream identity of the marker's position and the registration's
+// origin and revision, from which a rebuild stores that marker again without the registration's
+// record. The registration at 10 sets them to its marker's; a head of the same registration whose
+// resolution moves its pair to 40 sets them to the new marker's, at 40 rather than the head's own
+// 30; a follow at 50 that resolves to that pair keeps them; and the retirement at 60 leaves none.
+func TestAContextStateCarriesWhatItsRegistrationMarkerNames(t *testing.T) {
+	type named struct {
+		position protocol.Position
+		origin   string
+		revision uint64
+	}
+	p := onePartition(t, protocol.Config{})
+	c := newContext(t, resolvedSession, ctxID(1), scope("INFRA"))
+	key := protocol.ContextKey{Session: resolvedSession, Context: ctxID(1)}
+	state := func() named {
+		st, _ := p.Context(key)
+		return named{protocol.Position{StreamID: st.CutStreamID, Seq: st.Cut}, st.RegistrationOrigin, st.RegistrationRevision}
+	}
+	marked := func(src protocol.Source) named {
+		t.Helper()
+		markers := writesOf(step(t, p, src).Writes, protocol.WriteMarker)
+		if len(markers) != 1 || markers[0].Marker != native.MarkerRegistration {
+			t.Fatalf("the head at %d owes the markers %+v, want one registration marker", src.Seq, markers)
+		}
+		return named{markers[0].Source, markers[0].RegistrationOrigin, markers[0].RegistrationRevision}
+	}
+
+	first := marked(c.register(10, resolvedAlpha))
+	if got := state(); got != first || got.origin == "" || got.revision == 0 {
+		t.Fatalf("after the registration at 10 the state names %+v, want its marker's %+v", got, first)
+	}
+	moved := c.confirm(30, 10)
+	moved.Context.Resolution = resolvedPair(t, 3, 40)
+	second := marked(moved)
+	if got := state(); got != second || got.position != (protocol.Position{StreamID: streamA, Seq: 40}) {
+		t.Fatalf("after the pair moved to 40 the state names %+v, want the new marker's %+v at %s:40", got, second, streamA)
+	}
+	follow := c.follow(50, resolvedBeta)
+	follow.Context.Resolution = resolvedPair(t, 3, 40)
+	if markers := writesOf(step(t, p, follow).Writes, protocol.WriteMarker); len(markers) != 0 {
+		t.Fatalf("the follow at 50 owes the markers %+v, want none", markers)
+	}
+	if got := state(); got != second {
+		t.Fatalf("after the follow at 50 the state names %+v, want the marker's %+v still", got, second)
+	}
+	step(t, p, c.retire(60))
+	if st, _ := p.Context(key); st.CutStreamID != "" || st.RegistrationOrigin != "" || st.RegistrationRevision != 0 {
+		t.Fatalf("the retired context's state names %q, %q and %d, want none of them", st.CutStreamID, st.RegistrationOrigin, st.RegistrationRevision)
+	}
+}
+
+// A core that resumes a registered context whose state does not name its registration marker, as a
+// takeover resumes a value written before those fields, takes them from the first head it reads of
+// that context only where the head carries the registration's own identity revision and resolved
+// pair, so they name the marker the registration wrote; otherwise it leaves them absent, since a
+// guessed identity would name another marker. The registration at 10 owes its marker on one core;
+// a second core starts from the same context's state without the fields and reads a follow at 20.
+// With the registration's revision and the pair at 10 the state names the marker's position,
+// origin and revision; with no registration revision, or no resolved pair, it names none.
+func TestAResumedContextTakesItsRegistrationMarkerOnlyFromAHeadThatCarriesItsIdentityAndPair(t *testing.T) {
+	key := protocol.ContextKey{Session: resolvedSession, Context: ctxID(1)}
+	for _, row := range []struct {
+		name               string
+		revision, resolved bool
+	}{
+		{name: "with the registration's identity revision and resolved pair", revision: true, resolved: true},
+		{name: "with no registration revision", resolved: true},
+		{name: "with no resolved pair", revision: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := newContext(t, resolvedSession, ctxID(1), scope("INFRA"))
+			registration := c.register(10, resolvedAlpha)
+			markers := writesOf(step(t, onePartition(t, protocol.Config{}), registration).Writes, protocol.WriteMarker)
+			if len(markers) != 1 || markers[0].Marker != native.MarkerRegistration {
+				t.Fatalf("the registration at 10 owes the markers %+v, want one registration marker", markers)
+			}
+			marker := markers[0]
+			rec := registration.Context
+			resumed, err := protocol.New(config(protocol.Config{}, 0, 1), protocol.State{Contexts: map[protocol.ContextKey]protocol.ContextState{key: {
+				Status: listenerwire.FanoutContextStatusRegistered, Change: rec.Head.Change.ID, Cut: 10,
+				Revision: rec.Revision, Epoch: rec.Epoch, Parts: 1, Scope: scope("INFRA"),
+				Accepted: rec.Head.Registration.Accepted, Follows: rec.Head.Follows, Topics: []string{resolvedAlpha},
+			}}})
+			if err != nil {
+				t.Fatalf("protocol.New: %v", err)
+			}
+			follow := c.follow(20, resolvedBeta)
+			follow.Context.Head.Registration.Identity.Revision, follow.Context.Resolution = nil, nil
+			if row.revision {
+				follow.Context.Head.Registration.Identity.Revision = new(marker.RegistrationRevision)
+			}
+			if row.resolved {
+				follow.Context.Resolution = resolvedPair(t, 3, 10)
+			}
+			step(t, resumed, follow)
+			st, _ := resumed.Context(key)
+			got := [3]any{protocol.Position{StreamID: st.CutStreamID, Seq: st.Cut}, st.RegistrationOrigin, st.RegistrationRevision}
+			if row.revision && row.resolved {
+				if want := [3]any{marker.Source, marker.RegistrationOrigin, marker.RegistrationRevision}; got != want {
+					t.Fatalf("after the follow at 20 the state names %v, want the registration's marker's %v", got, want)
+				}
+				return
+			}
+			if st.CutStreamID != "" || st.RegistrationOrigin != "" || st.RegistrationRevision != 0 {
+				t.Fatalf("after a follow at 20 that does not carry the registration's identity and pair, the state names %v, want none of them", got)
+			}
+		})
+	}
+}
+
 // A head that carries lost makes its context lost and stores no context_unknown marker, whether
 // the adapter gives it no resolution or an unknown one beside it, and neither does a later change
 // that keeps the loss mark. The session's other context still takes its copies. The same context's

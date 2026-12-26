@@ -74,7 +74,7 @@ func startWorld(t *testing.T, durables ...string) *world {
 func startWorldOf(t *testing.T, options fanouttest.Options, durables ...string) *world {
 	t.Helper()
 	options.Partitions = readerPartitions
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: readerPartitions})
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: readerPartitions, StoreRoom: options.StoreRoom})
 	ops := rig.ConnectOperators(t, 0)
 	stores := fanouttest.Stores(t, ops, options)
 	fanouttest.WatchLead(t, ops)
@@ -553,10 +553,10 @@ func stateValue(t *testing.T, cut uint64) []byte {
 	value, err := listenerwire.EncodeFanout(listenerwire.FanoutContextState{
 		Status:   listenerwire.FanoutContextStatusRegistered,
 		Change:   fmt.Sprintf("%032x", cut),
-		Cut:      cut,
-		Revision: 1,
-		Epoch:    1,
-		Parts:    1,
+		Cut:      &cut,
+		Revision: new(uint64(1)),
+		Epoch:    new(uint64(1)),
+		Parts:    new(uint64(1)),
 		Accepted: []string{},
 		Follows:  []string{},
 	})

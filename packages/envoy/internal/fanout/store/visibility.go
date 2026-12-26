@@ -7,9 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -21,7 +25,7 @@ import (
 const (
 	// membershipPath is the start of Dispatch's membership answer of a project,
 	// <membershipPath><KEY>/membership, which with no person asked gives the project's visibility.
-	membershipPath = "/api/v2/projects/"
+	membershipPath = "/api/v1/projects/"
 	// dispatchAnswerMaxBytes bounds the body of one of Dispatch's membership answers, a handful of
 	// short fields and the project's Slack channel ids: a longer one is no answer.
 	dispatchAnswerMaxBytes = 64 << 10
@@ -29,8 +33,15 @@ const (
 	dispatchErrorExcerpt = 512
 )
 
+// VisibilityReader reads a project's visibility from Dispatch's project record, for the project's
+// line of each pass record of partition 0's authority writer (AuthorityConfig.Visibility). A read
+// that fails answers its error, which the writer takes as a line that names no visibility.
+type VisibilityReader interface {
+	Visibility(ctx context.Context, project string) (protocol.ProjectVisibility, error)
+}
+
 // DispatchVisibility reads each project's visibility from Dispatch's project record
-// (protocol.VisibilityReader): Dispatch's membership answer, GET /api/v2/projects/{key}/membership
+// (VisibilityReader): Dispatch's membership answer, GET /api/v1/projects/{key}/membership
 // asked with no person, which Dispatch serves to an account DISPATCH_ACCESS_ACCOUNTS lists,
 // presenting fan-out's own Dispatch account as its bearer. Its caller bounds each read through its
 // context.
@@ -262,4 +273,95 @@ func (a *AuthorityWriter) readLines(ctx context.Context, c *chainReader) error {
 		link, err := passLink(src)
 		return err == nil && take(link.Record)
 	})
+}
+
+type floor struct {
+	line    protocol.ProjectVisibility
+	emptied bool
+}
+
+func (f floor) onto(state *listenerwire.FanoutAuthorityState) {
+	revision := f.line.Revision
+	state.FloorVisibility, state.FloorRevision, state.EmptiedRevision = listenerwire.FanoutProjectVisibility(f.line.Visibility), &revision, nil
+	if f.emptied {
+		emptied := revision
+		state.EmptiedRevision = &emptied
+	}
+}
+
+func (f floor) carriedBy(value []byte) ([]byte, error) {
+	state, err := listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](value)
+	if err != nil {
+		return nil, err
+	}
+	f.onto(&state)
+	return listenerwire.EncodeFanout(state)
+}
+
+func (a *AuthorityWriter) storeFloors(ctx context.Context) error {
+	floors := map[string]floor{}
+	for project, standing := range a.standing {
+		f := floor{line: standing.written, emptied: standing.emptied}
+		if f.line.Visibility != native.ProjectVisibilityUnknown && f != standing.persisted {
+			floors[project] = f
+		}
+	}
+	if len(floors) == 0 {
+		return nil
+	}
+	if err := a.owner.storeFloors(ctx, floors); err != nil {
+		return err
+	}
+	for project, f := range floors {
+		a.standing[project].persisted = f
+	}
+	return nil
+}
+
+// AuthorityKey is the key of envoy_fanout, authority.<partition>.<project>, that holds project's
+// authority state as partition applied it (listenerwire.FanoutAuthorityState).
+func AuthorityKey(partition uint32, project string) string {
+	return "authority." + listenerwire.PartitionToken(partition) + "." + project
+}
+
+func (o *Owner) storeFloors(ctx context.Context, floors map[string]floor) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
+	}
+	if err := o.cfg.ClockSkew.Held(); err != nil {
+		return err
+	}
+	entries := make([]batchEntry, 0, len(floors))
+	for _, project := range slices.Sorted(maps.Keys(floors)) {
+		key := AuthorityKey(o.cfg.Partition, project)
+		state := listenerwire.FanoutAuthorityState{Project: project, Keys: []string{}}
+		msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(key))
+		switch {
+		case errors.Is(err, bus.ErrNoMessage):
+		case err != nil:
+			return fmt.Errorf("read %s: %w", key, err)
+		case nats.Header(msg.Header).Get(kvOperationHeader) == "":
+			if state, err = listenerwire.DecodeFanout[listenerwire.FanoutAuthorityState](msg.Data); err != nil {
+				return fmt.Errorf("%s at %d: %w", key, msg.Sequence, err)
+			}
+		}
+		floors[project].onto(&state)
+		value, err := listenerwire.EncodeFanout(state)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, batchEntry{key: key, value: value})
+	}
+	if err := o.commitOwnedLocked(ctx, "store partition 0's visibility floors", entries); err != nil {
+		return err
+	}
+	if o.floors == nil {
+		o.floors = map[string]floor{}
+	}
+	for project, f := range floors {
+		o.floors[AuthorityKey(o.cfg.Partition, project)] = f
+	}
+	return nil
 }

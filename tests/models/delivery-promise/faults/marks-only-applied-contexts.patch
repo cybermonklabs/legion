@@ -1,12 +1,12 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -329,7 +329,7 @@
+@@ -324,7 +324,7 @@
+   def stepping(t: int): bool = proc(t).role == "active" and fanout.passing.term != t
  
-   action copyStep(t: int): bool =
-     val p = proc(t)
--    val ws = writesFor(t, p.cur).select(w => not(heldInWindow(w))).concat(lateReplacedMarker(t, p.cur))
-+    val ws = writesFor(t, p.cur).select(w => not(heldInWindow(w)))
-     val out = appendItems(ws)
-     all {
-       copyEnabled(t),
+   def copyWrites(t: int, i: int): List[Item] =
+-    writesFor(t, i).select(w => not(heldInWindow(w))).concat(lateReplacedMarker(t, i))
++    writesFor(t, i).select(w => not(heldInWindow(w)))
+ 
+   def copyEnabled(t: int): bool =
+     stepping(t) and proc(t).step == "copy" and proc(t).cur <= stream.length() and

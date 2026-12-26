@@ -57,11 +57,16 @@ type world struct {
 // (scan.ConsumerConfig, scan.ReaderConsumerConfig), and starts the stand-in of Cipher.
 func startWorld(t *testing.T, partitions uint32, options fanouttest.Options) *world {
 	t.Helper()
-	var durables []string
+	return startWorldOf(t, fanouttest.RigConfig{}, partitions, options)
+}
+
+func startWorldOf(t *testing.T, config fanouttest.RigConfig, partitions uint32, options fanouttest.Options) *world {
+	t.Helper()
 	for p := range partitions {
-		durables = append(durables, scan.Durable(p))
+		config.Durables = append(config.Durables, scan.Durable(p))
 	}
-	rig := fanouttest.StartRig(t, fanouttest.RigConfig{Durables: durables, Partitions: partitions, StoreRoom: options.StoreRoom})
+	config.Partitions, config.StoreRoom = partitions, options.StoreRoom
+	rig := fanouttest.StartRig(t, config)
 	ops := rig.ConnectOperators(t, 0)
 	options.Partitions = partitions
 	fanouttest.Stores(t, ops, options)

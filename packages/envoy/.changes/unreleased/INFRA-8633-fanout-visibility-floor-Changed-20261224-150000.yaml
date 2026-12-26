@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Partition 0's authority writer keeps each project's visibility floor in the project's authority
+  state, `authority.0.<project>` of `envoy_fanout`: `FanoutAuthorityState` gains `floor_visibility`
+  and `floor_revision`, the highest line the writer wrote, and `emptied_revision`, the revision of a
+  public line its lagging rule empties. The writer stores a changed floor before the pass record that
+  carries the line, and partition 0's state batches carry the floor it last stored, so no batch
+  overwrites it. A new owner of partition 0 takes each project's floor from the authority state its
+  activation recovered, so a restore of ENVOY_NOTIFICATIONS rolls no line back and an emptied line
+  stays empty across an owner change. The writer reads Dispatch's membership answer at
+  `GET /api/v1/projects/{key}/membership`. `ENVOY_FANOUT_PROJECTS` is checked by
+  `store.CheckAuthorityProjects`, the writer's own rule, inside its 25-project cap.
+time: 2026-12-24T15:00:00Z
+custom:
+  Issue: INFRA-8633

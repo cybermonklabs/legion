@@ -41,7 +41,7 @@ func TestTheFenceRefreshSettingIsEachOwnersFenceRefreshInterval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := armConfig(v, nil, nil, nil, nil).FenceRefreshEvery; got != 24*time.Hour {
+	if got := armConfig(v, nil, nil, nil).FenceRefreshEvery; got != 24*time.Hour {
 		t.Fatalf("the owners' FenceRefreshEvery with %s unset is %s, want 24h", fenceRefreshEverySetting, got)
 	}
 	for value, want := range map[string]time.Duration{"1s": time.Second, "90s": 90 * time.Second, "2m30s": 150 * time.Second} {
@@ -49,7 +49,7 @@ func TestTheFenceRefreshSettingIsEachOwnersFenceRefreshInterval(t *testing.T) {
 		if err != nil {
 			t.Fatalf("readSettings with %s=%s: %v", fenceRefreshEverySetting, value, err)
 		}
-		if got := armConfig(v, nil, nil, nil, nil).FenceRefreshEvery; got != want {
+		if got := armConfig(v, nil, nil, nil).FenceRefreshEvery; got != want {
 			t.Fatalf("the owners' FenceRefreshEvery with %s=%s is %s, want %s", fenceRefreshEverySetting, value, got, want)
 		}
 	}
@@ -77,7 +77,7 @@ func TestTheSourceCheckSettingTurnsOnEachOwnersCheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("readSettings of %v: %v", row.environ, err)
 		}
-		cfg := armConfig(v, nil, nil, nil, nil)
+		cfg := armConfig(v, nil, nil, nil)
 		if cfg.SourceCheck != row.want {
 			t.Fatalf("the owners' SourceCheck with %v is %t, want %t", row.environ[len(row.environ)-1], cfg.SourceCheck, row.want)
 		}

@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  Fan-out holds only the session of a context whose head it cannot resolve, in place of the stop of
+  the whole partition at that head: while a cause stands, the owner stores none of the session's
+  copies and markers and decides every other session's sources as ever, and the checkpoint passes
+  the held sources once the batch that records the hold position is stored. A registration's
+  confirmation that `envoy_context_records` does not store still stops the whole partition.
+  `context.<sid>.<ctx>` in `envoy_fanout` gains `hold_stream_id`, `hold_seq` and `hold_at`, its
+  `cut` becomes optional for a held head not yet in force, and `FANOUT_CONTEXT_STATE_MAX_BYTES`
+  rises to 34,760. A session has one hold whatever holds it, its causes keyed by cause and context
+  (`scan.Partition.HoldSession`, `EndHoldCause`); queued writes not stored yet enter the hold; each
+  activation derives the causes again from the stored hold positions; and once the last cause ends,
+  a drain writes the held copies and markers again from the hold position, in order, beside the
+  owner's steps, until it catches up with the live position, when the session leaves the hold and
+  the next batch drops the positions. `scan.Partition.HoldPosition` answers a session's lowest held
+  source, `SetPending` and `EndPending` hold back a pending session's absence retirements and keep
+  the checkpoint below its mark until the batch bound, where the checkpoint passes the mark, the
+  replica's batch-bound hook is called with the session and the session stays pending, and
+  `Retire` is the retire step, which calls the replica's retire-end hook, pending or not. The
+  service registers its four hooks, `RegisterStandingMark`, `RegisterMoveBack`,
+  `RegisterRetireEnd` and `RegisterBatchBoundReached`, once per replica before its arm runs; a
+  second or late registration fails the service's start or stops it.
+time: 2026-12-24T14:30:31Z
+custom:
+  Issue: INFRA-8633

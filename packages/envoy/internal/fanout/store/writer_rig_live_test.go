@@ -237,7 +237,8 @@ func retirementOf(rec protocol.ContextRecord) protocol.ContextRecord {
 	return headRecord(head)
 }
 
-// privateProjects is the project visibility reader the tests' cores take: every project private.
+// privateProjects is the reader of each project's visibility the tests give partition 0's
+// authority writer: every project private.
 type privateProjects struct{}
 
 func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisibility, error) {
@@ -249,7 +250,7 @@ func (privateProjects) Visibility(context.Context, string) (protocol.ProjectVisi
 func coreOf(t *testing.T) *protocol.Partition {
 	t.Helper()
 	p, err := protocol.New(protocol.Config{
-		Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits,
 	}, protocol.State{})
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)

@@ -1,0 +1,18 @@
+Control point-hour-kept-a-day of the recovery points: the first point of each hour of the owner's
+clock keeps the 24-hour Nats-TTL of the others, so no point outlives a day.
+It must fail TestEachMinuteOfAnOwnersClockStoresOneRecoveryPointKeptADayAndTheFirstOfEachHourFourDays:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestEachMinuteOfAnOwnersClockStoresOneRecoveryPointKeptADayAndTheFirstOfEachHourFourDays$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/point.go
++++ b/packages/envoy/internal/fanout/store/point.go
+@@ -84,8 +84,9 @@
+ 		return batchEntry{}, false
+ 	}
+ 	ttl := pointTTL
++	// Control point-hour-kept-a-day: the first point of each hour keeps the day's TTL.
+ 	if !o.pointed || minute/60 != o.pointMinute/60 {
+-		ttl = hourlyPointTTL
++		ttl = pointTTL
+ 	}
+ 	return batchEntry{
+ 		key:    PointKey(o.cfg.Partition, head.mailboxes, head.source, head.covered, minute),

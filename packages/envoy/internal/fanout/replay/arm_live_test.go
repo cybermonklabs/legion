@@ -5,6 +5,7 @@ package replay_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -129,7 +130,7 @@ func connect(w *world, term int) (*natsgo.Conn, *testnats.Proxy) {
 func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 	return scan.Config{
 		Partitions: 1, Holder: holder(term), ContextCap: 8,
-		ScopePermits: native.ScopePermits, Visibility: privateProjects{}, FreshnessWindow: freshnessWindow,
+		ScopePermits: native.ScopePermits, FreshnessWindow: freshnessWindow,
 		Authority: store.AuthorityConfig{
 			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{}, PassEvery: passEvery,
 		},
@@ -359,9 +360,23 @@ func (a *scanArm) rebuildStep(term int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	ctx, cancel := stepContext(a.w.t)
-	defer cancel()
-	return p.RebuildStep(ctx)
+	return decidedRebuildStep(a.w, p.RebuildStep)
+}
+
+// decidedRebuildStep takes one step of an owner's rebuild through step, and takes it again while
+// it answers that its read decides nothing yet (store.ErrUndecided), as FinishRebuild does after
+// each retry interval: the rebuild reads its restore boundary beside its steps, so a step at the
+// stream's tail can come before that read has handed the boundary over.
+func decidedRebuildStep(w *world, step func(context.Context) (bool, error)) (bool, error) {
+	var err error
+	done := testwait.Until(w.t, "a rebuild step that decides", func() (bool, bool) {
+		ctx, cancel := stepContext(w.t)
+		defer cancel()
+		var done bool
+		done, err = step(ctx)
+		return done, !errors.Is(err, store.ErrUndecided)
+	})
+	return done, err
 }
 
 // rebuildThrough takes term's rebuild steps until the rebuild has handed its owner the source at
@@ -761,9 +776,7 @@ func (a *routerArm) rebuildStep(term int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	ctx, cancel := stepContext(a.w.t)
-	defer cancel()
-	return o.RebuildStep(ctx)
+	return decidedRebuildStep(a.w, o.RebuildStep)
 }
 
 // start starts term's owner and its Run, which serves its routes until the test ends.

@@ -1,0 +1,15 @@
+Control hold-kept-without-cause: a restart keeps a stored hold position whose context now resolves, so its held copies are never written.
+It must fail TestHoldCausesAreReDerivedAtActivation:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestHoldCausesAreReDerivedAtActivation$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -731,6 +731,8 @@
+ 				return err
+ 			}
+ 			if resolved {
++				// Control hold-kept-without-cause: a stored hold whose context resolves keeps standing.
++				h.causes[key] = &holdCause{position: mark.position}
+ 				return nil
+ 			}
+ 			h.causes[key] = &holdCause{position: mark.position, head: &src, checkAt: p.clock.Now().Add(p.retryEvery())}

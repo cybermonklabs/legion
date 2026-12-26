@@ -51,7 +51,7 @@ func newConfirmingOwner(t *testing.T) *confirmingOwner {
 func routedConfig(holder string, pinned *store.PinnedClient) scan.Config {
 	return scan.Config{
 		Partitions: 2, Holder: holder,
-		ContextCap: contextCap, ScopePermits: native.ScopePermits, Visibility: privateProjects{},
+		ContextCap: contextCap, ScopePermits: native.ScopePermits,
 		Pinned: pinned,
 	}
 }
@@ -59,11 +59,17 @@ func routedConfig(holder string, pinned *store.PinnedClient) scan.Config {
 // confirmingOwnerIn is newConfirmingOwner's rig in w, the owner's connection made with opts.
 func confirmingOwnerIn(t *testing.T, w *world, opts ...natsgo.Option) *confirmingOwner {
 	t.Helper()
+	return confirmingOwnerOf(t, w, func(cfg scan.Config) scan.Config { return cfg }, opts...)
+}
+
+// confirmingOwnerOf is confirmingOwnerIn with the owner's configuration as configure changes it.
+func confirmingOwnerOf(t *testing.T, w *world, configure func(scan.Config) scan.Config, opts ...natsgo.Option) *confirmingOwner {
+	t.Helper()
 	const partition, partitions = uint32(1), uint32(2)
 	r := &confirmingOwner{w: w, heads: fanouttest.ContextHeads(t, w.ops)}
 	r.conn, r.proxy = w.rig.ConnectFanout(t, 0, opts...)
 	r.pinned = w.rig.KeepPinned(t, r.proxy.URL())
-	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, routedConfig(holderA, r.pinned), partition)
+	owner, err := scan.ActivateRouted(testnats.Context(t), r.conn, configure(routedConfig(holderA, r.pinned)), partition)
 	if err != nil {
 		t.Fatalf("activate the owner of partition %d: %v", partition, err)
 	}

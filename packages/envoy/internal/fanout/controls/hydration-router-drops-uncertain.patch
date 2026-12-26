@@ -1,0 +1,7 @@
+Control hydration-router-drops-uncertain uses only decoded topic text for routing candidates.
+It must fail TestTheRouterKeepsCandidatesWhenTopicTextIsUnavailable at its owed-source recovery assertion.
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -1007 +1007 @@
+-			if len(st.Topics) != len(st.Follows) || slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {
++			if slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {

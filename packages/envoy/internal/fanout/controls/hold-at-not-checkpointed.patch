@@ -1,0 +1,16 @@
+Control hold-at-not-checkpointed: the hold's start is not stored in the context's value, so a restart or a takeover loses it.
+It must fail TestTheHoldSurvivesARestartAndATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 180s -run '^TestTheHoldSurvivesARestartAndATakeover$' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -659,7 +659,8 @@
+ 		return
+ 	}
+ 	seq := m.position.Seq
+-	value.HoldStreamID, value.HoldSeq, value.HoldAt = m.position.StreamID, &seq, m.at
++	// Control hold-at-not-checkpointed: the hold's start is not stored.
++	value.HoldStreamID, value.HoldSeq = m.position.StreamID, &seq
+ }
+ 
+ func (p *Partition) dropJoined(through uint64) {

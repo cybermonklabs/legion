@@ -257,6 +257,24 @@ func acquire(ctx context.Context, conn *nats.Conn, cfg Config, ifFree bool) (*Ow
 // Term is the term the contender took at step 1; 0 before.
 func (c *Contender) Term() uint64 { return c.record.Term }
 
+// ErrCopyFenceStored marks the error of an acquisition step that failed once its contender had
+// stored its copy fence's version (Contender.CopyFenceStored): the acquisition made no owner, and
+// the version stays in ENVOY_NOTIFICATIONS until the stream's age. An arm waits before it attempts
+// such a slot again (scan.AcquisitionRetries); a step that failed before that store carries no
+// mark.
+var ErrCopyFenceStored = errors.New("the acquisition stored its copy fence and made no owner")
+
+// CopyFenceStored reports whether the contender has stored its copy fence's version
+// (InstallCopyFence): each step that fails from then on answers ErrCopyFenceStored.
+func (c *Contender) CopyFenceStored() bool { return c.copySeq != 0 }
+
+func (c *Contender) failed(err error) error {
+	if err == nil || !c.CopyFenceStored() {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrCopyFenceStored, err)
+}
+
 // TakeOwnerKey is step 1: it writes the owner key at one term above the highest of the term the
 // key holds and the terms the current versions of both fences name, each read at its stream's
 // leader, phase acquiring and no fence installed, by compare-and-set on the revision it read, or
@@ -491,7 +509,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 			}
 		}
 		if err != nil {
-			return 0, 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
+			return 0, 0, c.failed(fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err))
 		}
 		return seq, replaced, nil
 	}
@@ -501,7 +519,8 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 // nonce keys, writes the owner key with every fence's sequence, active, or damaged with the damage
 // step 1 read, which the owner then holds (Owner.HoldDamaged), and returns the owner. It therefore
 // cannot admit or settle anything before every fence and the state branch finish.
-func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
+func (c *Contender) Activate(ctx context.Context) (_ *Owner, err error) {
+	defer func() { err = c.failed(err) }()
 	refused := func(err error) (*Owner, error) {
 		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
 	}

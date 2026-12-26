@@ -4,11 +4,12 @@
 // store account through the applier production's provisioning uses (Stores); a cluster of the
 // account layout nativeaccounts renders, whose users are fan-out's storage user, alone in a
 // JetStream-disabled serving account, a role-service stand-in, the test writer and an operator in
-// each store account (StartRig); a connection as fan-out's storage user through a proxy that
-// records every subject it publishes (Rig.ConnectFanout), or one dialled as a deployment dials it
-// through a proxy of its own (Rig.DialStorage); a writer hold of a store account
-// (Rig.HoldWriters); and, under the natslive tag, the three-server cluster of the same layout a
-// fence-proof test runs on (Cluster).
+// each store account (StartRig), and, on a rig of RigConfig.Clients, ClientsAccount under an auth
+// callout the rig answers (Rig.ConnectClient); a connection as fan-out's storage user through a
+// proxy that records every subject it publishes (Rig.ConnectFanout), or one dialled as a
+// deployment dials it through a proxy of its own (Rig.DialStorage); a writer hold of a store
+// account (Rig.HoldWriters); and, under the natslive tag, the three-server cluster of the same
+// layout a fence-proof test runs on (Cluster).
 package fanouttest
 
 import (
@@ -17,6 +18,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -220,6 +222,7 @@ type Users struct {
 	partitions uint32
 	// placement is the case's starting state of the stores (RigConfig.Placement).
 	placement nativeaccounts.Placement
+	clients   *clients
 }
 
 // newUsers are fresh users of a layout of config.
@@ -242,6 +245,9 @@ func newUsers(t testing.TB, config RigConfig) Users {
 		u.operators[account] = user("")
 	}
 	_, u.ready = testnats.User(t)
+	if config.Clients {
+		u.clients = newClients(t)
+	}
 	return u
 }
 
@@ -251,15 +257,21 @@ func (u Users) Operator(stream string) testnats.CatchupUser {
 }
 
 // authorization is the accounts block of u (nativeaccounts.Accounts) and its no_auth_user, which
-// every member of a rig takes. A layout the renderer refuses, fan-out's users in an account with
+// every member of a rig takes; on a rig of RigConfig.Clients, also ClientsAccount, written inside
+// that block, and the auth callout into it, whose auth users are every static user of the layout
+// and the callout's own. A layout the renderer refuses, fan-out's users in an account with
 // JetStream among them, fails the test before any server starts.
 func (u Users) authorization(t testing.TB) string {
 	t.Helper()
 	operators := map[string]string{}
+	static := []string{u.Fanout.Public, u.RoleService.Public, u.Writer.Public, u.ready}
 	for account, user := range u.operators {
 		operators[account] = user.Public
 	}
-	accounts, err := nativeaccounts.Accounts(nativeaccounts.Layout{
+	for _, account := range nativeaccounts.StoreAccounts {
+		static = append(static, u.operators[account].Public)
+	}
+	layout := nativeaccounts.Layout{
 		FanoutAccount: nativeaccounts.FanoutAccount,
 		Durables:      u.durables,
 		Partitions:    u.partitions,
@@ -269,11 +281,19 @@ func (u Users) authorization(t testing.TB) string {
 		Operators:     operators,
 		Ready:         u.ready,
 		Placement:     u.placement,
-	})
+	}
+	if u.clients != nil {
+		layout.MoveBackImporters = []string{ClientsAccount}
+	}
+	accounts, err := nativeaccounts.Accounts(layout)
 	if err != nil {
 		t.Fatalf("the rig refuses to start: %v", err)
 	}
-	return accounts + "no_auth_user: " + strconv.Quote(u.ready) + "\n"
+	noAuthUser := "no_auth_user: " + strconv.Quote(u.ready) + "\n"
+	if u.clients == nil {
+		return accounts + noAuthUser
+	}
+	return strings.TrimSuffix(accounts, "}\n") + u.clients.account() + "}\n" + u.clients.authorization(static) + noAuthUser
 }
 
 // Operators are the operator's connection to each store account, as the operator's tool opens one
@@ -354,17 +374,32 @@ type RigConfig struct {
 	// StoreRoom bytes free (testnats.StartClusterConfigOnMemoryFilesystem); 0 keeps each store
 	// under the test's temporary directory.
 	StoreRoom uint64
+	// Clients adds ClientsAccount, written inside the layout's accounts block, under an auth
+	// callout the rig answers on every member: it admits the operator entry of BROKER_NATS_SERVICES
+	// (OperatorEntry) and a session's client (SessionClient), each holding the publish of fan-out's
+	// move-back endpoint, and the account imports that endpoint from the fan-out account under its
+	// own name with share, so a request's Nats-Request-Info names its sender, as Envoy's CLIENTS
+	// does. Every static user of the layout is an auth user of the callout. A rig without it has no
+	// callout.
+	Clients bool
 }
 
-// StartRig starts a rig of config and returns once it is ready.
+// StartRig starts a rig of config and returns once it is ready, with its auth callout answering
+// where config.Clients asks for one.
 func StartRig(t testing.TB, config RigConfig) *Rig {
 	t.Helper()
 	users := newUsers(t, config)
 	authorization := users.authorization(t)
+	rig := &Rig{Users: users}
 	if config.StoreRoom > 0 {
-		return &Rig{Cluster: testnats.StartClusterConfigOnMemoryFilesystem(t, 3, authorization, config.StoreRoom), Users: users}
+		rig.Cluster = testnats.StartClusterConfigOnMemoryFilesystem(t, 3, authorization, config.StoreRoom)
+	} else {
+		rig.Cluster = testnats.StartClusterConfig(t, 3, authorization)
 	}
-	return &Rig{Cluster: testnats.StartClusterConfig(t, 3, authorization), Users: users}
+	if users.clients != nil {
+		rig.serveClients(t)
+	}
+	return rig
 }
 
 // Connect is a connection to member's client URL as user, with opts after the user's own options,

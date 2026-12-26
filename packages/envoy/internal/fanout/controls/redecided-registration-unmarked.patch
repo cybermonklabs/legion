@@ -1,0 +1,22 @@
+Control redecided-registration-unmarked of the registration marker a rebuild owes again: a rebuild
+that decides again the record of the registration its recovered state holds stores no
+registration marker for it, so a marker the restored mailbox stream lost is never stored again.
+It must fail TestARebuildStoresAgainTheMarkerOfARegistrationItsRecoveredStateHolds:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARebuildStoresAgainTheMarkerOfARegistrationItsRecoveredStateHolds$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -355,10 +355,9 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result)
+ 	registration := applied && st.Status == listenerwire.FanoutContextStatusRegistered && src.Context.IsRegistration()
+ 	moved := applied && wasRegistered && st.Status == listenerwire.FanoutContextStatusRegistered && st.Cut != before.Cut && src.Context.Resolution != nil
+ 	lost := applied && st.Status == StatusLost && src.Context.Head.Lost == ""
+-	// Only a rebuild decides again the record that committed the registration in force: it owes
+-	// that registration's marker again, under the same copy id, which the restored mailbox stream
+-	// drops where it kept the marker and stores where it lost it.
+-	again := !applied && wasRegistered && src.Context.IsRegistration() && src.Context.Head.Change.ID == before.Change && src.Seq == before.Cut
++	// Control redecided-registration-unmarked: a rebuild that decides again the record of the
++	// registration in force owes no registration marker.
++	again := false
+ 	if registration && !wasRegistered && src.Context.Head.Registration.Transfer != nil {
+ 		pending := p.backfillPending(src, key, *src.Context.Head.Registration.Transfer)
+ 		p.held = &held{pending: pending, source: src, cls: cls, key: key, context: st}
