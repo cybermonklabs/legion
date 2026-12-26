@@ -1,5 +1,5 @@
 kind: Changed
-body: CI reports free disk blocks, free inodes, and the largest measured directories before and after builds, including failed builds.
+body: CI reports runner disk usage before and after builds, and stops a build near disk exhaustion to report which directories hold the space.
 time: 2026-12-26T03:29:18Z
 custom:
     Issue: ci-runner-disk-census

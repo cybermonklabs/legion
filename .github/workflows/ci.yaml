@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 100
     env:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
+      CI_DISK_GUARD: ${{ github.event_name == 'pull_request' && 'source/.github/scripts/ci-disk-guard.py' || '.github/scripts/ci-disk-guard.py' }}
     defaults:
       run:
         working-directory: ${{ github.event_name == 'pull_request' && 'source' || '.' }}
@@ -393,72 +394,7 @@ jobs:
 
       - name: Report free space before build
         continue-on-error: true
-        env:
-          DISK_SAMPLE: before build
-        run: &runner-disk-census |
-          blocks=$(df -h /) || blocks="Root filesystem block counts unavailable."
-          inodes=$(df -i /) || inodes="Root filesystem inode counts unavailable."
-          inode_status=$(awk 'NF >= 5 && $(NF-4) ~ /^[1-9][0-9]*$/ && $(NF-2) == "0" {
-            print "Root filesystem has no free inodes."
-          }' <<< "$inodes")
-
-          # Read the output base from the test-log path already recorded by Bazel. Do not
-          # contact its server after the build: it may have stopped or be unable to write.
-          output_base=
-          output_base_error="Bazel test-log path is not in an output base"
-          if IFS= read -r testlogs 2>/dev/null < "$RUNNER_TEMP/testlogs-path"; then
-            case "$testlogs" in
-              /*/execroot/*/bazel-out/*/testlogs) output_base=${testlogs%/execroot/*} ;;
-            esac
-          elif [[ ! -e "$RUNNER_TEMP/testlogs-path" ]]; then
-            output_base_error="Bazel test-log path file is absent"
-          else
-            output_base_error="Bazel test-log path file cannot be read or is incomplete"
-          fi
-          measure() {
-            local label=$1 path=$2 usage status diagnostic
-            shift 2
-            # Depth zero limits the output, not the walk. Bound the walk separately.
-            if [[ -z "$path" ]]; then
-              status="unreadable: $output_base_error"
-            elif usage=$("$@" timeout -k 1s 4s du -H -x -B1 --max-depth=0 -- "$path" 2>/dev/null); then
-              printf '%s\t%s (%s)\n' "${usage%%$'\t'*}" "$label" "$path"
-              return
-            else
-              case $? in
-                124) status="unreadable: directory scan timed out" ;;
-                137) status="unreadable: directory scan killed (SIGKILL); deadline or out-of-memory not distinguished" ;;
-                *)
-                  status="unreadable: du could not read the entire directory"
-                  if ! diagnostic=$(LC_ALL=C stat -L -- "$path" 2>&1) &&
-                      [[ "$diagnostic" == *': No such file or directory' ]]; then
-                    status=absent
-                  fi
-                  ;;
-              esac
-            fi
-            printf -- '-\t%s (%s; %s)\n' "$label" "${path:-path unknown}" "$status"
-          }
-          sizes=$(
-            {
-              measure 'Bazel output base' "$output_base"
-              measure 'Bazel test sandbox' /mnt/legion-bazel-sandbox
-              # The runner's work directory contains the isolated Docker daemon's root-owned data.
-              measure 'Runner work directory' "${RUNNER_TEMP%/*}" sudo -n
-              measure 'Runner home cache' "$HOME/.cache"
-            } | sort -nr | numfmt --field=1 --to=iec-i --suffix=B --invalid=ignore
-          )
-          report=$(printf '%s\n\n%s\n%s\n\n%s\n%s\n' "$blocks" "$inodes" "$inode_status" \
-            'Directory totals (largest first; nested paths overlap, so there is no combined total):' "$sizes")
-          annotation=${report//%/%25}
-          annotation=${annotation//$'\r'/%0D}
-          annotation=${annotation//$'\n'/%0A}
-          printf '::notice title=Runner disk usage %s::%s\n' "$DISK_SAMPLE" "$annotation"
-          # The summary is separate from job logs and artifacts, but its file write can still fail.
-          if ! printf '### Runner disk usage %s\n\n```text\n%s\n```\n' "$DISK_SAMPLE" "$report" \
-              >> "$GITHUB_STEP_SUMMARY"; then
-            printf '::warning::Could not write the runner disk usage summary %s; use its check annotation.\n' "$DISK_SAMPLE"
-          fi
+        run: python3 -I "$GITHUB_WORKSPACE/$CI_DISK_GUARD" report 'before build'
         working-directory: .
 
       - name: Build and test
@@ -466,55 +402,57 @@ jobs:
         timeout-minutes: 60
         run: |
           set -euo pipefail
-          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
-            source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
-            bazel() { ci_bazel_run "$@"; }
-          else
-            mkdir -p "$BEP_DIR"
-            "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
-            bazel() { command "${BAZEL:-bazel}" "$@"; }
-          fi
-          # A remote cache lookup holds a job slot without reserving local execution resources.
-          bazel_flags=(--config=ci --remote_download_minimal
-            --skip_incompatible_explicit_targets
-            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
-            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
-            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
-            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
-            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
-            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
-            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
-            --jobs=64)
-          selected="$RUNNER_TEMP/affected-targets.txt"
-          # A selection that the selector step did not complete for this head may miss a test, and
-          # "no eligible tests" from it would pass. Without a complete one, test every target.
-          if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
-            echo '::warning::No complete selection of affected targets for this head; test every target.'
-            printf '//...\n' > "$selected"
-          fi
-          patterns="--target_pattern_file=$selected"
-          # Affected labels can include native Arm tests not runnable on this x86 runner.
-          # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
-          # Preserve the invocation syntax read by the deadline inventory.
-          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
-            --build_event_json_file="$BEP_DIR/build.json" \
-            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
-          status=0
-          bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
-            --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
-            --build_event_json_file="$BEP_DIR/bep.json" \
-            --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
-          # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
-          # the complete selection above.
-          if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+          build_and_test() {
+            if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
+              source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+              PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 3590
+              bazel() { ci_bazel_run "$@"; }
+            else
+              mkdir -p "$BEP_DIR"
+              "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
+              bazel() { command "${BAZEL:-bazel}" "$@"; }
+            fi
+            # A remote cache lookup holds a job slot without reserving local execution resources.
+            bazel_flags=(--config=ci --remote_download_minimal
+              --skip_incompatible_explicit_targets
+              "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+              "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+              "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+              "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+              "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+              "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+              --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+              --jobs=64)
+            selected="$RUNNER_TEMP/affected-targets.txt"
+            # A selection that the selector step did not complete for this head may miss a test, and
+            # "no eligible tests" from it would pass. Without a complete one, test every target.
+            if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+              echo '::warning::No complete selection of affected targets for this head; test every target.'
+              printf '//...\n' > "$selected"
+            fi
+            patterns="--target_pattern_file=$selected"
+            # Affected labels can include native Arm tests not runnable on this x86 runner.
+            # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+            # Preserve the invocation syntax read by the deadline inventory.
+            bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual \
+              --build_event_json_file="$BEP_DIR/build.json" \
+              --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+            status=0
+            bazel test "${bazel_flags[@]}" "$patterns" --build_tests_only \
+              --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+              --build_event_json_file="$BEP_DIR/bep.json" \
+              --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
+            # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
+            # the complete selection above.
+            if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+          }
+          export -f build_and_test
+          exec python3 -I "$GITHUB_WORKSPACE/$CI_DISK_GUARD" run bash -euo pipefail -c build_and_test
 
       - name: Report free space after build
         if: always()
         continue-on-error: true
-        env:
-          DISK_SAMPLE: after build
-        run: *runner-disk-census
+        run: python3 -I "$GITHUB_WORKSPACE/$CI_DISK_GUARD" report 'after build'
         working-directory: .
 
       - name: Stop isolated test Docker
