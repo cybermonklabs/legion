@@ -66,6 +66,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
+		"record Postgres.ObserveLinkedPullRequestIdentity": func(ctx context.Context, tx pgx.Tx) error {
+			return records.ObserveLinkedPullRequestIdentity(ctx, tx, "A-1", "acme/widgets", 42, 5042)
+		},
 		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, fenceSeed+`;

@@ -479,7 +479,7 @@ func (e *Engine) newestWorkMerge(ctx context.Context, tx pgx.Tx, issue string, m
 
 func (e *Engine) isMergeDependency(dependencies []record.PullRequestMergeDependency, pr *record.PullRequest) bool {
 	return slices.ContainsFunc(dependencies, func(dependency record.PullRequestMergeDependency) bool {
-		return dependency.Number == pr.Number && e.sameRepository(dependency.Repo, pr.Repo)
+		return dependency.Number == pr.Number && strings.EqualFold(dependency.Repo, pr.Repo)
 	})
 }
 

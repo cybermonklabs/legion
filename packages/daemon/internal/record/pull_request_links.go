@@ -14,16 +14,11 @@ import (
 
 type incomingPullRequestLink struct {
 	Repo   string `json:"repo"`
-	Alias  string `json:"alias,omitempty"`
 	Number int    `json:"number"`
 }
 
-func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink, aliases ...ghrepo.Rename) error {
+func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
-	renames, err := ghrepo.NewRenames(aliases)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
 	numbers := make([]int, 0, len(links))
 	given := make([]incomingPullRequestLink, len(links))
 	for at, link := range links {
@@ -32,9 +27,6 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 		}
 		numbers = append(numbers, link.Number)
 		given[at] = incomingPullRequestLink{Repo: link.Repo, Number: link.Number}
-		if partner, ok := renames.Partner(link.Repo); ok {
-			given[at].Alias = partner.String()
-		}
 	}
 	if err := lockMergeDependencyPullRequests(ctx, tx, numbers); err != nil {
 		return err
@@ -60,27 +52,49 @@ func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue
 		select (select count(*) from gone) + (select count(*) from written)`, issue, encoded).Scan(&changed); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if changed > 0 && len(given) > 0 {
-		// The pull request key covers both spellings, even when they have distinct link rows.
-		if err := inheritPullRequestMergeDependencies(ctx, tx, issue, encoded); err != nil {
-			return err
-		}
-	}
 	if changed > 0 {
 		noteRecordWrite(ctx)
 	}
 	return nil
 }
 
-func (s *Postgres) InheritPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, link PullRequestLink, alias ghrepo.Repository) error {
-	if err := lockMergeDependencyPullRequests(ctx, tx, []int{link.Number}); err != nil {
+func (s *Postgres) ObserveLinkedPullRequestIdentity(ctx context.Context, tx pgx.Tx, issue, repo string, number int, githubID int64) error {
+	if githubID <= 0 {
+		return nil
+	}
+	if err := lockMergeDependencyPullRequests(ctx, tx, []int{number}); err != nil {
 		return err
 	}
-	encoded, err := json.Marshal([]incomingPullRequestLink{{Repo: link.Repo, Alias: alias.String(), Number: link.Number}})
+	tag, err := tx.Exec(ctx, `insert into pull_request_link_identities (issue, repo, number, github_pull_id)
+		values ($1, lower($2), $3, $4)
+		on conflict (issue, repo, number) do update set github_pull_id = excluded.github_pull_id
+		where pull_request_link_identities.github_pull_id <> excluded.github_pull_id`, issue, repo, number, githubID)
 	if err != nil {
-		return fmt.Errorf("spell the linked pull request %s#%d: %w", link.Repo, link.Number, err)
+		return fmt.Errorf("record the GitHub identity of %s's linked pull request %s#%d: %w", issue, repo, number, err)
 	}
-	return inheritPullRequestMergeDependencies(ctx, tx, link.Issue, encoded)
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+func (s *Postgres) HasVerifiedDependencyWithNumber(ctx context.Context, tx pgx.Tx, number int) (bool, error) {
+	if err := lockMergeDependencyPullRequests(ctx, tx, []int{number}); err != nil {
+		return false, err
+	}
+	var needed bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from github_pull_request_merge_dependencies where number = $1)`, number).Scan(&needed)
+	if err != nil {
+		return false, fmt.Errorf("check for a merge dependency with GitHub pull request number %d: %w", number, err)
+	}
+	return needed, nil
+}
+
+func IsVerifiedPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, githubID int64) (bool, error) {
+	var dependency bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from github_pull_request_merge_dependencies where github_pull_id = $1)`, githubID).Scan(&dependency)
+	if err != nil {
+		return false, fmt.Errorf("read the prerequisite designation of GitHub pull request ID %d: %w", githubID, err)
+	}
+	return dependency, nil
 }
 
 func lockMergeDependencyPullRequests(ctx context.Context, tx pgx.Tx, numbers []int) error {
@@ -90,21 +104,6 @@ func lockMergeDependencyPullRequests(ctx context.Context, tx pgx.Tx, numbers []i
 	if _, err := tx.Exec(ctx, `select legion_take_pull_request_keys($1::int[])`, numbers); err != nil {
 		return fmt.Errorf("lock pull requests for merge dependency recording: %w", err)
 	}
-	return nil
-}
-
-func inheritPullRequestMergeDependencies(ctx context.Context, tx pgx.Tx, issue string, links []byte) error {
-	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
-		select $1, lower(given.repo), given.number
-		from jsonb_to_recordset($2::jsonb) as given(repo text, alias text, number integer)
-		where exists (select 1 from pull_request_merge_dependencies prior
-			where prior.number = given.number
-				and (prior.repo = lower(given.repo) or prior.repo = lower(given.alias)))
-		on conflict (issue, repo, number) do nothing`, issue, links)
-	if err != nil {
-		return fmt.Errorf("preserve the linked merge dependencies of %s: %w", issue, err)
-	}
-	noteRowsWritten(ctx, tag)
 	return nil
 }
 
@@ -204,24 +203,34 @@ func readPullRequestLinks(ctx context.Context, tx pgx.Tx, describe, query string
 	return links, nil
 }
 
-func (s *Postgres) MarkPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, issue, repo string, number int) (bool, error) {
+func (s *Postgres) MarkPullRequestMergeDependency(ctx context.Context, tx pgx.Tx, issue, repo string, number int, githubID int64) (bool, error) {
 	if err := lockMergeDependencyPullRequests(ctx, tx, []int{number}); err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
-		select issue, lower(repo), number from pull_request_links
+	tag, err := tx.Exec(ctx, `insert into pull_request_merge_dependency_ids (issue, repo, number, github_pull_id)
+		select issue, lower(repo), number, $4 from pull_request_links
 		where issue = $1 and lower(repo) = lower($2) and number = $3 and refused = ''
+			and not exists (select 1 from pull_request_link_identities seen
+				where seen.issue = $1 and seen.repo = lower($2) and seen.number = $3
+					and seen.github_pull_id <> $4)
 		for update
-		on conflict (issue, repo, number) do update set issue = excluded.issue`, issue, repo, number)
+		on conflict (issue, github_pull_id) do update set repo = excluded.repo, number = excluded.number`, issue, repo, number, githubID)
 	if err != nil {
 		return false, fmt.Errorf("mark %s as depending on the merge of %s#%d: %w", issue, repo, number, err)
 	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `insert into github_pull_request_merge_dependencies (github_pull_id, number)
+		values ($1, $2) on conflict (github_pull_id) do nothing`, githubID, number); err != nil {
+		return false, fmt.Errorf("store GitHub pull request ID %d as a merge dependency: %w", githubID, err)
+	}
 	noteRowsWritten(ctx, tag)
-	return tag.RowsAffected() == 1, nil
+	return true, nil
 }
 
 func (s *Postgres) PullRequestMergeDependencies(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestMergeDependency, error) {
-	rows, err := tx.Query(ctx, `select repo, number from pull_request_merge_dependencies where issue = $1`, issue)
+	rows, err := tx.Query(ctx, `select repo, number from verified_pull_request_merge_dependencies where issue = $1`, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull request merge dependencies of %s: %w", issue, err)
 	}

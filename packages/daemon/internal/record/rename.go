@@ -216,6 +216,17 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull request merge dependencies of %s: %w", to, from, issue, err)
 	}
 	written.Rows[RenameTablePullRequestMergeDependencies] = movedDependencies
+	if _, err := tx.Exec(ctx, `update pull_request_merge_dependency_ids set repo = lower($3)
+		where issue = $1 and repo = lower($2) and repo <> lower($3)`, issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("move the verified dependency designations of %s to %s: %w", issue, to, err)
+	}
+	if _, err := tx.Exec(ctx, `with moved as (
+		delete from pull_request_link_identities where issue = $1 and repo = lower($2) and repo <> lower($3)
+		returning issue, number, github_pull_id
+	) insert into pull_request_link_identities (issue, repo, number, github_pull_id)
+		select issue, lower($3), number, github_pull_id from moved on conflict do nothing`, issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("move the linked pull request identities of %s to %s: %w", issue, to, err)
+	}
 
 	for _, write := range []struct {
 		table RenameTable

@@ -709,6 +709,15 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if fact.TaskIssue != "" && fact.TaskIssue != pr.Issue {
 		return intake.Result{}, fmt.Errorf("pull request %s#%d now belongs to %s instead of %s", pr.Repo, pr.Number, pr.Issue, fact.TaskIssue)
 	}
+	if pr.Linked && pr.Task == "" && fact.GitHubID <= 0 {
+		needed, err := e.store.HasVerifiedDependencyWithNumber(ctx, tx, pr.Number)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if needed {
+			return intake.Result{}, e.enqueue(ctx, tx, pr.Issue, record.PullRequestLinkRead{Repo: pr.Repo, Number: pr.Number})
+		}
+	}
 	if fact.TaskIssue == "" {
 		if earlier, err := e.earlierRunChange(ctx, tx, *pr, "merged", fact.MergedAt); err != nil || earlier {
 			return intake.Result{}, err

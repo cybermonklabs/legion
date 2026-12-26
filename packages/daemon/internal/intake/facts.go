@@ -788,6 +788,7 @@ func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 type PullRequestMerged struct {
 	Repo      string
 	Number    int
+	GitHubID  int64
 	MergeSHA  string
 	HeadSHA   string
 	Base      string
@@ -921,6 +922,7 @@ type PullRequestLinkReadDone struct {
 	Issue     string
 	Repo      string
 	Number    int
+	GitHubID  int64
 	State     record.PullRequestState
 	HeadSHA   string
 	HeadRepo  string
@@ -950,8 +952,9 @@ func LinkRead(project, issue, repo string, pull githubrest.PullRequest) (PullReq
 	case pull.State == "open":
 		state = record.PullRequestOpen
 	}
-	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(),
-		BaseRepo: pull.BaseRepository(), Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
+	fact := PullRequestLinkReadDone{Issue: issue, Repo: repo, Number: pull.Number, GitHubID: pull.ID,
+		State: state, HeadSHA: pull.Head.SHA, HeadRepo: pull.HeadRepository(), BaseRepo: pull.BaseRepository(),
+		Branch: pull.Head.Ref, Base: pull.Base.Ref, URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: pull.Draft}
 	switch {
 	case state == record.PullRequestMerged:
 		fact.MergeSHA = pull.MergeCommitSHA

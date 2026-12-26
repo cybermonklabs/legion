@@ -101,7 +101,7 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 		s.linkedMergeGitHubFailure(w, r, "could not read the pull request and its checks", err)
 		return
 	}
-	if pull == nil || pull.ID == "" || pull.Number != req.PullRequest || pull.State != "OPEN" || pull.Draft || pull.CrossRepository {
+	if pull == nil || pull.ID == "" || pull.GitHubID <= 0 || pull.Number != req.PullRequest || pull.State != "OPEN" || pull.Draft || pull.CrossRepository {
 		s.writeFailure(w, r, http.StatusConflict, "PULL_REQUEST_NOT_OPEN", "the dependency must be an open, ready pull request from the same repository")
 		return
 	}
@@ -158,7 +158,7 @@ func (s *server) mergeLinkedPullRequest(w http.ResponseWriter, r *http.Request) 
 
 	// GitHub can report a merge before it answers the enqueue. The link remains a prerequisite if
 	// GitHub refuses this attempt or the head changes.
-	marked, err := s.markLinkedMergeDependency(ctx, req, issue.Generation, link.Repo)
+	marked, err := s.markLinkedMergeDependency(ctx, req, issue.Generation, link.Repo, pull.GitHubID)
 	if err != nil {
 		s.linkedMergeRecordFailure(w, r, err)
 		return
@@ -242,7 +242,7 @@ func (s *server) verifiedLinkedMerge(ctx context.Context, tx pgx.Tx, req LinkedM
 	return link, "", nil
 }
 
-func (s *server) markLinkedMergeDependency(ctx context.Context, req LinkedMergeRequest, generation uint64, repo string) (bool, error) {
+func (s *server) markLinkedMergeDependency(ctx context.Context, req LinkedMergeRequest, generation uint64, repo string, githubID int64) (bool, error) {
 	var marked bool
 	err := store.TransactScoped(ctx, s.pool, "record a linked merge dependency", treelock.ForIssues(req.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := s.records.Issue(ctx, tx, req.Issue)
@@ -252,7 +252,7 @@ func (s *server) markLinkedMergeDependency(ctx context.Context, req LinkedMergeR
 		if _, refusal, err := s.verifiedLinkedMerge(ctx, tx, req, repo); err != nil || refusal != "" {
 			return err
 		}
-		marked, err = s.records.MarkPullRequestMergeDependency(ctx, tx, req.Issue, repo, req.PullRequest)
+		marked, err = s.records.MarkPullRequestMergeDependency(ctx, tx, req.Issue, repo, req.PullRequest, githubID)
 		return err
 	})
 	return marked, err

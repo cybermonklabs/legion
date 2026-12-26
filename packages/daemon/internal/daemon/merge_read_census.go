@@ -68,7 +68,7 @@ func ReadMergeCandidates(ctx context.Context, read CensusRead, issues []CensusIs
 			return progress, nil, fmt.Errorf("read the repository of %s: %w", issue.Key, err)
 		}
 		state := progress.Issues[issue.Key]
-		evidence, isDependency := mergeReadScope(recorded, ghrepo.Renames{}, issue.Evidence, &state)
+		evidence, isDependency := mergeReadScope(recorded, issue.Evidence, &state)
 		if state.Reserved {
 			state = mergeReadFailed(state, errors.New("a request whose answer was never saved: the census stopped after it was reserved"), read.Now().UTC(), true)
 			progress.Issues[issue.Key] = state

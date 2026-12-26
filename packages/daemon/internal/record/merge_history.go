@@ -188,9 +188,9 @@ func mergeHistory(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]
 			array_agg(number order by repo, number) as numbers from cleared_pull_requests group by issue) cl on cl.issue = i.key`
 	}
 	dependencyColumn := "null::jsonb"
-	if schema.dependencies {
+	if schema.dependencies != "" {
 		dependencyColumn = `(select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number) order by d.repo, d.number)
-			from pull_request_merge_dependencies d where d.issue = i.key)`
+			from ` + schema.dependencies + ` d where d.issue = i.key)`
 	}
 	ownFirst := ""
 	if schema.mergedAsOwn {
@@ -308,14 +308,15 @@ func mergeEvidenceOf(snapshot *Merge, pullRequest *MergeEvidencePullRequest, che
 }
 
 type mergeSchema struct {
-	snapshot, mergedAsOwn, cleared, checks, dependencies bool
+	snapshot, mergedAsOwn, cleared, checks bool
+	dependencies                           string
 }
 
 func (s mergeSchema) withoutDependency(repo, number string) string {
-	if !s.dependencies {
+	if s.dependencies == "" {
 		return ""
 	}
-	return ` and not exists (select 1 from pull_request_merge_dependencies d where d.issue = i.key
+	return ` and not exists (select 1 from ` + s.dependencies + ` d where d.issue = i.key
 		and d.repo = lower(coalesce(nullif(` + repo + `, ''), i.repo)) and d.number = ` + number + `)`
 }
 
@@ -328,7 +329,11 @@ func readMergeSchema(ctx context.Context, tx pgx.Tx) (mergeSchema, error) {
 		exists (select 1 from pg_attribute where attrelid = to_regclass('issues') and attname = 'merge_number' and attnum > 0 and not attisdropped),
 		exists (select 1 from pg_attribute where attrelid = to_regclass('pull_requests') and attname = 'merged_as_own' and attnum > 0 and not attisdropped),
 		to_regclass('cleared_pull_requests') is not null, to_regclass('production_checks') is not null,
-		to_regclass('pull_request_merge_dependencies') is not null`).
+		case
+			when to_regclass('verified_pull_request_merge_dependencies') is not null then 'verified_pull_request_merge_dependencies'
+			when to_regclass('pull_request_merge_dependencies') is not null then 'pull_request_merge_dependencies'
+			else ''
+		end`).
 		Scan(&issues, &pullRequests, &schema.snapshot, &schema.mergedAsOwn, &schema.cleared, &schema.checks, &schema.dependencies); err != nil {
 		return mergeSchema{}, fmt.Errorf("read the record's catalog: %w", err)
 	}

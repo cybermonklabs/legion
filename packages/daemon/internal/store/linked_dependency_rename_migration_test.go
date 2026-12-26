@@ -17,9 +17,7 @@ func TestLinkedDependencyMigrationCarriesPersistedConfirmedRenames(t *testing.T)
 		values ('LEGION-1', 'acme/first', 42), ('OTHER-1', 'acme/first', 42)`); err != nil {
 		t.Fatal(err)
 	}
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("apply the linked dependency migration: %d migrations, %v", applied, err)
-	}
+	migrateThrough(t, st, version)
 	var old, middle, latest, acrossProjects bool
 	err := st.Pool().QueryRow(ctx, `select
 		exists (select 1 from pull_request_merge_dependencies where issue = 'LEGION-1' and repo = 'acme/first' and number = 42),

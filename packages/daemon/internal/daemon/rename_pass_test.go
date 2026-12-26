@@ -957,13 +957,27 @@ func TestReplacingARenamePairMigratesHeldMergeDependencies(t *testing.T) {
 	const oldest, middle, latest = "acme/first", "acme/second", "acme/third"
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
-	const key, reused = "LEGION-1", "LEGION-2"
-	for _, issue := range []string{key, reused} {
+	const key, reused, newcomer = "LEGION-1", "LEGION-2", "LEGION-3"
+	for _, issue := range []string{key, reused, newcomer} {
 		recordtest.Seed(t, pool, record.Issue{Key: issue, Tree: issue, Project: "LEGION", Repo: oldest, GitHubRepo: oldest,
 			DefaultBranch: "main", Generation: 1, Status: "in_progress"}, phase.Implementing)
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_merge_dependencies (issue, repo, number)
 		values ($1, $2, 42), ($1, 'acme/unrelated', 43)`, key, oldest); err != nil {
+		t.Fatal(err)
+	}
+	records := record.NewStore()
+	const originalID, reusedID = 5042, 6042
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Issue: key, Repo: oldest, Number: 42}}); err != nil {
+			return err
+		}
+		marked, err := records.MarkPullRequestMergeDependency(ctx, tx, key, oldest, 42, originalID)
+		if err == nil && !marked {
+			return fmt.Errorf("the original dependency was not marked")
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	pass := renamePass{pool: pool, project: "LEGION", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -988,6 +1002,38 @@ func TestReplacingARenamePairMigratesHeldMergeDependencies(t *testing.T) {
 		from issues where key = $1`, key, latest, reused).Scan(&repo, &found, &unrelated, &reusedCopied)
 	if err != nil || repo != oldest || !found || unrelated || reusedCopied {
 		t.Fatalf("kept issue repo = %q, migrated dependency = %t, unrelated match = %t, reused name match = %t: %v", repo, found, unrelated, reusedCopied, err)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.ReplacePullRequestLinks(ctx, tx, newcomer, []record.PullRequestLink{
+			{Issue: newcomer, Repo: oldest, Number: 42},
+			{Issue: newcomer, Repo: latest, Number: 42},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var inherited bool
+	if err := pool.QueryRow(ctx, `select exists (
+		select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = 42)`,
+		newcomer, oldest).Scan(&inherited); err != nil || inherited {
+		t.Fatalf("unverified link to #42 at the reused repository name inherited a dependency: %t, %v", inherited, err)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.ObserveLinkedPullRequestIdentity(ctx, tx, newcomer, oldest, 42, reusedID); err != nil {
+			return err
+		}
+		if err := records.ObserveLinkedPullRequestIdentity(ctx, tx, newcomer, latest, 42, originalID); err != nil {
+			return err
+		}
+		got, err := records.PullRequestMergeDependencies(ctx, tx, newcomer)
+		if err != nil {
+			return err
+		}
+		if len(got) != 1 || got[0] != (record.PullRequestMergeDependency{Repo: latest, Number: 42}) {
+			return fmt.Errorf("dependency must follow the original GitHub identity to %s: %+v", latest, got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

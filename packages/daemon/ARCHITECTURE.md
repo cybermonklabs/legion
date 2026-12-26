@@ -135,6 +135,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A controller can request a native queue entry for a verified linked prerequisite at the head held by the record and GitHub.
   The daemon uses an App credential limited to that repository, and checks that GitHub's native queues serve only the opted-in branches.
   GitHub enforces required reviews and checks. The prerequisite supplies no delivery or historical merge evidence for the issue that needs it.
+  A dependency follows a pull request to another issue only after GitHub confirms the same immutable pull request ID.
+  A designation without that ID applies only to the issue that recorded it.
 
 ### The pure cores and their runner
 

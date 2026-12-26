@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -18,7 +17,7 @@ func TestDependencyInheritanceWaitsForTheDesignationUnderEitherRepositoryName(t 
 			records := NewStore()
 			const source, target = "ACME-1", "ACME-2"
 			const previous, current = "acme/old-widgets", "acme/widgets"
-			const number = 42
+			const number, githubID = 42, 9042
 			incoming := PullRequestLink{Issue: target, Repo: current, Number: number}
 			inTx(t, st, func(tx pgx.Tx) {
 				for _, key := range []string{source, target} {
@@ -35,7 +34,7 @@ func TestDependencyInheritanceWaitsForTheDesignationUnderEitherRepositoryName(t 
 			defer func() { _ = designation.Rollback(context.Background()) }()
 			var holder int32
 			must(t, designation.QueryRow(ctx, "select pg_backend_pid()").Scan(&holder))
-			marked, err := records.MarkPullRequestMergeDependency(ctx, designation, source, previous, number)
+			marked, err := records.MarkPullRequestMergeDependency(ctx, designation, source, previous, number, githubID)
 			if err != nil || !marked {
 				t.Fatalf("mark the source prerequisite in the open transaction: %t, %v", marked, err)
 			}
@@ -44,9 +43,9 @@ func TestDependencyInheritanceWaitsForTheDesignationUnderEitherRepositoryName(t 
 			go func() {
 				answered <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 					if method == "verify link" {
-						return records.InheritPullRequestMergeDependency(ctx, tx, incoming, ghrepo.MustParse(previous))
+						return records.ObserveLinkedPullRequestIdentity(ctx, tx, target, current, number, githubID)
 					}
-					return records.ReplacePullRequestLinks(ctx, tx, target, []PullRequestLink{incoming}, ghrepo.MustRename(previous, current))
+					return records.ReplacePullRequestLinks(ctx, tx, target, []PullRequestLink{incoming})
 				})
 			}()
 			var early bool
@@ -68,6 +67,14 @@ func TestDependencyInheritanceWaitsForTheDesignationUnderEitherRepositoryName(t 
 			must(t, designation.Commit(ctx))
 			must(t, testwait.Receive(t, "inheritance after the designation commits", answered))
 			inTx(t, st, func(tx pgx.Tx) {
+				if method == "replace links" {
+					markers, err := records.PullRequestMergeDependencies(ctx, tx, target)
+					must(t, err)
+					if len(markers) != 0 {
+						t.Fatalf("name-only links inherited %v before GitHub identified the pull request", markers)
+					}
+					must(t, records.ObserveLinkedPullRequestIdentity(ctx, tx, target, current, number, githubID))
+				}
 				markers, err := records.PullRequestMergeDependencies(ctx, tx, target)
 				must(t, err)
 				if len(markers) != 1 || markers[0] != (PullRequestMergeDependency{Repo: current, Number: number}) {

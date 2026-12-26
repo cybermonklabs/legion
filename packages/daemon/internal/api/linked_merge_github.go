@@ -14,7 +14,7 @@ import (
 const linkedQueueRead = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      id number state isDraft isCrossRepository headRefName headRefOid baseRefName reviewDecision mergeStateStatus
+      id fullDatabaseId number state isDraft isCrossRepository headRefName headRefOid baseRefName reviewDecision mergeStateStatus
       mergeQueueEntry { id }
       mergeQueue { id }
       labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
@@ -50,6 +50,7 @@ type linkedQueuePull struct {
 		} `json:"nodes"`
 	} `json:"labels"`
 	ID              string           `json:"id"`
+	GitHubID        int64            `json:"fullDatabaseId,string"`
 	Number          int              `json:"number"`
 	State           string           `json:"state"`
 	Draft           bool             `json:"isDraft"`

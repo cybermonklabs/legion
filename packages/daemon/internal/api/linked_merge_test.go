@@ -113,7 +113,7 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 				}
 			}
 			if tc.route == "existing-record-fails" {
-				if _, err := h.store.Pool().Exec(h.ctx, `alter table pull_request_merge_dependencies add constraint refuse_marker_test check (false) not valid`); err != nil {
+				if _, err := h.store.Pool().Exec(h.ctx, `alter table pull_request_merge_dependency_ids add constraint refuse_marker_test check (false) not valid`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -185,7 +185,8 @@ func TestControllerRequestsALinkedMergeWhileTheDefaultTaskImplements(t *testing.
 			}
 			if !tc.unlinked {
 				var dependency bool
-				err := h.store.Pool().QueryRow(h.ctx, `select exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = $3)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&dependency)
+				err := h.store.Pool().QueryRow(h.ctx, `select exists (select 1 from pull_request_merge_dependency_ids
+					where issue = $1 and repo = $2 and number = $3 and github_pull_id = 6054797979)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&dependency)
 				wantDependency := tc.status == http.StatusOK || wantWrites == 1 || tc.route == "existing-removed-during-mark"
 				if err != nil || dependency != wantDependency {
 					t.Errorf("persisted merge dependency = %t, %v, want %t", dependency, err, wantDependency)
@@ -359,7 +360,8 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 					return
 				}
 				var marked bool
-				err := h.store.Pool().QueryRow(r.Context(), `select exists (select 1 from pull_request_merge_dependencies where issue = $1 and repo = $2 and number = $3)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&marked)
+				err := h.store.Pool().QueryRow(r.Context(), `select exists (select 1 from pull_request_merge_dependency_ids
+					where issue = $1 and repo = $2 and number = $3 and github_pull_id = 6054797979)`, linkedMergeIssue, linkedMergeRepo, linkedMergePull).Scan(&marked)
 				if err != nil || !marked {
 					t.Errorf("the dependency must be recorded before the enqueue: %t, %v", marked, err)
 				}
@@ -403,7 +405,7 @@ func linkedMergeGitHub(t *testing.T, h *harness, review, check, route string, su
 			case "live-task-branch":
 				branch = "legion/PRIVATE-17"
 			}
-			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":%q,"headRefOid":%q,"baseRefName":%q,"reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"mergeQueueEntry":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, branch, head, base, review, queue, entry, labels, head, checks)
+			fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"id":"PR_5792","fullDatabaseId":"6054797979","number":5792,"state":"OPEN","isDraft":false,"isCrossRepository":false,"headRefName":%q,"headRefOid":%q,"baseRefName":%q,"reviewDecision":%q,"mergeStateStatus":"CLEAN","mergeQueue":%s,"mergeQueueEntry":%s,"labels":{"nodes":%s},"commits":{"nodes":[{"commit":{"oid":%q,"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}}}}]}}}}}`, branch, head, base, review, queue, entry, labels, head, checks)
 		default:
 			if r.Method != http.MethodGet {
 				submissions.Add(1)
