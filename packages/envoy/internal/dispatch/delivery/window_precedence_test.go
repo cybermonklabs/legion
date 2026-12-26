@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -59,7 +60,7 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		i := slices.IndexFunc(read.PullRequests, func(p delivery.WindowPullRequest) bool { return p.Head.Number == n })
+		i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == n })
 		if i < 0 {
 			t.Fatalf("%s: ReadWindow answered no #%d: %+v", when, n, read.PullRequests)
 		}

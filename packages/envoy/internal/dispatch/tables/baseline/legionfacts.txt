@@ -5,7 +5,7 @@ dynamic func readFilings sites=1 writes=
 dynamic func readOtherBuilds sites=1 writes=
 dynamic func readRows sites=1 writes=
 dynamic func workflowMoved sites=1 writes=
-import package . sites=6 writes=
+import package . sites=5 writes=
 place decl boardSelect sites=1 writes=
 place decl changedPullRequestsQuery sites=1 writes=
 place decl legionProjectsQuery sites=1 writes=

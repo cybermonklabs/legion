@@ -8,7 +8,6 @@ dynamic func filler.sweepKeys sites=1 writes=
 dynamic func insertVersions sites=1 writes=
 dynamic func readBody sites=1 writes=
 dynamic func readIssueRows sites=1 writes=
-dynamic func readSpecVersions sites=1 writes=
 import package . sites=7 writes=
 place decl advanceCursorQuery sites=1 writes=search_text_versions_fill
 place decl batchBoundsQuery sites=1 writes=
@@ -54,6 +53,5 @@ place func lockCursorRow sites=1 writes=
 place func priorVersions sites=1 writes=
 place func readBody sites=1 writes=
 place func readIssueRows sites=1 writes=
-place func readSpecVersions sites=1 writes=
 place func runner.caughtUp sites=1 writes=
 place func writeRedone sites=1 writes=search_text_versions

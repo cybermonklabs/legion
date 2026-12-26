@@ -18,6 +18,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,7 +184,7 @@ func TestTheReconcileReadsAnOpenRowOnlyWhileItIsUnread(t *testing.T) {
 	pushedAt := time.Date(2026, 2, 1, 1, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 43, HeadSHA: pushed, HeadRef: "legion/HEAD-1", BaseRef: "main", State: "open",
-		AttributionSource: string(sourceNone), EventAt: &pushedAt, FromEvent: true,
+		AttributionSource: string(deliverydata.AttributionSourceNone), EventAt: &pushedAt, FromEvent: true,
 	}); err != nil {
 		t.Fatalf("write the push's incomplete envelope: %v", err)
 	}
@@ -233,7 +235,7 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 	for number, state := range map[int]string{77: "open", 78: "merged", 79: "closed", 80: "open"} {
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 			Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: "topic", BaseRef: "main", State: state,
-			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
+			AttributionSource: string(deliverydata.AttributionSourceNone), AttributionComplete: true, Title: "the work",
 			URL: url(number), EventAt: &eventAt, CheckedAt: &read,
 		}); err != nil {
 			t.Fatalf("store the %s row #%d: %v", state, number, err)
@@ -265,11 +267,11 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 		t.Fatalf("two passes read %d pull requests, want 2: #77 and #78 once each", got)
 	}
 	linked := readHead(t, ctx, pool, "acme/widgets", 77)
-	if linked.IssueKey == nil || *linked.IssueKey != issue || linked.AttributionSource != string(sourceExternalLink) {
+	if linked.IssueKey == nil || *linked.IssueKey != issue || linked.AttributionSource != string(deliverydata.AttributionSourceExternalLink) {
 		t.Fatalf("#77 after the pass is credited to %s from %q, want %s from its external link",
 			creditedTo(linked.IssueKey), linked.AttributionSource, issue)
 	}
-	held, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, head)
+	held, err := deliverystore.HeadAttributedTo(ctx, pool, issue, head)
 	if err != nil || !held {
 		t.Fatalf("HeadAttributedTo(%s) = %v, %v; want true: the link reached the row", issue, held, err)
 	}
@@ -323,11 +325,11 @@ func TestReadThroughCommitPullsStoresEveryPullRequestNamedForACommit(t *testing.
 	if merged.State != "merged" || merged.IssueKey != nil {
 		t.Fatalf("#8 = %+v, want a merged row attributed to nobody", merged)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, "HEAD-2", "5555555555555555555555555555555555555555")
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, "HEAD-2", "5555555555555555555555555555555555555555")
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(HEAD-2) = %v, %v; want true", attributed, err)
 	}
-	other, err := NewAttributor().HeadAttributedTo(ctx, pool, "HEAD-1", "5555555555555555555555555555555555555555")
+	other, err := deliverystore.HeadAttributedTo(ctx, pool, "HEAD-1", "5555555555555555555555555555555555555555")
 	if err != nil || other {
 		t.Fatalf("HeadAttributedTo(HEAD-1) = %v, %v; want false", other, err)
 	}
@@ -339,7 +341,7 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 	const sha = "cccccccccccccccccccccccccccccccccccccccc"
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "Acme/Widgets", Number: 41, HeadSHA: sha, HeadRef: "legion/x", BaseRef: "main",
-		State: "open", AttributionSource: string(sourceNone),
+		State: "open", AttributionSource: string(deliverydata.AttributionSourceNone),
 		Title: "HEAD-41 the work", URL: "https://github.com/Acme/Widgets/pull/41",
 	}); err != nil {
 		t.Fatalf("store a head row under GitHub's spelling of the repository: %v", err)
@@ -386,7 +388,7 @@ func TestALinkNamesAPullRequestOnlyOfARepositoryGitHubCanName(t *testing.T) {
 		}
 	}
 
-	pulls, err := NewAttributor().LinkedPullRequests(ctx, pool, issue)
+	pulls, err := deliverystore.LinkedPullRequests(ctx, pool, issue)
 	if err != nil {
 		t.Fatalf("read the pull requests %s links: %v", issue, err)
 	}
@@ -437,17 +439,17 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			}
 			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 				Repo: "LinkCase/Repo", Number: tc.number, HeadSHA: sha, HeadRef: "work", BaseRef: "main",
-				State: "open", AttributionSource: string(sourceNone),
+				State: "open", AttributionSource: string(deliverydata.AttributionSourceNone),
 				URL: fmt.Sprintf("https://github.com/LinkCase/Repo/pull/%d", tc.number),
 			}); err != nil {
 				t.Fatal(err)
 			}
-			pulls, err := a.LinkedPullRequests(ctx, pool, issue)
+			pulls, err := deliverystore.LinkedPullRequests(ctx, pool, issue)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if tc.want {
-				if len(pulls) != 1 || pulls[0] != (LinkedPullRequest{Repo: "linkcase/repo", Number: tc.number}) {
+				if len(pulls) != 1 || pulls[0] != (deliverydata.PullRequestKey{Repo: "linkcase/repo", Number: tc.number}) {
 					t.Errorf("LinkedPullRequests(%q) = %+v, want linkcase/repo#%d", tc.url, pulls, tc.number)
 				}
 			} else if len(pulls) != 0 {
@@ -464,7 +466,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			} else if len(heads) != 0 {
 				t.Errorf("HeadsAttributedTo(%q) = %+v, want none", tc.url, heads)
 			}
-			found, err := a.HeadAttributedTo(ctx, pool, issue, sha)
+			found, err := deliverystore.HeadAttributedTo(ctx, pool, issue, sha)
 			if err != nil || found != tc.want {
 				t.Errorf("HeadAttributedTo(%q) = %v, %v; want %v", tc.url, found, err, tc.want)
 			}
@@ -487,7 +489,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	}
 	for _, head := range []PullRequestHead{
 		{Repo: "acme/widgets", Number: number, HeadSHA: sha, HeadRef: "whole", BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true},
-		{Repo: "acme/gadgets", Number: number, HeadSHA: sha, HeadRef: "part", BaseRef: "main", State: "open", AttributionSource: string(sourceNone)},
+		{Repo: "acme/gadgets", Number: number, HeadSHA: sha, HeadRef: "part", BaseRef: "main", State: "open", AttributionSource: string(deliverydata.AttributionSourceNone)},
 	} {
 		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
@@ -525,7 +527,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 		}
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 			Repo: repo, Number: number, HeadSHA: sha, HeadRef: "part", BaseRef: "main", State: "open",
-			AttributionSource: string(sourceNone), URL: url,
+			AttributionSource: string(deliverydata.AttributionSourceNone), URL: url,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -574,7 +576,7 @@ func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 			t.Fatalf("store #%d: %v", number, err)
 		}
 	}
-	newest := func(issueKey string) (NewestHead, bool) {
+	newest := func(issueKey string) (deliverydata.NewestHead, bool) {
 		t.Helper()
 		head, found, err := NewestPullRequestHead(ctx, pool, issueKey, HeadAnswers{})
 		if err != nil {
@@ -599,14 +601,14 @@ func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	writeHead(909, newerMerged, "merged", issue)
 	writeHead(912, closed, "closed", issue)
 	writeHead(920, othersOpen, "open", other)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
+	if head, found := newest(issue); !found || head != (deliverydata.NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
 		t.Fatalf("NewestPullRequestHead(%s) with no open pull request = %+v, %v; want the merged #909 at %s",
 			issue, head, found, newerMerged)
 	}
 
 	writeHead(903, olderOpen, "open", issue)
 	writeHead(907, newerOpen, "open", issue)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
+	if head, found := newest(issue); !found || head != (deliverydata.NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
 		t.Fatalf("NewestPullRequestHead(%s) = %+v, %v; want the open #907 at %s over the merged #909 and the closed #912",
 			issue, head, found, newerOpen)
 	}
@@ -643,7 +645,7 @@ func TestAPullRequestNamingAnIssueOfAnotherRepositoryAttributesNobody(t *testing
 	if head.IssueKey != nil || head.AttributionSource != "none" {
 		t.Fatalf("#11 = %+v, want a row attributed to nobody: HEAD-3 resolves to acme/widgets", head)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, "HEAD-3", "7777777777777777777777777777777777777777")
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, "HEAD-3", "7777777777777777777777777777777777777777")
 	if err != nil || attributed {
 		t.Fatalf("HeadAttributedTo(HEAD-3) = %v, %v; want false", attributed, err)
 	}
@@ -698,11 +700,11 @@ func TestAPullRequestTitledAfterAnotherRepositorysIssueKeepsItsOwn(t *testing.T)
 		t.Fatalf("#22 = %+v, want %s from its title", fromReadThrough, own)
 	}
 
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, own, sha)
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, own, sha)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s) = %v, %v; want true", own, attributed, err)
 	}
-	elsewhere, err := NewAttributor().HeadAttributedTo(ctx, pool, foreign, sha)
+	elsewhere, err := deliverystore.HeadAttributedTo(ctx, pool, foreign, sha)
 	if err != nil || elsewhere {
 		t.Fatalf("HeadAttributedTo(%s) = %v, %v; want false: it is another repository's issue",
 			foreign, elsewhere, err)
@@ -935,7 +937,7 @@ func TestAForkPullRequestNamedForACommitIsNoBasisForAResult(t *testing.T) {
 	if head.IssueKey != nil || head.AttributionSource != "none" {
 		t.Fatalf("#21 = %+v, want a row attributed to nobody: its head is a fork's", head)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, "HEAD-4", "9999999999999999999999999999999999999999")
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, "HEAD-4", "9999999999999999999999999999999999999999")
 	if err != nil || attributed {
 		t.Fatalf("HeadAttributedTo(HEAD-4) = %v, %v; want false", attributed, err)
 	}
@@ -983,7 +985,7 @@ func TestAForkPullRequestEnvelopeIsNoBasisForAResult(t *testing.T) {
 	if unsaid.CheckedAt != nil {
 		t.Fatalf("#23's checked_at = %v, want it unstamped so the reconcile reads the head repository itself", unsaid.CheckedAt)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, "HEAD-5", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, "HEAD-5", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	if err != nil || attributed {
 		t.Fatalf("HeadAttributedTo(HEAD-5) = %v, %v; want false", attributed, err)
 	}
@@ -1052,7 +1054,7 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 			Repo: "acme/widgets", Number: number, HeadSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 			HeadRef: "topic", BaseRef: "main", State: "merged", IssueKey: &issue,
-			AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
+			AttributionSource: string(deliverydata.AttributionSourceCommitMessage), AttributionComplete: true,
 			EventAt: &merged, CheckedAt: &merged,
 		}); err != nil {
 			t.Fatalf("store the merged head of #%d attributed by its commit messages: %v", number, err)
@@ -1087,15 +1089,15 @@ func TestAReadThroughKeepsAnAttributionOnlyTheCommitMessagesName(t *testing.T) {
 		t.Fatalf("read through the commit's pull requests: %v", err)
 	}
 	head := readHead(t, ctx, pool, "acme/widgets", 31)
-	if head.IssueKey == nil || *head.IssueKey != "HEAD-6" || head.AttributionSource != string(sourceCommitMessage) {
+	if head.IssueKey == nil || *head.IssueKey != "HEAD-6" || head.AttributionSource != string(deliverydata.AttributionSourceCommitMessage) {
 		t.Fatalf("#31 = %+v, want HEAD-6 kept from its commit messages", head)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, "HEAD-6", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, "HEAD-6", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(HEAD-6) = %v, %v; want true: the merged head still answers for the issue", attributed, err)
 	}
 	unread := readHead(t, ctx, pool, "acme/widgets", 32)
-	if unread.IssueKey == nil || *unread.IssueKey != "HEAD-6" || unread.AttributionSource != string(sourceCommitMessage) {
+	if unread.IssueKey == nil || *unread.IssueKey != "HEAD-6" || unread.AttributionSource != string(deliverydata.AttributionSourceCommitMessage) {
 		t.Fatalf("#32 = %+v, want HEAD-6 kept: a read that could not page the commit messages attributes nobody and deletes nobody", unread)
 	}
 	if unread.CheckedAt != nil {
@@ -1219,7 +1221,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	if stored.CheckedAt != nil {
 		t.Fatalf("#61's checked_at = %v, want it unstamped: no read of GitHub has reached it", stored.CheckedAt)
 	}
-	if attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead); err != nil || attributed {
+	if attributed, err := deliverystore.HeadAttributedTo(ctx, pool, issue, mergedHead); err != nil || attributed {
 		t.Fatalf("HeadAttributedTo(%s) before the pass = %v, %v; want false", issue, attributed, err)
 	}
 
@@ -1275,7 +1277,7 @@ func TestReconcileAttributesAMergedHeadTheEnvelopeLeftUnattributed(t *testing.T)
 	if settled.CheckedAt == nil {
 		t.Fatalf("#61 after the pass = %+v, want it stamped read", settled)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead)
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, issue, mergedHead)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s) after the pass = %v, %v; want true: a result stands at it",
 			issue, attributed, err)
@@ -1374,7 +1376,7 @@ func TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution(t *testin
 	if settled.IssueKey == nil || *settled.IssueKey != issue || settled.AttributionSource != "branch" {
 		t.Fatalf("#71 after the merge = %+v, want %s still: an incomplete write deletes no attribution", settled, issue)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, issue, mergedHead)
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, issue, mergedHead)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s) at the merged head = %v, %v; want true: a result stands at it",
 			issue, attributed, err)
@@ -1619,7 +1621,7 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	t.Run("not found only stamps the row", func(t *testing.T) {
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
-			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
+			State: "open", IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceTitleBody),
 			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
 		}); err != nil {
 			t.Fatalf("seed unread head: %v", err)
@@ -1983,11 +1985,11 @@ func TestAttributionAndAHeadRefreshAnswerWithRepoProjectsDropped(t *testing.T) {
 	}
 
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 		Repo: gadgetsRepo, Number: 525, Title: issue + ": the stored work",
 		URL: "https://github.com/" + gadgetsRepo + "/pull/525", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: ownHead(gadgetsRepo, AttributionInputs{TitleKeys: []string{issue}}),
+		Attribution: ownHead(gadgetsRepo, deliverydata.AttributionInputs{TitleKeys: []string{issue}}),
 	}); err != nil {
 		t.Fatalf("store %s#525: %v", gadgetsRepo, err)
 	}

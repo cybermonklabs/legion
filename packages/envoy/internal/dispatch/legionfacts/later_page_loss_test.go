@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func TestALossMetOnALaterPageIsAnswered(t *testing.T) {
@@ -42,7 +42,7 @@ func TestALossMetOnALaterPageIsAnswered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lost, err := delivery.CursorLost(t.Context(), run.database.Pool, cursors.changes, run.at)
+	lost, err := deliverystore.CursorLost(t.Context(), run.database.Pool, cursors.changes, run.at)
 	if err != nil {
 		t.Fatal(err)
 	}

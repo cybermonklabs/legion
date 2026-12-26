@@ -1,0 +1,8 @@
+untyped func Delete sites=1 writes=
+untyped func DeleteByID sites=1 writes=
+untyped func DeleteForLogin sites=1 writes=
+untyped func LockWaits sites=1 writes=
+untyped func Logins sites=1 writes=
+untyped func Put sites=5 writes=
+untyped func lockPerson sites=1 writes=
+untyped func seedWaits sites=2 writes=

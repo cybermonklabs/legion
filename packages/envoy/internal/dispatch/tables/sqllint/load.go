@@ -18,14 +18,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables/sqlsites"
 )
 
-func loadCheckout(ctx context.Context, root string) (*Census, error) {
+// Load reads the production SQL census, optionally restricted to named module owners.
+func Load(ctx context.Context, root string, modules ...string) (*Census, error) {
 	set, err := tables.Load(os.DirFS(root))
 	if err != nil {
 		return nil, err
 	}
-	dirs, err := packageDirs(set)
+	dirs, err := packageDirs(set, modules...)
 	if err != nil {
 		return nil, err
+	}
+	if len(dirs) == 0 && len(modules) > 0 {
+		return newCensus(os.DirFS(root), set), nil
 	}
 	patterns := make([]string, len(dirs))
 	for i, dir := range dirs {
@@ -37,10 +41,28 @@ func loadCheckout(ctx context.Context, root string) (*Census, error) {
 	if err != nil {
 		return nil, err
 	}
-	return load(root, set, fset, imports)
+	return load(root, set, fset, imports, modules...)
 }
 
-func packageDirs(set *tables.Set) ([]string, error) {
+func loadCheckout(ctx context.Context, root string) (*Census, error) {
+	return Load(ctx, root)
+}
+
+// LoadWithImporter reads the same census using already-built compiler export data.
+func LoadWithImporter(root string, fset *token.FileSet, imports types.Importer, modules ...string) (*Census, error) {
+	set, err := tables.Load(os.DirFS(root))
+	if err != nil {
+		return nil, err
+	}
+	return load(root, set, fset, imports, modules...)
+}
+
+func packageDirs(set *tables.Set, modules ...string) ([]string, error) {
+	for _, module := range modules {
+		if !slices.ContainsFunc(set.Modules, func(held tables.Module) bool { return held.ID == module }) {
+			return nil, fmt.Errorf("unknown SQL inventory module %q", module)
+		}
+	}
 	tree, err := set.TreePackages()
 	if err != nil {
 		return nil, err
@@ -58,7 +80,7 @@ func packageDirs(set *tables.Set) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			if module != "" {
+			if module != "" && (len(modules) == 0 || slices.Contains(modules, module)) {
 				dirs = append(dirs, pkg.Dir)
 				break
 			}
@@ -67,13 +89,14 @@ func packageDirs(set *tables.Set) ([]string, error) {
 	return dirs, nil
 }
 
-func load(root string, set *tables.Set, fset *token.FileSet, imports types.Importer) (*Census, error) {
-	dirs, err := packageDirs(set)
+func load(root string, set *tables.Set, fset *token.FileSet, imports types.Importer, modules ...string) (*Census, error) {
+	dirs, err := packageDirs(set, modules...)
 	if err != nil {
 		return nil, err
 	}
 	census := newCensus(os.DirFS(root), set)
-	scanner := sqlsites.New(root, set)
+	scanner := sqlsites.New(root, set, "untyped")
+	scanner.SelectModules(modules...)
 	for _, dir := range dirs {
 		pkg, err := checkPackage(root, dir, fset, imports)
 		if err != nil {
@@ -86,10 +109,14 @@ func load(root string, set *tables.Set, fset *token.FileSet, imports types.Impor
 		}
 		census.add(result)
 	}
-	if census.Packages == 0 {
+	scanner.FinishInventory(census.Inventory)
+	if census.Packages == 0 && len(modules) == 0 {
 		return nil, fmt.Errorf("the module notes of %s hold no Go package", root)
 	}
-	return census, census.addFunctions(scanner.FunctionBaseline())
+	if len(modules) == 0 {
+		return census, census.addFunctions(scanner.FunctionBaseline())
+	}
+	return census, nil
 }
 
 type checkedPackage struct {

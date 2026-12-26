@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +31,7 @@ type pipelineFixtureJob struct {
 	end        time.Time
 }
 
-func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, jobs []pipelineFixtureJob) {
+func seedPipelineRun(t *testing.T, pool *store.Pool, run deliverydata.DeliveryRun, jobs []pipelineFixtureJob) {
 	t.Helper()
 	run.Repo = "acme/widgets"
 	run.HeadSHA = "s" + strconv.FormatInt(run.RunID, 10)
@@ -42,13 +43,13 @@ func seedPipelineRun(t *testing.T, pool *store.Pool, run delivery.DeliveryRun, j
 	if len(jobs) == 0 {
 		return
 	}
-	rows := make([]delivery.DeliveryRunJob, len(jobs))
+	rows := make([]deliverydata.DeliveryRunJob, len(jobs))
 	for i, job := range jobs {
-		rows[i] = delivery.DeliveryRunJob{
+		rows[i] = deliverydata.DeliveryRunJob{
 			Repo: "acme/widgets", RunID: run.RunID, Name: job.name, StartedAt: new(job.start), CompletedAt: new(job.end),
 		}
 		if job.conclusion != "" {
-			rows[i].Conclusion = new(delivery.DeliveryJobConclusion(job.conclusion))
+			rows[i].Conclusion = new(deliverydata.DeliveryJobConclusion(job.conclusion))
 		}
 	}
 	if err := delivery.UpsertRunJobs(t.Context(), pool, "acme/widgets", run.RunID, nil, rows, delivery.ListedAfterEnd(nil)); err != nil {
@@ -64,9 +65,9 @@ func seedPipelineFixture(t *testing.T, database *store.Store, settings delivery.
 	}
 	prRun := func(id int64, day, hour int, minutes float64, conclusion, event string, jobs ...pipelineFixtureJob) {
 		started := pipelineFixtureTime(day, hour, 0)
-		seedPipelineRun(t, pool, delivery.DeliveryRun{
-			RunID: id, Kind: delivery.DeliveryRunKindPRChecks, PRNumber: new(7), StartedAt: started,
-			CompletedAt: new(pipelineFixtureTime(day, hour, minutes)), Conclusion: new(delivery.DeliveryRunConclusion(conclusion)),
+		seedPipelineRun(t, pool, deliverydata.DeliveryRun{
+			RunID: id, Kind: deliverydata.DeliveryRunKindPRChecks, PRNumber: new(7), StartedAt: started,
+			CompletedAt: new(pipelineFixtureTime(day, hour, minutes)), Conclusion: new(deliverydata.DeliveryRunConclusion(conclusion)),
 			Event: new(event),
 		}, jobs)
 	}
@@ -93,9 +94,9 @@ func seedPipelineFixture(t *testing.T, database *store.Store, settings delivery.
 		for name, result := range jobs {
 			rows = append(rows, pipelineFixtureJob{name: name, conclusion: result[0].(string), start: jobStart, end: pipelineFixtureTime(32, 9, result[1].(float64))})
 		}
-		seedPipelineRun(t, pool, delivery.DeliveryRun{
-			RunID: id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: pipelineFixtureTime(32, 8, 0),
-			CompletedAt: new(pipelineFixtureTime(32, 12, 0)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
+		seedPipelineRun(t, pool, deliverydata.DeliveryRun{
+			RunID: id, Kind: deliverydata.DeliveryRunKindDeploy, StartedAt: pipelineFixtureTime(32, 8, 0),
+			CompletedAt: new(pipelineFixtureTime(32, 12, 0)), Conclusion: new(deliverydata.DeliveryRunConclusionSuccess),
 			HeadBranch: new(branch), Event: new(event),
 		}, rows)
 	}
@@ -129,14 +130,14 @@ func TestDeliveryPipelineProductionCardMergesJobNames(t *testing.T) {
 	settings.ProductionJobNames = []string{oldName, newName}
 	started := pipelineFixtureTime(32, 8, 0)
 	pop := pipelinePopulation{
-		deploys: delivery.RunsWithJobs{
-			Runs: []delivery.DeliveryRun{
-				{Repo: "acme/widgets", RunID: 1, StartedAt: started, CompletedAt: new(started.Add(time.Hour)), Conclusion: new(delivery.DeliveryRunConclusionSuccess)},
-				{Repo: "acme/widgets", RunID: 2, StartedAt: started, CompletedAt: new(started.Add(time.Hour)), Conclusion: new(delivery.DeliveryRunConclusionSuccess)},
+		deploys: deliverydata.RunsWithJobs{
+			Runs: []deliverydata.DeliveryRun{
+				{Repo: "acme/widgets", RunID: 1, StartedAt: started, CompletedAt: new(started.Add(time.Hour)), Conclusion: new(deliverydata.DeliveryRunConclusionSuccess)},
+				{Repo: "acme/widgets", RunID: 2, StartedAt: started, CompletedAt: new(started.Add(time.Hour)), Conclusion: new(deliverydata.DeliveryRunConclusionSuccess)},
 			},
-			Jobs: map[int64][]delivery.DeliveryRunJob{
-				1: {{Repo: "acme/widgets", RunID: 1, Name: oldName, StartedAt: new(started), CompletedAt: new(started.Add(9 * time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess)}},
-				2: {{Repo: "acme/widgets", RunID: 2, Name: newName, StartedAt: new(started), CompletedAt: new(started.Add(11 * time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess)}},
+			Jobs: map[int64][]deliverydata.DeliveryRunJob{
+				1: {{Repo: "acme/widgets", RunID: 1, Name: oldName, StartedAt: new(started), CompletedAt: new(started.Add(9 * time.Minute)), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess)}},
+				2: {{Repo: "acme/widgets", RunID: 2, Name: newName, StartedAt: new(started), CompletedAt: new(started.Add(11 * time.Minute)), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess)}},
 			},
 		},
 	}
@@ -150,16 +151,16 @@ func TestDeliveryPipelineCardKeysSurviveReorderedCards(t *testing.T) {
 	t.Parallel()
 	started := pipelineFixtureTime(32, 8, 0)
 	cards := []measures.DeployJobCard{
-		{CardID: measures.CardStagingApply, Production: delivery.Production{JobNames: []string{"staging-release / apply"}}},
-		{CardID: measures.CardProductionApply, Production: delivery.Production{JobNames: []string{"widgets-release / widgets-release"}}},
-		{CardID: measures.CardStagingE2E, Production: delivery.Production{JobNames: []string{"staging-e2e / run"}}},
+		{CardID: measures.CardStagingApply, Production: deliverydata.Production{JobNames: []string{"staging-release / apply"}}},
+		{CardID: measures.CardProductionApply, Production: deliverydata.Production{JobNames: []string{"widgets-release / widgets-release"}}},
+		{CardID: measures.CardStagingE2E, Production: deliverydata.Production{JobNames: []string{"staging-e2e / run"}}},
 	}
 	timings := measures.DeployJobs(
-		[]delivery.DeliveryRun{{RunID: 1, StartedAt: started}},
-		map[int64][]delivery.DeliveryRunJob{1: {
-			{Name: "staging-e2e / run", StartedAt: new(started), CompletedAt: new(started.Add(4 * time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess)},
-			{Name: "staging-release / apply", StartedAt: new(started), CompletedAt: new(started.Add(7 * time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess)},
-			{Name: "widgets-release / widgets-release", StartedAt: new(started), CompletedAt: new(started.Add(9 * time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess)},
+		[]deliverydata.DeliveryRun{{RunID: 1, StartedAt: started}},
+		map[int64][]deliverydata.DeliveryRunJob{1: {
+			{Name: "staging-e2e / run", StartedAt: new(started), CompletedAt: new(started.Add(4 * time.Minute)), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess)},
+			{Name: "staging-release / apply", StartedAt: new(started), CompletedAt: new(started.Add(7 * time.Minute)), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess)},
+			{Name: "widgets-release / widgets-release", StartedAt: new(started), CompletedAt: new(started.Add(9 * time.Minute)), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess)},
 		}},
 		cards,
 		measures.ShownDays(pipelineFixtureTime(32, 12, 0)),
@@ -240,7 +241,7 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 		{11, pipelineFixtureTime(32, 7, 0), pipelineFixtureTime(32, 7, 10)},
 		{12, pipelineFixtureTime(32, 9, 0), pipelineFixtureTime(32, 10, 0)},
 	} {
-		if err := delivery.UpsertPullRequest(t.Context(), pool, delivery.DeliveryPullRequest{
+		if err := delivery.UpsertPullRequest(t.Context(), pool, deliverydata.DeliveryPullRequest{
 			Repo: "acme/widgets", Number: pr.number, Title: "feat", Author: "octocat",
 			URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(pr.number), CreatedAt: new(pr.created), MergedAt: new(pr.merged),
 			Additions: new(1), Deletions: new(0),

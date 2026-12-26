@@ -4,13 +4,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 const noAttributionReason = "no source names an issue of the pull request's repository"
 
-func attributedTo(repo, headRepo string, picked *attributionCandidate) (*string, attributionSource) {
+func attributedTo(repo, headRepo string, picked *attributionCandidate) (*string, deliverydata.AttributionSource) {
 	if picked == nil || !headInOwnRepository(repo, headRepo) {
-		return nil, sourceNone
+		return nil, deliverydata.AttributionSourceNone
 	}
 	return &picked.key, picked.source
 }
@@ -34,23 +36,23 @@ func attributionReasonOf(repo, headRepo string, picked, passed *attributionCandi
 func (candidate attributionCandidate) decidingInput(url, headRef string, cited []string, texts *attributionFacts) string {
 	key := candidate.key
 	switch candidate.rank {
-	case rankExternalLink:
+	case deliverydata.AttributionRankExternalLink:
 		return "the external link " + url + " on " + key
-	case rankCitedIssue:
+	case deliverydata.AttributionRankCitedIssue:
 		return "the body cites " + cited[candidate.n-1] + ", which " + key + " links"
-	case rankBranch:
+	case deliverydata.AttributionRankBranch:
 		if headRef != "" {
 			return "the head branch " + headRef
 		}
 		return "the head branch names " + key
-	case rankSingleTitle:
+	case deliverydata.AttributionRankSingleTitle:
 		return key + " mentioned in the title"
-	case rankBodyTrailer:
+	case deliverydata.AttributionRankBodyTrailer:
 		if texts == nil {
 			return "a Dispatch: trailer of the body names " + key
 		}
 		return fmt.Sprintf("the body's trailer %q", decidingTrailer(texts.Body, key))
-	case rankCommitTrailer:
+	case deliverydata.AttributionRankCommitTrailer:
 		if texts == nil {
 			return "a Dispatch: trailer of a commit names " + key
 		}
@@ -60,7 +62,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 				return fmt.Sprintf("the trailer %q of commit %d of %d", line, i+1, len(texts.CommitMessages))
 			}
 		}
-	case rankTitleBodyMention:
+	case deliverydata.AttributionRankTitleBodyMention:
 		switch {
 		case texts == nil:
 			return key + " mentioned in the title or the body"
@@ -68,7 +70,7 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 			return key + " mentioned in the title"
 		}
 		return key + " mentioned in the body"
-	case rankCommitMention:
+	case deliverydata.AttributionRankCommitMention:
 		if texts == nil {
 			return key + " mentioned in a commit message"
 		}

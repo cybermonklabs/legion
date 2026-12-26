@@ -14,7 +14,7 @@ func TestAWriteOutsideTheIntakeIsReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), cirecordwriters.Analyzer,
 		"github.com/sjawhar/envoy/cmd/dispatch",
 		"github.com/sjawhar/envoy/internal/dispatch/api",
-		"github.com/sjawhar/envoy/internal/dispatch/delivery")
+		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore")
 }
 
 func TestWritesInReadsEachShapeOfAWrite(t *testing.T) {

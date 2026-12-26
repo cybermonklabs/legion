@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -75,7 +76,7 @@ func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+			i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 			if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
 				t.Fatalf("approved #7 vanished after %s: ReadWindow=%+v facts=%q", mode, read.PullRequests, factsRow(t, r, 7))
 			}

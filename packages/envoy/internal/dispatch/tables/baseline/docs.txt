@@ -193,7 +193,7 @@ place func Service.indexOwedDocument sites=1 writes=
 place func Service.issueOpen sites=1 writes=
 place func Service.issueOpenChanged sites=1 writes=
 place func Service.latestDocumentVersion sites=1 writes=
-place func Service.lockSettlementCursor sites=10 writes=
+place func Service.lockSettlementCursor sites=5 writes=
 place func Service.openAnchoredMarks sites=2 writes=
 place func Service.openAskBlocks sites=1 writes=
 place func Service.oweOtherRules sites=3 writes=task_progress_owed

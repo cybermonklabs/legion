@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -428,9 +429,9 @@ func TestRunJobsRecordsTheApplyStepOfAListedJob(t *testing.T) {
 		{Name: "production-apply / production-apply", Conclusion: new("success"), Steps: []FetchedStep{{Name: "Set up job", Conclusion: new("success")}}},
 		{Name: "build", Conclusion: new("success"), Steps: []FetchedStep{{Name: step, Conclusion: new("success")}}},
 	}
-	production := Production{JobNames: []string{"production / production-apply", "production-apply / production-apply"}, ApplyStep: new(step)}
+	production := deliverydata.Production{JobNames: []string{"production / production-apply", "production-apply / production-apply"}, ApplyStep: new(step)}
 	jobs := RunJobs("acme/widgets", 1, fetched, production)
-	if jobs[0].ApplyStep == nil || *jobs[0].ApplyStep != step || jobs[0].ApplyStepConclusion == nil || *jobs[0].ApplyStepConclusion != DeliveryJobConclusionSkipped {
+	if jobs[0].ApplyStep == nil || *jobs[0].ApplyStep != step || jobs[0].ApplyStepConclusion == nil || *jobs[0].ApplyStepConclusion != deliverydata.DeliveryJobConclusionSkipped {
 		t.Fatalf("listed job = %+v, want the step read as skipped", jobs[0])
 	}
 	if jobs[1].ApplyStep == nil || jobs[1].ApplyStepConclusion != nil {
@@ -439,7 +440,7 @@ func TestRunJobsRecordsTheApplyStepOfAListedJob(t *testing.T) {
 	if jobs[2].ApplyStep != nil || jobs[2].ApplyStepConclusion != nil {
 		t.Fatalf("unlisted job = %+v, want neither", jobs[2])
 	}
-	for _, job := range RunJobs("acme/widgets", 1, fetched, Production{JobNames: production.JobNames}) {
+	for _, job := range RunJobs("acme/widgets", 1, fetched, deliverydata.Production{JobNames: production.JobNames}) {
 		if job.ApplyStep != nil || job.ApplyStepConclusion != nil {
 			t.Fatalf("with no step configured, job %q = %+v, want neither", job.Name, job)
 		}

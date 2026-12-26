@@ -6,15 +6,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// DeployedEventType identifies an issue event proving that a pull request shipped in a run.
 const DeployedEventType = "issue.deployed"
 
+// DeployedEventActor is the system actor used for delivery timeline deployment events.
 var DeployedEventActor = model.Actor{Kind: "system", ID: "delivery-timeline"}
 
+// IssueDeployedEventPayload identifies the shipped pull request and its completing run.
 type IssueDeployedEventPayload struct {
 	Repo        string    `json:"repo"`
 	Number      int       `json:"number"`
@@ -22,16 +27,9 @@ type IssueDeployedEventPayload struct {
 	CompletedAt time.Time `json:"completed_at"`
 }
 
-type shippedPullRequest struct {
-	Repo        string
-	Number      int
-	IssueKey    string
-	RunID       int64
-	CompletedAt time.Time
-}
-
+// RecordDeployedEvents appends each shipped pull request's issue event and marks it in the same transaction.
 func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings DeliverySettings, broker *events.Broker) (int, error) {
-	shipped, err := listUnrecordedShipped(ctx, pool, settings.DeployRepo)
+	shipped, err := deliverystore.ListUnrecordedShipped(ctx, pool, settings.DeployRepo)
 	if err != nil {
 		return 0, err
 	}
@@ -48,31 +46,7 @@ func RecordDeployedEvents(ctx context.Context, pool *store.Pool, settings Delive
 	return written, nil
 }
 
-func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo string) ([]shippedPullRequest, error) {
-	rows, err := pool.Query(ctx, `
-		select pr.repo, pr.number, pr.issue_key, ship.ship_run, ship.ship_at
-		from delivery_pull_requests pr
-		`+pullRequestShipJoin("pr")+`
-		where lower(pr.repo) = lower($1) and pr.merged_at is not null and pr.issue_key is not null
-			and pr.deployed_event_at is null and ship.ship_run is not null
-		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
-	`, deployRepo)
-	if err != nil {
-		return nil, fmt.Errorf("list shipped pull requests without their issue.deployed: %w", err)
-	}
-	defer rows.Close()
-	var shipped []shippedPullRequest
-	for rows.Next() {
-		var pr shippedPullRequest
-		if err := rows.Scan(&pr.Repo, &pr.Number, &pr.IssueKey, &pr.RunID, &pr.CompletedAt); err != nil {
-			return nil, err
-		}
-		shipped = append(shipped, pr)
-	}
-	return shipped, rows.Err()
-}
-
-func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr shippedPullRequest) (bool, error) {
+func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.Broker, pr deliverydata.ShippedPullRequest) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -95,14 +69,11 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 	if err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `
-		update delivery_pull_requests set deployed_event_at = now()
-		where repo = $1 and number = $2 and issue_key = $3 and deployed_event_at is null
-	`, pr.Repo, pr.Number, pr.IssueKey)
+	marked, err := deliverystore.MarkPullRequestDeployedEvent(ctx, tx, pr.Repo, pr.Number, pr.IssueKey)
 	if err != nil {
 		return false, fmt.Errorf("mark the pull request: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if !marked {
 		return false, nil
 	}
 	if err := tx.Commit(ctx); err != nil {

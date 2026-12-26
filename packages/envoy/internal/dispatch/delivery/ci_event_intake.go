@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -277,13 +278,13 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	position, err := readCIPosition(ctx, c.pool, c.positionKey, false)
+	position, err := deliverystore.ReadCIPosition(ctx, c.pool, c.positionKey, false)
 	if err != nil {
 		return err
 	}
-	if position.stored && position.epoch == stream.Epoch && stream.LastSeq >= position.fetchedSeq {
+	if position.Stored && position.Epoch == stream.Epoch && stream.LastSeq >= position.FetchedSeq {
 		want.DeliverPolicy = nats.DeliverByStartSequencePolicy
-		want.OptStartSeq = max(position.fetchedSeq+1, stream.FirstSeq)
+		want.OptStartSeq = max(position.FetchedSeq+1, stream.FirstSeq)
 	}
 	if hook := c.tuning.beforeCreate.Load(); hook != nil {
 		if err := (*hook)(); err != nil {
@@ -525,7 +526,7 @@ func (c *CIIntake) handle(ctx context.Context, messages []bus.CIMessage) {
 		inFlight[msg.StreamSeq] = msg.Published
 	}
 	c.open.fetched(inFlight)
-	if err := recordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest); err != nil {
+	if err := deliverystore.RecordCIFetch(ctx, c.pool, c.positionKey, epoch, newestSeq, newest, oldest); err != nil {
 		c.tuning.log.Error("dispatch ci intake: record the fetch", "error", err)
 		for _, msg := range batch {
 			_ = msg.Nak()
@@ -725,7 +726,7 @@ func (c *CIIntake) claimSettled(held cievents.HeldMessage, id, effect string) ci
 	held.Ack = func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
 		defer cancel()
-		if _, err := c.pool.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, id, effect); err != nil {
+		if err := deliverystore.ClearCIHeldClaim(ctx, c.pool, id, effect); err != nil {
 			return fmt.Errorf("dispatch ci intake: clear the pending claim of %s's %s before acknowledging it: %w", id, effect, err)
 		}
 		return ack()
@@ -733,8 +734,7 @@ func (c *CIIntake) claimSettled(held cievents.HeldMessage, id, effect string) ci
 	held.NakWithDelay = func(delay time.Duration) error {
 		ctx, cancel := context.WithTimeout(context.Background(), intakeHoldRenew)
 		defer cancel()
-		if _, err := c.pool.Exec(ctx, `with pending as (delete from ci_event_held where delivery_id = $1 and effect = $2)
-			delete from applied_deliveries where delivery_id = $1 and effect = $2`, id, effect); err != nil {
+		if err := deliverystore.DropCIHeldClaim(ctx, c.pool, id, effect); err != nil {
 			return fmt.Errorf("dispatch ci intake: drop the claim of %s's %s before handing it back: %w", id, effect, err)
 		}
 		return nak(delay)
@@ -840,7 +840,7 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 	if err != nil {
 		return fmt.Errorf("watch the position: %w", err)
 	}
-	c.epoch.Store(finding.position.epoch)
+	c.epoch.Store(finding.position.Epoch)
 	if finding.recreated {
 		c.open.clear()
 	}
@@ -857,19 +857,19 @@ func (c *CIIntake) watch(ctx context.Context, messages ...bus.CIMessage) error {
 		c.open.forgetLostHandbacks()
 	}
 	for _, gap := range recorded {
-		c.metrics.gapMessages.Add(int64(gap.count))
-		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
-			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
-			"gap_from", gap.from, "gap_to", gap.to)
-		if gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
+		c.metrics.gapMessages.Add(int64(gap.Count))
+		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.Epoch, "reason", gap.Reason,
+			"first_seq", gap.FirstSeq, "last_seq", gap.LastSeq, "messages", gap.Count,
+			"gap_from", gap.From, "gap_to", gap.To)
+		if gap.Epoch == checked.epoch && gap.LastSeq >= checked.firstSeq {
 			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
-				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
+				"stream_epoch", checked.epoch, "first_seq", gap.FirstSeq, "last_seq", gap.LastSeq)
 		}
 	}
 	c.metrics.lag.Set(int64(consumer.NumPending))
 	oldest := int64(0)
-	if !checked.quiet && !finding.position.behindSince.IsZero() {
-		oldest = max(0, int64(checked.now.Sub(finding.position.behindSince)/time.Second))
+	if !checked.quiet && !finding.position.BehindSince.IsZero() {
+		oldest = max(0, int64(checked.now.Sub(finding.position.BehindSince)/time.Second))
 	}
 	c.metrics.oldestPending.Set(oldest)
 	return nil

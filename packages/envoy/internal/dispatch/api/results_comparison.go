@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,7 +37,7 @@ type comparisonReader struct {
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
-	issueHeads        map[string][]delivery.AttributedHead
+	issueHeads        map[string][]deliverydata.AttributedHead
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
 	gateHeads         *gateOpenHeads
@@ -138,7 +140,7 @@ func newComparisonReader(ctx context.Context, s *server, at string, repos map[st
 		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
-		issueHeads:     map[string][]delivery.AttributedHead{},
+		issueHeads:     map[string][]deliverydata.AttributedHead{},
 		docs:           map[string]checkapply.Doc{},
 		applying:       map[applyKey][]string{},
 		linkedBases:    map[[3]string]comparison{},
@@ -996,7 +998,7 @@ func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string,
 		return false
 	}
 	if c.eventsArrive == nil {
-		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool)
+		arrive, err := deliverystore.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool, delivery.CommitPullHeldMost)
 		if err != nil {
 			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
 			if ctx.Err() != nil {

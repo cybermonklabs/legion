@@ -1,0 +1,11 @@
+untyped func ReadFunctionDefinitions sites=1 writes=
+untyped func ReadFunctions sites=1 writes=
+untyped func ReadMigrationExpressions sites=1 writes=
+untyped func ReadMigrationObjects sites=1 writes=
+untyped func ReadTables sites=1 writes=
+untyped func ReadTriggers sites=1 writes=
+untyped func ReadTypes sites=1 writes=
+untyped func ReadViews sites=1 writes=
+untyped func plpgSQLVisitor.expression sites=2 writes=
+untyped func readObjectTargets sites=1 writes=
+untyped func readSequences sites=1 writes=

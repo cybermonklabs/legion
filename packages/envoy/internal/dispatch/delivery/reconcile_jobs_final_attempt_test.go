@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +22,7 @@ func TestAReplicaUsingLegacyJobWritesCannotAuthorizeASkip(t *testing.T) {
 	}
 
 	storeLegacyFinishedBuildListing(t, ctx, pool, runID)
-	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
+	requireStoredJob(t, ctx, pool, runID, "build", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 	var complete bool
 	var finalAttempt *int
 	if err := pool.QueryRow(ctx, `select jobs_complete, jobs_final_attempt from delivery_runs where repo = 'acme/widgets' and run_id = $1`, runID).Scan(&complete, &finalAttempt); err != nil {
@@ -38,14 +40,14 @@ func TestAReplicaUsingLegacyJobWritesCannotAuthorizeASkip(t *testing.T) {
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the pass after the legacy write made %d jobs requests, want 1", got)
 	}
-	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 1)
 
 	reconcile.runOnce(ctx)
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the unchanged pass brought the jobs request count to %d, want it to remain 1", got)
 	}
-	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 }
 
 func TestALegacyNextAttemptWriteCannotReuseFinalJobProof(t *testing.T) {
@@ -60,7 +62,7 @@ func TestALegacyNextAttemptWriteCannotReuseFinalJobProof(t *testing.T) {
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the pass that stored attempt 1 made %d jobs requests, want 1", got)
 	}
-	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionFailure, "2024-01-01T02:09:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 1)
 
 	run := runningCheckRun(runID, 2, "2024-01-01T02:20:00Z")
@@ -97,14 +99,14 @@ func TestALegacyNextAttemptWriteCannotReuseFinalJobProof(t *testing.T) {
 	if got := github.requestsOf(runID); got != 2 {
 		t.Fatalf("the pass that lists attempt 2 ended brought the jobs request count to %d, want 2", got)
 	}
-	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 2)
 
 	reconcile.runOnce(ctx)
 	if got := github.requestsOf(runID); got != 2 {
 		t.Fatalf("the unchanged pass brought the jobs request count to %d, want it to remain 2", got)
 	}
-	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:29:00Z")
 }
 
 func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
@@ -117,13 +119,13 @@ func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
 	run := runningCheckRun(runID, 0, "2024-01-01T02:00:00Z")
 	run.RunAttempt = nil
 	run.CompletedAt = ptrTime("2024-01-01T02:10:00Z")
-	conclusion := DeliveryRunConclusionSuccess
+	conclusion := deliverydata.DeliveryRunConclusionSuccess
 	run.Conclusion = &conclusion
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("store the completed run without an attempt: %v", err)
 	}
 	storeLegacyFinishedBuildListing(t, ctx, pool, runID)
-	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
+	requireStoredJob(t, ctx, pool, runID, "build", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 	var storedAttempt, finalAttempt *int
 	var complete bool
 	if err := pool.QueryRow(ctx, `select run_attempt, jobs_complete, jobs_final_attempt from delivery_runs where repo = 'acme/widgets' and run_id = $1`, runID).Scan(&storedAttempt, &complete, &finalAttempt); err != nil {
@@ -141,14 +143,14 @@ func TestAnAbsentAttemptDoesNotMatchMissingFinalJobProof(t *testing.T) {
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the pass without an attempt or final proof made %d jobs requests, want 1", got)
 	}
-	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 0)
 
 	reconcile.runOnce(ctx)
 	if got := github.requestsOf(runID); got != 1 {
 		t.Fatalf("the unchanged pass brought the jobs request count to %d, want it to remain 1", got)
 	}
-	requireStoredJob(t, ctx, pool, runID, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
+	requireStoredJob(t, ctx, pool, runID, "release", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")
 }
 
 func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
@@ -157,13 +159,13 @@ func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
 	const runID = 1003
 	run := runningCheckRun(runID, 1, "2024-01-01T02:00:00Z")
 	run.CompletedAt = ptrTime("2024-01-01T02:10:00Z")
-	conclusion := DeliveryRunConclusionSuccess
+	conclusion := deliverydata.DeliveryRunConclusionSuccess
 	run.Conclusion = &conclusion
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("store the completed run: %v", err)
 	}
 	storeLegacyFinishedBuildListing(t, ctx, pool, runID)
-	requireStoredJob(t, ctx, pool, runID, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
+	requireStoredJob(t, ctx, pool, runID, "build", deliverydata.DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 	var complete bool
 	var finalAttempt *int
 	if err := pool.QueryRow(ctx, `select jobs_complete, jobs_final_attempt from delivery_runs where repo = 'acme/widgets' and run_id = $1`, runID).Scan(&complete, &finalAttempt); err != nil {
@@ -172,7 +174,7 @@ func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
 	if !complete || finalAttempt != nil {
 		t.Fatalf("the legacy write left jobs_complete %v and jobs_final_attempt %v, want true and null", complete, finalAttempt)
 	}
-	jobs, err := ListRunJobs(ctx, pool, run.Repo, run.RunID)
+	jobs, err := deliverystore.ListRunJobs(ctx, pool, run.Repo, run.RunID)
 	if err != nil {
 		t.Fatalf("read the stored jobs: %v", err)
 	}

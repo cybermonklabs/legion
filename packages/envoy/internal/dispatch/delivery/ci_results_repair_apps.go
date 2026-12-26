@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -21,7 +22,7 @@ func (r *CIResultsRepair) checkApp(ctx context.Context) {
 	if !r.appCheckedAt.IsZero() && now.Sub(r.appCheckedAt) < AppCheckInterval {
 		return
 	}
-	defaults, err := r.projectDefaults(ctx)
+	defaults, err := deliverystore.ProjectDefaultRepositories(ctx, r.Pool)
 	if err != nil {
 		r.Logger.Warn("dispatch: CI-results repair did not read the repositories projects default to", "error", err)
 		return
@@ -95,22 +96,4 @@ func onAccount(defaults []string, account string) []string {
 		}
 	}
 	return on
-}
-
-func (r *CIResultsRepair) projectDefaults(ctx context.Context) ([]string, error) {
-	rows, err := r.Pool.Query(ctx, `select distinct lower(default_repo) from projects where default_repo is not null`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var defaults []string
-	for rows.Next() {
-		var repository string
-		if err := rows.Scan(&repository); err != nil {
-			return nil, err
-		}
-		defaults = append(defaults, repository)
-	}
-	slices.Sort(defaults)
-	return defaults, rows.Err()
 }

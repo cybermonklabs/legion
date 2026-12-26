@@ -45,9 +45,9 @@ type LockWait struct {
 // parallel with this one: every statement of a subtest runs under 200 ms, a wall-clock bound the
 // parallel tests' load could push a statement around the wait past.
 //
-// Each side's transaction runs on a connection that has already run each of its statements once
-// (lockWaitConnection, testdb.Warm), so no prepare round runs under 200 ms: a cut prepare would
-// fail the hold, or end a wait that never queued.
+// Each side's transaction opens through store.BeginOn on a connection that has already run each
+// of its statements once (lockWaitConnection, testdb.Warm), so no prepare round runs under 200 ms:
+// a cut prepare would fail the hold, or end a wait that never queued.
 func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, waits []LockWait) {
 	t.Helper()
 	ctx := context.Background()
@@ -85,7 +85,7 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 			if before := StatementTimeoutIn(t, waiter, "in the waiter's transaction before the wait"); before != LockWaitRoleDefault {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, LockWaitRoleDefault)
 			}
-			pid := waiter.Conn().PgConn().PID()
+			pid := waiting.connection.Conn().PgConn().PID()
 			waited := make(chan error, 1)
 			go func() { waited <- wait.Wait(ctx, waiter) }()
 			if err, early := WaitForQueuedBehind(t, holder, pid, waited); early {
@@ -106,15 +106,22 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 	}
 }
 
-func lockWaitConnection(t *testing.T, slow *store.Store, statements func(context.Context, pgx.Tx) error) *pgxpool.Conn {
+type lockWaitSession struct{ connection *pgxpool.Conn }
+
+func (s lockWaitSession) Begin(ctx context.Context) (pgx.Tx, error) {
+	return store.BeginOn(ctx, s.connection, pgx.TxOptions{})
+}
+
+func lockWaitConnection(t *testing.T, slow *store.Store, statements func(context.Context, pgx.Tx) error) lockWaitSession {
 	t.Helper()
 	connection, err := slow.Pool.Acquire(context.Background())
 	if err != nil {
 		t.Fatalf("take a connection for the lock-wait subtest: %v", err)
 	}
 	testcleanup.Add(t, connection.Release)
-	testdb.Warm(t, connection, statements)
-	return connection
+	session := lockWaitSession{connection}
+	testdb.Warm(t, session, statements)
+	return session
 }
 
 // SetRoleDefault gives the role of the test's login a default statement_timeout of d in

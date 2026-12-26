@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,7 +59,7 @@ func Owed(ctx context.Context, pool *store.Pool, identity ProcessIdentity, now t
 	}
 	lost := false
 	if committed {
-		if lost, err = delivery.CursorLost(ctx, tx, cursors.changes, now); err != nil {
+		if lost, err = deliverystore.CursorLost(ctx, tx, cursors.changes, now); err != nil {
 			return observation, fmt.Errorf("judge the Legion facts' change cursor: %w", err)
 		}
 	}

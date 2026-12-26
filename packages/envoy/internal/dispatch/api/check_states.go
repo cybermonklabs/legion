@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -732,7 +733,7 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 	return strings.ToLower(*repo)
 }
 
-func checkStateSubjects(ctx context.Context, q queryer, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func checkStateSubjects(ctx context.Context, q queryer, heads []deliverydata.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
@@ -817,7 +818,7 @@ type checkStateBasis struct {
 type checkStatesPlacement struct {
 	ownRepo string
 	bases   []checkStateBasis
-	heads   []delivery.AttributedHead
+	heads   []deliverydata.AttributedHead
 }
 
 func (p checkStatesPlacement) resultRepo(result displaymodel.CheckResult) string {

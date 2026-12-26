@@ -1,0 +1,66 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_source_tree")  # keep
+load("//packages/envoy/internal/dispatch/tables/sqllint:scope.bzl", "DISPATCH_SQL_PACKAGES", "DISPATCH_SQL_SOURCES")  # keep
+load(":defs.bzl", "statement_inventory")  # keep
+
+go_library(
+    name = "statementprepare",
+    srcs = [
+        "manifest.go",
+        "sites.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/tables/statementprepare",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/sqllint",
+        "//packages/envoy/internal/dispatch/tables/sqlsites",
+    ],
+)
+
+# keep
+go_source_tree(
+    name = "production_sources",
+    testonly = True,
+    srcs = DISPATCH_SQL_SOURCES,
+)
+
+# keep
+statement_inventory(
+    name = "production_inventory",
+    testonly = True,
+    source = ":production_sources",
+    deps = ["//%s:go_tree_srcs" % package for package in DISPATCH_SQL_PACKAGES],
+)
+
+go_test(
+    name = "statementprepare_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "manifest_test.go",
+        "prepare_run_test.go",
+        "prepare_test.go",
+    ],
+    data = [
+        ":production_inventory",  # keep
+        "//packages/envoy/internal/dispatch/tables/sqllint:dispatch_exports",  # keep
+    ],
+    deadline = 60,
+    embed = [":statementprepare"],
+    env = {
+        "SQLPREPARE_INVENTORY": "$(rootpath :production_inventory)",
+        "SQLPREPARE_EXPORTS": "$(rlocationpath //packages/envoy/internal/dispatch/tables/sqllint:dispatch_exports)",
+    },  # keep
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/tables",
+        "//packages/envoy/internal/dispatch/tables/sqllint",
+        "//packages/envoy/internal/dispatch/tables/sqlsites",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+    ],
+)

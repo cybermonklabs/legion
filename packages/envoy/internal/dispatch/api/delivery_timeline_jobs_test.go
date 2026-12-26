@@ -10,15 +10,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 )
 
 type timelineJobsRun struct {
 	id         int64
 	hours      int
-	conclusion delivery.DeliveryRunConclusion
-	jobs       []delivery.DeliveryRunJob
+	conclusion deliverydata.DeliveryRunConclusion
+	jobs       []deliverydata.DeliveryRunJob
 	failed     []string
 	root       string
 }
@@ -33,26 +35,26 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	productionJob := fixture.Settings.ProductionJobNames[0]
 	base := fixture.To.Add(-72 * time.Hour)
 	at := func(minutes int) *time.Time { v := base.Add(time.Duration(minutes) * time.Minute); return &v }
-	success, failure, skipped := delivery.DeliveryJobConclusionSuccess, delivery.DeliveryJobConclusionFailure, delivery.DeliveryJobConclusionSkipped
+	success, failure, skipped := deliverydata.DeliveryJobConclusionSuccess, deliverydata.DeliveryJobConclusionFailure, deliverydata.DeliveryJobConclusionSkipped
 	added := []timelineJobsRun{
-		{id: 8_000_000_001, hours: 0, conclusion: delivery.DeliveryRunConclusionFailure, jobs: []delivery.DeliveryRunJob{
+		{id: 8_000_000_001, hours: 0, conclusion: deliverydata.DeliveryRunConclusionFailure, jobs: []deliverydata.DeliveryRunJob{
 			{Name: "build / image", StartedAt: at(1), CompletedAt: at(7), Conclusion: &failure},
 			{Name: "build / deploy-verdict", StartedAt: at(1), CompletedAt: at(3), Conclusion: &failure},
 			{Name: "lint", StartedAt: at(1), CompletedAt: at(2), Conclusion: &success},
 			{Name: "production-release", Conclusion: &skipped},
 		}, failed: []string{"build / deploy-verdict", "build / image"}, root: "build / image"},
-		{id: 8_000_000_002, hours: 2, conclusion: delivery.DeliveryRunConclusionFailure, jobs: []delivery.DeliveryRunJob{
+		{id: 8_000_000_002, hours: 2, conclusion: deliverydata.DeliveryRunConclusionFailure, jobs: []deliverydata.DeliveryRunJob{
 			{Name: "build / image", StartedAt: at(121), CompletedAt: at(126), Conclusion: &success},
 			{Name: "staging-e2e / run", StartedAt: at(127), CompletedAt: at(140), Conclusion: &failure},
 			{Name: productionJob, StartedAt: at(127), CompletedAt: at(133), Conclusion: &failure},
 		}, failed: []string{productionJob, "staging-e2e / run"}, root: productionJob},
-		{id: 8_000_000_003, hours: 4, conclusion: delivery.DeliveryRunConclusionFailure, jobs: []delivery.DeliveryRunJob{
+		{id: 8_000_000_003, hours: 4, conclusion: deliverydata.DeliveryRunConclusionFailure, jobs: []deliverydata.DeliveryRunJob{
 			{Name: "build / image", StartedAt: at(241), CompletedAt: at(246), Conclusion: &success},
 			{Name: productionJob, StartedAt: at(247), CompletedAt: at(253), Conclusion: &success},
 			{Name: "page-oncall", StartedAt: at(254), CompletedAt: at(258), Conclusion: &failure},
 			{Name: "release-verdict", StartedAt: at(254), CompletedAt: at(256), Conclusion: &failure},
 		}, failed: []string{"page-oncall", "release-verdict"}, root: "release-verdict"},
-		{id: 8_000_000_004, hours: 6, conclusion: delivery.DeliveryRunConclusionSuccess, jobs: []delivery.DeliveryRunJob{
+		{id: 8_000_000_004, hours: 6, conclusion: deliverydata.DeliveryRunConclusionSuccess, jobs: []deliverydata.DeliveryRunJob{
 			{Name: "lint", StartedAt: at(361), CompletedAt: at(362), Conclusion: &failure},
 			{Name: "build / image", StartedAt: at(361), CompletedAt: at(366), Conclusion: &success},
 			{Name: productionJob, StartedAt: at(367), CompletedAt: at(373), Conclusion: &success},
@@ -60,8 +62,8 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 	for _, run := range added {
 		created := base.Add(time.Duration(run.hours) * time.Hour)
-		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
-			Repo: repo, RunID: run.id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
+		if err := delivery.UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+			Repo: repo, RunID: run.id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
 			HeadCommitAt: created.Add(-time.Minute), StartedAt: created, CreatedAt: &created, CompletedAt: new(created.Add(time.Hour)),
 			Conclusion: new(run.conclusion), URL: "https://github.com/" + repo + "/actions/runs/" + strconv.FormatInt(run.id, 10),
 			HeadBranch: new("main"), Event: new("push"),
@@ -77,12 +79,12 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 
 	s := directServer(deps)
-	allByRun := map[int64][]delivery.DeliveryRunJob{}
-	loadJobs := func(run delivery.DeliveryRun) []delivery.DeliveryRunJob {
+	allByRun := map[int64][]deliverydata.DeliveryRunJob{}
+	loadJobs := func(run deliverydata.DeliveryRun) []deliverydata.DeliveryRunJob {
 		if jobs, ok := allByRun[run.RunID]; ok {
 			return jobs
 		}
-		jobs, err := delivery.ListRunJobs(ctx, pool, run.Repo, run.RunID)
+		jobs, err := deliverystore.ListRunJobs(ctx, pool, run.Repo, run.RunID)
 		if err != nil {
 			t.Fatalf("ListRunJobs %d: %v", run.RunID, err)
 		}
@@ -96,8 +98,8 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 			t.Fatalf("%d days: read the timeline's population: %v", days, err)
 		}
 		every := pop
-		every.jobsByRun = make(map[int64][]delivery.DeliveryRunJob, len(pop.applyRuns))
-		every.windowJobs = make(map[int64][]delivery.DeliveryRunJob, len(pop.windowRuns))
+		every.jobsByRun = make(map[int64][]deliverydata.DeliveryRunJob, len(pop.applyRuns))
+		every.windowJobs = make(map[int64][]deliverydata.DeliveryRunJob, len(pop.windowRuns))
 		read, held := 0, 0
 		for _, run := range pop.applyRuns {
 			jobs := loadJobs(run)

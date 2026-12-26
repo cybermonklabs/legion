@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -38,7 +38,7 @@ type pageOfIssuePullRequestV2 struct {
 const issuePullRequestsPage = `
 	with credited as materialized (
 		select h.repo, h.number, h.state from pull_request_heads h
-		where h.issue_key = $1 and ` + delivery.HeadWinsItsSpellings + `
+		where h.issue_key = $1 and ` + deliverystore.HeadWinsItsSpellings + `
 	), selected as (
 		select repo, number, state from credited
 		order by lower(repo), number limit $2 offset $3

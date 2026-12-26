@@ -13,7 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asof",
-        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverystore",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",

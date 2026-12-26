@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -22,7 +23,7 @@ func TestAReviewPageBoundKeepsANewSubjectWithUnreadReviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+	i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 	if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
 		t.Fatalf("the approved pull request whose reviews exceeded the bound vanished: ReadWindow=%+v, facts=%q; want #7 with unread reviews", read.PullRequests, factsRow(t, r, 7))
 	}

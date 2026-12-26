@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
@@ -22,7 +23,7 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 	seedDeployedIssues(t, ctx, traced)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, traced, "acme/widgets", 601, merged, deployedIssue)
-	seedDeployRun(t, ctx, traced, 910, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, traced, 910, merged.Add(time.Hour), merged.Add(70*time.Minute), deliverydata.DeliveryJobConclusionSuccess)
 	attributeLinearHistory(t, ctx, traced, "acme/widgets", settings.Production())
 	broker := events.NewBroker()
 
@@ -52,12 +53,12 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	left := seedHeadIssue(t, ctx, traced, 76)
 	reached := seedHeadIssue(t, ctx, traced, 77)
 	broker := events.NewBroker()
-	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(176, &left, sourceTitleBody)); err != nil {
+	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(176, &left, deliverydata.AttributionSourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
 
 	report := tracer.Measure(t, traced, func() {
-		if err := UpsertPullRequestHead(xidwindowtest.MarkXid(ctx), traced, broker, attributedHeadRow(176, &reached, sourceBranch)); err != nil {
+		if err := UpsertPullRequestHead(xidwindowtest.MarkXid(ctx), traced, broker, attributedHeadRow(176, &reached, deliverydata.AttributionSourceBranch)); err != nil {
 			t.Errorf("move the head to %s: %v", reached, err)
 		}
 	})
@@ -80,10 +81,10 @@ func TestXidWindowDeliveredAttributionMoveEndsAHold(t *testing.T) {
 	left := seedHeadIssue(t, ctx, traced, 78)
 	reached := seedHeadIssue(t, ctx, traced, 79)
 	broker := events.NewBroker()
-	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(178, &left, sourceTitleBody)); err != nil {
+	if err := UpsertPullRequestHead(ctx, traced, broker, attributedHeadRow(178, &left, deliverydata.AttributionSourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
-	moved := attributedHeadRow(178, &reached, sourceBranch)
+	moved := attributedHeadRow(178, &reached, deliverydata.AttributionSourceBranch)
 	claimed := time.Now()
 	if err := RecordCommitPullAnswered(ctx, traced, moved.Repo, moved.HeadSHA, CommitPullHeldUntil(moved.HeadSHA, claimed), claimed, false); err != nil {
 		t.Fatalf("hold the head's commit: %v", err)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,19 +36,19 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 		t.Fatalf("seed settings: %v", err)
 	}
 	merged := time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC)
-	success, jobSuccess := delivery.DeliveryRunConclusionSuccess, delivery.DeliveryJobConclusionSuccess
+	success, jobSuccess := deliverydata.DeliveryRunConclusionSuccess, deliverydata.DeliveryJobConclusionSuccess
 	for _, run := range []struct {
 		id            int64
 		created, done time.Time
 	}{{501, merged.Add(time.Hour), merged.Add(2 * time.Hour)}, {502, merged.Add(3 * time.Hour), merged.Add(4 * time.Hour)}} {
-		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
-			Repo: "acme/widgets", RunID: run.id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", run.id),
+		if err := delivery.UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+			Repo: "acme/widgets", RunID: run.id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", run.id),
 			HeadCommitAt: run.created, CreatedAt: new(run.created), StartedAt: run.created, CompletedAt: new(run.done), Conclusion: &success,
 			URL: "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.id, 10), HeadBranch: new("main"), Event: new("push"),
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", run.id, err)
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []delivery.DeliveryRunJob{{
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []deliverydata.DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: new(run.created), CompletedAt: new(run.done), Conclusion: &jobSuccess,
 		}}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed the jobs of run %d: %v", run.id, err)
@@ -72,7 +73,7 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 		{"acme/widgets", 3, merged.Add(10 * time.Minute)}, {"acme/legion", 4, merged}, {"acme/other", 5, merged},
 	} {
 		created := pr.merged.Add(-time.Hour)
-		if err := delivery.UpsertPullRequest(ctx, pool, delivery.DeliveryPullRequest{
+		if err := delivery.UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 			Repo: pr.repo, Number: pr.number, Title: "feat: change " + strconv.Itoa(pr.number), Author: "octocat",
 			URL: "https://github.com/" + pr.repo + "/pull/" + strconv.Itoa(pr.number), CreatedAt: &created, MergedAt: new(pr.merged),
 			MergeCommitSHA: new(fmt.Sprintf("%040x", 1000+pr.number)),
@@ -127,15 +128,15 @@ func TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed(t *testing.T
 	}
 	for _, want := range []struct {
 		id         string
-		status     delivery.DeployedStatus
+		status     deliverydata.DeployedStatus
 		run        *int64
 		deployedAt *time.Time
 	}{
-		{"acme/widgets#1", delivery.DeployedStatusDeployed, new(int64(502)), new(history.merged.Add(4 * time.Hour))},
-		{"acme/legion#2", delivery.DeployedStatusDeployed, nil, new(history.legion.DeployedAt)},
-		{"acme/widgets#3", delivery.DeployedStatusWaiting, nil, nil},
-		{"acme/legion#4", delivery.DeployedStatusWaiting, nil, nil},
-		{"acme/other#5", delivery.DeployedStatusNotTracked, nil, nil},
+		{"acme/widgets#1", deliverydata.DeployedStatusDeployed, new(int64(502)), new(history.merged.Add(4 * time.Hour))},
+		{"acme/legion#2", deliverydata.DeployedStatusDeployed, nil, new(history.legion.DeployedAt)},
+		{"acme/widgets#3", deliverydata.DeployedStatusWaiting, nil, nil},
+		{"acme/legion#4", deliverydata.DeployedStatusWaiting, nil, nil},
+		{"acme/other#5", deliverydata.DeployedStatusNotTracked, nil, nil},
 	} {
 		got, ok := byID[want.id]
 		if !ok {
@@ -197,7 +198,7 @@ func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDe
 	handler, database := newTestHandlerWithStore(t)
 	history := seedAttributedHistory(t, t.Context(), database.Pool)
 	early, sha := history.merged.Add(-2*time.Hour), fmt.Sprintf("%040x", 1006)
-	if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{
+	if err := delivery.UpsertPullRequest(t.Context(), database.Pool, deliverydata.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 6, Title: "feat: change 6", Author: "octocat",
 		URL: "https://github.com/acme/widgets/pull/6", CreatedAt: new(early.Add(-time.Hour)), MergedAt: &early,
 		MergeCommitSHA: &sha,
@@ -229,12 +230,12 @@ func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDe
 		}
 		for _, want := range []struct {
 			id        string
-			status    delivery.DeployedStatus
+			status    deliverydata.DeployedStatus
 			leadTimed bool
 		}{
-			{"acme/widgets#6", delivery.DeployedStatusDeployed, false},
-			{"acme/widgets#1", delivery.DeployedStatusDeployed, true},
-			{"acme/widgets#3", delivery.DeployedStatusWaiting, false},
+			{"acme/widgets#6", deliverydata.DeployedStatusDeployed, false},
+			{"acme/widgets#1", deliverydata.DeployedStatusDeployed, true},
+			{"acme/widgets#3", deliverydata.DeployedStatusWaiting, false},
 		} {
 			pr, listed := byID[want.id]
 			if !listed {

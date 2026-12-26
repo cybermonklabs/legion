@@ -1,9 +1,8 @@
 dynamic func listBackfillHeads sites=1 writes=
 dynamic func readProjects sites=1 writes=
 dynamic func runLoadPlan sites=1 writes=
-dynamic func runLoadStatement sites=2 writes=
 dynamic func searchFillTableHoldsRow sites=1 writes=
-import package . sites=14 writes=
+import package . sites=13 writes=
 owner func ciPurge sites=1 writes=ci_event_gaps
 place decl backfillAllHeads sites=1 writes=
 place decl backfillOpenHeads sites=1 writes=
@@ -26,6 +25,5 @@ place func readDecisionsCensus sites=1 writes=
 place func readProjects sites=1 writes=
 place func runDecisionsStep sites=1 writes=
 place func runLoadPlan sites=1 writes=
-place func runLoadStatement sites=2 writes=
 place func searchFillTableHoldsRow sites=2 writes=
 place func stillHeld sites=1 writes=

@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 // The check states settler, through its own compute and not a placement built by hand, publishes
@@ -37,17 +37,17 @@ func TestTheSettlerPublishesThePassTheReleaseBeforeNamedByTheParent(t *testing.T
 func TestAParentReadThroughTheIssuesOwnRepositoryNamesItsOwnCommits(t *testing.T) {
 	t.Parallel()
 	const own, parent = "acme/widgets", "acme-upstream/widgets"
-	held := delivery.AttributedHead{Repo: own, PullRepo: parent, Number: 1}
+	held := deliverydata.AttributedHead{Repo: own, PullRepo: parent, Number: 1}
 	for _, tc := range []struct {
 		name  string
-		heads []delivery.AttributedHead
+		heads []deliverydata.AttributedHead
 		repo  string
 		want  bool
 	}{
-		{"a parent's pull request read through the issue's repository", []delivery.AttributedHead{held}, "ACME-upstream/Widgets", true},
-		{"no pull request of the repository", []delivery.AttributedHead{{Repo: own, Number: 2}}, parent, false},
-		{"a parent's pull request read through another repository", []delivery.AttributedHead{{Repo: "other/widgets", PullRepo: parent, Number: 3}}, parent, false},
-		{"a linked pull request of the parent beside it", []delivery.AttributedHead{held, {Repo: parent, LinkedRepo: parent, Number: 4}}, parent, false},
+		{"a parent's pull request read through the issue's repository", []deliverydata.AttributedHead{held}, "ACME-upstream/Widgets", true},
+		{"no pull request of the repository", []deliverydata.AttributedHead{{Repo: own, Number: 2}}, parent, false},
+		{"a parent's pull request read through another repository", []deliverydata.AttributedHead{{Repo: "other/widgets", PullRepo: parent, Number: 3}}, parent, false},
+		{"a linked pull request of the parent beside it", []deliverydata.AttributedHead{held, {Repo: parent, LinkedRepo: parent, Number: 4}}, parent, false},
 	} {
 		if got := parentReadThroughOwn(tc.heads, "ACME/widgets", tc.repo); got != tc.want {
 			t.Errorf("%s: parentReadThroughOwn = %v, want %v", tc.name, got, tc.want)

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -96,9 +97,9 @@ var checkKinds = map[string]checkClass{
 	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
 	"delivery_intents.delivery_intents_reason_check":               words("model.IntentReasons", goWords(&model.IntentReasons), false),
 	"delivery_intents.delivery_intents_state_check":                words("model.IntentStates", goWords(&model.IntentStates), false),
-	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
-	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
-	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
+	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&deliverydata.DeliveryJobConclusions), true),
+	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&deliverydata.DeliveryRunConclusions), true),
+	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&deliverydata.DeliveryRunKinds), false),
 	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
 	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),

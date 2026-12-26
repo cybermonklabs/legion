@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,7 +58,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 			conn.Send(liveRefusal(frame.Sub, "INVALID_FRAME", "resume.seq must be a decimal change position"))
 			return false
 		}
-		oldest, err := delivery.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
+		oldest, err := deliverystore.OldestChangeSeq(poolguard.WithTransactionTracking(h.lifetime), h.server.deps.Store.Pool)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
@@ -182,7 +184,7 @@ type hubGeneration struct {
 	views map[string]*deliveryView
 	conns map[deliveryLiveConn]map[string]*deliverySub
 
-	change  delivery.ChangeCursor
+	change  deliverydata.ChangeCursor
 	epoch   int64
 	p0      map[string]struct{}
 	p0Heard map[string]bool

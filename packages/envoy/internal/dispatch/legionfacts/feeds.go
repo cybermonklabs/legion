@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,7 +60,7 @@ func readPages(ctx context.Context, q store.Queryer, cursors feedCursors, commit
 		read.more, read.unfed = true, true
 		return read, nil
 	}
-	head, err := delivery.ChangesHead(ctx, q)
+	head, err := deliverystore.ChangesHead(ctx, q)
 	if err != nil {
 		return pages{}, fmt.Errorf("read the head of the delivery changes: %w", err)
 	}
@@ -71,7 +73,7 @@ func readFeedHeads(ctx context.Context, q store.Queryer, safe int64, checked tim
 	if err := q.QueryRow(ctx, `select coalesce(max(id), 0) from legion_observations`).Scan(&observations); err != nil {
 		return pages{}, fmt.Errorf("read the head of the Legion observations: %w", err)
 	}
-	changes, err := delivery.ChangesHead(ctx, q)
+	changes, err := deliverystore.ChangesHead(ctx, q)
 	if err != nil {
 		return pages{}, fmt.Errorf("read the head of the delivery changes: %w", err)
 	}
@@ -229,7 +231,7 @@ func sessionFilings(ctx context.Context, q store.Queryer, filed []sessionFiling)
 	for _, one := range filed {
 		filers[one.session] = true
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, slices.Sorted(maps.Keys(filers)))
+	titles, err := deliverystore.ResolveSessionTitles(ctx, q, slices.Sorted(maps.Keys(filers)))
 	if err != nil {
 		return nil, fmt.Errorf("resolve the titles of %d filing sessions: %w", len(filers), err)
 	}
@@ -373,8 +375,8 @@ func blockMoved(before, after []byte) bool {
 	return !legion.SameLine(legion.AdmissionOf(before), legion.AdmissionOf(after))
 }
 
-func readChangePage(ctx context.Context, q store.Queryer, after delivery.ChangeCursor, checked time.Time, limit int) (feed, bool, error) {
-	changes, err := delivery.ChangesSince(ctx, q, after.Seq, limit)
+func readChangePage(ctx context.Context, q store.Queryer, after deliverydata.ChangeCursor, checked time.Time, limit int) (feed, bool, error) {
+	changes, err := deliverystore.ChangesSince(ctx, q, after.Seq, limit)
 	if err != nil {
 		return feed{}, false, fmt.Errorf("read the delivery changes after %d: %w", after.Seq, err)
 	}
@@ -396,7 +398,7 @@ func readChangePage(ctx context.Context, q store.Queryer, after delivery.ChangeC
 			merges = append(merges, *change.TOld)
 		}
 	}
-	lost, err := delivery.CursorLost(ctx, q, after, checked)
+	lost, err := deliverystore.CursorLost(ctx, q, after, checked)
 	if err != nil {
 		return feed{}, false, fmt.Errorf("read the delivery change at %d: %w", after.Seq, err)
 	}
@@ -467,7 +469,7 @@ const lostMergesQuery = `
 type feedCursors struct {
 	events       int64
 	observations observationCursor
-	changes      delivery.ChangeCursor
+	changes      deliverydata.ChangeCursor
 	rollAt       time.Time
 }
 
@@ -504,7 +506,7 @@ func readCursors(ctx context.Context, q store.Queryer) (feedCursors, bool, error
 				cursors.observations.aheadAt = *at
 			}
 		case changesCursor:
-			cursors.changes = delivery.ChangeCursor{Seq: position, At: at, ReadAt: stamped}
+			cursors.changes = deliverydata.ChangeCursor{Seq: position, At: at, ReadAt: stamped}
 		case rollCursor:
 			if at != nil {
 				cursors.rollAt = *at

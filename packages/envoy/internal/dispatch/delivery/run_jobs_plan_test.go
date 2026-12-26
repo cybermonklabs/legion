@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -23,16 +25,16 @@ func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
-	success := DeliveryJobConclusionSuccess
+	success := deliverydata.DeliveryJobConclusionSuccess
 	runs := []int64{820, 821, 822}
 	held := []string{"build", "lint", "production / production-apply", "staging / staging-apply", "test / unit", "test / e2e"}
 	for _, id := range runs {
-		if err := UpsertRun(ctx, pool, changeTestRun(id, DeliveryRunKindDeploy, started, started)); err != nil {
+		if err := UpsertRun(ctx, pool, changeTestRun(id, deliverydata.DeliveryRunKindDeploy, started, started)); err != nil {
 			t.Fatalf("UpsertRun %d: %v", id, err)
 		}
-		jobs := make([]DeliveryRunJob, len(held))
+		jobs := make([]deliverydata.DeliveryRunJob, len(held))
 		for i, name := range held {
-			jobs[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: id, Name: name, StartedAt: &started, CompletedAt: &started, Conclusion: &success}
+			jobs[i] = deliverydata.DeliveryRunJob{Repo: "acme/widgets", RunID: id, Name: name, StartedAt: &started, CompletedAt: &started, Conclusion: &success}
 		}
 		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, jobs, ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("UpsertRunJobs %d: %v", id, err)
@@ -42,7 +44,7 @@ func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 
 	requireTheNamedJobsReadIsIndexOnly(t, ctx, pool, runs, named)
 
-	byRun, err := ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, named)
+	byRun, err := deliverystore.ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, named)
 	if err != nil {
 		t.Fatalf("ListRunJobsForRuns: %v", err)
 	}
@@ -55,10 +57,10 @@ func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 			t.Errorf("run %d's jobs read by name = %v, want %v", id, got, named)
 		}
 	}
-	if none, err := ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, nil); err != nil || len(none) != 0 {
+	if none, err := deliverystore.ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, nil); err != nil || len(none) != 0 {
 		t.Errorf("ListRunJobsForRuns with no name = %v, %v; want no job and no error", none, err)
 	}
-	every, err := listEveryRunJobForRuns(ctx, pool, "acme/widgets", runs)
+	every, err := deliverystore.ListEveryRunJobForRuns(ctx, pool, "acme/widgets", runs)
 	if err != nil {
 		t.Fatalf("listEveryRunJobForRuns: %v", err)
 	}
@@ -73,10 +75,10 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
 	at := func(minutes int) *time.Time { v := started.Add(time.Duration(minutes) * time.Minute); return &v }
-	success, failure, skipped := DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionSkipped
-	cancelled, timedOut := DeliveryJobConclusionCancelled, DeliveryJobConclusionTimedOut
-	production := Production{JobNames: []string{"production / apply"}}
-	held := map[int64][]DeliveryRunJob{
+	success, failure, skipped := deliverydata.DeliveryJobConclusionSuccess, deliverydata.DeliveryJobConclusionFailure, deliverydata.DeliveryJobConclusionSkipped
+	cancelled, timedOut := deliverydata.DeliveryJobConclusionCancelled, deliverydata.DeliveryJobConclusionTimedOut
+	production := deliverydata.Production{JobNames: []string{"production / apply"}}
+	held := map[int64][]deliverydata.DeliveryRunJob{
 		840: {
 			{Name: "build", StartedAt: at(0), CompletedAt: at(4), Conclusion: &success},
 			{Name: "test / unit", StartedAt: at(4), CompletedAt: at(9), Conclusion: &failure},
@@ -103,9 +105,9 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 		},
 	}
 	runs := []int64{840, 841, 842, 843}
-	listed := make([]DeliveryRun, len(runs))
+	listed := make([]deliverydata.DeliveryRun, len(runs))
 	for i, id := range runs {
-		listed[i] = changeTestRun(id, DeliveryRunKindDeploy, started, started)
+		listed[i] = changeTestRun(id, deliverydata.DeliveryRunKindDeploy, started, started)
 		if err := UpsertRun(ctx, pool, listed[i]); err != nil {
 			t.Fatalf("UpsertRun %d: %v", id, err)
 		}
@@ -118,7 +120,7 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	}
 	names := production.JudgedJobNames()
 
-	failedPlan, failedRaw := explaintest.AnalyzedPlan(t, ctx, pool, runJobsFailedForRunsQuery, "acme/widgets", runs, names)
+	failedPlan, failedRaw := explaintest.AnalyzedPlan(t, ctx, pool, deliverystore.RunJobsFailedForRuns.SQL(), "acme/widgets", runs, names)
 	if scanned := scannedRelations(t, failedPlan); !slices.Equal(scanned, []string{"delivery_run_jobs"}) {
 		t.Fatalf("the timeline's failed jobs read reads %v; want delivery_run_jobs alone:\n%s", scanned, failedRaw)
 	}
@@ -133,16 +135,16 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 	}
 	requireTheNamedJobsReadIsIndexOnly(t, ctx, pool, runs, names)
 
-	namedJobs, err := ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, names)
+	namedJobs, err := deliverystore.ListRunJobsForRuns(ctx, pool, "acme/widgets", runs, names)
 	if err != nil {
 		t.Fatalf("ListRunJobsForRuns: %v", err)
 	}
-	failedJobs, err := listRunJobsFailedForRuns(ctx, pool, "acme/widgets", runs, names)
+	failedJobs, err := deliverystore.ListRunJobsFailedForRuns(ctx, pool, "acme/widgets", runs, names)
 	if err != nil {
 		t.Fatalf("listRunJobsFailedForRuns: %v", err)
 	}
 	byRun := namedAndFailedJobs(listed, namedJobs, failedJobs)
-	every, err := listEveryRunJobForRuns(ctx, pool, "acme/widgets", runs)
+	every, err := deliverystore.ListEveryRunJobForRuns(ctx, pool, "acme/widgets", runs)
 	if err != nil {
 		t.Fatalf("listEveryRunJobForRuns: %v", err)
 	}
@@ -159,39 +161,39 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("run %d's named and failed jobs = %q, want %q", id, got, want)
 		}
-		if got, want := FailedJobs(byRun[id]), FailedJobs(every[id]); !reflect.DeepEqual(got, want) {
+		if got, want := deliverydata.FailedJobs(byRun[id]), deliverydata.FailedJobs(every[id]); !reflect.DeepEqual(got, want) {
 			t.Errorf("run %d's FailedJobs of the read = %+v, of every job %+v", id, got, want)
 		}
-		if got, want := RootFailingJob(byRun[id]), RootFailingJob(every[id]); !reflect.DeepEqual(got, want) {
+		if got, want := deliverydata.RootFailingJob(byRun[id]), deliverydata.RootFailingJob(every[id]); !reflect.DeepEqual(got, want) {
 			t.Errorf("run %d's RootFailingJob of the read = %+v, of every job %+v", id, got, want)
 		}
 		if got, want := production.Job(byRun[id]), production.Job(every[id]); !reflect.DeepEqual(got, want) {
 			t.Errorf("run %d's production job of the read = %+v, of every job %+v", id, got, want)
 		}
 	}
-	if got, want := ProductionApplies(listed, byRun, production).Applies, ProductionApplies(listed, every, production).Applies; !reflect.DeepEqual(got, want) {
+	if got, want := deliverydata.ProductionApplies(listed, byRun, production).Applies, deliverydata.ProductionApplies(listed, every, production).Applies; !reflect.DeepEqual(got, want) {
 		t.Errorf("the deploys of the read = %+v, of every job %+v", got, want)
 	}
-	if root := RootFailingJob(byRun[840]); root == nil || root.Name != "test / unit" {
+	if root := deliverydata.RootFailingJob(byRun[840]); root == nil || root.Name != "test / unit" {
 		t.Errorf("run 840's root failing job = %+v, want test / unit, past the guard that failed first", root)
 	}
-	if root := RootFailingJob(byRun[842]); root == nil || root.Name != "release-verdict" {
+	if root := deliverydata.RootFailingJob(byRun[842]); root == nil || root.Name != "release-verdict" {
 		t.Errorf("run 842's root failing job = %+v, want release-verdict, the first of its guards to finish", root)
 	}
-	if root := RootFailingJob(byRun[843]); root == nil || root.Name != "test / e2e" {
+	if root := deliverydata.RootFailingJob(byRun[843]); root == nil || root.Name != "test / e2e" {
 		t.Errorf("run 843's root failing job = %+v, want test / e2e, which timed out", root)
 	}
-	if applies := ProductionApplies(listed, every, production).Applies; len(applies) != 1 || applies[0].RunID != 842 {
+	if applies := deliverydata.ProductionApplies(listed, every, production).Applies; len(applies) != 1 || applies[0].RunID != 842 {
 		t.Errorf("the deploys of every job = %+v, want run 842's alone", applies)
 	}
 
-	none, err := listRunJobsFailedForRuns(ctx, pool, "acme/widgets", runs, nil)
+	none, err := deliverystore.ListRunJobsFailedForRuns(ctx, pool, "acme/widgets", runs, nil)
 	if err != nil {
 		t.Fatalf("listRunJobsFailedForRuns with no name: %v", err)
 	}
 	failures := 0
 	for _, id := range runs {
-		failures += len(FailedJobs(every[id]))
+		failures += len(deliverydata.FailedJobs(every[id]))
 		for _, job := range none[id] {
 			if job.Conclusion == nil || cievidence.Conclusion(*job.Conclusion).Class() != cievidence.ClassFail {
 				t.Errorf("listRunJobsFailedForRuns with no name answers run %d's %s, which did not fail", id, job.Name)
@@ -235,7 +237,7 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze delivery_run_jobs: %v", err)
 	}
-	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, runJobsNamedForRunsQuery, "acme/widgets", runs, names)
+	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, deliverystore.RunJobsNamedForRuns.SQL(), "acme/widgets", runs, names)
 	if read := scannedRelations(t, plan); !slices.Equal(read, []string{"delivery_run_jobs"}) {
 		t.Fatalf("the run jobs read by name reads %v; want delivery_run_jobs alone:\n%s", read, raw)
 	}
@@ -255,7 +257,7 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 	}
 }
 
-const earlierFailedJobsForRunsQuery = `select ` + JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion = 'failure' and name <> all($3)`
+const earlierFailedJobsForRunsQuery = `select ` + deliverystore.JobColumns + ` from delivery_run_jobs where repo = $1 and run_id = any($2) and conclusion = 'failure' and name <> all($3)`
 
 // If this test fails because it is brittle, delete it.
 func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
@@ -308,9 +310,9 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 		keys      []string
 		wantNames []string
 	}{
-		{"named", runJobsNamedForRunsQuery, []string{"production / production-apply", "notify-release"},
+		{"named", deliverystore.RunJobsNamedForRuns.SQL(), []string{"production / production-apply", "notify-release"},
 			[]string{"delivery_run_jobs_named", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY", "name = ANY"}, nil},
-		{"failed", runJobsFailedForRunsQuery, []string{"production / production-apply"},
+		{"failed", deliverystore.RunJobsFailedForRuns.SQL(), []string{"production / production-apply"},
 			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, nil, nil},
 		{"earlier_failed", earlierFailedJobsForRunsQuery, []string{},
 			[]string{"delivery_run_jobs_failing", "delivery_run_jobs_pkey"}, []string{"repo =", "run_id = ANY"},
@@ -352,9 +354,19 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 					}
 				}
 				if read.wantNames != nil {
-					byRun, err := runJobsByRun(ctx, tx, runs, statement.SQL, statement.Args...)
+					rows, err := tx.Query(ctx, statement.SQL, statement.Args...)
 					if err != nil {
 						t.Fatalf("run the earlier reader under %s: %v", mode, err)
+					}
+					jobs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (deliverydata.DeliveryRunJob, error) {
+						return deliverystore.ScanJob(row)
+					})
+					if err != nil {
+						t.Fatalf("run the earlier reader under %s: %v", mode, err)
+					}
+					byRun := make(map[int64][]deliverydata.DeliveryRunJob, len(runs))
+					for _, job := range jobs {
+						byRun[job.RunID] = append(byRun[job.RunID], job)
 					}
 					if len(byRun) != len(runs) {
 						t.Errorf("the earlier reader answered %d runs, want exactly %v", len(byRun), runs)
@@ -364,7 +376,7 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 							t.Errorf("run %d's earlier-reader jobs = %q, want %q", id, got, read.wantNames)
 						}
 						for _, job := range byRun[id] {
-							if job.Repo != "acme/widgets" || job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionFailure {
+							if job.Repo != "acme/widgets" || job.Conclusion == nil || *job.Conclusion != deliverydata.DeliveryJobConclusionFailure {
 								t.Errorf("the earlier reader answered %+v, want only acme/widgets' literal failure jobs", job)
 							}
 						}
@@ -414,14 +426,14 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 	const repo = "acme/widgets"
 	const id int64 = 860
 	started := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(id, DeliveryRunKindDeploy, started, started)); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(id, deliverydata.DeliveryRunKindDeploy, started, started)); err != nil {
 		t.Fatal(err)
 	}
-	jobs := []DeliveryRunJob{{Repo: repo, RunID: id, Name: "running"}}
+	jobs := []deliverydata.DeliveryRunJob{{Repo: repo, RunID: id, Name: "running"}}
 	var want []string
-	for _, conclusion := range DeliveryJobConclusions {
+	for _, conclusion := range deliverydata.DeliveryJobConclusions {
 		name := string(conclusion)
-		jobs = append(jobs, DeliveryRunJob{Repo: repo, RunID: id, Name: name, Conclusion: new(conclusion)})
+		jobs = append(jobs, deliverydata.DeliveryRunJob{Repo: repo, RunID: id, Name: name, Conclusion: new(conclusion)})
 		if cievidence.Conclusion(conclusion).Class() == cievidence.ClassFail {
 			want = append(want, name)
 		}
@@ -430,17 +442,17 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 	if err := UpsertRunJobs(ctx, pool, repo, id, nil, jobs, ListedWhileRunning()); err != nil {
 		t.Fatal(err)
 	}
-	failed, err := listRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, nil)
+	failed, err := deliverystore.ListRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := jobNames(failed[id]); !slices.Equal(got, want) {
 		t.Errorf("failed SQL membership = %q, want %q from the class table", got, want)
 	}
-	if got := jobNames(FailedJobs(jobs)); !slices.Equal(got, want) {
+	if got := jobNames(deliverydata.FailedJobs(jobs)); !slices.Equal(got, want) {
 		t.Errorf("failed Go membership = %q, want %q from the class table", got, want)
 	}
-	excluded, err := listRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, want)
+	excluded, err := deliverystore.ListRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, want)
 	if err != nil || len(excluded[id]) != 0 {
 		t.Errorf("the failed read with all failing jobs named = %v, %v; want no duplicate job", excluded, err)
 	}
@@ -476,7 +488,7 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	plan := explaintest.AnalyzedGenericPlan(t, ctx, tx, "failed_jobs_by_class", runJobsFailedForRunsQuery,
+	plan := explaintest.AnalyzedGenericPlan(t, ctx, tx, "failed_jobs_by_class", deliverystore.RunJobsFailedForRuns.SQL(),
 		[]string{"text", "bigint[]", "text[]"}, []string{store.QuoteLiteral(repo), "'{860}'::bigint[]", "'{}'::text[]"},
 		"set local enable_seqscan = off", "set local enable_indexonlyscan = off")
 	scan := indexScanOf(t, plan, string(plan), "delivery_run_jobs_failing")
@@ -495,64 +507,56 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	const repo, jobName, step = "acme/widgets", "production / apply", "Apply"
 	started := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
-	conclusions := []*DeliveryJobConclusion{nil}
-	for _, conclusion := range DeliveryJobConclusions {
+	conclusions := []*deliverydata.DeliveryJobConclusion{nil}
+	for _, conclusion := range deliverydata.DeliveryJobConclusions {
 		conclusions = append(conclusions, new(conclusion))
 	}
-	var runs []DeliveryRun
-	byRun := map[int64][]DeliveryRunJob{}
+	var runs []deliverydata.DeliveryRun
+	byRun := map[int64][]deliverydata.DeliveryRunJob{}
 	for _, conclusion := range conclusions {
 		for _, stepName := range []*string{nil, new(step), new("Another step")} {
 			for _, stepConclusion := range conclusions {
 				id := int64(900 + len(runs))
-				run := changeTestRun(id, DeliveryRunKindDeploy, started, started)
+				run := changeTestRun(id, deliverydata.DeliveryRunKindDeploy, started, started)
 				run.HeadBranch = new("main")
-				job := DeliveryRunJob{Repo: repo, RunID: id, Name: jobName, StartedAt: &started, CompletedAt: &started,
+				job := deliverydata.DeliveryRunJob{Repo: repo, RunID: id, Name: jobName, StartedAt: &started, CompletedAt: &started,
 					Conclusion: conclusion, ApplyStep: stepName, ApplyStepConclusion: stepConclusion}
 				if err := UpsertRun(ctx, pool, run); err != nil {
 					t.Fatal(err)
 				}
-				if err := UpsertRunJobs(ctx, pool, repo, id, nil, []DeliveryRunJob{job}, ListedAfterEnd(nil)); err != nil {
+				if err := UpsertRunJobs(ctx, pool, repo, id, nil, []deliverydata.DeliveryRunJob{job}, ListedAfterEnd(nil)); err != nil {
 					t.Fatal(err)
 				}
 				runs = append(runs, run)
-				byRun[id] = []DeliveryRunJob{job}
+				byRun[id] = []deliverydata.DeliveryRunJob{job}
 			}
 		}
 	}
 	for _, configuredStep := range []*string{nil, new(step)} {
-		production := Production{JobNames: []string{jobName}, ApplyStep: configuredStep}
+		production := deliverydata.Production{JobNames: []string{jobName}, ApplyStep: configuredStep}
 		var want []int64
-		for _, apply := range ProductionApplies(runs, byRun, production).Applies {
+		for _, apply := range deliverydata.ProductionApplies(runs, byRun, production).Applies {
 			want = append(want, apply.RunID)
 		}
 		slices.Sort(want)
-		shipping, err := pool.Query(ctx, `select r.run_id `+shippingJobs("$1", "$2", "$3")+` order by r.run_id`,
-			repo, production.JobNames, production.ApplyStep)
+		shipped, err := deliverystore.ShippingRunIDs(ctx, pool, repo, production)
 		if err != nil {
 			t.Fatal(err)
 		}
-		shipped, err := pgx.CollectRows(shipping, pgx.RowTo[int64])
-		if err != nil {
-			t.Fatal(err)
-		}
+		slices.Sort(shipped)
 		if !slices.Equal(shipped, want) {
 			t.Errorf("shippingJobs with configured step %v selected runs %v, want %v", configuredStep, shipped, want)
 		}
-		candidates, err := pool.Query(ctx, productionDeployCandidatesQuery, repo, production.JobNames, production.ApplyStep)
+		candidates, err := deliverystore.ProductionDeployCandidates(ctx, pool, repo, production)
 		if err != nil {
 			t.Fatal(err)
 		}
-		recorded, err := pgx.CollectRows(candidates, func(row pgx.CollectableRow) (int64, error) {
-			var id int64
-			var head, url string
-			var attempt *int
-			var completed time.Time
-			err := row.Scan(&id, &head, &attempt, &url, &completed)
-			return id, err
-		})
-		if err != nil {
-			t.Fatal(err)
+		recorded := make([]int64, len(candidates))
+		for index, candidate := range candidates {
+			if candidate.RunID == nil {
+				t.Fatal("a production deployment candidate answered no run ID")
+			}
+			recorded[index] = *candidate.RunID
 		}
 		slices.Sort(recorded)
 		if !slices.Equal(recorded, want) {

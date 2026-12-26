@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -60,7 +61,7 @@ func TestAnInstalledParentsPullRequestIsCreditedByTheParentsCommits(t *testing.T
 	if len(rows) != 1 {
 		t.Fatalf("%d rows are stored for #22415, want 1: %+v", len(rows), rows)
 	}
-	if row := rows[0]; creditedTo(row.issueKey) != issue || row.source != string(sourceCommitMessage) || !row.complete {
+	if row := rows[0]; creditedTo(row.issueKey) != issue || row.source != string(deliverydata.AttributionSourceCommitMessage) || !row.complete {
 		t.Fatalf("(%s, 22415) = %q by %q, complete %v; want %s by its commit trailer, complete",
 			row.repo, creditedTo(row.issueKey), row.source, row.complete, issue)
 	}
@@ -130,7 +131,7 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 		t.Fatalf("after the refresh the reads were %s, want %s: the parent's pull request and commits with the parent's token, the fork's never", got, want)
 	}
 	row, stored := readParentRow(t, ctx, pool, forkRepo, 22416)
-	if !stored || creditedTo(row.issueKey) != issue || row.source != string(sourceCommitMessage) || row.checkedAt == nil {
+	if !stored || creditedTo(row.issueKey) != issue || row.source != string(deliverydata.AttributionSourceCommitMessage) || row.checkedAt == nil {
 		t.Fatalf("after the refresh (%s, 22416) = %q by %q, read at %v (stored %v); want %s by its commit trailer, read",
 			forkRepo, creditedTo(row.issueKey), row.source, row.checkedAt, stored, issue)
 	}
@@ -167,7 +168,7 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			at := time.Now().Add(-time.Hour)
 			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 				Repo: forkRepo, Number: 22417, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-				IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+				IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 				URL: parentURL(22417), EventAt: &at,
 			}); err != nil {
 				t.Fatalf("store (%s, 22417): %v", forkRepo, err)

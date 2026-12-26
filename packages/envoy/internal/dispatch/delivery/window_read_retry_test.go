@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -52,7 +53,7 @@ func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
 			return windowRetryProbe{
 				read: func() error {
 					return r.readMergeableTargets(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"},
-						[]windowMergeableTarget{{repo: "acme/widgets", number: 7, head: "head-7", base: "main"}}, &windowPassCost{})
+						[]deliverydata.WindowMergeableTarget{{Repo: "acme/widgets", Number: 7, Head: "head-7", Base: "main"}}, &windowPassCost{})
 				},
 				verify: func() {
 					if facts := windowFactsOf(t, r, 7).Facts; facts == nil || facts.Mergeable != "MERGEABLE" {
@@ -62,7 +63,7 @@ func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
 			}
 		}},
 		{name: "code-owners", path: "/graphql", query: "root:object", prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) windowRetryProbe {
-			var owners WindowCodeOwners
+			var owners deliverydata.WindowCodeOwners
 			return windowRetryProbe{
 				read: func() (err error) {
 					owners, err = r.readCodeOwnersFile(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, "base", &windowPassCost{})
@@ -158,7 +159,7 @@ func requireWindowReview(t *testing.T, r *WindowReconcile, reviewer string) {
 	if p.Facts == nil || slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
 		t.Fatalf("#7's reviews were not read: %+v", p.Facts)
 	}
-	if !slices.ContainsFunc(p.Reviews, func(review PullRequestReview) bool { return review.Reviewer == reviewer }) {
+	if !slices.ContainsFunc(p.Reviews, func(review deliverydata.PullRequestReview) bool { return review.Reviewer == reviewer }) {
 		t.Fatalf("#7's reviews = %+v, want the review from %s", p.Reviews, reviewer)
 	}
 }

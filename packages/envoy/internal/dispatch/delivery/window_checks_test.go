@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -159,13 +160,13 @@ func TestTheWindowReadsOnlyTheSelectedCIProjection(t *testing.T) {
 	seedWindowRepository(t, ctx, pool)
 	seedApprovedSeven(t, ctx, pool, "h1")
 	seedOlderBuildsView(t, ctx, pool)
-	facts := func() *WindowFacts {
+	facts := func() *deliverydata.WindowFacts {
 		t.Helper()
 		read, err := ReadWindow(ctx, pool, "acme/widgets")
 		if err != nil {
 			t.Fatal(err)
 		}
-		i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 && p.Facts != nil })
+		i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 && p.Facts != nil })
 		if i < 0 {
 			t.Fatalf("ReadWindow answered no facts of #7: %+v", read.PullRequests)
 		}

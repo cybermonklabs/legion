@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -135,7 +136,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	if err != nil {
 		t.Fatalf("parse the merge time: %v", err)
 	}
-	seedDeployRun(t, ctx, pool, 9777, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 9777, merged.Add(time.Hour), merged.Add(70*time.Minute), deliverydata.DeliveryJobConclusionSuccess)
 	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatalf("record the deploy of run 9777: %v", err)
 	}
@@ -144,7 +145,7 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
 	}
 	deployed := deployedIssue
-	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, deliverydata.AttributionSourceTitleBody)); err != nil {
 		t.Fatalf("store acme/widgets#%d as opened: %v", handlerFinishedNumber, err)
 	}
 

@@ -84,8 +84,8 @@ var runtimeControls = map[string]runtimeControl{
 	"results-ordinary-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
 		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate == nil {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
 	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
-		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
-		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
+		"func (s *server) logRecordCannotDecide(issueKey string, head deliverydata.NewestHead, answers map[string]cichecks.Answer) {",
+		"func (s *server) logRecordCannotDecide(issueKey string, head deliverydata.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
 	"results-no-row-absent": {"results", "", "server", []runtimeMutation{{runtimeCISelection,
 		`return "the record holds no row of the head, since no GitHub delivery, repair or backfill answer of its CI has reached Dispatch", true`,
 		`return "", false`}}},
@@ -149,7 +149,7 @@ var runtimeControls = map[string]runtimeControl{
 						continue
 					}
 					check := &checks[0]
-					head := delivery.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: reader.at}
+					head := deliverydata.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: reader.at}
 					words, err := s.readLineWords(ctx, s.deps.Store.Pool)
 					if err != nil {
 						return nil, err

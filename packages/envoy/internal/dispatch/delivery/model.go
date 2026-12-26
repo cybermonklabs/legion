@@ -1,7 +1,7 @@
 package delivery
 
 import (
-	"slices"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -26,107 +26,8 @@ type DeliverySettings struct {
 	UpdatedAt               time.Time   `json:"updated_at"`
 }
 
-type Production struct {
-	JobNames  []string
-	ApplyStep *string
-}
-
-func (s DeliverySettings) Production() Production {
-	return Production{JobNames: s.ProductionJobNames, ApplyStep: s.ProductionApplyStepName}
-}
-
-func (p Production) Job(jobs []DeliveryRunJob) *DeliveryRunJob {
-	var first, selected *DeliveryRunJob
-	for i := range jobs {
-		job := &jobs[i]
-		if !slices.Contains(p.JobNames, job.Name) {
-			continue
-		}
-		if first == nil || compareRunJobs(*job, *first) < 0 {
-			first = job
-		}
-		if !passed(p.Conclusion(*job)) || job.CompletedAt == nil {
-			continue
-		}
-		if selected == nil || finishesBefore(*job, *selected) {
-			selected = job
-		}
-	}
-	if selected != nil {
-		return selected
-	}
-	return first
-}
-
-func (p Production) Conclusion(job DeliveryRunJob) *DeliveryJobConclusion {
-	if p.ApplyStep == nil || !passed(job.Conclusion) || job.ApplyStep == nil || *job.ApplyStep != *p.ApplyStep {
-		return job.Conclusion
-	}
-	if passed(job.ApplyStepConclusion) {
-		return job.Conclusion
-	}
-	skipped := DeliveryJobConclusionSkipped
-	return &skipped
-}
-
-func passed[C ~string](conclusion *C) bool {
-	return conclusion != nil && cievidence.Conclusion(*conclusion).Class() == cievidence.ClassPass
-}
-
-type DeliveryPullRequest struct {
-	Repo              string             `json:"repo"`
-	Number            int                `json:"number"`
-	Title             string             `json:"title"`
-	URL               string             `json:"url"`
-	Author            string             `json:"author"`
-	CreatedAt         *time.Time         `json:"created_at"`
-	MergedAt          *time.Time         `json:"merged_at"`
-	FirstCommitAt     *time.Time         `json:"first_commit_at"`
-	MergeCommitSHA    *string            `json:"merge_commit_sha"`
-	Additions         *int               `json:"additions"`
-	Deletions         *int               `json:"deletions"`
-	Rework            bool               `json:"rework"`
-	IssueKey          *string            `json:"issue"`
-	Sessions          []string           `json:"sessions"`
-	Partial           bool               `json:"partial"`
-	UnfetchableAt     *time.Time         `json:"unfetchable_at"`
-	UnfetchableReason *string            `json:"unfetchable_reason"`
-	UpdatedAt         time.Time          `json:"updated_at"`
-	Attribution       *AttributionInputs `json:"-"`
-	Deploy            *PullRequestDeploy `json:"-"`
-}
-
-type DeliveryRunKind string
-
-const (
-	DeliveryRunKindDeploy   DeliveryRunKind = "deploy"
-	DeliveryRunKindPRChecks DeliveryRunKind = "pr_checks"
-)
-
-var DeliveryRunKinds = []DeliveryRunKind{DeliveryRunKindDeploy, DeliveryRunKindPRChecks}
-
-type DeliveryRunConclusion string
-
-const (
-	DeliveryRunConclusionSuccess   = DeliveryRunConclusion(cievidence.ConclusionSuccess)
-	DeliveryRunConclusionFailure   = DeliveryRunConclusion(cievidence.ConclusionFailure)
-	DeliveryRunConclusionCancelled = DeliveryRunConclusion(cievidence.ConclusionCancelled)
-)
-
-var DeliveryRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSuccess, DeliveryRunConclusionFailure, DeliveryRunConclusionCancelled}
-
-type DeliveryJobConclusion string
-
-const (
-	DeliveryJobConclusionSuccess   = DeliveryJobConclusion(cievidence.ConclusionSuccess)
-	DeliveryJobConclusionFailure   = DeliveryJobConclusion(cievidence.ConclusionFailure)
-	DeliveryJobConclusionCancelled = DeliveryJobConclusion(cievidence.ConclusionCancelled)
-	DeliveryJobConclusionSkipped   = DeliveryJobConclusion(cievidence.ConclusionSkipped)
-	DeliveryJobConclusionTimedOut  = DeliveryJobConclusion(cievidence.ConclusionTimedOut)
-)
-
-var DeliveryJobConclusions = []DeliveryJobConclusion{
-	DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure, DeliveryJobConclusionCancelled, DeliveryJobConclusionSkipped, DeliveryJobConclusionTimedOut,
+func (s DeliverySettings) Production() deliverydata.Production {
+	return deliverydata.Production{JobNames: s.ProductionJobNames, ApplyStep: s.ProductionApplyStepName}
 }
 
 const CICaseNotCompleted = "not_completed"
@@ -149,85 +50,42 @@ func ProofOfCheckRun(conclusion string) CheckRunProof {
 	}
 }
 
-type DeliveryRun struct {
-	Repo         string                 `json:"repo"`
-	RunID        int64                  `json:"run_id"`
-	RunAttempt   *int                   `json:"run_attempt"`
-	Kind         DeliveryRunKind        `json:"kind"`
-	PRNumber     *int                   `json:"pr_number"`
-	HeadSHA      string                 `json:"head_sha"`
-	HeadCommitAt time.Time              `json:"head_commit_at"`
-	StartedAt    time.Time              `json:"started_at"`
-	CreatedAt    *time.Time             `json:"created_at"`
-	CompletedAt  *time.Time             `json:"completed_at"`
-	Conclusion   *DeliveryRunConclusion `json:"conclusion"`
-	URL          string                 `json:"url"`
-	HeadBranch   *string                `json:"head_branch"`
-	Event        *string                `json:"event"`
-}
-
-func (run DeliveryRun) Created() time.Time {
-	if run.CreatedAt != nil {
-		return *run.CreatedAt
-	}
-	return run.StartedAt
-}
-
-type DeliveryRunJob struct {
-	Repo                string                 `json:"repo"`
-	RunID               int64                  `json:"run_id"`
-	Name                string                 `json:"name"`
-	StartedAt           *time.Time             `json:"started_at"`
-	CompletedAt         *time.Time             `json:"completed_at"`
-	Conclusion          *DeliveryJobConclusion `json:"conclusion"`
-	ApplyStep           *string                `json:"apply_step"`
-	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
-}
-
-type DeployedStatus string
-
-const (
-	DeployedStatusDeployed   DeployedStatus = "deployed"
-	DeployedStatusWaiting    DeployedStatus = "waiting"
-	DeployedStatusNotTracked DeployedStatus = "not_tracked"
-)
-
 type DeliveryRunJobView struct {
 	Name        string     `json:"name"`
 	CompletedAt *time.Time `json:"completed_at"`
 }
 
 type DeliveryPRView struct {
-	ID                string         `json:"id"`
-	Repo              string         `json:"repo"`
-	Number            int            `json:"number"`
-	Title             string         `json:"title"`
-	URL               string         `json:"url"`
-	Author            string         `json:"author"`
-	CreatedAt         *time.Time     `json:"created_at"`
-	MergedAt          *time.Time     `json:"merged_at"`
-	FirstCommitAt     *time.Time     `json:"first_commit_at"`
-	Additions         *int           `json:"additions"`
-	Deletions         *int           `json:"deletions"`
-	Partial           bool           `json:"partial"`
-	Rework            bool           `json:"rework"`
-	Issue             *string        `json:"issue"`
-	IssueTitle        *string        `json:"issue_title"`
-	Priority          *string        `json:"priority"`
-	PriorityFrom      *string        `json:"priority_from"`
-	Components        []string       `json:"components"`
-	Sessions          []string       `json:"sessions"`
-	ParentAgent       *string        `json:"parent_agent"`
-	DeployRun         *int64         `json:"deploy_run"`
-	DeployedAt        *time.Time     `json:"deployed_at"`
-	DeployedStatus    DeployedStatus `json:"deployed_status"`
-	UnfetchableReason *string        `json:"unfetchable_reason"`
-	LeadTimed         *bool          `json:"lead_timed,omitempty"`
+	ID                string                      `json:"id"`
+	Repo              string                      `json:"repo"`
+	Number            int                         `json:"number"`
+	Title             string                      `json:"title"`
+	URL               string                      `json:"url"`
+	Author            string                      `json:"author"`
+	CreatedAt         *time.Time                  `json:"created_at"`
+	MergedAt          *time.Time                  `json:"merged_at"`
+	FirstCommitAt     *time.Time                  `json:"first_commit_at"`
+	Additions         *int                        `json:"additions"`
+	Deletions         *int                        `json:"deletions"`
+	Partial           bool                        `json:"partial"`
+	Rework            bool                        `json:"rework"`
+	Issue             *string                     `json:"issue"`
+	IssueTitle        *string                     `json:"issue_title"`
+	Priority          *string                     `json:"priority"`
+	PriorityFrom      *string                     `json:"priority_from"`
+	Components        []string                    `json:"components"`
+	Sessions          []string                    `json:"sessions"`
+	ParentAgent       *string                     `json:"parent_agent"`
+	DeployRun         *int64                      `json:"deploy_run"`
+	DeployedAt        *time.Time                  `json:"deployed_at"`
+	DeployedStatus    deliverydata.DeployedStatus `json:"deployed_status"`
+	UnfetchableReason *string                     `json:"unfetchable_reason"`
+	LeadTimed         *bool                       `json:"lead_timed,omitempty"`
 }
 
 type DeliveryRunProductionView struct {
-	Conclusion  *DeliveryJobConclusion `json:"conclusion"`
-	CompletedAt *time.Time             `json:"completed_at"`
+	Conclusion  *deliverydata.DeliveryJobConclusion `json:"conclusion"`
+	CompletedAt *time.Time                          `json:"completed_at"`
 }
 
 type DeliveryShippedPRView struct {
@@ -236,17 +94,17 @@ type DeliveryShippedPRView struct {
 }
 
 type DeliveryRunView struct {
-	ID             int64                      `json:"id"`
-	URL            string                     `json:"url"`
-	HeadSHA        string                     `json:"head_sha"`
-	HeadAt         time.Time                  `json:"head_at"`
-	StartedAt      time.Time                  `json:"started_at"`
-	CompletedAt    *time.Time                 `json:"completed_at"`
-	Conclusion     *DeliveryRunConclusion     `json:"conclusion"`
-	Production     *DeliveryRunProductionView `json:"production"`
-	FailedJobs     []DeliveryRunJobView       `json:"failed_jobs"`
-	RootFailingJob *DeliveryRunJobView        `json:"root_failing_job"`
-	PRs            []DeliveryShippedPRView    `json:"prs"`
+	ID             int64                               `json:"id"`
+	URL            string                              `json:"url"`
+	HeadSHA        string                              `json:"head_sha"`
+	HeadAt         time.Time                           `json:"head_at"`
+	StartedAt      time.Time                           `json:"started_at"`
+	CompletedAt    *time.Time                          `json:"completed_at"`
+	Conclusion     *deliverydata.DeliveryRunConclusion `json:"conclusion"`
+	Production     *DeliveryRunProductionView          `json:"production"`
+	FailedJobs     []DeliveryRunJobView                `json:"failed_jobs"`
+	RootFailingJob *DeliveryRunJobView                 `json:"root_failing_job"`
+	PRs            []DeliveryShippedPRView             `json:"prs"`
 }
 
 type DeliveryFreshnessView struct {
@@ -287,10 +145,10 @@ type DeliveryTimelineResponse struct {
 }
 
 type DeliveryRunJobDetailView struct {
-	Name        string                 `json:"name"`
-	StartedAt   *time.Time             `json:"started_at"`
-	CompletedAt *time.Time             `json:"completed_at"`
-	Conclusion  *DeliveryJobConclusion `json:"conclusion"`
+	Name        string                              `json:"name"`
+	StartedAt   *time.Time                          `json:"started_at"`
+	CompletedAt *time.Time                          `json:"completed_at"`
+	Conclusion  *deliverydata.DeliveryJobConclusion `json:"conclusion"`
 }
 
 type DeliveryRunDetailView struct {

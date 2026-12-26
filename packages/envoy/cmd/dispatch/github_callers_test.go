@@ -30,7 +30,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -57,8 +59,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	cieventstest.ServeForTest(t, database.Pool)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 9001, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha9001",
+	if err := delivery.UpsertRun(t.Context(), database.Pool, deliverydata.DeliveryRun{
+		Repo: "acme/deploy", RunID: 9001, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha9001",
 		HeadCommitAt: started.Add(-time.Minute), StartedAt: started, URL: "https://github.com/acme/deploy/actions/runs/9001",
 	}); err != nil {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
@@ -244,6 +246,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
 	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil,
+		delivery.WithCheckDebt(checkstore.Debt{}),
 		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
@@ -486,7 +489,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"delivery_reconcile", "the delivery reconcile's leased pass", "delivery_reconcile", func(t *testing.T) {
 			reconcileLeases := leases(t, "delivery reconcile")
 			leasedPass(t, "the delivery reconcile", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
+				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).WithCheckDebt(checkstore.Debt{}).RecordGitHubReads(record).FirstPassAtStart().
 					Run(ctx, reconcileLeases)
 			})
 		}},
@@ -506,7 +509,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				}
 			}()
 			lookups, reads := sentTo("/repos/"+fork+"/installation"), sentTo("/repos/"+parent+"/pulls/7")
-			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).ReadParentPullRequests(t.Context(), time.Now()); err != nil {
+			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).WithCheckDebt(checkstore.Debt{}).ReadParentPullRequests(t.Context(), time.Now()); err != nil {
 				t.Fatalf("read the parent's pull requests: %v", err)
 			}
 			if sentTo("/repos/"+fork+"/installation") == lookups || sentTo("/repos/"+parent+"/pulls/7") == reads {
@@ -529,7 +532,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 			leasedPass(t, "the delivery reconcile with the CI-results repair", func(ctx context.Context, record githubreads.Recorder) {
 				delivery.NewReconcile(repairDatabase.Pool, appCtx.GitHub(), broker, attributor).
-					WithCIResults(delivery.NewCIResultsRepair(repairDatabase.Pool, appCtx.GitHub())).
+					WithCheckDebt(checkstore.Debt{}).WithCIResults(delivery.NewCIResultsRepair(repairDatabase.Pool, appCtx.GitHub())).
 					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, repairLeases)
 			})
 			download := fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", ciResultsRepo, ciResultsArtifact)

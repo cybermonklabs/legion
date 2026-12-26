@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -1405,8 +1406,8 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 9001, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha9001",
+	if err := delivery.UpsertRun(t.Context(), database.Pool, deliverydata.DeliveryRun{
+		Repo: "acme/deploy", RunID: 9001, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha9001",
 		HeadCommitAt: started.Add(-time.Minute), StartedAt: started, URL: "https://github.com/acme/deploy/actions/runs/9001",
 	}); err != nil {
 		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -54,7 +55,7 @@ func seedSessionTitles(t *testing.T, database *store.Store, at time.Time, titles
 			t.Fatalf("next titles PR number: %v", err)
 		}
 		merged := at
-		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{
+		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, deliverydata.DeliveryPullRequest{
 			Repo: "acme/titles", Number: number, Title: "work by " + session, URL: "https://github.com/acme/titles/pull/" + strconv.Itoa(number),
 			Author: "octocat", MergedAt: &merged, CreatedAt: &merged, Sessions: []string{session},
 		}); err != nil {

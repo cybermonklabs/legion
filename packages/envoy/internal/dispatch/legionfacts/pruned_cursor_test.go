@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *testing.T) {
@@ -51,7 +51,7 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 		t.Helper()
 		run.exec(t, "age the log through the cursor past its retention",
 			`update delivery_changes set at = now() - interval '25 hours' where seq <= $1`, seq)
-		if _, err := delivery.PruneChanges(t.Context(), run.database.Pool); err != nil {
+		if _, err := deliverystore.PruneChanges(t.Context(), run.database.Pool); err != nil {
 			t.Fatalf("prune the change log: %v", err)
 		}
 		gone(seq)
@@ -99,7 +99,7 @@ func TestAPrunedCursorChangeComputesNothingWholeAndAVanishedYoungOneDoes(t *test
 
 	emptied := restsOn("emptied", 25*time.Hour)
 	prunedThrough(emptied)
-	if head, err := delivery.ChangesHead(t.Context(), run.database.Pool); err != nil || head.Seq != 0 {
+	if head, err := deliverystore.ChangesHead(t.Context(), run.database.Pool); err != nil || head.Seq != 0 {
 		t.Fatalf("the change log's newest seq after the prune is %d (%v), want 0, an empty log, so this case examined nothing", head.Seq, err)
 	}
 	run.at = run.at.Add(time.Minute)

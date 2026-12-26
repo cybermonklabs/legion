@@ -4,6 +4,9 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
@@ -13,28 +16,28 @@ func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
 	to := time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
 	headCommit := from.Add(-time.Hour)
 	for i, started := range []time.Time{to, to.Add(-time.Second), from, from.Add(-time.Second)} {
-		if err := UpsertRun(ctx, pool, DeliveryRun{
-			Repo: "acme/widgets", RunID: int64(900 + i), Kind: DeliveryRunKindDeploy, HeadSHA: "abc",
+		if err := UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+			Repo: "acme/widgets", RunID: int64(900 + i), Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "abc",
 			HeadCommitAt: headCommit, StartedAt: started, URL: "https://github.com/acme/widgets/actions/runs/900",
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", 900+i, err)
 		}
 	}
 	prNumber := 7
-	if err := UpsertRun(ctx, pool, DeliveryRun{
-		Repo: "acme/widgets", RunID: 950, Kind: DeliveryRunKindPRChecks, PRNumber: &prNumber, HeadSHA: "def",
+	if err := UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+		Repo: "acme/widgets", RunID: 950, Kind: deliverydata.DeliveryRunKindPRChecks, PRNumber: &prNumber, HeadSHA: "def",
 		HeadCommitAt: headCommit, StartedAt: from.Add(time.Hour), URL: "https://github.com/acme/widgets/actions/runs/950",
 	}); err != nil {
 		t.Fatalf("seed PR-checks run: %v", err)
 	}
-	if err := UpsertRun(ctx, pool, DeliveryRun{
-		Repo: "acme/gadgets", RunID: 951, Kind: DeliveryRunKindDeploy, HeadSHA: "fed",
+	if err := UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+		Repo: "acme/gadgets", RunID: 951, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "fed",
 		HeadCommitAt: headCommit, StartedAt: from.Add(time.Hour), URL: "https://github.com/acme/gadgets/actions/runs/951",
 	}); err != nil {
 		t.Fatalf("seed other repository's run: %v", err)
 	}
 
-	runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, "", "", from, to)
+	runs, err := deliverystore.ListRunsStartedIn(ctx, pool, "acme/widgets", deliverydata.DeliveryRunKindDeploy, "", "", from, to)
 	if err != nil {
 		t.Fatalf("listRunsStartedIn: %v", err)
 	}
@@ -57,12 +60,12 @@ func TestUpsertRunRoundTripsBranchAndEvent(t *testing.T) {
 	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	to := from.Add(24 * time.Hour)
 	main, push, dispatch := "main", "push", "workflow_dispatch"
-	for _, run := range []DeliveryRun{
+	for _, run := range []deliverydata.DeliveryRun{
 		{RunID: 960, HeadBranch: &main, Event: &push},
 		{RunID: 961, HeadBranch: &main, Event: &dispatch},
 		{RunID: 962},
 	} {
-		run.Repo, run.Kind, run.HeadSHA, run.URL = "acme/widgets", DeliveryRunKindDeploy, "abc", "https://github.com/acme/widgets/actions/runs/960"
+		run.Repo, run.Kind, run.HeadSHA, run.URL = "acme/widgets", deliverydata.DeliveryRunKindDeploy, "abc", "https://github.com/acme/widgets/actions/runs/960"
 		run.HeadCommitAt, run.StartedAt = from, from.Add(time.Duration(run.RunID-959)*time.Minute)
 		if err := UpsertRun(ctx, pool, run); err != nil {
 			t.Fatalf("seed run %d: %v", run.RunID, err)
@@ -71,7 +74,7 @@ func TestUpsertRunRoundTripsBranchAndEvent(t *testing.T) {
 
 	ids := func(branch, event string) []int64 {
 		t.Helper()
-		runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, branch, event, from, to)
+		runs, err := deliverystore.ListRunsStartedIn(ctx, pool, "acme/widgets", deliverydata.DeliveryRunKindDeploy, branch, event, from, to)
 		if err != nil {
 			t.Fatalf("listRunsStartedIn(%q, %q): %v", branch, event, err)
 		}
@@ -94,7 +97,7 @@ func TestUpsertRunRoundTripsBranchAndEvent(t *testing.T) {
 		}
 	}
 
-	runs, err := listRunsStartedIn(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, "main", "push", from, to)
+	runs, err := deliverystore.ListRunsStartedIn(ctx, pool, "acme/widgets", deliverydata.DeliveryRunKindDeploy, "main", "push", from, to)
 	if err != nil || len(runs) != 1 {
 		t.Fatalf("listRunsStartedIn(main, push) = %+v, %v", runs, err)
 	}
@@ -108,12 +111,12 @@ func TestListRunsNarrowsContainmentToOneBranch(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	since := time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC)
 	main, feature, push := "main", "feature/x", "push"
-	for _, run := range []DeliveryRun{
+	for _, run := range []deliverydata.DeliveryRun{
 		{RunID: 970, HeadBranch: &main, Event: &push},
 		{RunID: 971, HeadBranch: &feature, Event: &push},
 		{RunID: 972},
 	} {
-		run.Repo, run.Kind, run.HeadSHA, run.URL = "acme/widgets", DeliveryRunKindDeploy, "abc", "https://github.com/acme/widgets/actions/runs/970"
+		run.Repo, run.Kind, run.HeadSHA, run.URL = "acme/widgets", deliverydata.DeliveryRunKindDeploy, "abc", "https://github.com/acme/widgets/actions/runs/970"
 		run.HeadCommitAt, run.StartedAt = since.Add(time.Duration(run.RunID-969)*time.Minute), since
 		if err := UpsertRun(ctx, pool, run); err != nil {
 			t.Fatalf("seed run %d: %v", run.RunID, err)
@@ -123,7 +126,7 @@ func TestListRunsNarrowsContainmentToOneBranch(t *testing.T) {
 		branch string
 		want   []int64
 	}{{"main", []int64{970}}, {"", []int64{970, 971, 972}}} {
-		runs, err := listRuns(ctx, pool, "acme/widgets", DeliveryRunKindDeploy, c.branch, since)
+		runs, err := deliverystore.ListRuns(ctx, pool, "acme/widgets", deliverydata.DeliveryRunKindDeploy, c.branch, since)
 		if err != nil {
 			t.Fatalf("listRuns(%q): %v", c.branch, err)
 		}

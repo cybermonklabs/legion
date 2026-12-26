@@ -30,7 +30,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -1075,7 +1075,7 @@ func resolveTitles(ctx context.Context, pool *store.Pool, sessions map[string]bo
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	titles, err := delivery.ResolveSessionTitles(ctx, pool, ids)
+	titles, err := deliverystore.ResolveSessionTitles(ctx, pool, ids)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the session titles: %w", err)
 	}

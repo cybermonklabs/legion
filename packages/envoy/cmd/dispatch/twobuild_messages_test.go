@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -243,7 +244,7 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 
 func requireNoEligiblePartialPullRequests(t *testing.T, pool *store.Pool, when string) {
 	t.Helper()
-	partials, err := delivery.ListPartialPullRequests(testwait.Context(t), pool)
+	partials, err := deliverystore.ListPartialPullRequests(testwait.Context(t), pool)
 	if err != nil {
 		t.Fatalf("%s, read eligible partial pull requests: %v", when, err)
 	}

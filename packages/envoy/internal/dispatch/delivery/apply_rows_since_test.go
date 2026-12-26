@@ -3,6 +3,8 @@ package delivery
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 func TestApplyRowsSinceKeepsAnsweredDays(t *testing.T) {
@@ -12,7 +14,7 @@ func TestApplyRowsSinceKeepsAnsweredDays(t *testing.T) {
 	rows := ApplyRows{
 		from:    first,
 		windows: map[int64]bool{first.Unix(): true, third.Unix(): true},
-		Runs:    []DeliveryRun{{RunID: 1, CreatedAt: &first}, {RunID: 3, CreatedAt: &third}},
+		Runs:    []deliverydata.DeliveryRun{{RunID: 1, CreatedAt: &first}, {RunID: 3, CreatedAt: &third}},
 	}
 
 	part, err := rows.Since(first)
@@ -38,7 +40,7 @@ func TestApplyRowsSinceKeepsUnrestrictedWindowsNil(t *testing.T) {
 	t.Parallel()
 	first := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	second, third := first.AddDate(0, 0, 1), first.AddDate(0, 0, 2)
-	rows := ApplyRows{from: first, Runs: []DeliveryRun{{RunID: 3, CreatedAt: &third}}}
+	rows := ApplyRows{from: first, Runs: []deliverydata.DeliveryRun{{RunID: 3, CreatedAt: &third}}}
 
 	part, err := rows.Since(second)
 	if err != nil {

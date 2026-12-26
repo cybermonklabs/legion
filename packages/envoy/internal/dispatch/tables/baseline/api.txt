@@ -30,7 +30,6 @@ dynamic func graphExcerptBlockTexts sites=1 writes=
 dynamic func hydrateCommentSides sites=1 writes=
 dynamic func indexedCheckBlock sites=1 writes=
 dynamic func latestIssueEventActor sites=1 writes=
-dynamic func legionBoardPopulation.describe sites=1 writes=
 dynamic func legionManagedStatusBy sites=1 writes=
 dynamic func legionManagedStatusOfRow sites=1 writes=
 dynamic func lensChildrenBatch sites=2 writes=
@@ -60,7 +59,6 @@ dynamic func queryOwnerComments sites=1 writes=
 dynamic func queryProjectControllerMatch sites=1 writes=
 dynamic func querySources sites=1 writes=
 dynamic func queueApprovalFacts sites=2 writes=
-dynamic func queueApprovalGates sites=1 writes=
 dynamic func queueArtifactDetails sites=1 writes=
 dynamic func queueArtifactHeads sites=1 writes=
 dynamic func queueAskRewrites sites=1 writes=
@@ -84,7 +82,6 @@ dynamic func readIssuePriorityStanding sites=1 writes=
 dynamic func readIssueRows sites=1 writes=
 dynamic func readItemBlockRows sites=1 writes=
 dynamic func readLenses sites=1 writes=
-dynamic func readOnSavepoint sites=3 writes=
 dynamic func readParentApprovalBasis sites=1 writes=
 dynamic func readPremortemSource sites=1 writes=
 dynamic func readTransitionAsk sites=1 writes=
@@ -132,7 +129,6 @@ dynamic func server.eventSeesUnknownReplySource sites=1 writes=
 dynamic func server.getCIVerification sites=1 writes=
 dynamic func server.getProjectDocumentSummary sites=1 writes=
 dynamic func server.goingCandidateRead sites=1 writes=
-dynamic func server.goingGrantCallerChecked sites=1 writes=
 dynamic func server.goingRosterTold sites=1 writes=
 dynamic func server.goingTokenCaller sites=1 writes=
 dynamic func server.hiddenFromCaller sites=1 writes=
@@ -251,7 +247,7 @@ dynamic func widenAfterRollback sites=1 writes=
 dynamic func writeDesignGates sites=1 writes=
 dynamic func writeInboxThreadMarks sites=1 writes=
 dynamic func writeIssueClaim sites=1 writes=
-import package . sites=219 writes=
+import package . sites=208 writes=
 owner decl advanceSuggestionCursor sites=1 writes=suggestion_outcome_cursor,write_suggestions
 owner decl clearMarkHookStatement sites=1 writes=artifact_deletions
 owner decl deleteMarkHookStatement sites=1 writes=artifact_deletions
@@ -278,7 +274,6 @@ owner decl storeRouteRosterQuery sites=1 writes=route_roster
 owner func MergeBotTeller.Tell sites=1 writes=merge_bot_tells
 owner func appendGoingEvent sites=1 writes=going_events
 owner func artifactRemovalClears sites=11 writes=artifact_version_forms,artifact_versions,doc_checkpoints,doc_compaction_owed,doc_snapshots,doc_updates,document_search,embedding_window_states,embeddings,search_term_queue,user_threads
-owner func bindRequestKeyRecovery sites=1 writes=request_keys
 owner func checkStatesSettler.dropRefused sites=1 writes=check_states_owed
 owner func checkStatesSettler.publish sites=7 writes=check_state_serials,check_state_sets,check_states,check_states_owed
 owner func checkStatesSettler.recordLegacyCIExpiry sites=1 writes=pull_request_heads
@@ -301,7 +296,6 @@ owner func queueLatestEventDeliveryIntent sites=1 writes=delivery_intents
 owner func queueMentionAttempt sites=1 writes=comment_deliveries
 owner func queueOutageEffect sites=1 writes=core_outage_effects
 owner func queueOwnReplyDismissal sites=1 writes=user_threads
-owner func queueRequestKeyRecovery sites=1 writes=request_keys
 owner func queueStatusChangeStep sites=1 writes=request_key_steps,request_keys
 owner func queueWriteID sites=1 writes=event_write_ids
 owner func recordOrphanedCommentAnchor sites=1 writes=comments
@@ -316,14 +310,13 @@ owner func server.applyAskRewrite sites=1 writes=ask_rewrites
 owner func server.applyAskRewriteRefine sites=1 writes=ask_rewrites
 owner func server.assignSessionMove sites=1 writes=session_moves
 owner func server.cancelGoingRun sites=1 writes=going_requests
-owner func server.claimRequestKey sites=4 writes=request_keys
+owner func server.claimRequestKey sites=2 writes=request_keys
 owner func server.claimSideQuestion sites=1 writes=definitions
 owner func server.clearDeletedPostBody sites=3 writes=comments,messages
 owner func server.commentActionAs sites=3 writes=artifact_versions,comments
 owner func server.commitMessageRetryIntent sites=1 writes=delivery_intents
 owner func server.consumeSessionMove sites=1 writes=session_moves
 owner func server.createAgentTokenFrom sites=4 writes=agent_read_tokens,agent_tokens
-owner func server.createDefinition sites=1 writes=definitions
 owner func server.createIssueFrom sites=4 writes=artifacts,issue_external_links,issues,projects
 owner func server.createProjectFrom sites=2 writes=project_rank_orders,projects
 owner func server.createSessionMove sites=2 writes=session_moves
@@ -346,7 +339,6 @@ owner func server.insertSearchRecord sites=1 writes=search_records
 owner func server.insertSessionReply sites=1 writes=messages
 owner func server.keepDecisionHeading sites=1 writes=decision_keeps
 owner func server.keepDecisionNode sites=1 writes=decision_keeps
-owner func server.keepGoingReview sites=1 writes=going_plans
 owner func server.lookUpPersonalToken sites=2 writes=agent_read_tokens,agent_tokens
 owner func server.markInboxReadAgentReplies sites=2 writes=user_agent_reply_read
 owner func server.markInboxReadThreads sites=1 writes=user_threads
@@ -611,7 +603,6 @@ place decl touchedSuggestionRules sites=1 writes=
 place decl touchedSuggestions sites=1 writes=
 place decl unlinkedArtifactRead sites=1 writes=
 place decl userAgentStatesQuery sites=1 writes=
-place decl verificationDocumentOfReadQuery sites=1 writes=
 place decl versionOfTextStatement sites=1 writes=
 place func AgentListener.call sites=1 writes=
 place func AgentListener.goingRunStopped sites=1 writes=
@@ -642,7 +633,6 @@ place func assertNoWaitPath sites=1 writes=
 place func attachItemAuthors sites=1 writes=
 place func attachTreeIssues sites=1 writes=
 place func beginBounded sites=1 writes=
-place func bindRequestKeyRecovery sites=1 writes=request_keys
 place func boundIssueReadAtCut sites=1 writes=
 place func buildSearchKeywordLegs sites=2 writes=
 place func checkInboxDismissAgentRoots sites=1 writes=
@@ -655,7 +645,6 @@ place func checkStatesSettler.publish sites=7 writes=check_state_serials,check_s
 place func checkStatesSettler.readBacklog sites=2 writes=
 place func checkStatesSettler.recordLegacyCIExpiry sites=1 writes=pull_request_heads
 place func checkStatesSettler.settleRound sites=2 writes=check_states_owed
-place func checkStatesSettler.subjectsOf sites=1 writes=
 place func ciPassesWithin sites=1 writes=
 place func claimedCommentDelivery.take sites=1 writes=comment_deliveries
 place func claimingSession sites=1 writes=
@@ -676,7 +665,6 @@ place func documentAtAddress sites=1 writes=
 place func dueMarksOf sites=1 writes=
 place func duplicateKeyLexemes sites=1 writes=
 place func eachGoingRun sites=1 writes=
-place func endEmbeddingProjectKeysFilledRead sites=3 writes=
 place func eventLogGapsAbove sites=1 writes=
 place func eventSubscriptionCheck sites=1 writes=
 place func farEndUnseen sites=2 writes=
@@ -819,7 +807,6 @@ place func queueOutageEffect sites=1 writes=core_outage_effects
 place func queueOwnAgentReplyRootLock sites=1 writes=
 place func queueOwnReplyDismissal sites=1 writes=user_threads
 place func queueReplyParentMessageLock sites=1 writes=
-place func queueRequestKeyRecovery sites=1 writes=request_keys
 place func queueRequirementStates sites=1 writes=
 place func queueServingBlockCounts sites=1 writes=
 place func queueStatusChangeStep sites=1 writes=request_key_steps,request_keys
@@ -830,7 +817,7 @@ place func readAskRewrites sites=1 writes=
 place func readAskSeen sites=1 writes=
 place func readBM25 sites=1 writes=
 place func readBM25As sites=1 writes=
-place func readBM25Broadened sites=3 writes=
+place func readBM25Broadened sites=1 writes=
 place func readChildStatusScope sites=1 writes=
 place func readCommentThreadFollowers sites=3 writes=
 place func readCreateParent sites=1 writes=
@@ -853,7 +840,6 @@ place func readLenses sites=1 writes=
 place func readNearCopyCheck sites=1 writes=
 place func readNewComment sites=2 writes=
 place func readNewestDesignReview sites=1 writes=
-place func readOnSavepoint sites=3 writes=
 place func readOutageEffect sites=1 writes=
 place func readOutageItem sites=1 writes=
 place func readParentApprovalBasis sites=2 writes=
@@ -942,7 +928,7 @@ place func server.canReplayShortCard sites=3 writes=
 place func server.cancelGoingRun sites=1 writes=going_requests
 place func server.checkDefinitionAccess sites=1 writes=
 place func server.claimCommentDeliveryAttempt sites=2 writes=
-place func server.claimRequestKey sites=4 writes=request_keys
+place func server.claimRequestKey sites=2 writes=request_keys
 place func server.claimSideQuestion sites=1 writes=definitions
 place func server.claimWrite sites=1 writes=
 place func server.clearDeletedPostBody sites=4 writes=comments,messages
@@ -957,7 +943,6 @@ place func server.configuredNewIssue sites=1 writes=
 place func server.consumeSessionMove sites=3 writes=session_moves
 place func server.coveredRepositories sites=1 writes=
 place func server.createAgentTokenFrom sites=5 writes=agent_read_tokens,agent_tokens
-place func server.createDefinition sites=1 writes=definitions
 place func server.createIssueFrom sites=6 writes=artifacts,issue_external_links,issues,projects
 place func server.createProjectFrom sites=3 writes=project_rank_orders,projects
 place func server.createSessionMove sites=2 writes=session_moves
@@ -982,7 +967,7 @@ place func server.documentDeleteCount sites=1 writes=
 place func server.documentRefKey sites=2 writes=
 place func server.editCommentAs sites=2 writes=comment_mentions,comments
 place func server.editMessageAs sites=1 writes=messages
-place func server.embeddingProjectKeysFilled sites=3 writes=
+place func server.embeddingProjectKeysFilled sites=2 writes=
 place func server.eventLogUnbrokenThrough sites=1 writes=
 place func server.eventSeesUnknownReplySource sites=2 writes=
 place func server.finishDefinition sites=1 writes=definitions
@@ -990,7 +975,6 @@ place func server.firstToWarn sites=1 writes=delivery_run_warnings
 place func server.getArchitectureSource sites=1 writes=
 place func server.getArchitectureTree sites=1 writes=
 place func server.getCIVerification sites=1 writes=
-place func server.getDeliveryRun sites=1 writes=
 place func server.getDocumentRead sites=1 writes=
 place func server.getGitHubAuthority sites=3 writes=
 place func server.getGitHubSnippet sites=1 writes=
@@ -1008,7 +992,6 @@ place func server.getProjectPrivacyState sites=1 writes=
 place func server.getProjectRepositories sites=1 writes=
 place func server.getUserState sites=1 writes=
 place func server.goingCandidateRead sites=1 writes=
-place func server.goingGrantCallerChecked sites=2 writes=
 place func server.goingPageArguments sites=1 writes=
 place func server.goingRosterTold sites=1 writes=
 place func server.goingRunResults sites=1 writes=
@@ -1032,7 +1015,6 @@ place func server.issueRootMessages sites=1 writes=
 place func server.issueSpecDocument sites=1 writes=
 place func server.keepDecisionHeading sites=1 writes=decision_keeps
 place func server.keepDecisionNode sites=1 writes=decision_keeps
-place func server.keepGoingReview sites=1 writes=going_plans
 place func server.keptMentionReplier sites=1 writes=
 place func server.keptMessageReplier sites=1 writes=
 place func server.knownSessionsOf sites=1 writes=
@@ -1231,7 +1213,6 @@ place func server.resolveSuggestionProject sites=2 writes=
 place func server.respondWithExistingExternalIssue sites=1 writes=
 place func server.resumeDefinition sites=1 writes=
 place func server.resumeStoppedDefinitions sites=1 writes=
-place func server.resumedStatusChange sites=1 writes=
 place func server.retiredBuild sites=1 writes=
 place func server.retryCommentMention sites=1 writes=
 place func server.revokeAgentTokenOf sites=1 writes=agent_read_tokens,agent_tokens
@@ -1331,7 +1312,7 @@ place func sweepSearchTermQueue sites=1 writes=search_term_queue
 place func tallyCollaboratorEvents sites=1 writes=
 place func testHookFanout.acknowledge sites=1 writes=
 place func testHookFanout.call sites=1 writes=
-place func testHookFanout.dial sites=2 writes=
+place func testHookFanout.dial sites=1 writes=
 place func testHookFanout.heldKeys sites=1 writes=
 place func threadRootDelivery sites=1 writes=
 place func threadRootOf sites=1 writes=

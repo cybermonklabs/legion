@@ -7,7 +7,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,28 +19,28 @@ type gateOpenHeads struct {
 	number int
 }
 
-func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []deliverydata.AttributedHead) ([]deliverydata.AttributedHead, error) {
 	var broadOpen []int
 	for _, h := range broad {
 		if h.Open && strings.EqualFold(h.RowRepo(), g.repo) {
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
-	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
+	return deliverystore.ReadMergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, broadOpen, g.number)
 }
 
-func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broad []deliverydata.AttributedHead) ([]deliverydata.AttributedHead, error) {
 	claimed, err := g.forIssue(ctx, s, issue, broad)
 	if err != nil {
 		return nil, err
 	}
-	broad = slices.DeleteFunc(broad, func(h delivery.AttributedHead) bool {
+	broad = slices.DeleteFunc(broad, func(h deliverydata.AttributedHead) bool {
 		return h.Open && strings.EqualFold(h.RowRepo(), g.repo)
 	})
 	return append(broad, claimed...), nil
 }
 
-func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
+func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]deliverydata.AttributedHead, error) {
 	if c.headGeneration != c.fills.generation {
 		c.clearHeadComparisons()
 	}
@@ -82,7 +83,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	if scope == "" {
 		heads = slices.Clone(heads)
 	}
-	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool {
+	heads = slices.DeleteFunc(heads, func(head deliverydata.AttributedHead) bool {
 		return !slices.Contains(c.appliesTo(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
 	})
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
@@ -92,7 +93,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
-	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
+	open := slices.ContainsFunc(heads, func(head deliverydata.AttributedHead) bool { return head.Open })
 	ordered := open || c.mergedInOrder(ctx, heads)
 	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	if len(bases) == 0 {
@@ -118,16 +119,16 @@ func comparisonKeyFor(check displaymodel.CheckBlock, scope string) comparisonKey
 	return key
 }
 
-func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.AttributedHead) bool {
-	rows := make([]delivery.MergeTime, len(heads))
+func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []deliverydata.AttributedHead) bool {
+	rows := make([]deliverydata.MergeTime, len(heads))
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
 	return c.server.fillMergeTimes(ctx, c.fills, rows)
 }
 
-func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {
-	var own []delivery.AttributedHead
+func repositoryHeads(heads []deliverydata.AttributedHead, repo string) []deliverydata.AttributedHead {
+	var own []deliverydata.AttributedHead
 	for _, head := range heads {
 		if strings.EqualFold(head.Repo, repo) {
 			own = append(own, head)
@@ -136,7 +137,7 @@ func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.At
 	return own
 }
 
-func newestMergedHead(heads []delivery.AttributedHead) int {
+func newestMergedHead(heads []deliverydata.AttributedHead) int {
 	newest := -1
 	for index, head := range heads {
 		if !head.Open && (newest < 0 || head.MergeRank < heads[newest].MergeRank) {
@@ -146,7 +147,7 @@ func newestMergedHead(heads []delivery.AttributedHead) int {
 	return newest
 }
 
-func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []headSubject) {
+func pullRequestBases(heads []deliverydata.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []headSubject) {
 	bases := make([]model.CheckBasis, 0, len(heads))
 	var subjects []headSubject
 	for _, head := range heads {
@@ -164,7 +165,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 	return bases, subjects
 }
 
-func headBasis(head delivery.AttributedHead, issueRepo *string) model.CheckBasis {
+func headBasis(head deliverydata.AttributedHead, issueRepo *string) model.CheckBasis {
 	number := head.Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Commit: head.HeadSHA, PullRequest: &number, Merged: !head.Open}
 	switch {

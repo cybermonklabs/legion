@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -593,7 +593,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 		agents = `array(select row(a.*) from agent_rows a
 				where a.root_id = any(` + pageRoots + `)
 				order by array_position(` + pageRoots + `, a.root_id))`
-		titles = `array(select row(titled.*) from (` + bindFragment(delivery.ResolveSessionTitlesQuery,
+		titles = `array(select row(titled.*) from (` + bindFragment(deliverystore.SessionTitles.SQL(),
 			`array(select distinct a.session_id from agent_rows a where a.root_id = any(`+pageRoots+`))`) + `) titled)`
 	}
 	return []string{

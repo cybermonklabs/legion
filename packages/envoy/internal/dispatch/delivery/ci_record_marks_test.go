@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -518,7 +520,7 @@ func TestAWatchOnlyReplicaDoesNotBlockAKeyedReplicaFromDelivery(t *testing.T) {
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.url}, bus.WithName(name))
 	}, keyed.Pool, deliveryTestIntakeLeases(t, keyed.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil,
-		NewAttributor(), nil, nil, nil)
+		NewAttributor(), nil, nil, nil, WithCheckDebt(checkstore.Debt{}))
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes with the App key: %v", err)
@@ -616,5 +618,345 @@ func TestARecordWriteWhoseAnswerIsLostAfterItLandedIsWrittenOnce(t *testing.T) {
 	}
 	if writes != 1 {
 		t.Fatalf("the record of acme/tools#%d was written %d times, want once: the write made again after the one whose answer was lost replaced it", watchedPull, writes)
+	}
+}
+
+func TestTheRecordWatchWriteRollsBackExpiryAndDebtTogether(t *testing.T) {
+	t.Parallel()
+	for _, failure := range []struct {
+		name, constraint, wantError string
+	}{
+		{"debt", `
+			create function reject_watch_debt_after_expiry() returns trigger language plpgsql as $$
+			begin
+				if not exists (select from pull_request_heads
+					where repo = 'acme/tools' and number = 70 and ci_record_expires_at is not null) then
+					raise exception 'debt preceded expiry';
+				end if;
+				raise exception 'debt refused after expiry';
+			end $$;
+			create trigger reject_watch_debt before insert on check_states_owed
+				for each row execute function reject_watch_debt_after_expiry()`, "debt refused after expiry"},
+		{"expiry", `alter table pull_request_heads add constraint reject_watch_expiry check (ci_record_expires_at is null) not valid`, "reject_watch_expiry"},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedMarksIssues(t, ctx, pool)
+			storeMarksHead(t, ctx, pool, marksRepo, watchedPull, watchH1, "open", marksIssue)
+			linkPullRequest(t, ctx, pool, marksLinked, marksRepo, watchedPull)
+			clearMarks(t, ctx, pool)
+			if _, err := pool.Exec(ctx, failure.constraint); err != nil {
+				t.Fatal(err)
+			}
+			if err := deliverystore.RecordCIRecordWrite(ctx, pool, checkstore.Debt{}, marksRepo, watchedPull, watchH1, time.Now(), time.Hour, true); err == nil || !strings.Contains(err.Error(), failure.wantError) {
+				t.Fatalf("the refused %s write = %v, want %q", failure.name, err, failure.wantError)
+			}
+			requireWatchWriteRolledBack(t, ctx, pool)
+		})
+	}
+}
+
+func requireWatchWriteRolledBack(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	var expires *time.Time
+	if err := pool.QueryRow(ctx, `select ci_record_expires_at from pull_request_heads where repo = $1 and number = $2`, marksRepo, watchedPull).Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	if expires != nil {
+		t.Errorf("the failed write kept expiry %s", expires)
+	}
+	if marks := marksByIssue(t, ctx, pool); len(marks) != 0 {
+		t.Errorf("the failed write kept debt %v", marks)
+	}
+}
+
+func TestTheRecordWatchWriteCancellationRollsBackExpiryAndDebt(t *testing.T) {
+	t.Parallel()
+	for _, blocked := range []struct {
+		name, lock string
+	}{
+		{"expiry", `select 1 from pull_request_heads where repo = 'acme/tools' and number = 70 for update`},
+		{"debt", `lock table check_states_owed in share mode`},
+	} {
+		t.Run(blocked.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedMarksIssues(t, ctx, pool)
+			storeMarksHead(t, ctx, pool, marksRepo, watchedPull, watchH1, "open", marksIssue)
+			clearMarks(t, ctx, pool)
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+			if _, err := holder.Exec(ctx, blocked.lock); err != nil {
+				t.Fatal(err)
+			}
+			writing, cancel := context.WithCancel(ctx)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- deliverystore.RecordCIRecordWrite(writing, pool, checkstore.Debt{}, marksRepo, watchedPull, watchH1, time.Now(), time.Hour, true)
+			}()
+			storetest.WaitForLockWaiters(t, holder, 1)
+			cancel()
+			if err := testwait.Receive(t, "the cancelled record write", done); err == nil {
+				t.Fatal("the cancelled record write succeeded")
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			requireWatchWriteRolledBack(t, ctx, pool)
+		})
+	}
+}
+
+func TestTheRecordWatchWriteKeepsDebtAcrossConcurrentHeadChanges(t *testing.T) {
+	t.Parallel()
+	for _, change := range []struct {
+		name, repo, state, head, nextRepo, nextState, nextHead string
+		unchangedExpiry, locksExpiry                           bool
+		headFirstMarks, expiryFirstMarks                       [3]int
+	}{
+		{"head", marksRepo, "open", watchH1, marksRepo, "open", watchH2, false, true, [3]int{1, 2, 2}, [3]int{2, 1, 2}},
+		{"repository", marksRepo, "open", watchH1, "acme/moved", "open", watchH2, false, true, [3]int{1, 1, 1}, [3]int{2, 1, 2}},
+		{"stale record", marksRepo, "open", watchH2, marksRepo, "open", watchH3, false, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
+		{"unchanged expiry", marksRepo, "open", watchH1, marksRepo, "open", watchH1, true, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
+		{"parent", parentRepo, "open", watchH1, parentRepo, "open", watchH2, false, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
+		{"reopened", marksRepo, "closed", watchH1, marksRepo, "open", watchH1, false, false, [3]int{1, 2, 2}, [3]int{1, 2, 2}},
+	} {
+		for _, headFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/head_first=%t", change.name, headFirst), func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				seedMarksIssues(t, ctx, pool)
+				storeMarksHead(t, ctx, pool, change.repo, watchedPull, change.head, change.state, marksIssue)
+				if change.repo == parentRepo {
+					if _, err := pool.Exec(ctx, `update pull_request_heads set read_via = $1 where repo = $2 and number = $3`, marksRepo, parentRepo, watchedPull); err != nil {
+						t.Fatal(err)
+					}
+				}
+				linkPullRequest(t, ctx, pool, marksLinked, change.repo, watchedPull)
+				created := time.Now().UTC().Truncate(time.Microsecond)
+				priorExpiry := created.Add(2 * time.Hour)
+				if change.unchangedExpiry {
+					if _, err := pool.Exec(ctx, `update pull_request_heads set ci_record_expires_at = $1 where repo = $2 and number = $3`, priorExpiry, change.repo, watchedPull); err != nil {
+						t.Fatal(err)
+					}
+				}
+				clearMarks(t, ctx, pool)
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				var running sync.WaitGroup
+				gate, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = gate.Rollback(context.WithoutCancel(ctx)) }()
+				if _, err := gate.Exec(ctx, `lock table check_states_owed in share mode`); err != nil {
+					t.Fatal(err)
+				}
+				headPool, headPID := oneConnectionPool(t, pool)
+				headTx, err := headPool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = headTx.Rollback(context.WithoutCancel(ctx)) }()
+				headDone := make(chan error, 1)
+				startHead := func() {
+					running.Go(func() {
+						if _, err := headTx.Exec(ctx, `update pull_request_heads
+							set repo = $3, head_sha = $4, state = $5, issue_key = $6
+							where repo = $1 and number = $2`,
+							change.repo, watchedPull, change.nextRepo, change.nextHead, change.nextState, marksOther); err != nil {
+							headDone <- err
+							return
+						}
+						headDone <- headTx.Commit(ctx)
+					})
+				}
+				beforeDebt, allowDebt := make(chan struct{}), make(chan struct{})
+				releaseDebt := sync.OnceFunc(func() { close(allowDebt) })
+				defer releaseDebt()
+				watching := store.ObserveStatements(ctx, func(statement store.RanStatement) {
+					if statement.Name == "checks.oweRecordedPullRequest" {
+						close(beforeDebt)
+						<-allowDebt
+					}
+				})
+				watchPool, watchPID := oneConnectionPool(t, pool)
+				watchTx, err := watchPool.Begin(watching)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = watchTx.Rollback(context.WithoutCancel(ctx)) }()
+				watchDone := make(chan error, 1)
+				startWatch := func() {
+					running.Go(func() {
+						if err := deliverystore.RecordCIRecordWrite(watching, watchTx, checkstore.Debt{}, marksRepo, watchedPull, watchH1, created, time.Hour, true); err != nil {
+							watchDone <- err
+							return
+						}
+						watchDone <- watchTx.Commit(watching)
+					})
+				}
+				debtBoundary := func() {
+					t.Helper()
+					testwait.UntilBeforeAnswer(t, "the record write to reach debt marking", "the record write", watchDone, func() (bool, bool) {
+						select {
+						case <-beforeDebt:
+							return true, true
+						default:
+							return false, false
+						}
+					})
+				}
+				defer func() {
+					cancel()
+					releaseDebt()
+					_ = gate.Rollback(context.WithoutCancel(ctx))
+					testwait.Returns(t, "the concurrent head and record writes to stop", running.Wait)
+				}()
+				database := &store.Store{Pool: pool}
+				if headFirst {
+					startHead()
+					if err, early := storetest.WaitForQueuedBehind(t, gate, headPID, headDone); early {
+						t.Fatalf("the head update answered before its trigger waited for the debt gate: %v", err)
+					}
+					startWatch()
+					if change.locksExpiry {
+						testwait.Until(t, "expiry to wait for the concurrent head update", func() (bool, bool) {
+							select {
+							case <-beforeDebt:
+								t.Fatal("the record write reached debt before waiting for the head update")
+							case err := <-watchDone:
+								t.Fatalf("the record write answered before waiting for the head update: %v", err)
+							default:
+							}
+							queued, err := storetest.QueuedBehindBackend(ctx, database, headPID, watchPID)
+							if err != nil {
+								t.Fatal(err)
+							}
+							return queued, queued
+						})
+					} else {
+						debtBoundary()
+					}
+					if err := gate.Commit(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := testwait.Receive(t, "the concurrent head update", headDone); err != nil {
+						t.Fatal(err)
+					}
+					debtBoundary()
+					releaseDebt()
+				} else {
+					startWatch()
+					debtBoundary()
+					startHead()
+					blocker := testwait.Until(t, "the concurrent head update to wait on expiry or its debt trigger", func() (string, bool) {
+						select {
+						case err := <-headDone:
+							t.Fatalf("the head update answered before taking its expected lock: %v", err)
+						default:
+						}
+						if queued, err := storetest.QueuedBehindBackend(ctx, database, watchPID, headPID); err != nil {
+							t.Fatal(err)
+						} else if queued {
+							return "expiry", true
+						}
+						if queued, err := storetest.QueuedBehind(ctx, gate, headPID); err != nil {
+							t.Fatal(err)
+						} else if queued {
+							return "debt trigger", true
+						}
+						return "", false
+					})
+					if change.locksExpiry {
+						if blocker != "expiry" {
+							t.Fatalf("the head update waits on %s, want the expiry's head-row lock", blocker)
+						}
+						releaseDebt()
+						if _, early := storetest.WaitForQueuedBehind(t, gate, watchPID, watchDone); early {
+							t.Fatal("the record write answered before debt waited on the gate")
+						}
+						if err := gate.Commit(ctx); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						if blocker != "debt trigger" {
+							t.Fatalf("an unchanged or nonmatching expiry held the head row: %s", blocker)
+						}
+						if err := gate.Commit(ctx); err != nil {
+							t.Fatal(err)
+						}
+						if err := testwait.Receive(t, "the head update between expiry and debt", headDone); err != nil {
+							t.Fatal(err)
+						}
+						releaseDebt()
+					}
+				}
+				if err := testwait.Receive(t, "the record write and its commit", watchDone); err != nil {
+					t.Fatal(err)
+				}
+				if !headFirst && change.locksExpiry {
+					if err := testwait.Receive(t, "the head update after the expiry transaction committed", headDone); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var expires *time.Time
+				if err := pool.QueryRow(ctx, `select ci_record_expires_at from pull_request_heads where number = $1`, watchedPull).Scan(&expires); err != nil {
+					t.Fatal(err)
+				}
+				if change.unchangedExpiry {
+					if expires == nil || !expires.Equal(priorExpiry) {
+						t.Errorf("the unchanged expiry = %v, want %s", expires, priorExpiry)
+					}
+				} else if expires != nil {
+					t.Errorf("the moved, stale, parent or reopened head kept expiry %s", expires)
+				}
+				marks := marksByIssue(t, ctx, pool)
+				want := change.expiryFirstMarks
+				if headFirst {
+					want = change.headFirstMarks
+				}
+				if got := [3]int{marks[marksIssue], marks[marksOther], marks[marksLinked]}; got != want {
+					t.Fatalf("former, new and linked holder debt = %v, want %v (all marks %v)", got, want, marks)
+				}
+			})
+		}
+	}
+}
+
+func TestTheRecordWatchWriteRequiresChecksDebt(t *testing.T) {
+	t.Parallel()
+	for _, owe := range []bool{true, false} {
+		t.Run(fmt.Sprintf("owe=%t", owe), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedMarksIssues(t, ctx, pool)
+			storeMarksHead(t, ctx, pool, marksRepo, watchedPull, watchH1, "open", marksIssue)
+			clearMarks(t, ctx, pool)
+			if err := deliverystore.RecordCIRecordWrite(ctx, pool, nil, marksRepo, watchedPull, watchH1, time.Now(), time.Hour, owe); !errors.Is(err, deliverystore.ErrCheckDebtNotConfigured) {
+				t.Fatalf("record write with no checks capability (owe=%t) = %v", owe, err)
+			}
+			requireWatchWriteRolledBack(t, ctx, pool)
+		})
+	}
+}
+
+func TestStartIntakesRequiresChecksDebt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	connect := func(string) (*bus.Client, error) {
+		t.Fatal("connect ran without checks debt capability")
+		return nil, nil
+	}
+	if _, err := StartIntakes(ctx, connect, pool, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil, nil); !errors.Is(err, deliverystore.ErrCheckDebtNotConfigured) {
+		t.Fatalf("watch-only StartIntakes with no checks capability = %v", err)
+	}
+	if _, err := StartIntakes(ctx, connect, pool, IntakeLeases{}, newFakeGitHub(t).newTestClient(), nil, nil, nil, NewAttributor(), nil, nil, nil); !errors.Is(err, deliverystore.ErrCheckDebtNotConfigured) {
+		t.Fatalf("keyed StartIntakes with no checks capability = %v", err)
 	}
 }

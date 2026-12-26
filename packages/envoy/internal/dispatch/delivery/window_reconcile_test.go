@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -586,7 +587,7 @@ func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	}
 }
 
-func windowFactsOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
+func windowFactsOf(t *testing.T, r *WindowReconcile, n int) deliverydata.WindowPullRequest {
 	t.Helper()
 	got, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
 	if err != nil {
@@ -598,7 +599,7 @@ func windowFactsOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 		}
 	}
 	t.Fatalf("ReadWindow answered no #%d: %+v", n, got)
-	return WindowPullRequest{}
+	return deliverydata.WindowPullRequest{}
 }
 
 func factsRow(t *testing.T, r *WindowReconcile, n int) string {
@@ -1373,7 +1374,7 @@ func TestARefusedReviewPageRecordsANewSubjectWithItsReviewsUnread(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+	i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 	if i < 0 || read.PullRequests[i].Head.HeadSHA != "head-7" || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
 		t.Fatalf("#7 after a refused review page = %+v, facts %q; want it at head-7 with its reviews unread", read.PullRequests, factsRow(t, r, 7))
 	}
@@ -1400,7 +1401,7 @@ func TestAnIncompleteReviewReadKeepsEveryListedSubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+		i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 		if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
 			t.Fatalf("#7 after a page of its reviews met the pass's deadline = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
 		}
@@ -1421,11 +1422,11 @@ func TestAnIncompleteReviewReadKeepsEveryListedSubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seven := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+		seven := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 		if seven < 0 || read.PullRequests[seven].Facts == nil || !slices.Contains(read.PullRequests[seven].Facts.Unread, mergewindow.UnreadReviews) {
 			t.Fatalf("#7 after GitHub refused a page of its reviews = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
 		}
-		eight := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 8 })
+		eight := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 8 })
 		if eight < 0 || read.PullRequests[eight].Facts == nil || slices.Contains(read.PullRequests[eight].Facts.Unread, mergewindow.UnreadReviews) {
 			t.Fatalf("#8, listed after #7, after a page of #7's reviews failed = %+v, facts %q; want its approval written and its reviews read", read.PullRequests, factsRow(t, r, 8))
 		}

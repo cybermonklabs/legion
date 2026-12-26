@@ -17,6 +17,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -174,8 +176,8 @@ func deliveryTimelineCompute(settings delivery.DeliverySettings, pop deliveryPop
 			ID: run.RunID, URL: run.URL, HeadSHA: run.HeadSHA, HeadAt: run.HeadCommitAt,
 			StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Conclusion: run.Conclusion,
 			Production:     deliveryProductionView(jobs, settings.Production()),
-			FailedJobs:     deliveryJobViews(delivery.FailedJobs(jobs)),
-			RootFailingJob: deliveryJobView(delivery.RootFailingJob(jobs)),
+			FailedJobs:     deliveryJobViews(deliverydata.FailedJobs(jobs)),
+			RootFailingJob: deliveryJobView(deliverydata.RootFailingJob(jobs)),
 			PRs:            shipped,
 		})
 	}
@@ -209,16 +211,16 @@ type deliveryTimelineWithMeasures struct {
 
 type deliveryPopulation struct {
 	query         url.Values
-	prs           []delivery.DeliveryPullRequest
+	prs           []deliverydata.DeliveryPullRequest
 	withWaiting   bool
-	waiting       []delivery.DeliveryPullRequest
-	applyRuns     []delivery.DeliveryRun
-	jobsByRun     map[int64][]delivery.DeliveryRunJob
-	windowRuns    []delivery.DeliveryRun
-	windowJobs    map[int64][]delivery.DeliveryRunJob
+	waiting       []deliverydata.DeliveryPullRequest
+	applyRuns     []deliverydata.DeliveryRun
+	jobsByRun     map[int64][]deliverydata.DeliveryRunJob
+	windowRuns    []deliverydata.DeliveryRun
+	windowJobs    map[int64][]deliverydata.DeliveryRunJob
 	windowShipped map[int64]int
 	deployedRepos map[string]bool
-	unownedP0     []delivery.UnownedIssue
+	unownedP0     []deliverydata.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
 	issues        map[string]deliveryIssue
@@ -253,7 +255,7 @@ func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.D
 
 func (s *server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
 	pool := s.deps.Store.Pool
-	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
+	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]deliverydata.DeliveryRunJob{}, windowJobs: map[int64][]deliverydata.DeliveryRunJob{}}
 
 	var deploys delivery.Deploys
 	independent := []func(ctx context.Context) error{
@@ -263,11 +265,11 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.unfetchable, err = delivery.CountUnfetchablePullRequests(ctx, pool)
+			pop.unfetchable, err = deliverystore.CountUnfetchablePullRequests(ctx, pool)
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, pool)
+			pop.deployedRepos, err = deliverystore.ReadDeployedRepositories(ctx, pool)
 			return err
 		},
 		func(ctx context.Context) (err error) {
@@ -277,13 +279,13 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	}
 	if withMeasures {
 		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
+			pop.unownedP0, err = deliverystore.ListUnownedP0(ctx, pool, "")
 			return err
 		})
 	}
 	if withWaiting {
 		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, from)
+			pop.waiting, err = deliverystore.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, from)
 			return err
 		})
 	}
@@ -319,7 +321,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		}
 	}
 	var err error
-	if pop.titles, err = delivery.ResolveSessionTitles(ctx, pool, sessionIDs); err != nil {
+	if pop.titles, err = deliverystore.ResolveSessionTitles(ctx, pool, sessionIDs); err != nil {
 		return deliveryPopulation{}, err
 	}
 	if pop.issues, err = s.deliveryIssueFacts(ctx, issueKeys); err != nil {
@@ -347,7 +349,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	sessionPRCounts := map[string]int{}
 	issueTitles := map[string]string{}
 	projects := map[string]bool{}
-	nameIssue := func(pr delivery.DeliveryPullRequest) {
+	nameIssue := func(pr deliverydata.DeliveryPullRequest) {
 		if pr.IssueKey == nil {
 			return
 		}
@@ -375,13 +377,13 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 		}
 	}
 
-	viewOf := func(pr delivery.DeliveryPullRequest) delivery.DeliveryPRView {
+	viewOf := func(pr deliverydata.DeliveryPullRequest) delivery.DeliveryPRView {
 		view := delivery.DeliveryPRView{
 			ID: pr.Repo + "#" + strconv.Itoa(pr.Number), Repo: pr.Repo, Number: pr.Number, Title: pr.Title, URL: pr.URL,
 			Author: pr.Author, CreatedAt: pr.CreatedAt, MergedAt: pr.MergedAt, FirstCommitAt: pr.FirstCommitAt,
 			Additions: pr.Additions, Deletions: pr.Deletions, Partial: pr.Partial, Rework: pr.Rework,
 			Issue: pr.IssueKey, Components: []string{}, Sessions: pr.Sessions,
-			DeployedStatus:    delivery.ComputeDeployedStatus(pr, settings.DeployRepo, p.deployedRepos),
+			DeployedStatus:    deliverydata.ComputeDeployedStatus(pr, settings.DeployRepo, p.deployedRepos),
 			UnfetchableReason: pr.UnfetchableReason,
 			LeadTimed:         new(pr.Deploy != nil && pr.Deploy.LeadTimed),
 		}
@@ -443,8 +445,8 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 
 func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from time.Time) deliveryPopulation {
 	narrowed := p
-	narrowed.prs = make([]delivery.DeliveryPullRequest, 0, len(p.prs))
-	var left []delivery.DeliveryPullRequest
+	narrowed.prs = make([]deliverydata.DeliveryPullRequest, 0, len(p.prs))
+	var left []deliverydata.DeliveryPullRequest
 	for _, pr := range p.prs {
 		if pr.MergedAt.Before(from) {
 			left = append(left, pr)
@@ -452,15 +454,15 @@ func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from 
 		}
 		narrowed.prs = append(narrowed.prs, pr)
 	}
-	narrowed.applyRuns, narrowed.jobsByRun = runsWhere(p.applyRuns, p.jobsByRun, func(run delivery.DeliveryRun) bool { return !run.Created().Before(from) })
-	narrowed.windowRuns, narrowed.windowJobs = runsWhere(p.windowRuns, p.windowJobs, func(run delivery.DeliveryRun) bool { return !run.StartedAt.Before(from) })
+	narrowed.applyRuns, narrowed.jobsByRun = runsWhere(p.applyRuns, p.jobsByRun, func(run deliverydata.DeliveryRun) bool { return !run.Created().Before(from) })
+	narrowed.windowRuns, narrowed.windowJobs = runsWhere(p.windowRuns, p.windowJobs, func(run deliverydata.DeliveryRun) bool { return !run.StartedAt.Before(from) })
 	if !p.withWaiting {
 		return narrowed
 	}
-	waitsAt := func(pr delivery.DeliveryPullRequest) bool {
+	waitsAt := func(pr deliverydata.DeliveryPullRequest) bool {
 		return pr.Deploy == nil || !pr.Deploy.DeployedAt.Before(from)
 	}
-	narrowed.waiting = make([]delivery.DeliveryPullRequest, 0, len(p.waiting)+len(left))
+	narrowed.waiting = make([]deliverydata.DeliveryPullRequest, 0, len(p.waiting)+len(left))
 	for _, waiting := range p.waiting {
 		if waitsAt(waiting) {
 			narrowed.waiting = append(narrowed.waiting, waiting)
@@ -474,9 +476,9 @@ func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from 
 	return narrowed
 }
 
-func runsWhere(runs []delivery.DeliveryRun, jobs map[int64][]delivery.DeliveryRunJob, keep func(delivery.DeliveryRun) bool) ([]delivery.DeliveryRun, map[int64][]delivery.DeliveryRunJob) {
-	kept := make([]delivery.DeliveryRun, 0, len(runs))
-	keptJobs := make(map[int64][]delivery.DeliveryRunJob, len(runs))
+func runsWhere(runs []deliverydata.DeliveryRun, jobs map[int64][]deliverydata.DeliveryRunJob, keep func(deliverydata.DeliveryRun) bool) ([]deliverydata.DeliveryRun, map[int64][]deliverydata.DeliveryRunJob) {
+	kept := make([]deliverydata.DeliveryRun, 0, len(runs))
+	keptJobs := make(map[int64][]deliverydata.DeliveryRunJob, len(runs))
 	for _, run := range runs {
 		if !keep(run) {
 			continue
@@ -534,7 +536,7 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	pool := s.deps.Store.Pool
-	run, err := delivery.ScanRun(pool.QueryRow(ctx, `select `+delivery.RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, settings.DeployRepo, runID))
+	run, err := deliverystore.Run(ctx, pool, settings.DeployRepo, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, r, apicode.DeployRunNotFound, "no run "+strconv.FormatInt(runID, 10)+" of "+settings.DeployRepo)
@@ -543,7 +545,7 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	jobs, err := delivery.ListRunJobs(ctx, pool, settings.DeployRepo, runID)
+	jobs, err := deliverystore.ListRunJobs(ctx, pool, settings.DeployRepo, runID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -555,7 +557,7 @@ func (s *server) getDeliveryRun(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, delivery.DeliveryRunDetailView{ID: run.RunID, URL: run.URL, Jobs: views})
 }
 
-func deliveryJobViews(jobs []delivery.DeliveryRunJob) []delivery.DeliveryRunJobView {
+func deliveryJobViews(jobs []deliverydata.DeliveryRunJob) []delivery.DeliveryRunJobView {
 	views := make([]delivery.DeliveryRunJobView, len(jobs))
 	for i, job := range jobs {
 		views[i] = delivery.DeliveryRunJobView{Name: job.Name, CompletedAt: job.CompletedAt}
@@ -563,14 +565,14 @@ func deliveryJobViews(jobs []delivery.DeliveryRunJob) []delivery.DeliveryRunJobV
 	return views
 }
 
-func deliveryJobView(job *delivery.DeliveryRunJob) *delivery.DeliveryRunJobView {
+func deliveryJobView(job *deliverydata.DeliveryRunJob) *delivery.DeliveryRunJobView {
 	if job == nil {
 		return nil
 	}
 	return &delivery.DeliveryRunJobView{Name: job.Name, CompletedAt: job.CompletedAt}
 }
 
-func deliveryProductionView(jobs []delivery.DeliveryRunJob, production delivery.Production) *delivery.DeliveryRunProductionView {
+func deliveryProductionView(jobs []deliverydata.DeliveryRunJob, production deliverydata.Production) *delivery.DeliveryRunProductionView {
 	job := production.Job(jobs)
 	if job == nil {
 		return nil
@@ -578,15 +580,15 @@ func deliveryProductionView(jobs []delivery.DeliveryRunJob, production delivery.
 	return &delivery.DeliveryRunProductionView{Conclusion: production.Conclusion(*job), CompletedAt: job.CompletedAt}
 }
 
-func (s *server) productionApplies(ctx context.Context, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, production delivery.Production) []delivery.Apply {
-	judged := delivery.ProductionApplies(runs, jobsByRun, production)
+func (s *server) productionApplies(ctx context.Context, runs []deliverydata.DeliveryRun, jobsByRun map[int64][]deliverydata.DeliveryRunJob, production deliverydata.Production) []deliverydata.Apply {
+	judged := deliverydata.ProductionApplies(runs, jobsByRun, production)
 	names := strings.Join(production.JobNames, "\x00")
 	for _, missing := range judged.Unmatched {
 		if !s.firstToWarn(ctx, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
 			continue
 		}
 		attributes := []any{"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", production.JobNames}
-		if jobs, err := delivery.ListRunJobs(ctx, s.deps.Store.Pool, missing.Run.Repo, missing.Run.RunID); err != nil {
+		if jobs, err := deliverystore.ListRunJobs(ctx, s.deps.Store.Pool, missing.Run.Repo, missing.Run.RunID); err != nil {
 			attributes = append(attributes, "job_names_seen", missing.JobNames, "job_names_read_error", err)
 		} else {
 			seen := make([]string, len(jobs))

@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -165,7 +166,7 @@ func (m *farmMeasurement) catchUp(t *testing.T) {
 	if err := advanceCursors(t.Context(), tx, feedCursors{
 		events:       head.events.position,
 		observations: observationCursor{through: head.observations.position, ahead: head.observations.position, aheadAt: run.at, stamped: run.at},
-		changes:      delivery.ChangeCursor{Seq: head.changes.position, At: head.changes.at, ReadAt: run.at},
+		changes:      deliverydata.ChangeCursor{Seq: head.changes.position, At: head.changes.at, ReadAt: run.at},
 	}, run.at); err != nil {
 		t.Fatal(err)
 	}

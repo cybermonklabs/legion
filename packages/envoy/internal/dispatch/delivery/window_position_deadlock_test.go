@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -106,11 +105,11 @@ func raceWindowEventsWithChecksCommit(t *testing.T, ctx context.Context, pool *s
 			}
 		}
 		go func() {
-			holderDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), holder, nil)
+			holderDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, legacyCheckRuns{}, mergewindow.ApprovalCheck{}, holder, nil)
 		}()
 		control <- await(ctx, want, holderDone, "the "+holder.p["kind"]+" event")
 	})
-	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, mergewindow.ApprovalCheck{}, slog.Default(), checks, nil)
+	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, legacyCheckRuns{}, mergewindow.ApprovalCheck{}, checks, nil)
 	select {
 	case err := <-control:
 		if err != nil {
@@ -168,7 +167,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 		return strings.Contains(data.SQL, "insert into merge_window_repairs")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			checksDone <- applyWindowSource(ctx, pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), checks, nil)
+			checksDone <- applyWindowSource(ctx, pool, legacyCheckRuns{}, mergewindow.ApprovalCheck{}, checks, nil)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -195,7 +194,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 			}
 		}
 	})
-	err := applyWindowSource(ctx, openPool, nil, mergewindow.ApprovalCheck{}, slog.Default(), open, nil)
+	err := applyWindowSource(ctx, openPool, legacyCheckRuns{}, mergewindow.ApprovalCheck{}, open, nil)
 	select {
 	case err := <-control:
 		if err != nil {
@@ -242,7 +241,7 @@ func TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent(t *testing.T
 		return strings.Contains(data.SQL, "insert into pull_request_window_facts")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			pullDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), pull, nil)
+			pullDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, legacyCheckRuns{}, mergewindow.ApprovalCheck{}, pull, nil)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -269,7 +268,7 @@ func TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent(t *testing.T
 			}
 		}
 	})
-	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, mergewindow.ApprovalCheck{}, slog.Default(), checks, nil)
+	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, legacyCheckRuns{}, mergewindow.ApprovalCheck{}, checks, nil)
 	select {
 	case control := <-control:
 		if control != nil {

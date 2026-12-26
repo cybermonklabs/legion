@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverydata",
     ],
 )
 
@@ -30,7 +31,7 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/cievidence",
-        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverydata",
         "//packages/envoy/internal/ordertest",
     ],
 )

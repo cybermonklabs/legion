@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -37,12 +37,12 @@ select 'issue', i.key, null, i.status, i.assignee,
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
           from (select q.number, q.state, row_number() over (order by q.number desc) as place
                   from (select h.number, h.state from pull_request_heads h
-                         where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
+                         where h.issue_key = i.key and ` + deliverystore.HeadWinsItsSpellings + `
                         union
                         select m.part[3]::int,
                                (select h.state from pull_request_heads h
                                  where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
-                                 and ` + delivery.HeadWinsItsSpellings + `)
+                                 and ` + deliverystore.HeadWinsItsSpellings + `)
                           from issue_external_links l
                           -- offset 0 keeps Postgres from inlining this lateral, which runs the pattern once per expression reading it
                           cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m

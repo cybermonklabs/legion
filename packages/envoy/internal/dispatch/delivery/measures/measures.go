@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 const day = 24 * time.Hour
@@ -25,7 +25,7 @@ type PR struct {
 	Rework        bool
 }
 
-func PROf(pr delivery.DeliveryPullRequest) PR {
+func PROf(pr deliverydata.DeliveryPullRequest) PR {
 	measured := PR{
 		ID: pr.Repo + "#" + strconv.Itoa(pr.Number), CreatedAt: *pr.CreatedAt, MergedAt: *pr.MergedAt,
 		FirstCommitAt: pr.FirstCommitAt, Rework: pr.Rework,
@@ -40,7 +40,7 @@ func PROf(pr delivery.DeliveryPullRequest) PR {
 type Run struct {
 	ID                int64
 	StartedAt         time.Time
-	Conclusion        *delivery.DeliveryRunConclusion
+	Conclusion        *deliverydata.DeliveryRunConclusion
 	ReachedProduction bool
 	ShippedPRs        int
 }

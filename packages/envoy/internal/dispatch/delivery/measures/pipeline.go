@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 const ShownDayCount = 7
@@ -220,7 +221,7 @@ func elapsedMinutes(start, end *time.Time) *float64 {
 	return new(minutesBetween(*start, *end))
 }
 
-func PRChecksDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob) []DayPart {
+func PRChecksDay(day time.Time, runs []deliverydata.DeliveryRun, jobsByRun map[int64][]deliverydata.DeliveryRunJob) []DayPart {
 	runSamples := make([]sample, 0, len(runs))
 	jobSamples := map[string][]sample{}
 	for _, run := range runs {
@@ -285,8 +286,8 @@ func FoldSlowestJobs(parts []DayPart, days []string, minResults int) []JobTiming
 	return slowest
 }
 
-func prChecksParts(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, days []string) []DayPart {
-	midnights, byDay := onShownDays(runs, func(run delivery.DeliveryRun) time.Time { return run.StartedAt }, days)
+func prChecksParts(runs []deliverydata.DeliveryRun, jobsByRun map[int64][]deliverydata.DeliveryRunJob, days []string) []DayPart {
+	midnights, byDay := onShownDays(runs, func(run deliverydata.DeliveryRun) time.Time { return run.StartedAt }, days)
 	var parts []DayPart
 	for i, d := range midnights {
 		parts = append(parts, PRChecksDay(d, byDay[i], jobsByRun)...)
@@ -294,29 +295,29 @@ func prChecksParts(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.D
 	return parts
 }
 
-func PRChecks(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, days []string, end time.Time, rollupJob string, slowestMinResults int) (run Timing, slowest []JobTiming, failing []FailingJob) {
+func PRChecks(runs []deliverydata.DeliveryRun, jobsByRun map[int64][]deliverydata.DeliveryRunJob, days []string, end time.Time, rollupJob string, slowestMinResults int) (run Timing, slowest []JobTiming, failing []FailingJob) {
 	parts := prChecksParts(runs, jobsByRun, days)
 	ranked := FoldSlowestJobs(parts, days, slowestMinResults)
 	return timingByDay(parts, days, FoldTiming), ranked[:min(len(ranked), SlowestJobs)], FailingJobs(runs, jobsByRun, end, rollupJob)
 }
 
-func FailingJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, end time.Time, rollupJob string) []FailingJob {
+func FailingJobs(runs []deliverydata.DeliveryRun, jobsByRun map[int64][]deliverydata.DeliveryRunJob, end time.Time, rollupJob string) []FailingJob {
 	horizon := end.Add(-FailingWindow)
-	var recent []delivery.DeliveryRun
+	var recent []deliverydata.DeliveryRun
 	for _, run := range runs {
 		outcome, ok := OutcomeOf(run.Conclusion)
 		if ok && outcome.timed() && run.CompletedAt != nil && !run.CompletedAt.Before(horizon) && !run.CompletedAt.After(end) {
 			recent = append(recent, run)
 		}
 	}
-	slices.SortFunc(recent, func(a, b delivery.DeliveryRun) int {
+	slices.SortFunc(recent, func(a, b deliverydata.DeliveryRun) int {
 		return cmp.Or(a.CompletedAt.Compare(*b.CompletedAt), cmp.Compare(a.RunID, b.RunID))
 	})
 	tallies := map[string]*FailingJob{}
 	for _, run := range recent {
 		for _, job := range jobsByRun[run.RunID] {
 			outcome, ok := OutcomeOf(job.Conclusion)
-			if !ok || !outcome.timed() || (rollupJob != "" && job.Name == rollupJob) || delivery.IsSummaryOrGuardJob(job.Name) {
+			if !ok || !outcome.timed() || (rollupJob != "" && job.Name == rollupJob) || deliverydata.IsSummaryOrGuardJob(job.Name) {
 				continue
 			}
 			tally, seen := tallies[job.Name]
@@ -351,7 +352,7 @@ type DeployJobCardID string
 
 type DeployJobCard struct {
 	CardID DeployJobCardID
-	delivery.Production
+	deliverydata.Production
 }
 
 const (
@@ -370,7 +371,7 @@ func DeployCards(settings delivery.DeliverySettings) []DeployJobCard {
 		{CardStagingApply, settings.StagingApplyJobName},
 	} {
 		if optional.name != nil {
-			cards = append(cards, DeployJobCard{CardID: optional.cardID, Production: delivery.Production{JobNames: []string{*optional.name}}})
+			cards = append(cards, DeployJobCard{CardID: optional.cardID, Production: deliverydata.Production{JobNames: []string{*optional.name}}})
 		}
 	}
 	return cards
@@ -384,7 +385,7 @@ func DeployCardJobNames(cards []DeployJobCard) []string {
 	return names
 }
 
-func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, cards []DeployJobCard) map[DeployJobCardID][]DayPart {
+func DeployJobsDay(day time.Time, runs []deliverydata.DeliveryRun, jobsByRun map[int64][]deliverydata.DeliveryRunJob, cards []DeployJobCard) map[DeployJobCardID][]DayPart {
 	samples := make([][]sample, len(cards))
 	cardOf := map[string]int{}
 	for i, card := range cards {
@@ -394,7 +395,7 @@ func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int
 			}
 		}
 	}
-	cardJobs := make([][]delivery.DeliveryRunJob, len(cards))
+	cardJobs := make([][]deliverydata.DeliveryRunJob, len(cards))
 	for _, run := range runs {
 		for i := range cardJobs {
 			cardJobs[i] = cardJobs[i][:0]
@@ -427,8 +428,8 @@ func DeployJobsDay(day time.Time, runs []delivery.DeliveryRun, jobsByRun map[int
 	return parts
 }
 
-func DeployJobs(runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, cards []DeployJobCard, days []string) map[DeployJobCardID]DeployJobTiming {
-	midnights, byDay := onShownDays(runs, func(run delivery.DeliveryRun) time.Time { return run.StartedAt }, days)
+func DeployJobs(runs []deliverydata.DeliveryRun, jobsByRun map[int64][]deliverydata.DeliveryRunJob, cards []DeployJobCard, days []string) map[DeployJobCardID]DeployJobTiming {
+	midnights, byDay := onShownDays(runs, func(run deliverydata.DeliveryRun) time.Time { return run.StartedAt }, days)
 	parts := make(map[DeployJobCardID][]DayPart, len(cards))
 	for i, d := range midnights {
 		for card, cardParts := range DeployJobsDay(d, byDay[i], jobsByRun, cards) {

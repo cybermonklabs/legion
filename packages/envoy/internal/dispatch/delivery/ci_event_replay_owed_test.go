@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 // A CI message a build parked, because it had no handler of its kind, marks owed the check states
@@ -25,7 +26,7 @@ func TestAReplayedCIMessageMarksTheIssueAtItsHeadOwed(t *testing.T) {
 	readAt := time.Now()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "octo-org/octo-repo", Number: 43, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/octo-org/octo-repo/pull/43", EventAt: &readAt, CheckedAt: &readAt,
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)

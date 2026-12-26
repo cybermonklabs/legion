@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -25,10 +27,10 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 	started := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
 	earlier := started.Add(-time.Minute)
 	done := started.Add(10 * time.Minute)
-	failure, skipped := DeliveryJobConclusionFailure, DeliveryJobConclusionSkipped
+	failure, skipped := deliverydata.DeliveryJobConclusionFailure, deliverydata.DeliveryJobConclusionSkipped
 	runs := []int64{810, 811}
-	listed := map[string]DeliveryRunJob{}
-	for _, job := range []DeliveryRunJob{
+	listed := map[string]deliverydata.DeliveryRunJob{}
+	for _, job := range []deliverydata.DeliveryRunJob{
 		{Name: "test / unit", StartedAt: &started, CompletedAt: &done, Conclusion: &failure},
 		{Name: "notify-slack", Conclusion: &skipped},
 		{Name: "deploy", StartedAt: &started, CompletedAt: &done, Conclusion: &failure},
@@ -40,7 +42,7 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 	listing := []string{"test / unit", "notify-slack", "deploy", "setup", "build"}
 	write := func(runID int64, names []string) {
 		t.Helper()
-		jobs := make([]DeliveryRunJob, len(names))
+		jobs := make([]deliverydata.DeliveryRunJob, len(names))
 		for i, name := range names {
 			jobs[i] = listed[name]
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", runID
@@ -49,16 +51,16 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 			t.Fatalf("write run %d's jobs %v: %v", runID, names, err)
 		}
 	}
-	listedRuns := make([]DeliveryRun, len(runs))
+	listedRuns := make([]deliverydata.DeliveryRun, len(runs))
 	for i, id := range runs {
-		listedRuns[i] = changeTestRun(id, DeliveryRunKindDeploy, earlier, earlier)
+		listedRuns[i] = changeTestRun(id, deliverydata.DeliveryRunKindDeploy, earlier, earlier)
 		if err := UpsertRun(ctx, pool, listedRuns[i]); err != nil {
 			t.Fatalf("UpsertRun %d: %v", id, err)
 		}
 		write(id, listing)
 	}
 	want := []string{"setup", "build", "deploy", "test / unit", "notify-slack"}
-	names := func(jobs []DeliveryRunJob) []string {
+	names := func(jobs []deliverydata.DeliveryRunJob) []string {
 		out := make([]string, len(jobs))
 		for i, job := range jobs {
 			out[i] = job.Name
@@ -71,7 +73,7 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 		for i, planned := range pools {
 			plan := storetest.Plans[i]
 			for _, id := range runs {
-				jobs, err := ListRunJobs(ctx, planned, "acme/widgets", id)
+				jobs, err := deliverystore.ListRunJobs(ctx, planned, "acme/widgets", id)
 				if err != nil {
 					t.Fatalf("ListRunJobs %d: %v", id, err)
 				}
@@ -79,20 +81,20 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 					t.Errorf("%s, ListRunJobs(%d) under a %s = %q, want %q", when, id, plan, got, want)
 				}
 			}
-			every, err := listEveryRunJobForRuns(ctx, planned, "acme/widgets", runs)
+			every, err := deliverystore.ListEveryRunJobForRuns(ctx, planned, "acme/widgets", runs)
 			if err != nil {
 				t.Fatalf("listEveryRunJobForRuns: %v", err)
 			}
-			named, err := ListRunJobsForRuns(ctx, planned, "acme/widgets", runs, []string{"test / unit", "deploy", "setup"})
+			named, err := deliverystore.ListRunJobsForRuns(ctx, planned, "acme/widgets", runs, []string{"test / unit", "deploy", "setup"})
 			if err != nil {
 				t.Fatalf("ListRunJobsForRuns: %v", err)
 			}
 			timelineNames := []string{"notify-slack", "deploy"}
-			timelineNamed, err := ListRunJobsForRuns(ctx, planned, "acme/widgets", runs, timelineNames)
+			timelineNamed, err := deliverystore.ListRunJobsForRuns(ctx, planned, "acme/widgets", runs, timelineNames)
 			if err != nil {
 				t.Fatalf("ListRunJobsForRuns: %v", err)
 			}
-			failed, err := listRunJobsFailedForRuns(ctx, planned, "acme/widgets", runs, timelineNames)
+			failed, err := deliverystore.ListRunJobsFailedForRuns(ctx, planned, "acme/widgets", runs, timelineNames)
 			if err != nil {
 				t.Fatalf("listRunJobsFailedForRuns: %v", err)
 			}
@@ -124,7 +126,7 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 	at := merged.Add(time.Hour)
 	other := changeTestPR(5, merged, "feat: gadgets")
 	other.Repo, other.URL = "acme/gadgets", "https://github.com/acme/gadgets/pull/5"
-	prs := []DeliveryPullRequest{
+	prs := []deliverydata.DeliveryPullRequest{
 		changeTestPR(7, merged, "feat: seven"), changeTestPR(12, merged, "feat: twelve"), other,
 		changeTestPR(3, merged, "feat: three"), changeTestPR(20, earlier, "feat: twenty"),
 	}
@@ -135,13 +137,13 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 	}
 	wantWindow := []string{"acme/widgets#20", "acme/gadgets#5", "acme/widgets#12", "acme/widgets#3", "acme/widgets#7"}
 	wantWaiting := []string{"acme/widgets#20", "acme/widgets#12", "acme/widgets#3", "acme/widgets#7"}
-	id := func(pr DeliveryPullRequest) string { return pr.Repo + "#" + strconv.Itoa(pr.Number) }
+	id := func(pr deliverydata.DeliveryPullRequest) string { return pr.Repo + "#" + strconv.Itoa(pr.Number) }
 	pools := plannedPools(t, pool)
 	check := func(when string) {
 		t.Helper()
 		for i, planned := range pools {
 			plan := storetest.Plans[i]
-			window, err := ListPullRequestsInWindow(ctx, planned, earlier, at)
+			window, err := deliverystore.ListPullRequestsInWindow(ctx, planned, earlier, at)
 			if err != nil {
 				t.Fatalf("ListPullRequestsInWindow: %v", err)
 			}
@@ -152,7 +154,7 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 			if !slices.Equal(got, wantWindow) {
 				t.Errorf("%s, ListPullRequestsInWindow under a %s = %q, want %q", when, plan, got, wantWindow)
 			}
-			waiting, err := ListPullRequestsWaitingAt(ctx, planned, "acme/widgets", at)
+			waiting, err := deliverystore.ListPullRequestsWaitingAt(ctx, planned, "acme/widgets", at)
 			if err != nil {
 				t.Fatalf("ListPullRequestsWaitingAt: %v", err)
 			}
@@ -179,7 +181,7 @@ func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
 	from, to := started.Add(-time.Hour), started.Add(time.Hour)
 	ids := []int64{903, 901, 902}
 	for _, id := range ids {
-		if err := UpsertRun(ctx, pool, changeTestRun(id, DeliveryRunKindDeploy, from, started)); err != nil {
+		if err := UpsertRun(ctx, pool, changeTestRun(id, deliverydata.DeliveryRunKindDeploy, from, started)); err != nil {
 			t.Fatalf("UpsertRun %d: %v", id, err)
 		}
 	}
@@ -188,7 +190,7 @@ func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
 	check := func(when string) {
 		t.Helper()
 		for i, planned := range pools {
-			runs, err := listRunsStartedIn(ctx, planned, "acme/widgets", DeliveryRunKindDeploy, "", "", from, to)
+			runs, err := deliverystore.ListRunsStartedIn(ctx, planned, "acme/widgets", deliverydata.DeliveryRunKindDeploy, "", "", from, to)
 			if err != nil {
 				t.Fatalf("listRunsStartedIn: %v", err)
 			}
@@ -202,7 +204,7 @@ func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
 		}
 	}
 	check("as written")
-	if err := UpsertRun(ctx, pool, changeTestRun(901, DeliveryRunKindDeploy, from, started)); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(901, deliverydata.DeliveryRunKindDeploy, from, started)); err != nil {
 		t.Fatalf("UpsertRun 901 again: %v", err)
 	}
 	check("after a run was written again unchanged")

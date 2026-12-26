@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -161,7 +165,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	storeForkKeyedRow(t, ctx, pool, 10, parentURL(10), "open", duplicateFork, readAt)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: parentRepo, Number: 10, HeadSHA: fmt.Sprintf("%040x", 10), HeadRef: "legion/work", BaseRef: "main", State: "open",
-		IssueKey: &duplicateParent, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		IssueKey: &duplicateParent, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 		URL: parentURL(10), EventAt: &readAt, CheckedAt: &readAt,
 	}); err != nil {
 		t.Fatalf("store (%s, 10): %v", parentRepo, err)
@@ -193,7 +197,7 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	})
 
 	var buffer lockedBuffer
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 	count, err := reconcile.moveParentPullRequests(ctx)
 	if err != nil || count != 3 {
@@ -286,7 +290,7 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	for number, sha := range map[int]string{22415: head, 19126: was19126} {
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 			Repo: parentRepo, Number: number, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-			IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+			IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 			URL: parentURL(number), ReadVia: forkRepo, EventAt: &updated, CheckedAt: &readAgo,
 		}); err != nil {
 			t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
@@ -306,7 +310,7 @@ func TestAMergedUpstreamPullRequestIsReadOnTheTimerAndCloses(t *testing.T) {
 	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#22415": mergedPull, parentRepo + "#19126": movedPull})
 
 	var buffer lockedBuffer
-	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 	passBefore := time.Now().Truncate(time.Microsecond)
 	reconcile.runOnce(ctx)
@@ -372,7 +376,7 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 		readAt := now.Add(-row.readAgo)
 		head := PullRequestHead{
 			Repo: repo, Number: row.number, HeadSHA: fmt.Sprintf("%040x", row.number), HeadRef: "legion/" + issue, BaseRef: "main",
-			State: row.state, IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+			State: row.state, IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 			URL: url, ReadVia: row.readVia, EventAt: &updated, CheckedAt: &readAt,
 		}
 		if row.state == "merged" {
@@ -394,7 +398,7 @@ func TestTheTimerReadsNoClosedAndNoFreshParentRow(t *testing.T) {
 	}
 	servePulls(t, fake, reads, pulls)
 
-	NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).WithCheckDebt(checkstore.Debt{}).runOnce(ctx)
 
 	for number := 9; number <= 12; number++ {
 		for _, repo := range []string{parentRepo, forkRepo} {
@@ -427,7 +431,7 @@ func TestAMoveThatFindsItsRowReplacedCountsNoMove(t *testing.T) {
 		mustEncode(t, w, parentPullJSON(15, "the work", "legion/work", fmt.Sprintf("%040x", 15), "open"))
 	})
 	var buffer lockedBuffer
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
 	moved, err := reconcile.moveParentPullRequests(ctx)
@@ -467,7 +471,7 @@ func TestAFailedMoveDoesNotFailTheReconcilePass(t *testing.T) {
 		parentRepo + "#95": parentPullJSON(95, "the work", "legion/work", fmt.Sprintf("%040x", 95), "open"),
 	})
 	var buffer lockedBuffer
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
 	attemptCtx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
@@ -512,7 +516,7 @@ func TestTheMoveWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatalf("clear the marks: %v", err)
 	}
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild(thisBuild)
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{}).ServesBuild(thisBuild)
 
 	moved, err := reconcile.moveParentPullRequests(ctx)
 	if err != nil || moved != 0 {
@@ -571,7 +575,7 @@ func TestAnUnstampedBuildMovesOnlyBesideUnstampedProcesses(t *testing.T) {
 			servePulls(t, fake, &parentReads{}, map[string]map[string]any{
 				parentRepo + "#96": parentPullJSON(96, "the work", "legion/work", fmt.Sprintf("%040x", 96), "open"),
 			})
-			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ServesBuild("")
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{}).ServesBuild("")
 
 			moved, err := reconcile.moveParentPullRequests(ctx)
 			if err != nil || moved != tc.wantMoved {
@@ -619,7 +623,7 @@ func TestAMergedParentRowLeftUnreadIsReadAgain(t *testing.T) {
 	}
 
 	healthy.Store(true)
-	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.runOnce(ctx)
 	row, _ = readParentRow(t, ctx, pool, parentRepo, 96)
 	if got := reads.of(parentRepo + "#96"); len(got) != 1 || got[0] != 1 {
@@ -654,7 +658,7 @@ func TestARateLimitOnTheMovesLookupEndsTheStep(t *testing.T) {
 			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
 		})
 	}
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 
 	err := reconcile.ReadParentPullRequests(ctx, time.Now())
 	if _, limited := githubapp.AsRateLimit(err); !limited {
@@ -682,7 +686,7 @@ func TestTheMoveTakesASuspendedParentAsNotInstalled(t *testing.T) {
 		parentRepo + "#97": parentPullJSON(97, "the work", "legion/work", fmt.Sprintf("%040x", 97), "open"),
 	})
 
-	moved, err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).moveParentPullRequests(ctx)
+	moved, err := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{}).moveParentPullRequests(ctx)
 	if err != nil || moved != 1 {
 		t.Fatalf("the move answered %d, %v; want 1 and no error: a suspended installation is no installation events reach", moved, err)
 	}
@@ -722,7 +726,7 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatalf("clear the marks: %v", err)
 	}
-	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}); err != nil || !moved {
 		t.Fatalf("move (%s, 93) onto (%s, 93) = %v, %v; want a move", forkRepo, parentRepo, moved, err)
 	}
@@ -739,6 +743,31 @@ func TestAMoveOntoAStoredParentRowMarksTheSurvivingRowsIssue(t *testing.T) {
 	}
 	if got := marks(parentIssue); got == 0 {
 		t.Errorf("the move onto (%s, 93) marked %s, the issue the surviving row holds, 0 times; want at least once", parentRepo, parentIssue)
+	}
+}
+
+func TestAMoveOntoAStoredParentRowRequiresChecksDebt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	forkIssue, parentIssue := seedHeadIssue(t, ctx, pool, 63), seedHeadIssue(t, ctx, pool, 64)
+	readAt := time.Now().Add(-48 * time.Hour)
+	storeForkKeyedRow(t, ctx, pool, 93, parentURL(93), "open", forkIssue, readAt)
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule)
+		values ($1, 93, $2, 'legion/work', 'main', 'open', $3, 'branch', 'the work', $4, $5, $5, $6)
+	`, parentRepo, fmt.Sprintf("%040x", 93), parentIssue, parentURL(93), readAt, AttributionRuleVersion); err != nil {
+		t.Fatalf("store (%s, 93): %v", parentRepo, err)
+	}
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}); !errors.Is(err, deliverystore.ErrCheckDebtNotConfigured) || moved {
+		t.Fatalf("move (%s, 93) with no checks capability = %v, %v; want ErrCheckDebtNotConfigured", forkRepo, moved, err)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, 93); !held {
+		t.Fatalf("(%s, 93) was dropped despite missing checks capability", forkRepo)
+	}
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 93); !held || row.readVia != nil {
+		t.Fatalf("(%s, 93) = %+v (held %v), want read_via rolled back", parentRepo, row, held)
 	}
 }
 
@@ -768,7 +797,7 @@ func TestAMoveThatFailsLeavesTheNextRowToMove(t *testing.T) {
 		parentRepo + "#17": parentPullJSON(17, "the work", "legion/work", fmt.Sprintf("%040x", 17), "open"),
 	})
 	var buffer lockedBuffer
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
 	moved, err := reconcile.moveParentPullRequests(ctx)
@@ -802,7 +831,7 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{sibling + "#14": pull})
 	var buffer lockedBuffer
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
 	moved, err := reconcile.moveParentPullRequests(ctx)
@@ -852,7 +881,7 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		fmt.Fprint(w, `{"message":"Service Unavailable"}`)
 	})
-	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	readCounts := func() [3]int {
 		var counts [3]int
 		for index, number := range []int{31, 32, 33} {

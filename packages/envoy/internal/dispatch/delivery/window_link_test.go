@@ -14,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -42,7 +44,7 @@ func seedReadHead(t *testing.T, ctx context.Context, pool *store.Pool, repo stri
 		BaseRef: "main", State: state, AttributionSource: "none", AttributionComplete: true,
 		URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, number), CheckedAt: &read}
 	if issue != "" {
-		head.IssueKey, head.AttributionSource, head.Title = &issue, string(sourceTitleBody), issue+": the work"
+		head.IssueKey, head.AttributionSource, head.Title = &issue, string(deliverydata.AttributionSourceTitleBody), issue+": the work"
 	}
 	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
@@ -357,7 +359,7 @@ func TestALinkThatOvertakesTheWindowsReadIsReadAgain(t *testing.T) {
 	pool := r.pool
 	linkPull(t, ctx, pool, "LINK-2", twenty)
 
-	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: deliverystore.AttributionCandidatesStatement.SQL(), paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	r.pool = storetest.Traced(t, pool, tracer, nil)
@@ -461,7 +463,7 @@ func TestAnOlderEventCannotReplaceACompletedLinkRead(t *testing.T) {
 			requireVerdicts(t, "the title's LINK-3 attribution before the link", windowVerdicts(t, ctx, pool),
 				map[string]string{"head-20": "failure Held by #30", "head-30": windowFree(30)})
 
-			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: deliverystore.AttributionCandidatesStatement.SQL(), paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			traced := storetest.Traced(t, pool, tracer, nil)
@@ -662,7 +664,7 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	attributor := NewAttributor()
 	linkPull(t, ctx, pool, "LINK-2", url)
 
-	tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	tracer := &pauseAfterQuery{sql: deliverystore.AttributionCandidatesStatement.SQL(), paused: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(tracer.release) })
 	t.Cleanup(release)
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -799,7 +801,7 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			requireVerdicts(t, "before the links", windowVerdicts(t, ctx, pool), row.before)
 
 			linkPull(t, ctx, pool, row.overtaken, qURL)
-			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+			tracer := &pauseAfterQuery{sql: deliverystore.AttributionCandidatesStatement.SQL(), paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
 			r.pool = storetest.Traced(t, pool, tracer, nil)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -80,7 +81,7 @@ func TestAReviewWithNoAuthorIsNoOpinion(t *testing.T) {
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 8`).Scan(&reviews); err != nil || reviews != 0 {
 		t.Fatalf("#8 keeps %d reviews (%v), want none: an authorless review is no opinion", reviews, err)
 	}
-	if slices.ContainsFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 8 }) {
+	if slices.ContainsFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 8 }) {
 		t.Fatal("ReadWindow answered #8, want no subject from an authorless approval")
 	}
 	if p := windowFactsOf(t, r, 7); len(p.Reviews) != 1 || slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
@@ -120,7 +121,7 @@ func requireRunningWindowChecks(t *testing.T, ctx context.Context, pool *store.P
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+	i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 	if i < 0 {
 		t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 	}

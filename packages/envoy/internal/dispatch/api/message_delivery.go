@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -610,7 +610,7 @@ func messageDeliveryReceipt(
 }
 
 func (s *server) storedSessionTitle(ctx context.Context, sessionID string) string {
-	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, []string{sessionID})
+	titles, err := deliverystore.ResolveSessionTitles(ctx, s.deps.Store.Pool, []string{sessionID})
 	if err != nil {
 		slog.Warn("dispatch: read the title of the session a role publish reached; its attempt names none",
 			"session", sessionID, "error", err)

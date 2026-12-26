@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -79,7 +80,7 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 		if err != nil {
 			return err
 		}
-		head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
+		head := deliverydata.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
 		answers, runs := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
 		selected := answers[name]
 		ignored := cichecks.IsWholeSuiteJob(name)
@@ -229,7 +230,7 @@ func eventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
 }
 
 func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, selected cichecks.Answer, runs map[int64]*ciRun,
-	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, words lineWords,
+	check displaymodel.CheckBlock, name string, at deliverydata.NewestHead, rememberCI bool, words lineWords,
 ) (checkStateCI, error) {
 	if cichecks.IsWholeSuiteJob(name) {
 		if verified {
@@ -265,7 +266,7 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 }
 
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
-	name string, at delivery.NewestHead, keepExpired, rememberCI bool, words lineWords,
+	name string, at deliverydata.NewestHead, keepExpired, rememberCI bool, words lineWords,
 ) (checkStateCI, error) {
 	if cichecks.IsWholeSuiteJob(name) {
 		if problem := bucket.job(name, true).problem; problem != "" && !(keepExpired && bucket.expired) {
@@ -371,7 +372,7 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 }
 
 func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead,
-	check displaymodel.CheckBlock, name string, head delivery.NewestHead, words lineWords,
+	check displaymodel.CheckBlock, name string, head deliverydata.NewestHead, words lineWords,
 ) (checkStateCI, error) {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 	bucket, held := cache[key]

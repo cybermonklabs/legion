@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -35,26 +37,26 @@ func changeLogHead(t *testing.T, pool *store.Pool) int64 {
 	if _, err := delivery.DrainPending(t.Context(), pool); err != nil {
 		t.Fatalf("drain the change log's outbox: %v", err)
 	}
-	head, err := delivery.ChangesHead(t.Context(), pool)
+	head, err := deliverystore.ChangesHead(t.Context(), pool)
 	if err != nil {
 		t.Fatalf("read the change log's head: %v", err)
 	}
 	return head.Seq
 }
 
-func changesLogged(t *testing.T, pool *store.Pool, seq int64) []delivery.Change {
+func changesLogged(t *testing.T, pool *store.Pool, seq int64) []deliverydata.Change {
 	t.Helper()
 	if _, err := delivery.DrainPending(t.Context(), pool); err != nil {
 		t.Fatalf("drain the change log's outbox: %v", err)
 	}
-	changes, err := delivery.ChangesSince(t.Context(), pool, seq, 1000)
+	changes, err := deliverystore.ChangesSince(t.Context(), pool, seq, 1000)
 	if err != nil {
 		t.Fatalf("read the changes after %d: %v", seq, err)
 	}
 	return changes
 }
 
-func markedDays(change delivery.Change) []string {
+func markedDays(change deliverydata.Change) []string {
 	days := []string{}
 	for _, at := range []*time.Time{change.TOld, change.TNew} {
 		if at != nil {
@@ -116,7 +118,7 @@ func TestOneFilingsWriteLogsOneIssueFilingsChange(t *testing.T) {
 	filing := Filing{Project: factsProject, IssueFiling: metrics.IssueFiling{FiledIssue: metrics.FiledIssue{
 		Key: "LEGION-2", At: filed, Filer: "architect", FilerIssue: "LEGION-1", FilerPhase: "design", Class: metrics.ClassInTreeAtDesign,
 	}, Root: "LEGION-1"}}
-	write := func(what string, filings ...Filing) []delivery.Change {
+	write := func(what string, filings ...Filing) []deliverydata.Change {
 		t.Helper()
 		head := changeLogHead(t, pool)
 		if err := WriteFilings(t.Context(), pool, FilingsWrite{Project: factsProject, Whole: true, Filings: filings}); err != nil {
@@ -240,7 +242,7 @@ func TestAFactsChangeMarksTheIssuesCloseDaysAndNoWorkDay(t *testing.T) {
 		t.Fatal("no change marked a day, so the judgement above read nothing")
 	}
 
-	workSpan := delivery.Change{Kind: delivery.ChangeKindIssueFacts, Repo: factsProject, Ref: "LEGION-3", TOld: &movedFirst, TNew: &movedLast}
+	workSpan := deliverydata.Change{Kind: delivery.ChangeKindIssueFacts, Repo: factsProject, Ref: "LEGION-3", TOld: &movedFirst, TNew: &movedLast}
 	problems := closeMarkProblems(markedDays(workSpan), []string{"2026-11-06", "2026-11-08"})
 	if len(problems) == 0 {
 		t.Errorf("a mark of the work's days %v passes as the close days, so the judgement proves nothing", markedDays(workSpan))

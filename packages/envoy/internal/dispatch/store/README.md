@@ -149,6 +149,9 @@ A package explicitly named in a table record's `readers` may hold read-only SQL 
 `github.com/jackc/pgx/v5` imports belong in store packages, except in the `platform` module.
 Existing violations stay on per-package lists under `internal/dispatch/tables/baseline/`, with schema-function writes in `_functions.txt`.
 CI permits only smaller counts and write sets, moves of listed functions, declarations and pgx imports, the first lines of a new rule, changes of table ownership, and the numbered additions below the cutoff.
+The `untyped` rule requires a package-level `store.Statement` declaration in a store package.
+Its name, constant SQL and declared transaction class stay together.
+It has no pull-request-age exception.
 
 After removing listed sites, lower the list from `packages/envoy`:
 
@@ -156,7 +159,7 @@ After removing listed sites, lower the list from `packages/envoy`:
 go run ./internal/dispatch/tables/cmd/sqllint -baseline
 ```
 
-After moving a listed function to another package or receiver, regenerate each affected rule's lines:
+After moving a listed function to another package or receiver, regenerate each affected rule's lines, except `untyped`:
 
 ```sh
 go run ./internal/dispatch/tables/cmd/sqllint -baseline-init <rule>
@@ -164,6 +167,10 @@ go run ./internal/dispatch/tables/cmd/sqllint -baseline-init <rule>
 
 The refusal prints the affected rule.
 CI still compares the regenerated lines with the base so totals, per-function counts and written tables cannot grow.
+The `untyped` rule is initialized once with `-baseline-init untyped`.
+A second initialization is refused.
+Move an existing `untyped` line with its function without increasing its allowance, or remove it after converting the function.
+Neither `-baseline-write` nor `-baseline-add-files` can add an exemption after initialization.
 
 A pull request whose number is below the base's `internal/dispatch/tables/baseline/_cutoff.txt` may record sites in files it adds or changes.
 Write the files' paths from the repository root to a file, one per line, and give that file and the pull request number to the command:
@@ -175,6 +182,53 @@ go run ./internal/dispatch/tables/cmd/sqllint -baseline-add-files <file-list> -p
 Run `go run ./internal/dispatch/tables/cmd/sqllint -check` to check exactness locally.
 The command checks exactness against the working tree; `bazel test --config=ci //packages/envoy/internal/dispatch/tables/sqllint:sqllint_test` also compares the list with the change base.
 CI supplies the pull request number through `LEGION_PULL_REQUESTS`; without a number, a run admits no numbered additions.
+
+### Typed statements and transaction boundaries
+
+Declare each statement in its owner's store package:
+
+```go
+var remove = store.NewStatement("example.remove", `delete from example_items where id = $1`, store.Write)
+```
+
+`Statement.Exec`, `Query` and `QueryRow` take the classed `pgx.Tx` returned by `store.Pool.Begin` or one of its savepoints.
+They call that transaction's own methods; they do not obtain its raw connection or prepare SQL through it.
+The transaction's classifier checks the declared class before sending SQL.
+A mismatch returns `StatementClassError`, including the declaration's name and both classes.
+`ObserveStatements` receives the declaration's `Name` beside the existing `SQL` and observed `Class`.
+The classifier's `Bookkeeping` list and the transaction's commit hooks apply unchanged.
+
+`store.Batch` queues declared statements with their own arguments and result callbacks.
+`Batch.Send` validates every item's class before sending any item and returns results the caller must close.
+Its write hooks run once at the transaction's commit, not once per queued write.
+`store.BatchClass` is the class of a batch observation; it is not a statement batch value.
+`Statement.QueueWrite` preserves the declaration when joining an existing `store.WriteBatch`.
+The statement lock-wait helpers use the same declared timeout-control statements around the lock.
+
+`store.Fragment` supplies a package-level constant predicate, projection or ordering.
+Declare complete variants with package-level `Statement.Compose` calls, using `{{fragment-name}}` slots.
+The analyzer refuses a fragment that supplies any part of a write target.
+An unknown local statement, runtime SQL builder or unresolved composition is not a typed declaration.
+Multi-row owner-store reads use typed `Statement.Query` and hand-written `pgx.CollectRows` collectors.
+Storage operations return records; service code converts actor and display values without receiving database rows.
+
+`store.Generated` binds an exact set of statement SQL texts to a store transaction.
+Pass the adapter to generated query constructors and to their `WithTx` methods, never the underlying raw or classed transaction.
+`Generated.WithTx` returns an adapter with the same declarations for another store transaction.
+Execution refuses undeclared SQL, duplicate SQL declarations and raw underlying transactions.
+The caller still commits or rolls back the store transaction; generated code cannot prepare SQL or obtain its raw connection through the adapter.
+
+Delivery's deploys-owned SQL and collectors live in `delivery/deliverystore`.
+Project and issue seeding run through `access/accessstore` and `issuelist/issuestore`, and command composition injects `cireconcile/checkstore` for checks-owned debt writes so `deploys` adds no reverse dependency on `checks`.
+`delivery/deliverydata` holds delivery's shared records and pure rules.
+Delivery retains service work, transaction orchestration and publication after commit.
+An extracted operation reuses a caller's transaction; pool callers retain the original operation and commit boundaries.
+
+The shared `tables` reader also inventories package SQL constants and inline execution sites throughout the production lint scope.
+`//packages/envoy/internal/dispatch/tables/statementprepare:statementprepare_test` prepares every complete static site against a private migrated PostgreSQL 18 schema.
+It reports expected and prepared sites by module and compares both inventory directions.
+Dynamic inputs, incomplete fragments and unsupported execution forms remain explicit report entries.
+The preparation harness uses its own raw connection and does not enable `Prepare` or `Conn` on runtime transactions.
 
 ### Migration owner lines and contractions
 

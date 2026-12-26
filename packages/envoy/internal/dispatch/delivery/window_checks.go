@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -366,20 +367,15 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	if err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
+	inserted, err := deliverystore.InsertLegacyWindowChecks(ctx, tx, repo, number, head, encoded, first.FailedChecks())
 	if err != nil {
 		return false, err
 	}
-	if tag.RowsAffected() == 1 {
+	if inserted {
 		return true, commitWindowObservation(ctx, tx, then)
 	}
-	var raw []byte
-	var unread bool
-	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+	raw, unread, err := deliverystore.LockLegacyWindowChecks(ctx, tx, repo, number, head)
+	if err != nil {
 		return false, err
 	}
 	var held cistore.Summary
@@ -393,9 +389,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	if encoded, err = json.Marshal(view); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
+	if err := deliverystore.UpdateLegacyWindowChecks(ctx, tx, repo, number, head, encoded, view.FailedChecks()); err != nil {
 		return false, err
 	}
 	return true, commitWindowObservation(ctx, tx, then)

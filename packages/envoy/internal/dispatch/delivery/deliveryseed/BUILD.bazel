@@ -6,8 +6,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/access/accessstore",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverydata",
+        "//packages/envoy/internal/dispatch/delivery/deliverystore",
         "//packages/envoy/internal/dispatch/delivery/linearhistory",
+        "//packages/envoy/internal/dispatch/issuelist/issuestore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
     ],

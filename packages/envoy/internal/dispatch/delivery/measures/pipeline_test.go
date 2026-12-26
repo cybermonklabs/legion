@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/ordertest"
 )
 
@@ -36,8 +36,8 @@ func job(name string, minutes float64, conclusion ...string) ciJob {
 }
 
 type ciRuns struct {
-	runs []delivery.DeliveryRun
-	jobs map[int64][]delivery.DeliveryRunJob
+	runs []deliverydata.DeliveryRun
+	jobs map[int64][]deliverydata.DeliveryRunJob
 }
 
 func runURL(id int64) string {
@@ -46,18 +46,18 @@ func runURL(id int64) string {
 
 func (c *ciRuns) add(id int64, dayOfMonth int, minutes float64, conclusion string, hour int, jobs ...ciJob) {
 	if c.jobs == nil {
-		c.jobs = map[int64][]delivery.DeliveryRunJob{}
+		c.jobs = map[int64][]deliverydata.DeliveryRunJob{}
 	}
 	started, completed := at(dayOfMonth, hour, 0), at(dayOfMonth, hour, minutes)
-	c.runs = append(c.runs, delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: id, Kind: delivery.DeliveryRunKindPRChecks,
-		StartedAt: started, CompletedAt: &completed, Conclusion: new(delivery.DeliveryRunConclusion(conclusion)), URL: runURL(id),
+	c.runs = append(c.runs, deliverydata.DeliveryRun{
+		Repo: "acme/widgets", RunID: id, Kind: deliverydata.DeliveryRunKindPRChecks,
+		StartedAt: started, CompletedAt: &completed, Conclusion: new(deliverydata.DeliveryRunConclusion(conclusion)), URL: runURL(id),
 	})
 	for _, j := range jobs {
-		c.jobs[id] = append(c.jobs[id], delivery.DeliveryRunJob{
+		c.jobs[id] = append(c.jobs[id], deliverydata.DeliveryRunJob{
 			Repo: "acme/widgets", RunID: id, Name: j.name, StartedAt: &started,
 			CompletedAt: new(started.Add(time.Duration(math.Round(j.minutes*60)) * time.Second)),
-			Conclusion:  new(delivery.DeliveryJobConclusion(j.conclusion)),
+			Conclusion:  new(deliverydata.DeliveryJobConclusion(j.conclusion)),
 		})
 	}
 }
@@ -296,7 +296,7 @@ func TestAFailingJobsLastRunIsTheSameInEveryRunOrder(t *testing.T) {
 	c.add(8, 32, 30, "failure", 10, job("build / unit", 29, "failure"))
 	c.add(9, 32, 90, "failure", 9, job("build / unit", 89, "failure"))
 	lastFailed := time.Date(2026, 10, 2, 10, 30, 0, 0, time.UTC)
-	ordertest.EveryOrder(c.runs, func(runs []delivery.DeliveryRun) {
+	ordertest.EveryOrder(c.runs, func(runs []deliverydata.DeliveryRun) {
 		ids := make([]int64, len(runs))
 		for i, run := range runs {
 			ids[i] = run.RunID
@@ -326,23 +326,23 @@ type deployResult struct {
 	minutes    float64
 }
 
-func deployRun(id int64, dayOfMonth int, jobs map[string]deployResult) (delivery.DeliveryRun, []delivery.DeliveryRunJob) {
-	run := delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: id, Kind: delivery.DeliveryRunKindDeploy,
+func deployRun(id int64, dayOfMonth int, jobs map[string]deployResult) (deliverydata.DeliveryRun, []deliverydata.DeliveryRunJob) {
+	run := deliverydata.DeliveryRun{
+		Repo: "acme/widgets", RunID: id, Kind: deliverydata.DeliveryRunKindDeploy,
 		StartedAt: at(dayOfMonth, 8, 0), CompletedAt: new(at(dayOfMonth, 12, 0)),
-		Conclusion: new(delivery.DeliveryRunConclusionSuccess), URL: runURL(id),
+		Conclusion: new(deliverydata.DeliveryRunConclusionSuccess), URL: runURL(id),
 	}
 	jobStart := at(dayOfMonth, 9, 0)
-	rows := []delivery.DeliveryRunJob{{
+	rows := []deliverydata.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: id, Name: "staging-e2e / inventory",
-		StartedAt: &jobStart, CompletedAt: &jobStart, Conclusion: new(delivery.DeliveryJobConclusionSkipped),
+		StartedAt: &jobStart, CompletedAt: &jobStart, Conclusion: new(deliverydata.DeliveryJobConclusionSkipped),
 	}}
 	for name, j := range jobs {
-		var jobConclusion *delivery.DeliveryJobConclusion
+		var jobConclusion *deliverydata.DeliveryJobConclusion
 		if j.conclusion != "" {
-			jobConclusion = new(delivery.DeliveryJobConclusion(j.conclusion))
+			jobConclusion = new(deliverydata.DeliveryJobConclusion(j.conclusion))
 		}
-		rows = append(rows, delivery.DeliveryRunJob{
+		rows = append(rows, deliverydata.DeliveryRunJob{
 			Repo: "acme/widgets", RunID: id, Name: name,
 			StartedAt: &jobStart, CompletedAt: new(at(dayOfMonth, 9, j.minutes)), Conclusion: jobConclusion,
 		})
@@ -357,8 +357,8 @@ const (
 )
 
 func TestDeployJobTimingsFollowEachNamedJob(t *testing.T) {
-	var runs []delivery.DeliveryRun
-	jobsByRun := map[int64][]delivery.DeliveryRunJob{}
+	var runs []deliverydata.DeliveryRun
+	jobsByRun := map[int64][]deliverydata.DeliveryRunJob{}
 	for id, jobs := range map[int64]map[string]deployResult{
 		1: {stagingApplyJob: {"success", 7}, stagingE2EJob: {"success", 40}, productionApplyJob: {"success", 9}},
 		2: {stagingApplyJob: {"success", 8}, stagingE2EJob: {"failure", 70}, productionApplyJob: {"skipped", 0}},
@@ -371,10 +371,10 @@ func TestDeployJobTimingsFollowEachNamedJob(t *testing.T) {
 	}
 
 	timings := DeployJobs(runs, jobsByRun, []DeployJobCard{
-		{CardID: "staging_e2e", Production: delivery.Production{JobNames: []string{stagingE2EJob}}},
-		{CardID: "staging_apply", Production: delivery.Production{JobNames: []string{stagingApplyJob}}},
-		{CardID: "production_apply", Production: delivery.Production{JobNames: []string{productionApplyJob}}},
-		{CardID: "never", Production: delivery.Production{JobNames: []string{"never-run / job"}}},
+		{CardID: "staging_e2e", Production: deliverydata.Production{JobNames: []string{stagingE2EJob}}},
+		{CardID: "staging_apply", Production: deliverydata.Production{JobNames: []string{stagingApplyJob}}},
+		{CardID: "production_apply", Production: deliverydata.Production{JobNames: []string{productionApplyJob}}},
+		{CardID: "never", Production: deliverydata.Production{JobNames: []string{"never-run / job"}}},
 	}, pipelineDays)
 	if len(timings) != 4 {
 		t.Fatalf("timings = %d, want one per card", len(timings))
@@ -395,8 +395,8 @@ func TestDeployJobTimingsFollowEachNamedJob(t *testing.T) {
 
 func TestTheProductionCardMergesItsNamesAndCountsOnlyAppliedJobs(t *testing.T) {
 	const oldName, newName, step = "production-apply / production-apply", "production / production-apply", "Run ./.github/actions/apply"
-	var runs []delivery.DeliveryRun
-	jobsByRun := map[int64][]delivery.DeliveryRunJob{}
+	var runs []deliverydata.DeliveryRun
+	jobsByRun := map[int64][]deliverydata.DeliveryRunJob{}
 	for id, jobs := range map[int64]map[string]deployResult{
 		1: {oldName: {"success", 9}},
 		2: {newName: {"success", 11}},
@@ -406,16 +406,16 @@ func TestTheProductionCardMergesItsNamesAndCountsOnlyAppliedJobs(t *testing.T) {
 		for i := range rows {
 			if rows[i].Name == newName || rows[i].Name == oldName {
 				rows[i].ApplyStep = new(step)
-				rows[i].ApplyStepConclusion = new(delivery.DeliveryJobConclusionSuccess)
+				rows[i].ApplyStepConclusion = new(deliverydata.DeliveryJobConclusionSuccess)
 				if id == 3 {
-					rows[i].ApplyStepConclusion = new(delivery.DeliveryJobConclusionSkipped)
+					rows[i].ApplyStepConclusion = new(deliverydata.DeliveryJobConclusionSkipped)
 				}
 			}
 		}
 		runs = append(runs, run)
 		jobsByRun[id] = rows
 	}
-	timings := DeployJobs(runs, jobsByRun, []DeployJobCard{{CardID: "production_apply", Production: delivery.Production{JobNames: []string{newName, oldName}, ApplyStep: new(step)}}}, pipelineDays)
+	timings := DeployJobs(runs, jobsByRun, []DeployJobCard{{CardID: "production_apply", Production: deliverydata.Production{JobNames: []string{newName, oldName}, ApplyStep: new(step)}}}, pipelineDays)
 	if timings["production_apply"].Job != newName+" or "+oldName {
 		t.Errorf("job = %q, want both names", timings["production_apply"].Job)
 	}
@@ -425,15 +425,15 @@ func TestTheProductionCardMergesItsNamesAndCountsOnlyAppliedJobs(t *testing.T) {
 func TestProductionCardUsesOneAppliedListedJobPerRun(t *testing.T) {
 	const stoodDownName, appliedName, step = "production-apply / production-apply", "production / production-apply", "Run apply"
 	started, stoodDownAt, appliedAt := at(32, 8, 0), at(32, 9, 10), at(32, 9, 30)
-	run := delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: 5, Kind: delivery.DeliveryRunKindDeploy, StartedAt: started,
-		CompletedAt: new(appliedAt), Conclusion: new(delivery.DeliveryRunConclusionSuccess), URL: runURL(5),
+	run := deliverydata.DeliveryRun{
+		Repo: "acme/widgets", RunID: 5, Kind: deliverydata.DeliveryRunKindDeploy, StartedAt: started,
+		CompletedAt: new(appliedAt), Conclusion: new(deliverydata.DeliveryRunConclusionSuccess), URL: runURL(5),
 	}
-	timings := DeployJobs([]delivery.DeliveryRun{run}, map[int64][]delivery.DeliveryRunJob{run.RunID: {
-		{Name: stoodDownName, StartedAt: new(at(32, 9, 0)), CompletedAt: new(stoodDownAt), Conclusion: new(delivery.DeliveryJobConclusionSuccess), ApplyStep: new(step), ApplyStepConclusion: new(delivery.DeliveryJobConclusionSkipped)},
-		{Name: appliedName, StartedAt: new(at(32, 9, 0)), CompletedAt: new(appliedAt), Conclusion: new(delivery.DeliveryJobConclusionSuccess), ApplyStep: new(step), ApplyStepConclusion: new(delivery.DeliveryJobConclusionSuccess)},
+	timings := DeployJobs([]deliverydata.DeliveryRun{run}, map[int64][]deliverydata.DeliveryRunJob{run.RunID: {
+		{Name: stoodDownName, StartedAt: new(at(32, 9, 0)), CompletedAt: new(stoodDownAt), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess), ApplyStep: new(step), ApplyStepConclusion: new(deliverydata.DeliveryJobConclusionSkipped)},
+		{Name: appliedName, StartedAt: new(at(32, 9, 0)), CompletedAt: new(appliedAt), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess), ApplyStep: new(step), ApplyStepConclusion: new(deliverydata.DeliveryJobConclusionSuccess)},
 	}}, []DeployJobCard{{
-		CardID: "production_apply", Production: delivery.Production{JobNames: []string{stoodDownName, appliedName}, ApplyStep: new(step)},
+		CardID: "production_apply", Production: deliverydata.Production{JobNames: []string{stoodDownName, appliedName}, ApplyStep: new(step)},
 	}}, pipelineDays)
 	assertCell(t, "production_apply.total", timings["production_apply"].Total, 1, new(30.0), new(30.0), 1, 0, 0, new(1.0))
 }

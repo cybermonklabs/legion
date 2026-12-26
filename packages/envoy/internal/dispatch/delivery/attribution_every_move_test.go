@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -113,7 +115,7 @@ func (m *everyMove) moves() map[string]int {
 	return counts
 }
 
-func (m *everyMove) moved(step string, number int, from, to string, source attributionSource, want map[string]int) {
+func (m *everyMove) moved(step string, number int, from, to string, source deliverydata.AttributionSource, want map[string]int) {
 	m.t.Helper()
 	if got := m.moves(); !sameCounts(got, want) {
 		m.t.Fatalf("after %s the issues carry %v attribution events, want %v", step, got, want)
@@ -181,7 +183,7 @@ func TestCommitChainTrailerKeepsPullRequestAttribution(t *testing.T) {
 			m.refresh(number)
 			if fallback {
 				m.credited(number, "reading only the commit trailer", m.issues.bystander)
-				m.moved("reading only the commit trailer", number, "", m.issues.bystander, sourceCommitMessage,
+				m.moved("reading only the commit trailer", number, "", m.issues.bystander, deliverydata.AttributionSourceCommitMessage,
 					map[string]int{m.issues.bystander: 1})
 				if got := attributionEvents(t, m.ctx, m.pool, m.issues.bystander)[0].Payload.Reason; got != `the trailer "Dispatch: INFRA-3663" of commit 45 of 250` {
 					t.Errorf("the fallback event gives reason %q, want the trailer of commit 45 of 250", got)
@@ -243,7 +245,7 @@ func TestRejudgedTitleAttributionDoesNotMoveBackBeforeBackfill(t *testing.T) {
 	m.merge(number, &pull)
 	pull.title += " (" + m.issues.own + ")"
 	storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, &m.issues.bystander)
-	if err := ForgetAttributionInputs(m.ctx, m.pool, gadgetsRepo, number); err != nil {
+	if err := deliverystore.ForgetAttributionInputs(m.ctx, m.pool, gadgetsRepo, number); err != nil {
 		t.Fatalf("forget inputs as both releases do on edit: %v", err)
 	}
 	if _, err := m.pool.Exec(m.ctx, `
@@ -260,7 +262,7 @@ func TestRejudgedTitleAttributionDoesNotMoveBackBeforeBackfill(t *testing.T) {
 	}
 	m.heads()
 	m.credited(number, "refreshing the head under the new rule", m.issues.own)
-	m.moved("refreshing the head under the new rule", number, m.issues.bystander, m.issues.own, sourceTitleBody,
+	m.moved("refreshing the head under the new rule", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceTitleBody,
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 	for _, key := range []string{m.issues.own, m.issues.bystander} {
 		events := attributionEvents(t, m.ctx, m.pool, key)
@@ -277,12 +279,12 @@ func TestRejudgedTitleAttributionDoesNotMoveBackBeforeBackfill(t *testing.T) {
 	before := m.moves()
 	m.stored()
 	m.credited(number, "judging before the backfill", m.issues.own)
-	unread, err := ListUnreadAttributionPullRequests(m.ctx, m.pool, 1)
+	unread, err := deliverystore.ListUnreadAttributionPullRequests(m.ctx, m.pool, 1)
 	if err != nil || len(unread) != 1 || unread[0].Number != number || unread[0].Attribution == nil {
 		t.Fatalf("find #%d for backfill: %v, %v", number, unread, err)
 	}
 	pr := unread[0]
-	if err := StoreGoneAttributionInputs(m.ctx, m.pool, pr.Repo, number, pr.UpdatedAt, *pr.Attribution, pr.Sessions); err != nil {
+	if err := deliverystore.StoreGoneAttributionInputs(m.ctx, m.pool, pr.Repo, number, pr.UpdatedAt, *pr.Attribution, pr.Sessions); err != nil {
 		t.Fatalf("record GitHub's gone answer: %v", err)
 	}
 	var backedOff bool
@@ -322,22 +324,22 @@ func TestALinkToACitedIssueMovesTheMergedPullRequestWithOneEvent(t *testing.T) {
 		commits: []string{"Do the work"},
 	})
 	m.credited(number, "the merge", m.issues.bystander)
-	m.moved("the merge", number, "", m.issues.bystander, sourceTitleBody, map[string]int{m.issues.bystander: 1})
+	m.moved("the merge", number, "", m.issues.bystander, deliverydata.AttributionSourceTitleBody, map[string]int{m.issues.bystander: 1})
 
 	m.link(m.issues.own, cited)
 	m.pass()
 	m.credited(number, "a link of the cited issue added", m.issues.own)
-	m.moved("a link of the cited issue added", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink,
+	m.moved("a link of the cited issue added", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceGitHubIssueLink,
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 
 	m.pass()
-	m.moved("a pass that changes nothing", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink,
+	m.moved("a pass that changes nothing", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceGitHubIssueLink,
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 
 	m.unlink(m.issues.own, cited)
 	m.pass()
 	m.credited(number, "the link removed", m.issues.bystander)
-	m.moved("the link removed", number, m.issues.own, m.issues.bystander, sourceTitleBody,
+	m.moved("the link removed", number, m.issues.own, m.issues.bystander, deliverydata.AttributionSourceTitleBody,
 		map[string]int{m.issues.bystander: 3, m.issues.own: 2})
 }
 
@@ -354,18 +356,18 @@ func TestALinkToThePullRequestMovesItWithOneEventWhicheverPassReadsItFirst(t *te
 	m.stored()
 	m.credited(number, "the link added and the stored pass", m.issues.own)
 	want := map[string]int{m.issues.bystander: 2, m.issues.own: 1}
-	m.moved("the link added and the stored pass", number, m.issues.bystander, m.issues.own, sourceExternalLink, want)
+	m.moved("the link added and the stored pass", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceExternalLink, want)
 	m.heads()
 	m.credited(number, "the head pass after it", m.issues.own)
-	m.moved("the head pass after it", number, m.issues.bystander, m.issues.own, sourceExternalLink, want)
+	m.moved("the head pass after it", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceExternalLink, want)
 
 	m.unlink(m.issues.own, firstSourceURL(number))
 	m.stored()
 	m.credited(number, "the link removed and the stored pass", m.issues.bystander)
 	want = map[string]int{m.issues.bystander: 3, m.issues.own: 2}
-	m.moved("the link removed and the stored pass", number, m.issues.own, m.issues.bystander, sourceTitleBody, want)
+	m.moved("the link removed and the stored pass", number, m.issues.own, m.issues.bystander, deliverydata.AttributionSourceTitleBody, want)
 	m.heads()
-	m.moved("the head pass after it", number, m.issues.own, m.issues.bystander, sourceTitleBody, want)
+	m.moved("the head pass after it", number, m.issues.own, m.issues.bystander, deliverydata.AttributionSourceTitleBody, want)
 }
 
 func TestAReparentMovesTheMergedPullRequestWithOneEvent(t *testing.T) {
@@ -376,21 +378,21 @@ func TestAReparentMovesTheMergedPullRequestWithOneEvent(t *testing.T) {
 		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
 	})
 	m.credited(number, "the merge", m.issues.own)
-	m.moved("the merge", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 1})
+	m.moved("the merge", number, "", m.issues.own, deliverydata.AttributionSourceBranch, map[string]int{m.issues.own: 1})
 
 	elsewhere := "GDGT-649"
 	m.reparentOwn(&elsewhere)
 	m.pass()
 	m.credited(number, "the reparent", "")
-	m.moved("the reparent", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
+	m.moved("the reparent", number, m.issues.own, "", deliverydata.AttributionSourceNone, map[string]int{m.issues.own: 2})
 
 	m.pass()
-	m.moved("a pass that changes nothing", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
+	m.moved("a pass that changes nothing", number, m.issues.own, "", deliverydata.AttributionSourceNone, map[string]int{m.issues.own: 2})
 
 	m.reparentOwn(nil)
 	m.pass()
 	m.credited(number, "the reparent back", m.issues.own)
-	m.moved("the reparent back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 3})
+	m.moved("the reparent back", number, "", m.issues.own, deliverydata.AttributionSourceBranch, map[string]int{m.issues.own: 3})
 }
 
 func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
@@ -414,7 +416,7 @@ func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
 		read := time.Now().Add(-time.Hour)
 		head := PullRequestHead{
 			Repo: "acme/gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main",
-			State: "merged", IssueKey: &m.issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+			State: "merged", IssueKey: &m.issues.bystander, AttributionSource: string(deliverydata.AttributionSourceTitleBody), AttributionComplete: true,
 			AttributionReason: m.issues.bystander + " mentioned in the body", URL: firstSourceURL(tc.number),
 			EventAt: &firstSourceMerged, CheckedAt: &read,
 		}
@@ -430,10 +432,10 @@ func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
 		want := map[string]int{
 			m.issues.own: before[m.issues.own] + 1, m.issues.bystander: before[m.issues.bystander] + 1, m.issues.other: 0,
 		}
-		m.moved(tc.name, tc.number, m.issues.bystander, m.issues.own, sourceBranch, want)
+		m.moved(tc.name, tc.number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceBranch, want)
 		tc.second()
 		m.credited(tc.number, tc.name+" and the other after it", m.issues.own)
-		m.moved(tc.name+" and the other after it", tc.number, m.issues.bystander, m.issues.own, sourceBranch, want)
+		m.moved(tc.name+" and the other after it", tc.number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceBranch, want)
 	}
 }
 
@@ -450,7 +452,7 @@ func TestTheDeliveryRowFollowsAHeadWritesMove(t *testing.T) {
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
 	m.refresh(number)
 	m.credited(number, "a read of the edited body", m.issues.own)
-	m.moved("a read of the edited body", number, m.issues.bystander, m.issues.own, sourceTitleBody,
+	m.moved("a read of the edited body", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceTitleBody,
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 }
 
@@ -484,21 +486,21 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 	m.reparentOwn(&elsewhere)
 	m.stored()
 	delivery("the reparent", "")
-	m.moved("the reparent", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 1})
+	m.moved("the reparent", number, m.issues.own, "", deliverydata.AttributionSourceNone, map[string]int{m.issues.own: 1})
 
 	m.stored()
-	m.moved("a pass that changes nothing", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 1})
+	m.moved("a pass that changes nothing", number, m.issues.own, "", deliverydata.AttributionSourceNone, map[string]int{m.issues.own: 1})
 
 	m.reparentOwn(nil)
 	m.stored()
 	delivery("the reparent back", m.issues.own)
-	m.moved("the reparent back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 2})
+	m.moved("the reparent back", number, "", m.issues.own, deliverydata.AttributionSourceBranch, map[string]int{m.issues.own: 2})
 
 	pull.branch, pull.body = "topic", "Dispatch: "+m.issues.bystander
 	serveFirstSourcePull(t, m.fake, number, pull)
 	m.refresh(number)
 	m.credited(number, "the first head row", m.issues.bystander)
-	m.moved("the first head row", number, m.issues.own, m.issues.bystander, sourceTitleBody,
+	m.moved("the first head row", number, m.issues.own, m.issues.bystander, deliverydata.AttributionSourceTitleBody,
 		map[string]int{m.issues.own: 3, m.issues.bystander: 1})
 }
 
@@ -571,7 +573,7 @@ func TestTheBackfillStoresTheHeadRepository(t *testing.T) {
 	if _, err := m.pool.Exec(m.ctx, `update delivery_pull_requests set attribution_head_repo = null where repo = 'acme/gadgets' and number = $1`, number); err != nil {
 		t.Fatalf("store #%d as a row with no head repository: %v", number, err)
 	}
-	if err := ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
+	if err := deliverystore.ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
 		t.Fatalf("mark #%d's inputs stale: %v", number, err)
 	}
 	m.backfill()

@@ -24,12 +24,13 @@ type Entry struct {
 	Key  tables.BaselineKey
 }
 
-// Census holds the sites of a tree that break a rule, and the lines that would admit exactly them.
+// Census holds all statement sites, the rule violations and their exact baseline allowances.
 type Census struct {
 	Repo        fs.FS
 	Set         *tables.Set
 	Lists       map[string]tables.Baseline
 	Sites       map[Entry][]sqlsites.Site
+	Inventory   []sqlsites.StatementSite
 	Packages    int
 	Files       []string
 	OtherBuilds int
@@ -47,6 +48,7 @@ func (c *Census) add(result sqlsites.ScanResult) {
 	c.Packages++
 	c.Files = append(c.Files, result.Files...)
 	c.SQLSites += result.SQLSites
+	c.Inventory = append(c.Inventory, result.Inventory...)
 	file := tables.BaselineFile(result.Dir)
 	c.Lists[file] = result.Baseline()
 	for _, site := range result.Sites {

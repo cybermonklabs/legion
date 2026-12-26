@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -65,7 +65,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 		return nil, nil
 	}
 	words := lineWords{}
-	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
+	at := deliverydata.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	labels := make([]string, 0, len(head.pullRequests))
 	named := make(map[int]bool, len(head.pullRequests))
 	current := false
@@ -158,13 +158,13 @@ func incompleteCISuite(gap cievents.Gap) bool {
 	}
 }
 
-func ciSelectionInput(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, current bool, head delivery.NewestHead) (cichecks.Head, []string) {
+func ciSelectionInput(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, current bool, head deliverydata.NewestHead) (cichecks.Head, []string) {
 	input, writtenOnly := cievents.SelectionInput(recorded, dispatch)
 	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, head.Repo, ciHeadPlace(head)
 	return input, writtenOnly
 }
 
-func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
+func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head deliverydata.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
 	input, writtenOnly := ciSelectionInput(recorded, dispatch, ciMap, current, head)
 	byID := make(map[int64]*ciRun, len(recorded.Runs))
 	for _, run := range recorded.Runs {
@@ -194,7 +194,7 @@ func ciRecordUnreadDetail(subject, sha string, err error) string {
 	return fmt.Sprintf("Dispatch could not read its CI record of %s at %s: %v.", subject, sha, err)
 }
 
-func checkStatesBridgeAnswer(answer checkStateCI, hasFallback bool, check displaymodel.CheckBlock, name string, at delivery.NewestHead, words lineWords) checkStateCI {
+func checkStatesBridgeAnswer(answer checkStateCI, hasFallback bool, check displaymodel.CheckBlock, name string, at deliverydata.NewestHead, words lineWords) checkStateCI {
 	if answer.ci != nil {
 		if answer.ci.State == model.CIStateFail && !cicase.Ended(answer.ci.Case) {
 			answer.ci.Case = ciCaseFailure
@@ -209,11 +209,11 @@ func checkStatesBridgeAnswer(answer checkStateCI, hasFallback bool, check displa
 	return answer
 }
 
-func bridgeUnread(check displaymodel.CheckBlock, name string, at delivery.NewestHead, detail string, words lineWords) checkStateCI {
+func bridgeUnread(check displaymodel.CheckBlock, name string, at deliverydata.NewestHead, detail string, words lineWords) checkStateCI {
 	return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateUnread, ciCaseReadFailed, detail, words)}
 }
 
-func settledCIAnswer(check displaymodel.CheckBlock, name string, at delivery.NewestHead, run *ciRun, words lineWords) checkStateCI {
+func settledCIAnswer(check displaymodel.CheckBlock, name string, at deliverydata.NewestHead, run *ciRun, words lineWords) checkStateCI {
 	if ciOKProvesNothing(run) {
 		return checkStateCI{ci: ciUnconcluded(check, name, &at, model.CIStateNoResult, ciCaseAbsent,
 			"This ci-ok run proves no check.", words)}

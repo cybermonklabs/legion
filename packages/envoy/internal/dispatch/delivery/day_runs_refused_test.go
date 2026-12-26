@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -47,7 +49,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		}
 	}
 
-	seedFirstDay(t, 0, maxRunsPerWindow)
+	seedFirstDay(t, 0, deliverystore.MaxRunsPerWindow)
 	second := days[1].Add(2 * time.Hour)
 	if _, err := pool.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at,
@@ -83,9 +85,9 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		if ci[0].Refused != nil || ci[1].Refused != nil {
 			t.Errorf("ReadCIDays refused a day at or below the bound: %v, %v", ci[0].Refused, ci[1].Refused)
 		}
-		if len(ci[0].Checks.Runs) != maxRunsPerWindow || len(ci[0].Deploys.Runs) != maxRunsPerWindow || !reflect.DeepEqual(ci[0].CIRows, wantCI) {
+		if len(ci[0].Checks.Runs) != deliverystore.MaxRunsPerWindow || len(ci[0].Deploys.Runs) != deliverystore.MaxRunsPerWindow || !reflect.DeepEqual(ci[0].CIRows, wantCI) {
 			t.Errorf("first day's CI holds %d checks and %d pushes, want all %d of each in ReadCIRows' order and with its jobs",
-				len(ci[0].Checks.Runs), len(ci[0].Deploys.Runs), maxRunsPerWindow)
+				len(ci[0].Checks.Runs), len(ci[0].Deploys.Runs), deliverystore.MaxRunsPerWindow)
 		}
 
 		deploys, err := ReadDaysDeploys(ctx, pool, settings, days, false)
@@ -102,22 +104,22 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		if deploys.Refused[0] != nil || deploys.Refused[1] != nil {
 			t.Errorf("ReadDaysDeploys refused a day at or below the bound: %v, %v", deploys.Refused[0], deploys.Refused[1])
 		}
-		if len(deploys.Deploys[0].Started.Runs) != maxRunsPerWindow || !reflect.DeepEqual(deploys.Deploys[0], wantDeploys) {
-			t.Errorf("first day's deploys hold %d runs, want all %d in ReadDeploys' order and with its jobs", len(deploys.Deploys[0].Started.Runs), maxRunsPerWindow)
+		if len(deploys.Deploys[0].Started.Runs) != deliverystore.MaxRunsPerWindow || !reflect.DeepEqual(deploys.Deploys[0], wantDeploys) {
+			t.Errorf("first day's deploys hold %d runs, want all %d in ReadDeploys' order and with its jobs", len(deploys.Deploys[0].Started.Runs), deliverystore.MaxRunsPerWindow)
 		}
 	})
 
 	t.Run("one past the bound", func(t *testing.T) {
-		seedFirstDay(t, maxRunsPerWindow, maxRunsPerWindow+1)
+		seedFirstDay(t, deliverystore.MaxRunsPerWindow, deliverystore.MaxRunsPerWindow+1)
 		analyze(t)
 		firstWindow := fmt.Sprintf("[%s, %s)", days[0].Format(time.RFC3339Nano), days[1].Format(time.RFC3339Nano))
-		checkRefusal := func(t *testing.T, got *RefusedWindow, want RefusedRows) {
+		checkRefusal := func(t *testing.T, got *deliverydata.RefusedWindow, want deliverydata.RefusedRows) {
 			t.Helper()
-			if got == nil || !got.From.Equal(days[0]) || !got.To.Equal(days[1]) || got.Repo != settings.DeployRepo || got.Bound != maxRunsPerWindow || got.Rows != want {
-				t.Fatalf("first day's refusal is %#v, want %s of %s in %s, bound %d", got, want, settings.DeployRepo, firstWindow, maxRunsPerWindow)
+			if got == nil || !got.From.Equal(days[0]) || !got.To.Equal(days[1]) || got.Repo != settings.DeployRepo || got.Bound != deliverystore.MaxRunsPerWindow || got.Rows != want {
+				t.Fatalf("first day's refusal is %#v, want %s of %s in %s, bound %d", got, want, settings.DeployRepo, firstWindow, deliverystore.MaxRunsPerWindow)
 			}
 			text := got.String()
-			for _, part := range []string{firstWindow, strconv.Itoa(maxRunsPerWindow), settings.DeployRepo, string(want)} {
+			for _, part := range []string{firstWindow, strconv.Itoa(deliverystore.MaxRunsPerWindow), settings.DeployRepo, string(want)} {
 				if !strings.Contains(text, part) {
 					t.Errorf("refusal %q does not name %q", text, part)
 				}
@@ -138,7 +140,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		if len(ci) != len(days) {
 			t.Fatalf("ReadCIDays answered %d days, want %d", len(ci), len(days))
 		}
-		checkRefusal(t, ci[0].Refused, RefusedPRChecksRuns)
+		checkRefusal(t, ci[0].Refused, deliverydata.RefusedPRChecksRuns)
 		if !reflect.DeepEqual(ci[0].CIRows, CIRows{}) {
 			t.Error("ReadCIDays returned rows for the refused first day")
 		}
@@ -162,7 +164,7 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 				if len(deploys.Deploys) != len(days) || len(deploys.Refused) != len(days) {
 					t.Fatalf("ReadDaysDeploys answered %d days with %d refusal slots, want %d of each", len(deploys.Deploys), len(deploys.Refused), len(days))
 				}
-				checkRefusal(t, deploys.Refused[0], RefusedDeployRuns)
+				checkRefusal(t, deploys.Refused[0], deliverydata.RefusedDeployRuns)
 				if !reflect.DeepEqual(deploys.Deploys[0], Deploys{}) {
 					t.Error("ReadDaysDeploys returned deploys for the refused first day")
 				}

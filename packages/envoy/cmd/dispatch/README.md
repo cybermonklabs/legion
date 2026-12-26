@@ -43,3 +43,6 @@ To run the server on a database that keeps what you put in it, follow [Running i
 ## Tests
 
 Run `bazel test //packages/envoy/cmd/dispatch:dispatch_test` from the repository root.
+The store's [typed execution boundary](../../internal/dispatch/store/README.md#typed-statements-and-transaction-boundaries) describes SQL declarations, classed transactions and owner-store records.
+The production SQL gate is `//packages/envoy/internal/dispatch/tables/sqllint:sqllint_test`.
+The migrated-schema preparation check is `//packages/envoy/internal/dispatch/tables/statementprepare:statementprepare_test`; it needs its declared PostgreSQL 18 service.

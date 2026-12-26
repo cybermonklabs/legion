@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,18 +49,18 @@ type measuresFixture struct {
 		Issue         *string    `json:"issue"`
 	} `json:"prs"`
 	Runs []struct {
-		RunID        int64                           `json:"run_id"`
-		HeadSHA      string                          `json:"head_sha"`
-		HeadCommitAt time.Time                       `json:"head_commit_at"`
-		StartedAt    time.Time                       `json:"started_at"`
-		CreatedAt    time.Time                       `json:"created_at"`
-		CompletedAt  *time.Time                      `json:"completed_at"`
-		Conclusion   *delivery.DeliveryRunConclusion `json:"conclusion"`
-		HeadBranch   *string                         `json:"head_branch"`
-		Event        *string                         `json:"event"`
+		RunID        int64                               `json:"run_id"`
+		HeadSHA      string                              `json:"head_sha"`
+		HeadCommitAt time.Time                           `json:"head_commit_at"`
+		StartedAt    time.Time                           `json:"started_at"`
+		CreatedAt    time.Time                           `json:"created_at"`
+		CompletedAt  *time.Time                          `json:"completed_at"`
+		Conclusion   *deliverydata.DeliveryRunConclusion `json:"conclusion"`
+		HeadBranch   *string                             `json:"head_branch"`
+		Event        *string                             `json:"event"`
 		Production   *struct {
-			Conclusion  delivery.DeliveryJobConclusion `json:"conclusion"`
-			CompletedAt time.Time                      `json:"completed_at"`
+			Conclusion  deliverydata.DeliveryJobConclusion `json:"conclusion"`
+			CompletedAt time.Time                          `json:"completed_at"`
 		} `json:"production"`
 		FailedJobs []struct {
 			Name        string    `json:"name"`
@@ -112,7 +113,7 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 	for _, pr := range fixture.PRs {
 		createdAt, mergedAt := pr.CreatedAt, pr.MergedAt
 		additions, deletions := pr.Additions, pr.Deletions
-		if err := delivery.UpsertPullRequest(ctx, pool, delivery.DeliveryPullRequest{
+		if err := delivery.UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 			Repo: pr.Repo, Number: pr.Number, Title: pr.Title, Author: pr.Author,
 			URL:       "https://github.com/" + pr.Repo + "/pull/" + strconv.Itoa(pr.Number),
 			CreatedAt: &createdAt, MergedAt: &mergedAt, FirstCommitAt: pr.FirstCommitAt,
@@ -124,25 +125,25 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 
 	for _, run := range fixture.Runs {
 		createdAt := run.CreatedAt
-		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
-			Repo: fixture.Settings.DeployRepo, RunID: run.RunID, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: run.HeadSHA,
+		if err := delivery.UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+			Repo: fixture.Settings.DeployRepo, RunID: run.RunID, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: run.HeadSHA,
 			HeadCommitAt: run.HeadCommitAt, StartedAt: run.StartedAt, CreatedAt: &createdAt, CompletedAt: run.CompletedAt, Conclusion: run.Conclusion,
 			HeadBranch: run.HeadBranch, Event: run.Event,
 			URL: "https://github.com/" + fixture.Settings.DeployRepo + "/actions/runs/" + strconv.FormatInt(run.RunID, 10),
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", run.RunID, err)
 		}
-		jobs := map[string]delivery.DeliveryRunJob{}
+		jobs := map[string]deliverydata.DeliveryRunJob{}
 		for _, failed := range run.FailedJobs {
 			completedAt := failed.CompletedAt
-			jobs[failed.Name] = delivery.DeliveryRunJob{
+			jobs[failed.Name] = deliverydata.DeliveryRunJob{
 				Repo: fixture.Settings.DeployRepo, RunID: run.RunID, Name: failed.Name,
-				CompletedAt: &completedAt, Conclusion: new(delivery.DeliveryJobConclusionFailure),
+				CompletedAt: &completedAt, Conclusion: new(deliverydata.DeliveryJobConclusionFailure),
 			}
 		}
 		if run.Production != nil {
 			completedAt, conclusion := run.Production.CompletedAt, run.Production.Conclusion
-			jobs[fixture.Settings.ProductionJobNames[0]] = delivery.DeliveryRunJob{
+			jobs[fixture.Settings.ProductionJobNames[0]] = deliverydata.DeliveryRunJob{
 				Repo: fixture.Settings.DeployRepo, RunID: run.RunID, Name: fixture.Settings.ProductionJobNames[0],
 				CompletedAt: &completedAt, Conclusion: &conclusion,
 			}
@@ -150,7 +151,7 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 		if len(jobs) == 0 {
 			continue
 		}
-		list := make([]delivery.DeliveryRunJob, 0, len(jobs))
+		list := make([]deliverydata.DeliveryRunJob, 0, len(jobs))
 		for _, job := range jobs {
 			list = append(list, job)
 		}
@@ -315,7 +316,7 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	if result.TimeToRestore.MedianMinutes != nil {
 		t.Errorf("time_to_restore.median_minutes = %v, want null", *result.TimeToRestore.MedianMinutes)
 	}
-	if len(body.UnownedP0) != 1 || body.UnownedP0[0] != (delivery.UnownedIssue{Key: "ACME-103", Title: "Production deploy gate flakes"}) {
+	if len(body.UnownedP0) != 1 || body.UnownedP0[0] != (deliverydata.UnownedIssue{Key: "ACME-103", Title: "Production deploy gate flakes"}) {
 		t.Errorf("unowned_p0 = %+v, want [{ACME-103 Production deploy gate flakes}]", body.UnownedP0)
 	}
 	if body.Status.UnownedP0 {
@@ -364,17 +365,17 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 
 	ninthStarted := time.Date(2026, 9, 20, 10, 0, 0, 0, time.UTC)
 	ninthDone := time.Date(2026, 9, 20, 10, 30, 0, 0, time.UTC)
-	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
-		Repo: fixture.Settings.DeployRepo, RunID: 509, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "aaa109",
+	if err := delivery.UpsertRun(t.Context(), database.Pool, deliverydata.DeliveryRun{
+		Repo: fixture.Settings.DeployRepo, RunID: 509, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "aaa109",
 		HeadCommitAt: time.Date(2026, 9, 20, 9, 50, 0, 0, time.UTC), StartedAt: ninthStarted, CompletedAt: &ninthDone,
-		Conclusion: new(delivery.DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/509",
+		Conclusion: new(deliverydata.DeliveryRunConclusionSuccess), URL: "https://github.com/acme/widgets/actions/runs/509",
 		HeadBranch: new("feature/x"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("seed run 509: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, fixture.Settings.DeployRepo, 509, nil, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, fixture.Settings.DeployRepo, 509, nil, []deliverydata.DeliveryRunJob{{
 		Repo: fixture.Settings.DeployRepo, RunID: 509, Name: fixture.Settings.ProductionJobNames[0],
-		CompletedAt: &ninthDone, Conclusion: new(delivery.DeliveryJobConclusionSuccess),
+		CompletedAt: &ninthDone, Conclusion: new(deliverydata.DeliveryJobConclusionSuccess),
 	}}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run 509's production job: %v", err)
 	}
@@ -383,7 +384,7 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 		t.Errorf("with run 509 on feature/x, measures = %+v, want them unchanged: %+v", ninth.Measures, body.Measures)
 	}
 	for _, pr := range getDeliveryTimeline(t, handler, measuresFixtureWindow).PRs {
-		if pr.ID == "acme/widgets#113" && pr.DeployedStatus != delivery.DeployedStatusWaiting {
+		if pr.ID == "acme/widgets#113" && pr.DeployedStatus != deliverydata.DeployedStatusWaiting {
 			t.Errorf("acme/widgets#113 deployed_status = %q with run 509 on feature/x, want waiting", pr.DeployedStatus)
 		}
 	}

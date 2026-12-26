@@ -13,6 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -111,8 +115,8 @@ func checkWindowReadsOverAHistory(t *testing.T, ctx context.Context, pool *store
 				counts.bounded++
 			}
 			for _, run := range merged.ApplyRuns {
-				want := slices.DeleteFunc(slices.Clone(truth.jobs[run.RunID]), func(job DeliveryRunJob) bool {
-					failed := job.Conclusion != nil && *job.Conclusion == DeliveryJobConclusionFailure
+				want := slices.DeleteFunc(slices.Clone(truth.jobs[run.RunID]), func(job deliverydata.DeliveryRunJob) bool {
+					failed := job.Conclusion != nil && *job.Conclusion == deliverydata.DeliveryJobConclusionFailure
 					return !slices.Contains(judged, job.Name) && !(failedJobs && failed)
 				})
 				if got, held := merged.ApplyJobs[run.RunID]; len(want) == 0 && held || len(want) > 0 && !reflect.DeepEqual(got, want) {
@@ -141,46 +145,46 @@ func checkWindowReadsOverAHistory(t *testing.T, ctx context.Context, pool *store
 }
 
 type windowTruth struct {
-	runs    []DeliveryRun
-	jobs    map[int64][]DeliveryRunJob
-	applies []Apply
-	prs     []DeliveryPullRequest
+	runs    []deliverydata.DeliveryRun
+	jobs    map[int64][]deliverydata.DeliveryRunJob
+	applies []deliverydata.Apply
+	prs     []deliverydata.DeliveryPullRequest
 }
 
-func readWindowTruth(t *testing.T, ctx context.Context, pool *store.Pool, production Production) windowTruth {
+func readWindowTruth(t *testing.T, ctx context.Context, pool *store.Pool, production deliverydata.Production) windowTruth {
 	t.Helper()
 	epoch, end := time.Unix(0, 0), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-	runs, err := listRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch)
+	runs, err := deliverystore.ListRuns(ctx, pool, waitingRepo, deliverydata.DeliveryRunKindDeploy, "main", epoch)
 	if err != nil {
 		t.Fatalf("read every deploy run on main: %v", err)
 	}
-	jobs, err := listEveryRunJobForRuns(ctx, pool, waitingRepo, runIDsOf(runs))
+	jobs, err := deliverystore.ListEveryRunJobForRuns(ctx, pool, waitingRepo, runIDsOf(runs))
 	if err != nil {
 		t.Fatalf("read every job of every deploy run: %v", err)
 	}
-	prs, err := ListPullRequestsInWindow(ctx, pool, epoch, end)
+	prs, err := deliverystore.ListPullRequestsInWindow(ctx, pool, epoch, end)
 	if err != nil {
 		t.Fatalf("read every pull request: %v", err)
 	}
-	return windowTruth{runs: runs, jobs: jobs, applies: ProductionApplies(runs, jobs, production).Applies, prs: prs}
+	return windowTruth{runs: runs, jobs: jobs, applies: deliverydata.ProductionApplies(runs, jobs, production).Applies, prs: prs}
 }
 
 func (h windowTruth) check(t *testing.T, label string, settings DeliverySettings, from, to time.Time, merged MergedRows, deploys Deploys) int {
 	t.Helper()
-	id := func(pr DeliveryPullRequest) string { return pr.Repo + "#" + strconv.Itoa(pr.Number) }
-	var started []DeliveryRun
+	id := func(pr deliverydata.DeliveryPullRequest) string { return pr.Repo + "#" + strconv.Itoa(pr.Number) }
+	var started []deliverydata.DeliveryRun
 	for _, run := range h.runs {
 		if !run.StartedAt.Before(from) && run.StartedAt.Before(to) {
 			started = append(started, run)
 		}
 	}
-	slices.SortFunc(started, func(a, b DeliveryRun) int {
+	slices.SortFunc(started, func(a, b deliverydata.DeliveryRun) int {
 		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.RunID, b.RunID))
 	})
 	if got, want := runIDsOf(deploys.Started.Runs), runIDsOf(started); !slices.Equal(got, want) {
 		t.Fatalf("%s: the window's runs = %v, want the deploy runs on main started in it, %v", label, got, want)
 	}
-	wantApplies := ProductionApplies(started, h.jobs, settings.Production()).Applies
+	wantApplies := deliverydata.ProductionApplies(started, h.jobs, settings.Production()).Applies
 	if !slices.Equal(deploys.Applies, wantApplies) {
 		t.Fatalf("%s: the window's deploys = %+v, want those judged from every job, %+v", label, deploys.Applies, wantApplies)
 	}
@@ -209,7 +213,7 @@ func (h windowTruth) check(t *testing.T, label string, settings DeliverySettings
 	for _, run := range merged.ApplyRuns {
 		applyRunIDs[run.RunID] = true
 	}
-	appliesByRun := map[int64]Apply{}
+	appliesByRun := map[int64]deliverydata.Apply{}
 	for _, apply := range h.applies {
 		appliesByRun[apply.RunID] = apply
 	}
@@ -270,11 +274,11 @@ func TestTheWindowsRunsReadIsBoundedThroughItsIndexes(t *testing.T) {
 		start                string
 		indexes              map[string][]string
 	}{
-		{"window_apply_runs", windowApplyRunsQuery, window.parameters, window.literals, "$2",
+		{"window_apply_runs", deliverystore.WindowApplyRuns.SQL(), window.parameters, window.literals, "$2",
 			map[string][]string{"delivery_runs_kind_created": {">=", "<="}}},
-		{"window_runs", windowRunsQuery, window.parameters, window.literals, "$2",
+		{"window_runs", deliverystore.WindowRuns.SQL(), window.parameters, window.literals, "$2",
 			map[string][]string{"delivery_runs_kind_created": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
-		{"days_runs", daysRunsQuery, days.parameters, days.literals, "from_at",
+		{"days_runs", deliverystore.DaysRuns.SQL(), days.parameters, days.literals, "from_at",
 			map[string][]string{"delivery_runs_kind_created": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
 	} {
 		plan := explaintest.GenericPlan(t, ctx, connection, read.name, read.statement, read.parameters, read.literals,
@@ -343,14 +347,22 @@ func TestTheDaysRunsReadBuildsEachDaysListOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []any{"acme/deploy", from, to, []string{"production"}, (*string)(nil), maxRunsPerWindow + 1}
+	args := []any{"acme/deploy", from, to, []string{"production"}, (*string)(nil), deliverystore.MaxRunsPerWindow + 1}
+	listed, _, found := strings.Cut(deliverystore.DaysRuns.SQL(), ") select ")
+	if !found {
+		t.Fatal("the days reader has no completed listed-runs relation for the correlated control")
+	}
+	listed, found = strings.CutPrefix(listed, "with listed_runs as materialized (")
+	if !found {
+		t.Fatal("the days reader has no listed-runs relation for the correlated control")
+	}
 	control := `
-		select ` + RunColumns + `, null::integer[], null::integer[]
+		select ` + deliverystore.RunColumns + `, null::integer[], null::integer[]
 		from delivery_runs r
 		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and r.run_id in (
-			select run_id from (` + daysRunsListed + `) listed
+			select run_id from (` + listed + `) listed
 		)
-		order by ` + runCreatedAt + `, r.run_id`
+		order by coalesce(r.created_at, r.started_at), r.run_id`
 	readsAgain := func(statement, mode string) (again []string, outline string) {
 		plan := explaintest.ExplainAfter(t, ctx, pool, nil, explaintest.Statement{SQL: statement, Args: args}, mode, "json")
 		for _, node := range explaintest.Nodes(t, plan) {
@@ -364,7 +376,7 @@ func TestTheDaysRunsReadBuildsEachDaysListOnce(t *testing.T) {
 		return again, explaintest.Outline(t, plan)
 	}
 	for _, mode := range explaintest.PlanCacheModes {
-		if again, outline := readsAgain(daysRunsQuery, mode); len(again) > 0 {
+		if again, outline := readsAgain(deliverystore.DaysRuns.SQL(), mode); len(again) > 0 {
 			t.Errorf("under %s the read of the days' runs builds the days' lists again for each run: %v\n%s", mode, again, outline)
 		}
 	}
@@ -378,22 +390,27 @@ func TestTheDaysRunsReadBuildsEachDaysListOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the days' runs: %v", err)
 		}
-		defer rows.Close()
-		var ids []int64
-		for rows.Next() {
-			var applyDays, startedDays []int32
-			run, err := scanRun(rows, &applyDays, &startedDays)
+		ids, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int64, error) {
+			values, err := row.Values()
 			if err != nil {
-				t.Fatalf("read the days' runs: %v", err)
+				return 0, err
 			}
-			ids = append(ids, run.RunID)
-		}
-		if err := rows.Err(); err != nil {
+			for index, field := range row.FieldDescriptions() {
+				if field.Name == "run_id" {
+					if id, ok := values[index].(int64); ok {
+						return id, nil
+					}
+					return 0, fmt.Errorf("run_id has type %T, want int64", values[index])
+				}
+			}
+			return 0, fmt.Errorf("the days reader answered no run_id column")
+		})
+		if err != nil {
 			t.Fatalf("read the days' runs: %v", err)
 		}
 		return ids
 	}
-	if got, want := answered(daysRunsQuery), answered(control); len(got) != runs || !slices.Equal(got, want) {
+	if got, want := answered(deliverystore.DaysRuns.SQL()), answered(control); len(got) != runs || !slices.Equal(got, want) {
 		t.Errorf("the read answers runs %v; its control answers %v, of %d runs", got, want, runs)
 	}
 }
@@ -429,9 +446,9 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipp
 	settings := DeliverySettings{DeployRepo: waitingRepo, ProductionJobNames: []string{waitingJob}, ProductionApplyStepName: new(waitingStep)}
 	runs := []waitingRun{
 		{id: 1, branch: "main", head: from.Add(-49 * time.Hour), created: new(from.Add(-48 * time.Hour)),
-			started: from.Add(-48 * time.Hour), done: from.Add(-47 * time.Hour), result: DeliveryJobConclusionSuccess},
+			started: from.Add(-48 * time.Hour), done: from.Add(-47 * time.Hour), result: deliverydata.DeliveryJobConclusionSuccess},
 		{id: 2, branch: "main", head: from.Add(30 * time.Minute), created: new(from.Add(time.Hour)),
-			started: from.Add(time.Hour), done: from.Add(2 * time.Hour), result: DeliveryJobConclusionSuccess},
+			started: from.Add(time.Hour), done: from.Add(2 * time.Hour), result: deliverydata.DeliveryJobConclusionSuccess},
 	}
 	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{
 		{waitingRepo, 1, from.Add(-30 * time.Hour)},
@@ -485,15 +502,15 @@ func TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere(t
 	settings := DeliverySettings{DeployRepo: waitingRepo, ProductionJobNames: []string{waitingJob}, ProductionApplyStepName: new(waitingStep)}
 	runs := []waitingRun{
 		{id: 1, branch: "main", head: from.Add(-25 * time.Hour), created: new(from.Add(-24 * time.Hour)),
-			started: from.Add(-24 * time.Hour), done: from.Add(-23 * time.Hour), result: DeliveryJobConclusionSuccess},
+			started: from.Add(-24 * time.Hour), done: from.Add(-23 * time.Hour), result: deliverydata.DeliveryJobConclusionSuccess},
 		{id: 2, branch: "main", head: from.Add(30 * time.Minute), created: new(from.Add(time.Hour)),
-			started: from.Add(time.Hour), done: from.Add(2 * time.Hour), result: DeliveryJobConclusionSuccess},
+			started: from.Add(time.Hour), done: from.Add(2 * time.Hour), result: deliverydata.DeliveryJobConclusionSuccess},
 	}
 	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{{waitingRepo, 1, from.Add(-72 * time.Hour)}})
 	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
 	attributeToRun(t, ctx, pool, waitingRepo, 1, 2)
 
-	shipsOne := func(t *testing.T, read string, deploys Deploys, window []DeliveryPullRequest) {
+	shipsOne := func(t *testing.T, read string, deploys Deploys, window []deliverydata.DeliveryPullRequest) {
 		t.Helper()
 		if len(deploys.Applies) != 1 || deploys.Applies[0].RunID != 2 {
 			t.Fatalf("%s: the window's deploys = %+v, want run 2 alone", read, deploys.Applies)
@@ -540,7 +557,7 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	for i, day := range days {
 		runs = append(runs, waitingRun{
 			id: int64(i + 1), branch: "main", head: day.Add(30 * time.Minute), created: new(day.Add(time.Hour)),
-			started: day.Add(time.Hour), done: day.Add(2 * time.Hour), result: DeliveryJobConclusionSuccess,
+			started: day.Add(time.Hour), done: day.Add(2 * time.Hour), result: deliverydata.DeliveryJobConclusionSuccess,
 		})
 	}
 	seedWaitingHistory(t, ctx, pool, runs, []waitingPR{
@@ -548,18 +565,18 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 		{waitingRepo, 2, days[0].Add(-50 * time.Hour)},
 		{"acme/other", 1, days[0].Add(-time.Hour)},
 	})
-	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000, maxPullRequestsPerWindow, days[0].Add(-40*time.Hour))
+	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000, deliverystore.MaxPullRequestsPerWindow, days[0].Add(-40*time.Hour))
 	attributeLinearHistory(t, ctx, pool, waitingRepo, settings.Production())
 	attributeToRun(t, ctx, pool, waitingRepo, 2, 2)
 	firstWindow := fmt.Sprintf("[%s, %s)", time.Time{}.Format(time.RFC3339Nano), days[0].Format(time.RFC3339Nano))
 
 	read, err := ReadDaysDeploys(ctx, pool, settings, days, true)
 	if err != nil {
-		t.Fatalf("ReadDaysDeploys with %d pull requests, the bound, shipped by the first day's deploy: %v", maxPullRequestsPerWindow, err)
+		t.Fatalf("ReadDaysDeploys with %d pull requests, the bound, shipped by the first day's deploy: %v", deliverystore.MaxPullRequestsPerWindow, err)
 	}
 	first, second := read.Deploys[0].Earlier, read.Deploys[1].Earlier
-	if len(first) != maxPullRequestsPerWindow || first[0].Number != 1001 || first[len(first)-1].Number != 1000+maxPullRequestsPerWindow {
-		t.Fatalf("the first day's earlier pull requests number %d, want %s#1001 to #%d, every one its deploy shipped, oldest merge first", len(first), waitingRepo, 1000+maxPullRequestsPerWindow)
+	if len(first) != deliverystore.MaxPullRequestsPerWindow || first[0].Number != 1001 || first[len(first)-1].Number != 1000+deliverystore.MaxPullRequestsPerWindow {
+		t.Fatalf("the first day's earlier pull requests number %d, want %s#1001 to #%d, every one its deploy shipped, oldest merge first", len(first), waitingRepo, 1000+deliverystore.MaxPullRequestsPerWindow)
 	}
 	wantSecond := []string{waitingRepo + "#2", waitingRepo + "#1"}
 	if got := pullRequestIDs(second); !slices.Equal(got, wantSecond) {
@@ -571,30 +588,30 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 		}
 		return shippedIDs(read.Deploys[day].ShippedBy(nil))
 	}
-	newest := fmt.Sprintf("%s#%d", waitingRepo, 1000+maxPullRequestsPerWindow)
-	if got := shipped(0); len(got) != 1 || len(got[1]) != maxPullRequestsPerWindow || got[1][len(got[1])-1] != newest {
-		t.Fatalf("the first day's deploy ships %d of its earlier pull requests, want run 1 to ship all %d, %s the last", len(got[1]), maxPullRequestsPerWindow, newest)
+	newest := fmt.Sprintf("%s#%d", waitingRepo, 1000+deliverystore.MaxPullRequestsPerWindow)
+	if got := shipped(0); len(got) != 1 || len(got[1]) != deliverystore.MaxPullRequestsPerWindow || got[1][len(got[1])-1] != newest {
+		t.Fatalf("the first day's deploy ships %d of its earlier pull requests, want run 1 to ship all %d, %s the last", len(got[1]), deliverystore.MaxPullRequestsPerWindow, newest)
 	}
 	if got, want := shipped(1), map[int64][]string{2: wantSecond}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the second day's deploys ship %v, want %v", got, want)
 	}
 
-	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000+maxPullRequestsPerWindow, 1, days[0].Add(-2*time.Second))
-	attributeToRun(t, ctx, pool, waitingRepo, 1000+maxPullRequestsPerWindow+1, 1)
+	seedPullRequestsASecondApart(t, ctx, pool, waitingRepo, 1000+deliverystore.MaxPullRequestsPerWindow, 1, days[0].Add(-2*time.Second))
+	attributeToRun(t, ctx, pool, waitingRepo, 1000+deliverystore.MaxPullRequestsPerWindow+1, 1)
 	read, err = ReadDaysDeploys(ctx, pool, settings, days, true)
 	if err != nil {
 		t.Fatalf("ReadDaysDeploys with %d pull requests shipped by the first day's deploy, past the bound of %d: %v, want the first day refused and the second answered",
-			maxPullRequestsPerWindow+1, maxPullRequestsPerWindow, err)
+			deliverystore.MaxPullRequestsPerWindow+1, deliverystore.MaxPullRequestsPerWindow, err)
 	}
 	refused := read.Refused[0]
 	if refused == nil {
 		t.Fatalf("ReadDaysDeploys answered %d earlier pull requests of the first day and refused none: its deploy shipped %d merged before it, past the bound of %d, and the share the second day leaves unused is not the first's",
-			len(read.Deploys[0].Earlier), maxPullRequestsPerWindow+1, maxPullRequestsPerWindow)
+			len(read.Deploys[0].Earlier), deliverystore.MaxPullRequestsPerWindow+1, deliverystore.MaxPullRequestsPerWindow)
 	}
-	if !refused.From.Equal(time.Time{}) || !refused.To.Equal(days[0]) || refused.Repo != waitingRepo || refused.Bound != maxPullRequestsPerWindow ||
-		refused.Rows != RefusedEarlierPullRequests || !strings.Contains(refused.String(), firstWindow) ||
-		!strings.Contains(refused.String(), strconv.Itoa(maxPullRequestsPerWindow)) || !strings.Contains(refused.String(), "shipped") {
-		t.Fatalf("ReadDaysDeploys refused the first day as %q, want the pull requests of %s its deploys shipped, merged in %s, and the bound %d", refused, waitingRepo, firstWindow, maxPullRequestsPerWindow)
+	if !refused.From.Equal(time.Time{}) || !refused.To.Equal(days[0]) || refused.Repo != waitingRepo || refused.Bound != deliverystore.MaxPullRequestsPerWindow ||
+		refused.Rows != deliverydata.RefusedEarlierPullRequests || !strings.Contains(refused.String(), firstWindow) ||
+		!strings.Contains(refused.String(), strconv.Itoa(deliverystore.MaxPullRequestsPerWindow)) || !strings.Contains(refused.String(), "shipped") {
+		t.Fatalf("ReadDaysDeploys refused the first day as %q, want the pull requests of %s its deploys shipped, merged in %s, and the bound %d", refused, waitingRepo, firstWindow, deliverystore.MaxPullRequestsPerWindow)
 	}
 	if !reflect.DeepEqual(read.Deploys[0], Deploys{}) {
 		t.Fatalf("ReadDaysDeploys answered %d deploy runs and %d earlier pull requests of the refused first day, want none", len(read.Deploys[0].Started.Runs), len(read.Deploys[0].Earlier))
@@ -624,7 +641,7 @@ func attributeToRun(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 	}
 }
 
-func pullRequestIDs(prs []DeliveryPullRequest) []string {
+func pullRequestIDs(prs []deliverydata.DeliveryPullRequest) []string {
 	ids := make([]string, len(prs))
 	for i, pr := range prs {
 		ids[i] = pr.Repo + "#" + strconv.Itoa(pr.Number)
@@ -650,15 +667,15 @@ func seedPullRequestsASecondApart(t *testing.T, ctx context.Context, pool *store
 func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, random *rand.Rand, base time.Time) {
 	t.Helper()
 	minutes := func(lo, hi int) time.Duration { return time.Duration(lo+random.IntN(hi-lo+1)) * time.Minute }
-	success, failure := DeliveryJobConclusionSuccess, DeliveryJobConclusionFailure
-	var runs []DeliveryRun
-	var runJobs [][]DeliveryRunJob
+	success, failure := deliverydata.DeliveryJobConclusionSuccess, deliverydata.DeliveryJobConclusionFailure
+	var runs []deliverydata.DeliveryRun
+	var runJobs [][]deliverydata.DeliveryRunJob
 	for i := range 30 + random.IntN(30) {
 		id := int64(900 + i)
 		created := base.Add(minutes(0, 14*24*60))
 		started := created.Add(time.Duration(random.IntN(30)) * time.Second)
-		run := DeliveryRun{
-			Repo: waitingRepo, RunID: id, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", id),
+		run := deliverydata.DeliveryRun{
+			Repo: waitingRepo, RunID: id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", id),
 			HeadCommitAt: created.Add(-minutes(0, 60)), StartedAt: started, CreatedAt: &created,
 			URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), HeadBranch: new("main"), Event: new("push"),
 		}
@@ -672,28 +689,28 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 		}
 		done := run.StartedAt.Add(minutes(5, 6*60) + time.Duration(i)*time.Millisecond)
 		buildDone := run.StartedAt.Add(3 * time.Minute)
-		jobs := []DeliveryRunJob{{Name: "build", StartedAt: &run.StartedAt, CompletedAt: &buildDone, Conclusion: &success}}
-		production := DeliveryRunJob{Name: waitingJob, StartedAt: &run.StartedAt, CompletedAt: &done, ApplyStep: new(waitingStep)}
+		jobs := []deliverydata.DeliveryRunJob{{Name: "build", StartedAt: &run.StartedAt, CompletedAt: &buildDone, Conclusion: &success}}
+		production := deliverydata.DeliveryRunJob{Name: waitingJob, StartedAt: &run.StartedAt, CompletedAt: &done, ApplyStep: new(waitingStep)}
 		switch draw := random.IntN(20); {
 		case draw < 14:
 			production.Conclusion, production.ApplyStepConclusion = &success, &success
 		case draw < 17:
 			production.Conclusion, production.ApplyStepConclusion = &failure, &failure
 		case draw < 18:
-			production.Conclusion, production.ApplyStepConclusion = new(DeliveryJobConclusionCancelled), new(DeliveryJobConclusionCancelled)
+			production.Conclusion, production.ApplyStepConclusion = new(deliverydata.DeliveryJobConclusionCancelled), new(deliverydata.DeliveryJobConclusionCancelled)
 		default:
-			production.Conclusion, production.ApplyStepConclusion = &success, new(DeliveryJobConclusionSkipped)
+			production.Conclusion, production.ApplyStepConclusion = &success, new(deliverydata.DeliveryJobConclusionSkipped)
 		}
 		jobs = append(jobs, production)
 		failed := *production.Conclusion == failure
 		if random.IntN(10) < 3 {
 			guardDone := done.Add(time.Minute)
-			jobs = append(jobs, DeliveryRunJob{Name: []string{"test / unit", "deploy-verdict"}[random.IntN(2)], StartedAt: &run.StartedAt, CompletedAt: &guardDone, Conclusion: &failure})
+			jobs = append(jobs, deliverydata.DeliveryRunJob{Name: []string{"test / unit", "deploy-verdict"}[random.IntN(2)], StartedAt: &run.StartedAt, CompletedAt: &guardDone, Conclusion: &failure})
 			failed = true
 		}
-		conclusion := DeliveryRunConclusionSuccess
+		conclusion := deliverydata.DeliveryRunConclusionSuccess
 		if failed {
-			conclusion = DeliveryRunConclusionFailure
+			conclusion = deliverydata.DeliveryRunConclusionFailure
 		}
 		run.Conclusion, run.CompletedAt = &conclusion, new(done.Add(2*time.Minute))
 		for j := range jobs {
@@ -720,7 +737,7 @@ func seedWindowHistory(t *testing.T, ctx context.Context, pool *store.Pool, rand
 	}
 }
 
-func shippedIDs(shipped map[int64][]*DeliveryPullRequest) map[int64][]string {
+func shippedIDs(shipped map[int64][]*deliverydata.DeliveryPullRequest) map[int64][]string {
 	ids := make(map[int64][]string, len(shipped))
 	for runID, prs := range shipped {
 		for _, pr := range prs {

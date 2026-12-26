@@ -703,7 +703,7 @@ func TestTheTransactionTellsATestEachStatementsClass(t *testing.T) {
 	commit(t, ctx, tx)
 	want := []store.RanStatement{
 		{SQL: "select 11", Class: store.Read}, {SQL: "select pg_advisory_xact_lock(81)", Class: store.Lock},
-		{SQL: writeItem + " returning id", Class: store.Write}, {Class: store.Batch}, {SQL: "select 12", Class: store.Read},
+		{SQL: writeItem + " returning id", Class: store.Write}, {Class: store.BatchClass}, {SQL: "select 12", Class: store.Read},
 		{SQL: writeBookkeeping, Class: store.Bookkeeping}, {SQL: writeItem, Class: store.Write},
 		{SQL: `copy "classed_items" ("id") from stdin`, Class: store.Copy},
 	}

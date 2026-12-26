@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -61,7 +63,7 @@ func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	if err := RecordReconcileError(ctx, pool, "the installation lacks Actions: read on acme/widgets"); err != nil {
+	if err := deliverystore.RecordReconcileError(ctx, pool, "the installation lacks Actions: read on acme/widgets"); err != nil {
 		t.Fatalf("seed a prior failure: %v", err)
 	}
 
@@ -93,7 +95,7 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 	seedDeliverySettings(t, ctx, pool)
 
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 70, Title: "feat: gone", URL: "https://github.com/acme/widgets/pull/70",
 		Author: "octocat", CreatedAt: &merged, Partial: true,
 	}); err != nil {
@@ -114,7 +116,7 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	reconcile.runOnce(ctx)
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 70))
+	pr, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 70))
 	if err != nil {
 		t.Fatalf("scan after first pass: %v", err)
 	}
@@ -133,13 +135,13 @@ func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *te
 		t.Fatalf("requests after a second pass = %d, want still 1 (an unfetchable row is never retried)", requests)
 	}
 
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 70, Title: "feat: gone", URL: "https://github.com/acme/widgets/pull/70",
 		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Partial: false,
 	}); err != nil {
 		t.Fatalf("simulate a later successful fetch: %v", err)
 	}
-	recovered, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 70))
+	recovered, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 70))
 	if err != nil {
 		t.Fatalf("scan after recovery: %v", err)
 	}
@@ -183,7 +185,7 @@ func TestReconcileWorkflowFailureStopsThePassFromReportingSuccess(t *testing.T) 
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	reconcile.runOnce(ctx)
 
-	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, "acme/widgets", int64(900)))
+	run, err := deliverystore.ScanRun(pool.QueryRow(ctx, `select `+deliverystore.RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, "acme/widgets", int64(900)))
 	if err != nil {
 		t.Fatalf("the run itself must still be upserted even though its jobs failed: %v", err)
 	}
@@ -259,7 +261,7 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 		t.Fatalf("jobs endpoint called %d times after a second pass, want still 1 (skipped once marked unfetchable)", jobsCalls.Load())
 	}
 
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, nil, []DeliveryRunJob{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, nil, []deliverydata.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 901, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z"), CompletedAt: ptrTime("2024-01-01T02:05:00Z")},
 	}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("UpsertRunJobs (simulating a live webhook retry): %v", err)
@@ -267,7 +269,7 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	if runJobsUnfetchable(t, ctx, pool, "acme/widgets", 901) {
 		t.Fatal("the run still carries its jobs-unfetchable mark after a successful UpsertRunJobs, want none")
 	}
-	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 901)
+	jobs, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 901)
 	if err != nil {
 		t.Fatalf("ListRunJobs after recovery: %v", err)
 	}
@@ -294,7 +296,7 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	const total = 20
 	for i := 1; i <= total; i++ {
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 			Repo: "acme/widgets", Number: i, Title: "feat: x", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", i),
 			Author: "octocat", CreatedAt: &merged, Partial: true,
 		}); err != nil {
@@ -469,12 +471,12 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 		t.Fatalf("the head after a pass with no delivery settings = %q, want %q: the head pass reads no setting",
 			head.HeadSHA, headNow)
 	}
-	atOld, err := NewAttributor().HeadAttributedTo(ctx, pool, key, headWas)
+	atOld, err := deliverystore.HeadAttributedTo(ctx, pool, key, headWas)
 	if err != nil || atOld {
 		t.Fatalf("HeadAttributedTo(%s, the head it left) = %v, %v; want false: that commit is no basis",
 			key, atOld, err)
 	}
-	atNew, err := NewAttributor().HeadAttributedTo(ctx, pool, key, headNow)
+	atNew, err := deliverystore.HeadAttributedTo(ctx, pool, key, headNow)
 	if err != nil || !atNew {
 		t.Fatalf("HeadAttributedTo(%s, the head it moved to) = %v, %v; want true", key, atNew, err)
 	}
@@ -532,7 +534,7 @@ func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *test
 		t.Fatalf("the merged head after a pass = %v, want %s: %s resolves to acme/widgets, %s to this repository",
 			head.IssueKey, own, foreign, own)
 	}
-	attributed, err := NewAttributor().HeadAttributedTo(ctx, pool, own, sha)
+	attributed, err := deliverystore.HeadAttributedTo(ctx, pool, own, sha)
 	if err != nil || !attributed {
 		t.Fatalf("HeadAttributedTo(%s, its merged head) = %v, %v; want true: a result stands at it",
 			own, attributed, err)
@@ -685,7 +687,7 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 			previous := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
 			if tt.configured {
 				seedDeliverySettings(t, ctx, pool)
-				if err := RecordReconcileSuccess(ctx, pool, previous); err != nil {
+				if err := deliverystore.RecordReconcileSuccess(ctx, pool, previous); err != nil {
 					t.Fatalf("record the previous pass: %v", err)
 				}
 			}
@@ -844,7 +846,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		name: "a partial pull request GitHub answers 403 with no limit",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
 			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 				Repo: "acme/widgets", Number: 7, Title: "feat: refused", URL: "https://github.com/acme/widgets/pull/7",
 				Author: "octocat", CreatedAt: &merged, Partial: true,
 			}); err != nil {
@@ -859,7 +861,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		name: "a merged partial pull request whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
 			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 				Repo: "acme/widgets", Number: 11, Title: "feat: commits refused", URL: "https://github.com/acme/widgets/pull/11",
 				Author: "octocat", CreatedAt: &merged, Partial: true,
 			}); err != nil {
@@ -918,7 +920,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		name: "a stored pull request whose attribution read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
 			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 				Repo: "acme/widgets", Number: 10, Title: "feat: unread", URL: "https://github.com/acme/widgets/pull/10",
 				Author: "octocat", CreatedAt: &merged, MergedAt: &merged,
 			}); err != nil {
@@ -960,7 +962,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		name: "a pass whose only 404 is on a pull request of a deleted repository",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
 			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+			if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 				Repo: "acme/gone", Number: 13, Title: "feat: of a deleted repository", URL: "https://github.com/acme/gone/pull/13",
 				Author: "octocat", CreatedAt: &merged, Partial: true,
 			}); err != nil {
@@ -971,7 +973,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		},
 		succeeded: true,
 		after: func(t *testing.T, ctx context.Context, pool *store.Pool) {
-			pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/gone", 13))
+			pr, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/gone", 13))
 			if err != nil {
 				t.Fatalf("read the deleted repository's pull request: %v", err)
 			}
@@ -1105,7 +1107,7 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 func seedUnreadAttribution(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
 	t.Helper()
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: number, Title: "feat: unread", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
 		Author: "octocat", CreatedAt: &merged, MergedAt: &merged,
 	}); err != nil {
@@ -1134,9 +1136,9 @@ func encodeCommitPage(t *testing.T, w http.ResponseWriter, messages []string) {
 	mustEncode(t, w, commits)
 }
 
-func readStoredPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, number int) DeliveryPullRequest {
+func readStoredPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, number int) deliverydata.DeliveryPullRequest {
 	t.Helper()
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", number))
+	pr, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", number))
 	if err != nil {
 		t.Fatalf("read #%d: %v", number, err)
 	}

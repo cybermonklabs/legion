@@ -1,25 +1,3 @@
-// Intake (LEGION-567): a Dispatch server consumer of the GitHub events Envoy already relays over
-// NATS (githubIntakeSubjects, including merge_conflict from Event Streams), for live updates
-// between the five-minute reconcile's passes.
-// Every write here goes through the same upsert functions reconcile uses (store.go), so a NATS
-// redelivery does not duplicate a write. If retries cannot store a merge or deploy run, intake
-// keeps the accepted envelope for reconcile to retry by its pull request or run ID. The head
-// pass itself reads only the rows a write left unread (ListStalePullRequestHeads). A head row
-// write that did not land is handed back to NATS for a bounded number of redeliveries
-// (ErrHeadNotStored, headWriteMaxDeliveries), and so is the record of a merge group event of a
-// repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the
-// message is acknowledged and which nothing else would write, a settlement of a pull request's
-// checks whose mark of the check states of the issues holding it did not land
-// (errCheckStatesNotMarked): no table stores an open head's CI run, so nothing else marks them, and
-// a merge or a settlement of a merged head whose CI runs the intake could not keep
-// (errMergedHeadCINotKept, ci_merged_heads.go), which nothing else keeps once the listener's record
-// expires. A failed GitHub authority transaction retries without a cap
-// (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
-// at ERROR past the head-write cap. The intake also hands a push of a branch to the architecture
-// importer (PushImports), so a component source's branch is imported when it moves, and the
-// importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
-// fails is handed back as well, under the head write's bound (errPushNotHandedOver).
-//
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
@@ -36,12 +14,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -103,9 +84,9 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 		return intakeKey(msg, in.windowRepos, in.cancels)
 	}, in.deliver)
-	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
+	in.records.watch = &recordWatch{nats: natsClient, pool: pool, debt: tuning.checkDebt, tuning: tuning}
 	in.mergedHeadRecords = newMergedHeadRecords(natsClient, tuning.mergedHeadClock)
-	in.heldDurable.beforeTakeOver = func(ctx context.Context) error { return markOpenHeadsOwed(ctx, pool) }
+	in.heldDurable.beforeTakeOver = in.records.watch.markOpenHeads
 	in.heldDurable.fallback = deliveryFallbackConfig
 	in.heldDurable.bound = func() { in.records.start(in.hold) }
 	in.heldDurable.createdAtTip = in.recordTipCreateGap
@@ -117,11 +98,8 @@ func (in *Intake) recordTipCreateGap(ctx context.Context) error {
 	if len(in.windowRepos) == 0 {
 		return nil
 	}
-	_, err := in.pool.Exec(ctx, `
-		insert into merge_window_event_gaps (repo, reason, recorded_at)
-		select null, $1, clock_timestamp() where exists (select from merge_window_event_positions)`,
+	return deliverystore.RecordTipCreateGap(ctx, in.pool,
 		"the delivery durable was created at the stream's next message with no start of its own")
-	return err
 }
 
 const windowMissedGapWait = 10 * time.Second
@@ -310,7 +288,7 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	case workflowPathIs(path, settings.DeployWorkflowPath):
 		return storeDeployDelivery(ctx, in.clock, in.pool, in.github, *settings, payload)
 	case workflowPathIs(path, settings.PRChecksWorkflowPath):
-		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, DeliveryRunKindPRChecks, payload)
+		_, err := storeWorkflowDelivery(ctx, in.clock, in.pool, in.github, *settings, deliverydata.DeliveryRunKindPRChecks, payload)
 		return false, err
 	default:
 		return false, nil
@@ -344,7 +322,7 @@ func timelineRetry(err error) error {
 }
 
 func storeDeployDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string) (bool, error) {
-	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, DeliveryRunKindDeploy, payload)
+	wrote, err := storeWorkflowDelivery(ctx, clock, pool, github, settings, deliverydata.DeliveryRunKindDeploy, payload)
 	return wrote, deployTimelineRetry(err, settings.DeployRepo, settings)
 }
 
@@ -526,7 +504,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case !handled:
 		return
 	}
-	if err := RecordEventAt(ctx, in.pool); err != nil {
+	if err := deliverystore.RecordEventAt(ctx, in.pool); err != nil {
 		in.tuning.log.Error("dispatch delivery: record event freshness", "error", err)
 	}
 }
@@ -578,35 +556,15 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 		return fmt.Errorf("checks envelope: malformed number %q: %w", payload["number"], err)
 	}
 	repo := payload["repo"]
-	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
+	if in.tuning.checkDebt == nil {
+		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, deliverystore.ErrCheckDebtNotConfigured)
+	}
+	if err := deliverystore.Do(ctx, in.pool, func(tx pgx.Tx) error {
+		return in.tuning.checkDebt.RecordedPullRequest(ctx, tx, repo, number)
+	}); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
 	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
-}
-
-var settledPullRequestOwed = recordedPullRequestOwed("true")
-
-func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
-	if _, err := pool.Exec(ctx, `
-		select check_states_owe(owed.issue_key)
-		from (
-		  select h.issue_key from pull_request_heads h
-		  where h.state = 'open' and h.issue_key is not null
-		  union
-		  select l.issue_key
-		  from (
-		    select issue_key, regexp_match(url, '`+pullRequestURLPattern+`') as part
-		    from issue_external_links
-		  ) l
-		  join pull_request_heads h
-		    on lower(h.repo) = any(check_states_repo_spellings(lower(l.part[1] || '/' || l.part[2])))
-		   and h.number = l.part[3]::integer and h.state = 'open'
-		  where l.part is not null and l.part[2] not in ('.', '..')
-		) owed
-		order by owed.issue_key`); err != nil {
-		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
-	}
-	return nil
 }
 
 type pullRequestWriter struct {
@@ -641,7 +599,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
 	}
 	if payload["action"] == "edited" && payload["merged"] == "true" {
-		if err := ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {
+		if err := deliverystore.ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {
 			return false, markHeadNotStored(err)
 		}
 	}
@@ -710,7 +668,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		return false, DeletePullRequest(ctx, pool, repoFull, number)
+		return false, deliverystore.DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
 	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
@@ -745,7 +703,7 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
 	})
 	inputs.HeadRepo = &fetched.HeadRepo
-	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
+	return a.storeCompletedPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
@@ -754,7 +712,7 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 	}, mergeEventAt)
 }
 
-func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
+func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind deliverydata.DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
 	}
@@ -773,7 +731,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return false, fmt.Errorf("verify run %d against GitHub: %w", runID, err)
 	}
 
-	if kind == DeliveryRunKindDeploy && payload["action"] == "completed" {
+	if kind == deliverydata.DeliveryRunKindDeploy && payload["action"] == "completed" {
 		eventAttempt, _ := strconv.Atoi(payload["run_attempt"])
 		readAttempt := 0
 		if fetched.RunAttempt != nil {
@@ -875,20 +833,20 @@ func sessionTrailers(messages []string) []string {
 	return sessions.List()
 }
 
-func mapRunConclusion(raw string) *DeliveryRunConclusion {
-	c := DeliveryRunConclusion(raw)
-	if !slices.Contains(DeliveryRunConclusions, c) {
+func mapRunConclusion(raw string) *deliverydata.DeliveryRunConclusion {
+	c := deliverydata.DeliveryRunConclusion(raw)
+	if !slices.Contains(deliverydata.DeliveryRunConclusions, c) {
 		return nil
 	}
 	return &c
 }
 
-func mapJobConclusion(raw *string) *DeliveryJobConclusion {
+func mapJobConclusion(raw *string) *deliverydata.DeliveryJobConclusion {
 	if raw == nil {
 		return nil
 	}
-	c := DeliveryJobConclusion(*raw)
-	if !slices.Contains(DeliveryJobConclusions, c) {
+	c := deliverydata.DeliveryJobConclusion(*raw)
+	if !slices.Contains(deliverydata.DeliveryJobConclusions, c) {
 		return nil
 	}
 	return &c

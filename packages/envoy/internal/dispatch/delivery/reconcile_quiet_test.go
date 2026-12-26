@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -38,26 +40,26 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	finished := time.Now().UTC()
-	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
+	if err := deliverystore.StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
 		t.Fatalf("finish the checks backfill: %v", err)
 	}
 	merged := finished.Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	for number := 1; number <= prs; number++ {
 		pr := changeTestPR(number, merged.Add(time.Duration(number)*time.Minute), "feat: settled")
-		pr.Attribution = &AttributionInputs{}
+		pr.Attribution = &deliverydata.AttributionInputs{}
 		if err := UpsertPullRequest(ctx, pool, pr); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
 	}
-	run := changeTestRun(700, DeliveryRunKindDeploy, merged, merged.Add(time.Minute))
+	run := changeTestRun(700, deliverydata.DeliveryRunKindDeploy, merged, merged.Add(time.Minute))
 	completed := merged.Add(time.Hour)
-	success := DeliveryRunConclusionSuccess
+	success := deliverydata.DeliveryRunConclusionSuccess
 	run.CompletedAt, run.Conclusion = &completed, &success
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("seed the run: %v", err)
 	}
-	jobSuccess := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []DeliveryRunJob{{
+	jobSuccess := deliverydata.DeliveryJobConclusionSuccess
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []deliverydata.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 700, Name: "widgets-release / widgets-release", StartedAt: &merged, CompletedAt: &completed, Conclusion: &jobSuccess,
 	}}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed the job: %v", err)

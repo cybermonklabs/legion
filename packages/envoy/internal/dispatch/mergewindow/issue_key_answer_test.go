@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -217,7 +218,7 @@ func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testin
 }
 
 // TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate: in claims mode the gate
-// of an issue places the open heads its claims propose (delivery.MergeBotClaimedHeads), and keeps
+// of an issue places the open heads its claims propose (deliverystore.ReadMergeBotClaimedHeads), and keeps
 // a head whose claim is unread, since that read may yet find the claim. #2 is OTHER-7's by its
 // exact link. #1's body claims OTHER-7, an issue of another repository, and its claim is unread.
 // A claim proposes a head only where its issue resolves to the head's repository, as the claims
@@ -233,7 +234,7 @@ func TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate(t *te
 	r.h.OpenLinked(2, keyAnswerOther, head2, "b2", "main")
 	gate := func() []int {
 		t.Helper()
-		heads, err := delivery.MergeBotClaimedHeads(t.Context(), r.h.Store.Pool, mergewindowtest.Repo, keyAnswerOther, 2, nil)
+		heads, err := deliverystore.ReadMergeBotClaimedHeads(t.Context(), r.h.Store.Pool, mergewindowtest.Repo, keyAnswerOther, nil, 2)
 		if err != nil {
 			t.Fatalf("read %s's gate: %v", keyAnswerOther, err)
 		}

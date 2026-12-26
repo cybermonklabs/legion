@@ -1,1 +1,16 @@
 dynamic func moveNode sites=1 writes=
+untyped func AdvancesTupleRead sites=1 writes=
+untyped func Create sites=1 writes=
+untyped func History sites=1 writes=
+untyped func List sites=1 writes=
+untyped func Read sites=1 writes=
+untyped func ReadForWrite sites=1 writes=
+untyped func Timeline sites=1 writes=
+untyped func appendTuples sites=1 writes=
+untyped func lastRank sites=1 writes=
+untyped func lockRankAllocation sites=1 writes=
+untyped func moveNode sites=1 writes=
+untyped func nextRank sites=1 writes=
+untyped func previousRank sites=1 writes=
+untyped func rankBoundary sites=1 writes=
+untyped func writeNodes sites=1 writes=

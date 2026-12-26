@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -102,7 +103,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	return results, nil
 }
 
-func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
+func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (deliverydata.AttributedHead, error) {
 	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil)
 	if err == nil {
 		heads, err = claims.heads(ctx, g.s, issueKey, heads)
@@ -111,7 +112,7 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 		err = g.faults["stored heads"]
 	}
 	if err != nil {
-		return delivery.AttributedHead{}, err
+		return deliverydata.AttributedHead{}, err
 	}
 	for i := range heads {
 		row := &heads[i]
@@ -119,7 +120,7 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 			return *row, nil
 		}
 	}
-	return delivery.AttributedHead{}, fmt.Errorf("read the stored head of %s#%d: %s holds no open or merged head of it", repo, number, issueKey)
+	return deliverydata.AttributedHead{}, fmt.Errorf("read the stored head of %s#%d: %s holds no open or merged head of it", repo, number, issueKey)
 }
 
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int, headBranch string) (bool, error) {

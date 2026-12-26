@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -74,7 +75,9 @@ func TestARenameThatBeganFirstAndCommittedLastHoldsTheLaterUpdatedAt(t *testing.
 		t.Fatalf("the rename that committed last answered updated_at %s, not after %s, which the rename it overwrote answered (the transactions began at %s and %s)",
 			committedLast.UpdatedAt, committedFirst.UpdatedAt, beganFirstAt, beganSecondAt)
 	}
-	stored, err := getSessionGroup(ctx, pool, group.ID)
+	stored, err := deliverystore.WithTx(ctx, pool, func(tx pgx.Tx) (SessionGroup, error) {
+		return getSessionGroup(ctx, tx, group.ID)
+	})
 	if err != nil {
 		t.Fatalf("read the group: %v", err)
 	}

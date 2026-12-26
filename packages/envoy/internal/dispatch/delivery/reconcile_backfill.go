@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 const backfillWindowsPerPass = 24
@@ -29,7 +32,7 @@ func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, 
 		return
 	}
 	if !progress.found {
-		if err := StartBackfillProgress(ctx, r.pool, checksBackfillStep, scope, now.Add(-BackfillWindow).Truncate(time.Second), now); err != nil {
+		if err := deliverystore.StartBackfillProgress(ctx, r.pool, checksBackfillStep, scope, now.Add(-BackfillWindow).Truncate(time.Second), now); err != nil {
 			warn("start", err)
 			return
 		}
@@ -51,7 +54,7 @@ func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, 
 			warn("window", err, "window_start", formatWindowBound(since), "window_end", formatWindowBound(until))
 			return
 		}
-		if err := AdvanceBackfillProgress(ctx, r.pool, checksBackfillStep, scope, until); err != nil {
+		if err := deliverystore.AdvanceBackfillProgress(ctx, r.pool, checksBackfillStep, scope, until); err != nil {
 			warn("record progress", err, "through", formatWindowBound(until))
 			return
 		}
@@ -59,7 +62,7 @@ func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, 
 	}
 }
 
-func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFull, workflowPath string, production Production, since, until time.Time) error {
+func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFull, workflowPath string, production deliverydata.Production, since, until time.Time) error {
 	last := until.Add(-time.Second)
 	if last.Before(since) {
 		return nil

@@ -3,6 +3,7 @@ package deliveryseed
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -12,8 +13,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access/accessstore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/issuelist/issuestore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -113,10 +118,10 @@ type Fixture struct {
 	From, To                       time.Time
 	Issues                         map[string][]string
 	UnownedP0                      []string
-	PullRequests                   []delivery.DeliveryPullRequest
-	Runs                           []delivery.DeliveryRun
-	Jobs                           map[int64][]delivery.DeliveryRunJob
-	Applies                        []delivery.Apply
+	PullRequests                   []deliverydata.DeliveryPullRequest
+	Runs                           []deliverydata.DeliveryRun
+	Jobs                           map[int64][]deliverydata.DeliveryRunJob
+	Applies                        []deliverydata.Apply
 	Shipped                        map[int]int64
 	Deployed, Waiting, ShippedNone int
 }
@@ -125,7 +130,7 @@ func (f Fixture) Summary() string {
 	jobs, deployRuns := 0, 0
 	for _, run := range f.Runs {
 		jobs += len(f.Jobs[run.RunID])
-		if run.Kind == delivery.DeliveryRunKindDeploy {
+		if run.Kind == deliverydata.DeliveryRunKindDeploy {
 			deployRuns++
 		}
 	}
@@ -165,7 +170,7 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 			Repos:  []string{deployRepo, "acme/" + lower + "-api", "acme/" + lower + "-web"},
 			To:     spec.Now,
 			Issues: map[string][]string{},
-			Jobs:   map[int64][]delivery.DeliveryRunJob{},
+			Jobs:   map[int64][]deliverydata.DeliveryRunJob{},
 			Settings: delivery.DeliverySettings{
 				DeployRepo: deployRepo, DeployWorkflowPath: ".github/workflows/deploy.yml",
 				ProductionJobNames: []string{productionJob}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
@@ -194,7 +199,7 @@ type seeding struct {
 	from       time.Time
 	outageFrom time.Time
 	fixture    Fixture
-	prs        []delivery.DeliveryPullRequest
+	prs        []deliverydata.DeliveryPullRequest
 	issues     []issue
 	issueAt    map[string]int
 	runs       []seededRun
@@ -210,8 +215,8 @@ type issue struct {
 }
 
 type seededRun struct {
-	run  delivery.DeliveryRun
-	jobs []delivery.DeliveryRunJob
+	run  deliverydata.DeliveryRun
+	jobs []deliverydata.DeliveryRunJob
 }
 
 func (s *seeding) within(span time.Duration) time.Duration {
@@ -253,7 +258,7 @@ func (s *seeding) pullRequests() {
 			}
 		}
 	}
-	slices.SortStableFunc(s.prs, func(a, b delivery.DeliveryPullRequest) int {
+	slices.SortStableFunc(s.prs, func(a, b deliverydata.DeliveryPullRequest) int {
 		return cmp.Or(a.CreatedAt.Compare(*b.CreatedAt), a.MergedAt.Compare(*b.MergedAt), strings.Compare(a.Repo, b.Repo))
 	})
 	next := map[string]int{}
@@ -272,7 +277,7 @@ func (s *seeding) pullRequest(repo string, merged time.Time) {
 	if !s.chance(0.1) {
 		firstCommit = new(created.Add(-s.between(10*time.Minute, 8*time.Hour)))
 	}
-	s.prs = append(s.prs, delivery.DeliveryPullRequest{
+	s.prs = append(s.prs, deliverydata.DeliveryPullRequest{
 		Repo: repo, Author: authors[s.rng.IntN(len(authors))],
 		CreatedAt: &created, MergedAt: &merged, FirstCommitAt: firstCommit,
 		MergeCommitSHA: new(s.sha()), Additions: new(1 + s.rng.IntN(400)), Deletions: new(s.rng.IntN(200)),
@@ -306,7 +311,7 @@ func (s *seeding) nameIssues() {
 		}
 		short := pr.Repo[strings.LastIndex(pr.Repo, "/")+1:]
 		pr.Title = fmt.Sprintf("Change %d to %s", pr.Number, short)
-		pr.Attribution = &delivery.AttributionInputs{TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}}
+		pr.Attribution = &deliverydata.AttributionInputs{TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{}}
 		if key == "" {
 			continue
 		}
@@ -395,13 +400,13 @@ func (s *seeding) deployRun(created time.Time) {
 	case u < 0.26:
 		cancelled = productionStage
 	}
-	conclusion := delivery.DeliveryRunConclusionSuccess
-	jobs := make([]delivery.DeliveryRunJob, 0, len(deployStages))
+	conclusion := deliverydata.DeliveryRunConclusionSuccess
+	jobs := make([]deliverydata.DeliveryRunJob, 0, len(deployStages))
 	at := started.Add(s.between(5*time.Second, 20*time.Second))
 	stopped := false
 	for stage, step := range deployStages {
 		if stopped {
-			jobs = append(jobs, job(step.name, at, at, delivery.DeliveryJobConclusionSkipped))
+			jobs = append(jobs, job(step.name, at, at, deliverydata.DeliveryJobConclusionSkipped))
 			continue
 		}
 		begun := at.Add(s.between(2*time.Second, 20*time.Second))
@@ -409,23 +414,23 @@ func (s *seeding) deployRun(created time.Time) {
 		switch stage {
 		case cancelled:
 			at = begun.Add(s.part(took, 0.2, 0.8))
-			jobs = append(jobs, job(step.name, begun, at, delivery.DeliveryJobConclusionCancelled))
-			conclusion, stopped = delivery.DeliveryRunConclusionCancelled, true
+			jobs = append(jobs, job(step.name, begun, at, deliverydata.DeliveryJobConclusionCancelled))
+			conclusion, stopped = deliverydata.DeliveryRunConclusionCancelled, true
 		case failed:
-			result := delivery.DeliveryJobConclusionFailure
+			result := deliverydata.DeliveryJobConclusionFailure
 			at = begun.Add(s.part(took, 0.3, 1))
 			if timedOut {
-				result, at = delivery.DeliveryJobConclusionTimedOut, begun.Add(45*time.Minute)
+				result, at = deliverydata.DeliveryJobConclusionTimedOut, begun.Add(45*time.Minute)
 			}
 			jobs = append(jobs, job(step.name, begun, at, result))
-			conclusion, stopped = delivery.DeliveryRunConclusionFailure, true
+			conclusion, stopped = deliverydata.DeliveryRunConclusionFailure, true
 		default:
 			at = begun.Add(took)
-			jobs = append(jobs, job(step.name, begun, at, delivery.DeliveryJobConclusionSuccess))
+			jobs = append(jobs, job(step.name, begun, at, deliverydata.DeliveryJobConclusionSuccess))
 		}
 	}
-	s.addRun(delivery.DeliveryRun{
-		Kind: delivery.DeliveryRunKindDeploy, HeadSHA: s.sha(),
+	s.addRun(deliverydata.DeliveryRun{
+		Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: s.sha(),
 		HeadCommitAt: created.Add(-s.between(10*time.Second, 3*time.Minute)),
 		StartedAt:    started, CreatedAt: &created, CompletedAt: new(at.Add(s.between(3*time.Second, 15*time.Second))),
 		Conclusion: &conclusion, HeadBranch: new("main"), Event: new("push"),
@@ -452,61 +457,61 @@ func (s *seeding) checkRun(started time.Time, number int) {
 		return
 	}
 	created := started.Add(-s.between(0, 30*time.Second))
-	jobs := make([]delivery.DeliveryRunJob, 0, len(checkJobs)+1)
+	jobs := make([]deliverydata.DeliveryRunJob, 0, len(checkJobs)+1)
 	last, anyFailed := started, false
 	for _, check := range checkJobs {
 		begun := started.Add(s.between(0, 90*time.Second))
 		if !s.chance(check.runs) {
-			jobs = append(jobs, job(check.name, begun, begun, delivery.DeliveryJobConclusionSkipped))
+			jobs = append(jobs, job(check.name, begun, begun, deliverydata.DeliveryJobConclusionSkipped))
 			continue
 		}
 		took := s.lasting(check.median, 0.35)
-		result, ended := delivery.DeliveryJobConclusionSuccess, begun.Add(took)
+		result, ended := deliverydata.DeliveryJobConclusionSuccess, begun.Add(took)
 		if s.chance(check.fails) {
 			anyFailed = true
-			result, ended = delivery.DeliveryJobConclusionFailure, begun.Add(s.part(took, 0.3, 1))
+			result, ended = deliverydata.DeliveryJobConclusionFailure, begun.Add(s.part(took, 0.3, 1))
 			if check.name == "e2e / smoke" && s.chance(1.0/3) {
-				result, ended = delivery.DeliveryJobConclusionTimedOut, begun.Add(smokeTimeout)
+				result, ended = deliverydata.DeliveryJobConclusionTimedOut, begun.Add(smokeTimeout)
 			}
 		}
 		jobs = append(jobs, job(check.name, begun, ended, result))
 		last = maxTime(last, ended)
 	}
-	conclusion := delivery.DeliveryRunConclusionSuccess
-	var rollup delivery.DeliveryRunJob
+	conclusion := deliverydata.DeliveryRunConclusionSuccess
+	var rollup deliverydata.DeliveryRunJob
 	if s.chance(0.05) {
 		stop := started.Add(s.part(last.Sub(started), 0.1, 0.9))
 		for i := range jobs {
-			if *jobs[i].Conclusion == delivery.DeliveryJobConclusionSkipped || !jobs[i].CompletedAt.After(stop) {
+			if *jobs[i].Conclusion == deliverydata.DeliveryJobConclusionSkipped || !jobs[i].CompletedAt.After(stop) {
 				continue
 			}
-			jobs[i] = job(jobs[i].Name, minTime(*jobs[i].StartedAt, stop), stop, delivery.DeliveryJobConclusionCancelled)
+			jobs[i] = job(jobs[i].Name, minTime(*jobs[i].StartedAt, stop), stop, deliverydata.DeliveryJobConclusionCancelled)
 		}
-		conclusion, last = delivery.DeliveryRunConclusionCancelled, stop
-		rollup = job(rollupJob, stop, stop, delivery.DeliveryJobConclusionCancelled)
+		conclusion, last = deliverydata.DeliveryRunConclusionCancelled, stop
+		rollup = job(rollupJob, stop, stop, deliverydata.DeliveryJobConclusionCancelled)
 	} else {
 		begun := last.Add(s.between(2*time.Second, 10*time.Second))
-		result := delivery.DeliveryJobConclusionSuccess
+		result := deliverydata.DeliveryJobConclusionSuccess
 		if anyFailed {
-			conclusion, result = delivery.DeliveryRunConclusionFailure, delivery.DeliveryJobConclusionFailure
+			conclusion, result = deliverydata.DeliveryRunConclusionFailure, deliverydata.DeliveryJobConclusionFailure
 		}
 		last = begun.Add(s.between(3*time.Second, 15*time.Second))
 		rollup = job(rollupJob, begun, last, result)
 	}
 	jobs = append(jobs, rollup)
-	s.addRun(delivery.DeliveryRun{
-		Kind: delivery.DeliveryRunKindPRChecks, PRNumber: new(number), HeadSHA: s.sha(),
+	s.addRun(deliverydata.DeliveryRun{
+		Kind: deliverydata.DeliveryRunKindPRChecks, PRNumber: new(number), HeadSHA: s.sha(),
 		HeadCommitAt: created.Add(-s.between(time.Minute, 30*time.Minute)),
 		StartedAt:    started, CreatedAt: &created, CompletedAt: new(last.Add(s.between(2*time.Second, 10*time.Second))),
 		Conclusion: &conclusion, HeadBranch: new(fmt.Sprintf("feature/%d", number)), Event: new("pull_request"),
 	}, jobs)
 }
 
-func job(name string, started, completed time.Time, conclusion delivery.DeliveryJobConclusion) delivery.DeliveryRunJob {
-	return delivery.DeliveryRunJob{Name: name, StartedAt: &started, CompletedAt: &completed, Conclusion: &conclusion}
+func job(name string, started, completed time.Time, conclusion deliverydata.DeliveryJobConclusion) deliverydata.DeliveryRunJob {
+	return deliverydata.DeliveryRunJob{Name: name, StartedAt: &started, CompletedAt: &completed, Conclusion: &conclusion}
 }
 
-func (s *seeding) addRun(run delivery.DeliveryRun, jobs []delivery.DeliveryRunJob) {
+func (s *seeding) addRun(run deliverydata.DeliveryRun, jobs []deliverydata.DeliveryRunJob) {
 	now := s.spec.Now
 	listed := jobs[:0]
 	finished := run.CompletedAt.Before(now)
@@ -539,7 +544,7 @@ func (s *seeding) numberRuns() {
 		for j := range seeded.jobs {
 			seeded.jobs[j].Repo, seeded.jobs[j].RunID = repo, id
 		}
-		slices.SortStableFunc(seeded.jobs, func(a, b delivery.DeliveryRunJob) int {
+		slices.SortStableFunc(seeded.jobs, func(a, b deliverydata.DeliveryRunJob) int {
 			return cmp.Or(a.StartedAt.Compare(*b.StartedAt), strings.Compare(a.Name, b.Name))
 		})
 		s.fixture.Runs = append(s.fixture.Runs, seeded.run)
@@ -576,23 +581,6 @@ func (s *seeding) ship(ctx context.Context, pool *store.Pool) error {
 }
 
 func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
-	exec := func(what, statement string, args ...any) error {
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			return fmt.Errorf("begin the write of the %s of %s: %w", what, s.spec.Project, err)
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
-			return fmt.Errorf("lift the statement_timeout of the write of the %s of %s: %w", what, s.spec.Project, err)
-		}
-		if _, err := tx.Exec(ctx, statement, args...); err != nil {
-			return fmt.Errorf("write the %s of %s: %w", what, s.spec.Project, err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return fmt.Errorf("commit the write of the %s of %s: %w", what, s.spec.Project, err)
-		}
-		return nil
-	}
 	actor := fmt.Sprintf(`{"kind":%q,"id":%q}`, system.Kind, system.ID)
 	if _, err := delivery.PutSettings(ctx, pool, s.fixture.Settings, system); err != nil {
 		return fmt.Errorf("write the delivery settings of %s: %w", s.spec.Project, err)
@@ -600,27 +588,22 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	projects := []string{s.fixture.Project, s.fixture.SecondProject}
 	nextNumbers := []int32{s.nextNumber(s.fixture.Project), s.nextNumber(s.fixture.SecondProject)}
 	defaults := []*string{&s.fixture.DeployRepo, nil}
-	if err := exec("projects", `
-		insert into projects (key, name, default_assignee, next_number, default_repo)
-		select key, key, 'alice', next, repo from unnest($1::text[], $2::int[], $3::text[]) as seeded(key, next, repo)
-		on conflict (key) do update set default_repo = excluded.default_repo
-		where projects.default_repo is null and excluded.default_repo is not null`,
-		projects, nextNumbers, defaults); err != nil {
+	if err := accessstore.SeedProjects(ctx, pool, s.spec.Project, projects, nextNumbers, defaults); err != nil {
 		return err
 	}
-	if err := s.writeIssues(exec, actor); err != nil {
+	if err := s.writeIssues(ctx, pool, actor); err != nil {
 		return err
 	}
-	if err := s.writePullRequests(exec); err != nil {
+	if err := s.writePullRequests(ctx, pool); err != nil {
 		return err
 	}
-	if err := s.writeRuns(exec); err != nil {
+	if err := s.writeRuns(ctx, pool); err != nil {
 		return err
 	}
 	return s.ship(ctx, pool)
 }
 
-func (s *seeding) writeIssues(exec func(what, statement string, args ...any) error, actor string) error {
+func (s *seeding) writeIssues(ctx context.Context, pool *store.Pool, actor string) error {
 	count := len(s.issues)
 	keys, projects, titles, statuses, ranks := make([]string, count), make([]string, count), make([]string, count), make([]string, count), make([]string, count)
 	numbers := make([]int32, count)
@@ -640,16 +623,10 @@ func (s *seeding) writeIssues(exec func(what, statement string, args ...any) err
 		}
 		statuses[i] = "in_progress"
 	}
-	return exec("issues", `
-		insert into issues (key, project_key, number, title, status, rank, priority, created_by, created_at, closed_at)
-		select key, project, number, title, status, rank, priority, $1::jsonb, opened, closed
-		from unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::smallint[],
-			$9::timestamptz[], $10::timestamptz[])
-			as seeded(key, project, number, title, status, rank, priority, opened, closed)`,
-		actor, keys, projects, numbers, titles, statuses, ranks, priorities, opened, closed)
+	return issuestore.SeedIssues(ctx, pool, s.spec.Project, json.RawMessage(actor), keys, projects, numbers, titles, statuses, ranks, priorities, opened, closed)
 }
 
-func (s *seeding) writePullRequests(exec func(what, statement string, args ...any) error) error {
+func (s *seeding) writePullRequests(ctx context.Context, pool *store.Pool) error {
 	count := len(s.prs)
 	repos, titles, urls, authorsOf, shas := make([]string, count), make([]string, count), make([]string, count), make([]string, count), make([]string, count)
 	numbers, additions, deletions := make([]int32, count), make([]int32, count), make([]int32, count)
@@ -662,27 +639,17 @@ func (s *seeding) writePullRequests(exec func(what, statement string, args ...an
 		created[i], merged[i], firstCommits[i] = *pr.CreatedAt, *pr.MergedAt, pr.FirstCommitAt
 		additions[i], deletions[i], rework[i], issueKeys[i] = int32(*pr.Additions), int32(*pr.Deletions), pr.Rework, pr.IssueKey
 	}
-	if err := exec("pull requests", `
-		insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, first_commit_at,
-			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
-			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys)
-		select repo, number, title, url, author, created, merged, first_commit, sha, additions, deletions, rework, issue,
-			'{}', false, case when issue is null then '{}'::text[] else array[issue] end, '{}', '{}', '{}', '{}', '{}'
-		from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], $7::timestamptz[],
-			$8::timestamptz[], $9::text[], $10::int[], $11::int[], $12::bool[], $13::text[])
-			as seeded(repo, number, title, url, author, created, merged, first_commit, sha, additions, deletions, rework, issue)`,
-		repos, numbers, titles, urls, authorsOf, created, merged, firstCommits, shas, additions, deletions, rework, issueKeys); err != nil {
+	if err := deliverystore.SeedPullRequests(ctx, pool, s.spec.Project, repos, numbers, titles, urls, authorsOf, created, merged, firstCommits, shas, additions, deletions, rework, issueKeys); err != nil {
 		return err
 	}
 	s.fixture.PullRequests = slices.Clone(s.prs)
-	slices.SortStableFunc(s.fixture.PullRequests, func(a, b delivery.DeliveryPullRequest) int {
+	slices.SortStableFunc(s.fixture.PullRequests, func(a, b deliverydata.DeliveryPullRequest) int {
 		return cmp.Or(a.MergedAt.Compare(*b.MergedAt), strings.Compare(a.Repo+"#"+strconv.Itoa(a.Number), b.Repo+"#"+strconv.Itoa(b.Number)))
 	})
 	return nil
 }
 
-func (s *seeding) writeRuns(exec func(what, statement string, args ...any) error) error {
+func (s *seeding) writeRuns(ctx context.Context, pool *store.Pool) error {
 	count := len(s.fixture.Runs)
 	ids := make([]int64, count)
 	kinds, shas, urls := make([]string, count), make([]string, count), make([]string, count)
@@ -715,23 +682,10 @@ func (s *seeding) writeRuns(exec func(what, statement string, args ...any) error
 			jobConclusions = append(jobConclusions, conclusion)
 		}
 	}
-	if err := exec("runs", `
-		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at,
-			completed_at, conclusion, url, head_branch, event, jobs_complete)
-		select $1, id, kind, pr, sha, head_at, started, created, completed, conclusion, url, branch, event, complete
-		from unnest($2::bigint[], $3::text[], $4::int[], $5::text[], $6::timestamptz[], $7::timestamptz[], $8::timestamptz[],
-			$9::timestamptz[], $10::text[], $11::text[], $12::text[], $13::text[], $14::bool[])
-			as seeded(id, kind, pr, sha, head_at, started, created, completed, conclusion, url, branch, event, complete)`,
-		s.fixture.DeployRepo, ids, kinds, prNumbers, shas, headAt, started, created, completed, conclusions, urls,
-		branches, events, complete); err != nil {
+	if err := deliverystore.SeedRuns(ctx, pool, s.spec.Project, s.fixture.DeployRepo, ids, kinds, prNumbers, shas, headAt, started, created, completed, conclusions, urls, branches, events, complete); err != nil {
 		return err
 	}
-	return exec("jobs", `
-		insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
-		select $1, run, name, started, completed, conclusion
-		from unnest($2::bigint[], $3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[])
-			as seeded(run, name, started, completed, conclusion)`,
-		s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions)
+	return deliverystore.SeedJobs(ctx, pool, s.spec.Project, s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions)
 }
 
 func maxTime(a, b time.Time) time.Time {

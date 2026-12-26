@@ -132,7 +132,7 @@ type Page struct {
 	Agents  []AgentRow
 	// Gates are the approval gates of the issues of the page's asks, and under StateInbox of its
 	// threads; Titles the stored names of its agent rows' sessions
-	// (delivery.ResolveSessionTitlesQuery); Trees the stored display trees of its texts
+	// (deliverystore.SessionTitles); Trees the stored display trees of its texts
 	// (texttrees.ReadStatement), where the request asks for them.
 	Gates  Gates
 	Titles []Record

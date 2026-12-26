@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -19,13 +20,13 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	first := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	second, third := first.Add(time.Minute), first.Add(2*time.Minute)
 
-	complete := func(number int, credited *string, source attributionSource, at time.Time) PullRequestHead {
+	complete := func(number int, credited *string, source deliverydata.AttributionSource, at time.Time) PullRequestHead {
 		head := attributedHeadRow(number, credited, source)
 		head.EventAt = &at
 		return head
 	}
 	incomplete := func(number int, at time.Time) PullRequestHead {
-		head := attributedHeadRow(number, nil, sourceNone)
+		head := attributedHeadRow(number, nil, deliverydata.AttributionSourceNone)
 		head.AttributionComplete, head.EventAt = false, &at
 		return head
 	}
@@ -61,33 +62,33 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 		}
 	}
 
-	write("the complete insert", complete(180, &issue, sourceTitleBody, first))
-	expect("the complete insert", 180, row{complete: true, issue: issue, source: string(sourceTitleBody)})
+	write("the complete insert", complete(180, &issue, deliverydata.AttributionSourceTitleBody, first))
+	expect("the complete insert", 180, row{complete: true, issue: issue, source: string(deliverydata.AttributionSourceTitleBody)})
 
 	write("the incomplete write over the credited row", incomplete(180, second))
-	expect("the incomplete write over the credited row", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
+	expect("the incomplete write over the credited row", 180, row{complete: false, issue: issue, source: string(deliverydata.AttributionSourceTitleBody)})
 
-	write("the refused complete write", complete(180, &other, sourceBranch, first))
-	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
+	write("the refused complete write", complete(180, &other, deliverydata.AttributionSourceBranch, first))
+	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(deliverydata.AttributionSourceTitleBody)})
 
 	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now()); err != nil {
 		t.Fatalf("stamp #180 checked: %v", err)
 	}
-	expect("the stamp of the incomplete row", 180, row{complete: false, checked: true, issue: issue, source: string(sourceTitleBody)})
+	expect("the stamp of the incomplete row", 180, row{complete: false, checked: true, issue: issue, source: string(deliverydata.AttributionSourceTitleBody)})
 
-	write("the complete write over the incomplete row", complete(180, &other, sourceBranch, third))
-	expect("the complete write over the incomplete row", 180, row{complete: true, issue: other, source: string(sourceBranch)})
+	write("the complete write over the incomplete row", complete(180, &other, deliverydata.AttributionSourceBranch, third))
+	expect("the complete write over the incomplete row", 180, row{complete: true, issue: other, source: string(deliverydata.AttributionSourceBranch)})
 
 	write("the refused incomplete write", incomplete(180, second))
-	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(sourceBranch)})
+	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(deliverydata.AttributionSourceBranch)})
 
 	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/widgets", 180, time.Now()); err != nil {
 		t.Fatalf("stamp #180 checked again: %v", err)
 	}
-	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(sourceBranch)})
+	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(deliverydata.AttributionSourceBranch)})
 
 	write("the incomplete insert", incomplete(181, first))
-	expect("the incomplete insert", 181, row{complete: false, source: string(sourceNone)})
+	expect("the incomplete insert", 181, row{complete: false, source: string(deliverydata.AttributionSourceNone)})
 }
 
 func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
@@ -100,7 +101,7 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
 	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
-	head := attributedHeadRow(182, &issue, sourceTitleBody)
+	head := attributedHeadRow(182, &issue, deliverydata.AttributionSourceTitleBody)
 	head.EventAt = &eventAt
 	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 		t.Fatalf("store #182 complete: %v", err)
@@ -212,9 +213,9 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 			`, row.number).Scan(&complete, &checked, &credited, &source); err != nil {
 				t.Fatalf("read #%d: %v", row.number, err)
 			}
-			if complete != row.complete || checked != row.complete || credited != nil || source != string(sourceNone) {
+			if complete != row.complete || checked != row.complete || credited != nil || source != string(deliverydata.AttributionSourceNone) {
 				t.Errorf("#%d, headed in %s, stores complete %v, read %v, issue %v, source %q; want complete and read %v, credited to nobody from %q",
-					row.number, row.headRepo, complete, checked, creditedTo(credited), source, row.complete, sourceNone)
+					row.number, row.headRepo, complete, checked, creditedTo(credited), source, row.complete, deliverydata.AttributionSourceNone)
 			}
 		})
 	}

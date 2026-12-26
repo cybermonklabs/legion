@@ -6,6 +6,7 @@ go_library(
         "lockwaits.go",
         "sql.go",
         "statements.go",
+        "typed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/lockwaits",
     visibility = [
@@ -13,6 +14,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
+        "//packages/envoy/internal/dispatch/tables",
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",

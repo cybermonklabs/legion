@@ -34,10 +34,12 @@ func (e *SnapshotStatementError) Error() string {
 	return fmt.Sprintf("store: a snapshot refuses a %s statement", e.Class)
 }
 
+// RanStatement retains executed SQL and its observed class, with Name for a declared statement.
 type RanStatement = txrecord.Statement
 
 type statementObserverKey struct{}
 
+// ObserveStatements installs a transaction observer without replacing classification or commit hooks.
 func ObserveStatements(ctx context.Context, fn func(RanStatement)) context.Context {
 	return context.WithValue(ctx, statementObserverKey{}, fn)
 }
@@ -166,12 +168,15 @@ type transactionState struct {
 }
 
 type classedTx struct {
-	inner   pgx.Tx
-	state   *transactionState
-	parent  *classedTx
-	release func()
-	wrote   bool
-	closed  bool
+	inner        pgx.Tx
+	state        *transactionState
+	parent       *classedTx
+	release      func()
+	wrote        bool
+	closed       bool
+	declaration  Statement
+	declared     bool
+	declarations []statementDeclaration
 }
 
 type owedEnd struct {
@@ -440,12 +445,24 @@ func hasQueryRewriter(args []any) bool {
 }
 
 func checkedClass(sql string, args []any, snapshot bool) (Class, error) {
+	return checkedStatementClass(sql, args, snapshot, nil)
+}
+
+func checkedStatementClass(sql string, args []any, snapshot bool, declaration *Statement) (Class, error) {
+	if declaration != nil && declaration.err != nil {
+		return Read, declaration.err
+	}
 	if hasQueryRewriter(args) {
 		return Write, &RefusedMethodError{Method: "pgx.QueryRewriter"}
 	}
 	result := statementClasses.inspect(sql)
 	if err := refuseTransactionControl(sql, result.Result); err != nil {
 		return result.Class, err
+	}
+	if declaration != nil {
+		if err := declaration.validate(result.Class); err != nil {
+			return result.Class, err
+		}
 	}
 	if snapshot {
 		if result.Class != Read {
@@ -493,10 +510,16 @@ func (t *classedTx) fault(sql string, class Class) string {
 }
 
 func (t *classedTx) statement(sql string, args []any) (string, []any, RanStatement, error) {
+	declaration, declared := t.declaration, t.declared
+	t.declaration, t.declared = Statement{}, false
 	if err := t.refusal(); err != nil {
 		return "", nil, RanStatement{}, err
 	}
-	class, err := checkedClass(sql, args, t.state.snapshot)
+	var declaredStatement *Statement
+	if declared {
+		declaredStatement = &declaration
+	}
+	class, err := checkedStatementClass(sql, args, t.state.snapshot, declaredStatement)
 	if err != nil {
 		if t.state.atCut {
 			err = cutRefusal(sql, t.state.cut, err)
@@ -511,6 +534,9 @@ func (t *classedTx) statement(sql string, args []any) (string, []any, RanStateme
 		}
 	}
 	statement := RanStatement{SQL: sql, Class: class}
+	if declared {
+		statement.Name = declaration.name
+	}
 	if fault := t.fault(sql, class); fault != "" {
 		t.state.sent = true
 		return conflictSQL(fault), nil, RanStatement{}, nil

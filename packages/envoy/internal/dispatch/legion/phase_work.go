@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -31,7 +31,7 @@ func readPhaseWork(ctx context.Context, pool *store.Pool, issues []string) (map[
 	if err != nil {
 		return nil, err
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, pool, sessions)
+	titles, err := deliverystore.ResolveSessionTitles(ctx, pool, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the session titles of the Legion phase work: %w", err)
 	}

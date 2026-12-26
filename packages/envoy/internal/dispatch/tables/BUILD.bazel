@@ -12,6 +12,7 @@ go_library(
         "order.go",
         "packages.go",
         "places.go",
+        "statements.go",
         "tables.go",
     ],
     embedsrcs = glob([

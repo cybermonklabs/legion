@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,7 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 	at := func(d time.Duration) *time.Time { v := narrowFrom.Add(d); return &v }
 	day := 24 * time.Hour
 	acme1, acme3 := "ACME-1", "ACME-3"
-	for _, pr := range []delivery.DeliveryPullRequest{
+	for _, pr := range []deliverydata.DeliveryPullRequest{
 		{Repo: "acme/widgets", Number: 1, Title: "feat: shipped before", Author: "octocat", MergedAt: at(-3 * day)},
 		{Repo: "acme/widgets", Number: 2, Title: "feat: ships an hour after from", Author: "octocat", MergedAt: at(-2 * day)},
 		{Repo: "acme/widgets", Number: 3, Title: "feat: ships after from", Author: "hubot", MergedAt: at(-1 * day)},
@@ -57,25 +58,25 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 			t.Fatalf("seed PR %s#%d: %v", pr.Repo, pr.Number, err)
 		}
 	}
-	success, failure := delivery.DeliveryRunConclusionSuccess, delivery.DeliveryRunConclusionFailure
-	jobSuccess, jobFailure, jobSkipped := delivery.DeliveryJobConclusionSuccess, delivery.DeliveryJobConclusionFailure, delivery.DeliveryJobConclusionSkipped
+	success, failure := deliverydata.DeliveryRunConclusionSuccess, deliverydata.DeliveryRunConclusionFailure
+	jobSuccess, jobFailure, jobSkipped := deliverydata.DeliveryJobConclusionSuccess, deliverydata.DeliveryJobConclusionFailure, deliverydata.DeliveryJobConclusionSkipped
 	for _, run := range []struct {
 		id               int64
 		head, start, end time.Duration
-		conclusion       delivery.DeliveryRunConclusion
-		jobs             []delivery.DeliveryRunJob
+		conclusion       deliverydata.DeliveryRunConclusion
+		jobs             []deliverydata.DeliveryRunJob
 	}{
 		{id: 300, head: -60 * time.Hour, start: -59 * time.Hour, end: -58 * time.Hour, conclusion: success},
 		{id: 301, head: -12 * time.Hour, start: -11 * time.Hour, end: time.Hour, conclusion: success},
 		{id: 302, head: 2 * time.Hour, start: 2 * time.Hour, end: 3 * time.Hour, conclusion: success},
-		{id: 303, head: 12 * time.Hour, start: 12 * time.Hour, end: 13 * time.Hour, conclusion: failure, jobs: []delivery.DeliveryRunJob{
+		{id: 303, head: 12 * time.Hour, start: 12 * time.Hour, end: 13 * time.Hour, conclusion: failure, jobs: []deliverydata.DeliveryRunJob{
 			{Name: "build", StartedAt: at(12 * time.Hour), CompletedAt: at(12*time.Hour + 20*time.Minute), Conclusion: &jobFailure},
 			{Name: "release / release", Conclusion: &jobSkipped},
 		}},
 		{id: 304, head: 40 * time.Minute, start: 46 * time.Hour, end: 2 * day, conclusion: success},
 	} {
-		if err := delivery.UpsertRun(ctx, pool, delivery.DeliveryRun{
-			Repo: "acme/widgets", RunID: run.id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
+		if err := delivery.UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+			Repo: "acme/widgets", RunID: run.id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "sha" + strconv.FormatInt(run.id, 10),
 			HeadCommitAt: *at(run.head), StartedAt: *at(run.start), CompletedAt: at(run.end), Conclusion: new(run.conclusion),
 			URL: "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.id, 10), HeadBranch: new("main"), Event: new("push"),
 		}); err != nil {
@@ -83,7 +84,7 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		}
 		jobs := run.jobs
 		if jobs == nil {
-			jobs = []delivery.DeliveryRunJob{{Name: "release / release", StartedAt: at(run.start), CompletedAt: at(run.end), Conclusion: &jobSuccess}}
+			jobs = []deliverydata.DeliveryRunJob{{Name: "release / release", StartedAt: at(run.start), CompletedAt: at(run.end), Conclusion: &jobSuccess}}
 		}
 		for i := range jobs {
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", run.id
@@ -234,7 +235,7 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 		{12, pipelineFixtureTime(32, 9, 0), pipelineFixtureTime(32, 10, 0)},
 		{13, pipelineFixtureTime(27, 9, 0), pipelineFixtureTime(27, 10, 0)},
 	} {
-		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{
+		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, deliverydata.DeliveryPullRequest{
 			Repo: "acme/widgets", Number: pr.number, Title: "feat", Author: "octocat", Sessions: []string{},
 			URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(pr.number), CreatedAt: &pr.created, MergedAt: &pr.merged,
 		}); err != nil {
@@ -262,7 +263,7 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 func TestANarrowedWaitingLineKeepsADeployPullRequestSpelledInCapitals(t *testing.T) {
 	t.Parallel()
 	merged := narrowFrom.Add(10 * time.Minute)
-	population := deliveryPopulation{withWaiting: true, prs: []delivery.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}}
+	population := deliveryPopulation{withWaiting: true, prs: []deliverydata.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}}
 	narrowed := population.narrowedTo(delivery.DeliverySettings{DeployRepo: "acme/widgets"}, narrowFrom.Add(time.Hour))
 	if len(narrowed.waiting) != 1 || narrowed.waiting[0].Number != 8 {
 		t.Errorf("the narrowed waiting line = %+v, want Acme/Widgets#8", narrowed.waiting)
@@ -276,7 +277,7 @@ func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	n := 7 * 24 * time.Hour
 	oldest := now.Add(-n + time.Hour)
-	pop := deliveryPopulation{prs: []delivery.DeliveryPullRequest{
+	pop := deliveryPopulation{prs: []deliverydata.DeliveryPullRequest{
 		{Repo: "acme/widgets", Number: 1, MergedAt: &oldest},
 		{Repo: "acme/widgets", Number: 2, MergedAt: new(now.Add(-time.Hour))},
 	}}
@@ -292,8 +293,8 @@ func TestNextExpiryIsMidnightWhenNothingLeavesSooner(t *testing.T) {
 	n := 7 * 24 * time.Hour
 	recent := now.Add(-time.Hour)
 	pop := deliveryPopulation{
-		prs:        []delivery.DeliveryPullRequest{{Repo: "acme/widgets", Number: 1, MergedAt: &recent}},
-		windowRuns: []delivery.DeliveryRun{{RunID: 9, StartedAt: recent, HeadCommitAt: recent}},
+		prs:        []deliverydata.DeliveryPullRequest{{Repo: "acme/widgets", Number: 1, MergedAt: &recent}},
+		windowRuns: []deliverydata.DeliveryRun{{RunID: 9, StartedAt: recent, HeadCommitAt: recent}},
 	}
 	want := time.Date(2026, 9, 11, 0, 0, 0, 0, time.UTC)
 	if got := nextExpiry(pop, n, now); !got.Equal(want) {
@@ -305,9 +306,9 @@ func TestPipelineNextExpiryIsTheFailingWindowEdge(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	completed := now.Add(-20 * time.Hour)
-	pop := pipelinePopulation{checks: delivery.RunsWithJobs{Runs: []delivery.DeliveryRun{
-		{RunID: 1, StartedAt: completed.Add(-time.Hour), CompletedAt: &completed, Conclusion: new(delivery.DeliveryRunConclusionFailure)},
-		{RunID: 2, StartedAt: now.Add(-time.Hour), CompletedAt: new(now.Add(-30 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess)},
+	pop := pipelinePopulation{checks: deliverydata.RunsWithJobs{Runs: []deliverydata.DeliveryRun{
+		{RunID: 1, StartedAt: completed.Add(-time.Hour), CompletedAt: &completed, Conclusion: new(deliverydata.DeliveryRunConclusionFailure)},
+		{RunID: 2, StartedAt: now.Add(-time.Hour), CompletedAt: new(now.Add(-30 * time.Minute)), Conclusion: new(deliverydata.DeliveryRunConclusionSuccess)},
 	}}}
 	want := completed.Add(measures.FailingWindow).Add(time.Nanosecond)
 	if got := pipelineNextExpiry(pop, now); !got.Equal(want) {

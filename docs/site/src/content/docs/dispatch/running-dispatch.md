@@ -1421,6 +1421,15 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
+Before merging a query or schema change, run
+`bazel test --config=ci //packages/envoy/internal/dispatch/tables/statementprepare:statementprepare_test`.
+It prepares the complete static SQL inventory from the production SQL lint scope against its
+private migrated PostgreSQL 18 database, including constants and surviving inline calls.
+The report compares expected and prepared sites by module and source position; an omitted site or
+a query that names a removed column fails the check.
+The harness uses its own connection; runtime statements still execute through the classed
+transaction boundary described in `packages/envoy/internal/dispatch/store/README.md`.
+
 With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.

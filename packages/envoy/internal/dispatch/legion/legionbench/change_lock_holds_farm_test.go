@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -364,13 +365,13 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 	repo, runID, deploy := p.settings.DeployRepo, p.firstRun+index, index%farmDeployEvery == 0
 	created := p.created(index)
 	started := created.Add(10 * time.Second)
-	run := delivery.DeliveryRun{
+	run := deliverydata.DeliveryRun{
 		Repo: repo, RunID: runID, HeadSHA: fmt.Sprintf("%040x", runID), HeadCommitAt: created.Add(-time.Minute),
 		StartedAt: started, CreatedAt: &created, URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, runID),
 	}
 	var names []string
 	if deploy {
-		run.Kind, run.HeadBranch, run.Event = delivery.DeliveryRunKindDeploy, new("main"), new("push")
+		run.Kind, run.HeadBranch, run.Event = deliverydata.DeliveryRunKindDeploy, new("main"), new("push")
 		names = make([]string, len(deployStages))
 		for i, stage := range deployStages {
 			names[i] = stage.name
@@ -378,22 +379,22 @@ func (p *farmPlan) writeRun(r *farmReport, writers map[string]*farmWriter, index
 		names[productionStage] = p.settings.ProductionJobNames[0]
 	} else {
 		number := p.shipped[int(index)%len(p.shipped)]
-		run.Kind, run.PRNumber, run.HeadBranch, run.Event = delivery.DeliveryRunKindPRChecks, &number,
+		run.Kind, run.PRNumber, run.HeadBranch, run.Event = deliverydata.DeliveryRunKindPRChecks, &number,
 			new(fmt.Sprintf("feature/%d", number)), new("pull_request")
 		for check := range farmPRChecksJobs - 1 {
 			names = append(names, fmt.Sprintf("test / shard-%02d", check+1))
 		}
 		names = append(names, "checks-complete")
 	}
-	success := delivery.DeliveryJobConclusionSuccess
-	jobs := make([]delivery.DeliveryRunJob, len(names))
+	success := deliverydata.DeliveryJobConclusionSuccess
+	jobs := make([]deliverydata.DeliveryRunJob, len(names))
 	for i, name := range names {
 		jobStarted := started.Add(time.Duration(i) * 30 * time.Second)
 		jobDone := jobStarted.Add(20 * time.Second)
-		jobs[i] = delivery.DeliveryRunJob{Name: name, StartedAt: &jobStarted, CompletedAt: &jobDone, Conclusion: &success}
+		jobs[i] = deliverydata.DeliveryRunJob{Name: name, StartedAt: &jobStarted, CompletedAt: &jobDone, Conclusion: &success}
 	}
 	completed := started.Add(time.Duration(len(names))*30*time.Second + 5*time.Second)
-	runSuccess := delivery.DeliveryRunConclusionSuccess
+	runSuccess := deliverydata.DeliveryRunConclusionSuccess
 	run.CompletedAt, run.Conclusion = &completed, &runSuccess
 	if err := delivery.UpsertRun(ctx, writers["run"].pool, run); err != nil {
 		writers["run"].failures.Add(1)

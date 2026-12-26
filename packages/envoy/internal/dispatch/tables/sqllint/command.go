@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqlsites"
 )
 
 // Run checks or edits the lists of a checkout, as the flags in args say.
@@ -68,6 +69,26 @@ func run(args []string, out, stderr io.Writer, load func(root string) (*Census, 
 	if err != nil {
 		return err
 	}
+	if *rule == "untyped" && head.rules[*rule] {
+		return errors.New("untyped is already initialized; its baseline may only shrink")
+	}
+	if *write && head.rules["untyped"] {
+		for file, needs := range census.Lists {
+			for key, need := range needs {
+				if key.Rule == "untyped" && !covers(head.files[file][key], need) {
+					return errors.New("baseline-write cannot add an untyped exemption after initialization")
+				}
+			}
+		}
+	}
+	if *fileList != "" && head.rules["untyped"] {
+		for entry, sites := range census.Sites {
+			if entry.Key.Rule == "untyped" && !covers(head.files[entry.File][entry.Key], census.Lists[entry.File][entry.Key]) &&
+				slices.ContainsFunc(sites, func(site sqlsites.Site) bool { return slices.Contains(files, site.Position.Filename) }) {
+				return errors.New("no pull request age admits a new untyped exemption; declare store.Statement")
+			}
+		}
+	}
 	if *check {
 		refusals := judge{census: census, head: head}.refusals()
 		for _, refusal := range refusals {
@@ -85,16 +106,26 @@ func run(args []string, out, stderr io.Writer, load func(root string) (*Census, 
 	return save(dir, head, rules, edit(census, head.files, func(entry Entry, line, need tables.Allowance) tables.Allowance {
 		switch {
 		case *write:
+			if entry.Key.Rule == "untyped" && !head.rules[entry.Key.Rule] {
+				return line
+			}
 			return need
 		case *rule != "":
 			if entry.Key.Rule != *rule {
 				return line
+			}
+			if entry.Key.Rule == "untyped" {
+				need.PullRequest = 0
+				return need
 			}
 			need.PullRequest = line.PullRequest
 			return need
 		case *lower:
 			line.Sites = min(line.Sites, need.Sites)
 			line.Writes = slices.DeleteFunc(slices.Clone(line.Writes), func(table string) bool { return !slices.Contains(need.Writes, table) })
+			return line
+		}
+		if entry.Key.Rule == "untyped" {
 			return line
 		}
 		for _, site := range census.Sites[entry] {

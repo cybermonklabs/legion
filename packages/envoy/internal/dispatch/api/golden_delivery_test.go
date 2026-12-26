@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 )
@@ -158,7 +158,7 @@ func deploysShippingOnlyEarlier(fixture deliveryseed.Fixture, from, to time.Time
 	earlier := 0
 	for _, run := range fixture.Runs {
 		inWindow, ships := shipsInWindow[run.RunID]
-		if run.Kind == delivery.DeliveryRunKindDeploy && deploys[run.RunID] && ships && !inWindow &&
+		if run.Kind == deliverydata.DeliveryRunKindDeploy && deploys[run.RunID] && ships && !inWindow &&
 			!run.StartedAt.Before(from) && run.StartedAt.Before(to) {
 			earlier++
 		}

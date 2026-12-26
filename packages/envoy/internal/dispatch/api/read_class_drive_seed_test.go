@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -522,9 +523,9 @@ func (w *driveWorld) seedWrites(t *testing.T) {
 		at   time.Time
 	}{{"pipelineRun", 9001, now.Add(-30 * time.Hour)}, {"measuresRun", 9002, now.Add(-20 * time.Hour)}, {"timelineRun", 9003, now.Add(-10 * time.Hour)}}
 	for _, unmatched := range runs {
-		seedPipelineRun(t, w.raw.Pool, delivery.DeliveryRun{
-			RunID: unmatched.id, Kind: delivery.DeliveryRunKindDeploy, StartedAt: unmatched.at,
-			CompletedAt: new(unmatched.at.Add(10 * time.Minute)), Conclusion: new(delivery.DeliveryRunConclusionSuccess),
+		seedPipelineRun(t, w.raw.Pool, deliverydata.DeliveryRun{
+			RunID: unmatched.id, Kind: deliverydata.DeliveryRunKindDeploy, StartedAt: unmatched.at,
+			CompletedAt: new(unmatched.at.Add(10 * time.Minute)), Conclusion: new(deliverydata.DeliveryRunConclusionSuccess),
 			HeadBranch: new("main"), Event: new("push"),
 		}, []pipelineFixtureJob{{name: "build / unit", conclusion: "success", start: unmatched.at, end: unmatched.at.Add(5 * time.Minute)}})
 		w.values[unmatched.name] = strconv.FormatInt(unmatched.id, 10)

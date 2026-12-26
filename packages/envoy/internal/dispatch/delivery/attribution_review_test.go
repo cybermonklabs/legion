@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -21,13 +22,13 @@ func TestAttributionMatchesGitHubURLsWhateverTheirCase(t *testing.T) {
 	key, source := resolvedKey(t, ctx, pool, attributionFacts{
 		Repo: "Acme/Widgets", URL: "https://github.com/Acme/Widgets/pull/201",
 	})
-	if key != "ATTR-201" || source != sourceExternalLink {
+	if key != "ATTR-201" || source != deliverydata.AttributionSourceExternalLink {
 		t.Fatalf("a mixed-case pull request URL = %q (%s), want ATTR-201 from its external link", key, source)
 	}
 	key, source = resolvedKey(t, ctx, pool, attributionFacts{
 		Repo: "Acme/Widgets", URL: "https://github.com/Acme/Widgets/pull/202", Body: "Closes #277",
 	})
-	if key != "ATTR-202" || source != sourceGitHubIssueLink {
+	if key != "ATTR-202" || source != deliverydata.AttributionSourceGitHubIssueLink {
 		t.Fatalf("a bare #277 in a mixed-case repository = %q (%s), want ATTR-202 from the cited issue's link", key, source)
 	}
 }
@@ -42,19 +43,19 @@ func TestAttributingStoredPullRequestsTakesEverySourceInOrder(t *testing.T) {
 	cited := []string{"https://github.com/acme/widgets/issues/213"}
 	rows := []struct {
 		number int
-		inputs AttributionInputs
+		inputs deliverydata.AttributionInputs
 		want   string
 	}{
-		{210, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-212"},
-		{211, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-213"},
-		{212, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-214"},
-		{213, AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{"ATTR-215"}}, "ATTR-211"},
-		{214, AttributionInputs{TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{"ATTR-215"}}, "ATTR-215"},
+		{210, deliverydata.AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-212"},
+		{211, deliverydata.AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: cited, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-213"},
+		{212, deliverydata.AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{"ATTR-214"}, CommitKeys: []string{"ATTR-215"}}, "ATTR-214"},
+		{213, deliverydata.AttributionInputs{TitleKeys: []string{"ATTR-211"}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{"ATTR-215"}}, "ATTR-211"},
+		{214, deliverydata.AttributionInputs{TitleKeys: []string{}, CitedIssues: []string{}, BranchKeys: []string{}, CommitKeys: []string{"ATTR-215"}}, "ATTR-215"},
 	}
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	for _, row := range rows {
 		inputs := row.inputs
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 			Repo: "acme/widgets", Number: row.number, Title: "feat: every source", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(row.number),
 			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", inputs),
 		}); err != nil {
@@ -81,12 +82,12 @@ func TestAttributingABatchPicksEachRowsOwnRepositorysIssue(t *testing.T) {
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	title := widgets + " and " + gadgets + ", in that order"
 	for repo, number := range map[string]int{"acme/widgets": 230, "acme/gadgets": 231} {
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 			Repo: repo, Number: number, Title: title,
 			URL:       "https://github.com/" + repo + "/pull/" + strconv.Itoa(number),
 			Author:    "octocat",
 			CreatedAt: &merged, MergedAt: &merged,
-			Attribution: ownHead(repo, AttributionInputs{TitleKeys: []string{widgets, gadgets}}),
+			Attribution: ownHead(repo, deliverydata.AttributionInputs{TitleKeys: []string{widgets, gadgets}}),
 		}); err != nil {
 			t.Fatalf("seed the stored pull request %s#%d: %v", repo, number, err)
 		}
@@ -110,11 +111,11 @@ func TestAStoredPullRequestTitledAfterTwoOfItsOwnIssuesTakesTheFirst(t *testing.
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-221", "ATTR-222"}, nil)
 
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 221, Title: "ATTR-221 and ATTR-222, both of this repository",
 		URL: "https://github.com/acme/widgets/pull/221", Author: "octocat",
 		CreatedAt: &merged, MergedAt: &merged,
-		Attribution: ownHead("acme/widgets", AttributionInputs{TitleKeys: []string{"ATTR-221", "ATTR-222"}}),
+		Attribution: ownHead("acme/widgets", deliverydata.AttributionInputs{TitleKeys: []string{"ATTR-221", "ATTR-222"}}),
 	}); err != nil {
 		t.Fatalf("seed the stored pull request: %v", err)
 	}

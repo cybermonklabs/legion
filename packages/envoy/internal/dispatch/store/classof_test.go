@@ -215,7 +215,7 @@ func TestClassOfAgreesWithLibpgQuery(t *testing.T) {
 			classesByNormalized[normalized] = written
 		}
 		matched := false
-		for _, class := range []Class{Read, Lock, Write, Copy, Batch, Bookkeeping} {
+		for _, class := range []Class{Read, Lock, Write, Copy, BatchClass, Bookkeeping} {
 			if written == class.String() {
 				check(classRow{sql, class})
 				if normalized != "" {

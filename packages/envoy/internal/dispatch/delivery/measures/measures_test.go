@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 type fixtureFile struct {
@@ -30,9 +30,9 @@ type fixtureFile struct {
 		} `json:"expected"`
 	} `json:"prs"`
 	Runs []struct {
-		RunID      int64                           `json:"run_id"`
-		StartedAt  time.Time                       `json:"started_at"`
-		Conclusion *delivery.DeliveryRunConclusion `json:"conclusion"`
+		RunID      int64                               `json:"run_id"`
+		StartedAt  time.Time                           `json:"started_at"`
+		Conclusion *deliverydata.DeliveryRunConclusion `json:"conclusion"`
 		Production *struct {
 			Conclusion  string    `json:"conclusion"`
 			CompletedAt time.Time `json:"completed_at"`
@@ -289,7 +289,7 @@ func TestACancelledRunWhoseProductionJobSucceededIsADeployButNotARunSuccess(t *t
 	runs = append(runs, Run{
 		ID:                509,
 		StartedAt:         time.Date(2026, 9, 20, 9, 0, 0, 0, time.UTC),
-		Conclusion:        new(delivery.DeliveryRunConclusionCancelled),
+		Conclusion:        new(deliverydata.DeliveryRunConclusionCancelled),
 		ReachedProduction: true,
 	})
 	result := Compute(prs, runs, fixtureFlags, window)
@@ -525,8 +525,8 @@ func TestQuantileRoundsEachStepOnEveryArchitecture(t *testing.T) {
 func TestDeployRunSuccessUsesTheConclusionTable(t *testing.T) {
 	t.Parallel()
 	day := time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)
-	conclusions := []*delivery.DeliveryRunConclusion{nil}
-	for _, conclusion := range delivery.DeliveryRunConclusions {
+	conclusions := []*deliverydata.DeliveryRunConclusion{nil}
+	for _, conclusion := range deliverydata.DeliveryRunConclusions {
 		conclusions = append(conclusions, new(conclusion))
 	}
 	for _, conclusion := range conclusions {

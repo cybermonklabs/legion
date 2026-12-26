@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
@@ -698,9 +699,9 @@ func zipFile(what string, zipped []byte, name string, limit int64) ([]byte, erro
 
 // StoredRun is a fetched run as intake, the reconcile and its backfills store it (UpsertRun), its
 // GitHub conclusion mapped to the schema's (mapRunConclusionPtr).
-func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
+func StoredRun(repo string, kind deliverydata.DeliveryRunKind, run FetchedRun) deliverydata.DeliveryRun {
 	createdAt := run.CreatedAt
-	return DeliveryRun{
+	return deliverydata.DeliveryRun{
 		Repo: repo, RunID: run.RunID, Kind: kind, PRNumber: run.PRNumber, HeadSHA: run.HeadSHA,
 		HeadCommitAt: run.HeadCommitAt, StartedAt: run.StartedAt, CreatedAt: &createdAt, CompletedAt: run.CompletedAt,
 		Conclusion: mapRunConclusionPtr(run.Conclusion), URL: run.URL,
@@ -708,10 +709,10 @@ func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
 	}
 }
 
-func RunJobs(repo string, runID int64, fetched []FetchedJob, production Production) []DeliveryRunJob {
-	jobs := make([]DeliveryRunJob, len(fetched))
+func RunJobs(repo string, runID int64, fetched []FetchedJob, production deliverydata.Production) []deliverydata.DeliveryRunJob {
+	jobs := make([]deliverydata.DeliveryRunJob, len(fetched))
 	for i, job := range fetched {
-		jobs[i] = DeliveryRunJob{
+		jobs[i] = deliverydata.DeliveryRunJob{
 			Repo: repo, RunID: runID, Name: job.Name, StartedAt: job.StartedAt,
 			CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion),
 		}

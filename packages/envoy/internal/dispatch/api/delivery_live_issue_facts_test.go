@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -14,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-func issueFactsChange(project, issue string, closedBefore, closedAfter time.Time) delivery.Change {
-	return delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFacts, Repo: project, Ref: issue, TOld: &closedBefore, TNew: &closedAfter}
+func issueFactsChange(project, issue string, closedBefore, closedAfter time.Time) deliverydata.Change {
+	return deliverydata.Change{Seq: 1, Kind: delivery.ChangeKindIssueFacts, Repo: project, Ref: issue, TOld: &closedBefore, TNew: &closedAfter}
 }
 
 func boardViewShowing(project string, issues ...string) *deliveryView {
@@ -84,7 +85,7 @@ func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
-	change := delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFilings, Repo: "INFRA", Ref: "INFRA-7", TNew: &now}
+	change := deliverydata.Change{Seq: 1, Kind: delivery.ChangeKindIssueFilings, Repo: "INFRA", Ref: "INFRA-7", TNew: &now}
 	for kind := range deliveryLiveKinds {
 		view := viewShowingIssues(deliveryLiveSpec{kind: kind, project: change.Repo, issue: change.Ref, preset: 7}, []string{change.Ref})
 		if view.touchedBy(change, now) {

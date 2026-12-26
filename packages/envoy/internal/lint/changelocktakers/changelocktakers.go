@@ -15,25 +15,34 @@ import (
 )
 
 var Analyzer = &analysis.Analyzer{
-	Name: "changelocktakers",
-	Doc:  "reports a top-level function of a non-test file of internal/dispatch/delivery whose body names queueLockChanges or lockChangesStatement and that changeLockGoTakers (change_outbox_test.go) does not name as <file>:<function> -> <name>, and a name of that census no such function has",
-	Run:  run,
+	Name:      "changelocktakers",
+	Doc:       "reports delivery and owner-store change-log lock takers absent from the delivery behavioral test registry, and stale entries in that registry",
+	Run:       run,
+	FactTypes: []analysis.Fact{new(storeTakers)},
 }
 
 const (
 	deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
+	storePackage    = deliveryPackage + "/deliverystore"
 	census          = "changeLockGoTakers"
 )
 
-var lockNames = []string{"queueLockChanges", "lockChangesStatement"}
+var lockNames = []string{"queueLockChanges", "lockChangesStatement", "QueueLockChanges", "lockChanges"}
 
 type entry struct {
 	taker string
 	at    token.Pos
 }
 
+type storeTakers struct {
+	Names []string
+}
+
+func (*storeTakers) AFact() {}
+
 func run(pass *analysis.Pass) (any, error) {
-	if pass.Pkg.Path() != deliveryPackage {
+	path := pass.Pkg.Path()
+	if path != deliveryPackage && path != storePackage {
 		return nil, nil
 	}
 	var source []*ast.File
@@ -45,6 +54,16 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		source = append(source, file)
 	}
+	takers := lockTakers(pass, source, "")
+	if path == storePackage {
+		names := make([]string, 0, len(takers))
+		for name := range takers {
+			names = append(names, "deliverystore/"+name)
+		}
+		slices.Sort(names)
+		pass.ExportPackageFact(&storeTakers{Names: names})
+		return nil, nil
+	}
 	if !tests {
 		return nil, nil
 	}
@@ -53,32 +72,27 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 
-	takers := map[string]token.Pos{}
-	var order []string
-	for _, file := range source {
-		name := filepath.Base(pass.Fset.File(file.Pos()).Name())
-		for _, declaration := range file.Decls {
-			function, isFunction := declaration.(*ast.FuncDecl)
-			if !isFunction || function.Body == nil {
-				continue
-			}
-			ast.Inspect(function.Body, func(node ast.Node) bool {
-				identifier, isIdentifier := node.(*ast.Ident)
-				if !isIdentifier || !slices.Contains(lockNames, identifier.Name) {
-					return true
-				}
-				taker := fmt.Sprintf("%s:%s -> %s", name, function.Name.Name, identifier.Name)
-				if _, seen := takers[taker]; !seen {
-					takers[taker] = function.Pos()
-					order = append(order, taker)
-				}
-				return true
-			})
+	for _, imported := range pass.Pkg.Imports() {
+		if imported.Path() != storePackage {
+			continue
+		}
+		var fact storeTakers
+		if !pass.ImportPackageFact(imported, &fact) {
+			report.Absence(pass, token.NoPos, "the change-log lock rule cannot read the owner-store lock takers")
+			return nil, nil
+		}
+		for _, name := range fact.Names {
+			takers[name] = token.NoPos
 		}
 	}
+	order := make([]string, 0, len(takers))
+	for name := range takers {
+		order = append(order, name)
+	}
+	slices.Sort(order)
 	for _, taker := range order {
 		if !slices.ContainsFunc(listed, func(e entry) bool { return e.taker == taker }) {
-			report.Reportf(pass, takers[taker], "%s takes the change log's lock and %s does not name it: add it with the test that drives the lock it takes, so the lock order tests cover each taker",
+			report.Absence(pass, takers[taker], "%s takes the change log's lock and %s does not name it: add it with the test that drives the lock it takes, so the lock order tests cover each taker",
 				taker, census)
 		}
 	}
@@ -89,6 +103,28 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	return nil, nil
+}
+
+func lockTakers(pass *analysis.Pass, files []*ast.File, prefix string) map[string]token.Pos {
+	takers := map[string]token.Pos{}
+	for _, file := range files {
+		name := filepath.Base(pass.Fset.File(file.Pos()).Name())
+		for _, declaration := range file.Decls {
+			function, ok := declaration.(*ast.FuncDecl)
+			if !ok || function.Body == nil {
+				continue
+			}
+			ast.Inspect(function.Body, func(node ast.Node) bool {
+				identifier, ok := node.(*ast.Ident)
+				if ok && slices.Contains(lockNames, identifier.Name) {
+					key := fmt.Sprintf("%s%s:%s -> %s", prefix, name, function.Name.Name, identifier.Name)
+					takers[key] = function.Pos()
+				}
+				return true
+			})
+		}
+	}
+	return takers
 }
 
 func censusEntries(pass *analysis.Pass) (listed []entry, ok bool) {

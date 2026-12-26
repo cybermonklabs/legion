@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -507,55 +507,6 @@ func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testi
 	}
 }
 
-type tornRead struct {
-	*store.Pool
-	torn func()
-	once sync.Once
-}
-
-func (r *tornRead) before(sql string) {
-	if strings.Contains(sql, "from merge_window_queues") {
-		r.once.Do(r.torn)
-	}
-}
-
-func (r *tornRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	r.before(sql)
-	return r.Pool.Query(ctx, sql, args...)
-}
-
-func (r *tornRead) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	r.before(sql)
-	return r.Pool.QueryRow(ctx, sql, args...)
-}
-
-func (r *tornRead) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := r.Pool.BeginTx(ctx, options)
-	if err != nil {
-		return nil, err
-	}
-	return &tornTx{Tx: tx, read: r}, nil
-}
-
-type tornTx struct {
-	pgx.Tx
-	read *tornRead
-}
-
-func (t *tornTx) Conn() *pgx.Conn {
-	return store.InnerConnForTest(t.Tx)
-}
-
-func (t *tornTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	t.read.before(sql)
-	return t.Tx.Query(ctx, sql, args...)
-}
-
-func (t *tornTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	t.read.before(sql)
-	return t.Tx.QueryRow(ctx, sql, args...)
-}
-
 func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -567,7 +518,13 @@ func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	db := &tornRead{Pool: r.pool, torn: func() {
+	gate := storetest.NewStatementGate()
+	db := storetest.Traced(t, r.pool, gate, nil)
+	interleaved := false
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "from merge_window_queues")
+	}, func(context.Context, *pgx.Conn) {
+		interleaved = true
 		ctx := context.Background()
 		tx, err := r.pool.Begin(ctx)
 		if err != nil {
@@ -586,7 +543,7 @@ func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Error(err)
 		}
-	}}
+	})
 	queued := func(s mergewindow.Snapshot) bool {
 		k := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 7 })
 		return k >= 0 && s.PullRequests[k].Queued
@@ -594,6 +551,9 @@ func TestLoadWindowSnapshotReadsTheFactsAndTheQueueAsOneSnapshot(t *testing.T) {
 	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), db, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !interleaved {
+		t.Fatal("the queue update did not run between the snapshot's fact and queue reads")
 	}
 	if s.QueueUnread != "" || !queued(s) || len(s.Queue) != 1 {
 		t.Fatalf("a queue read that committed between the snapshot's reads left QueueUnread %q, #7 queued %t, queue %+v; want the queue as it was, whole and read", s.QueueUnread, queued(s), s.Queue)

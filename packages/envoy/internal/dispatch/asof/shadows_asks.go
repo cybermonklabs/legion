@@ -2,9 +2,21 @@ package asof
 
 import "slices"
 
+const (
+	askOpenedType          = "ask.opened"
+	askAnsweredType        = "ask.answered"
+	askEditedType          = "ask.edited"
+	askResolvedType        = "ask.resolved"
+	askHandedBackType      = "ask.handed_back"
+	askAskedOfType         = "ask.asked_of"
+	askAnchorRefreshedType = "ask.anchor_refreshed"
+	askStateList           = "('" + askOpenedType + "', '" + askAnsweredType + "', '" + askEditedType + "', '" + askResolvedType +
+		"', '" + askHandedBackType + "', '" + askAskedOfType + "', '" + askAnchorRefreshedType + "')"
+)
+
 var askStateTypes = []string{
-	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
-	"ask.handed_back", "ask.asked_of", "ask.anchor_refreshed",
+	askOpenedType, askAnsweredType, askEditedType, askResolvedType,
+	askHandedBackType, askAskedOfType, askAnchorRefreshedType,
 }
 
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
@@ -18,12 +30,14 @@ func AskEventsAtCut(ids, cut string) string {
 		where ev.created_at <= ` + cut + `) e`
 }
 
-func ApprovalAsksNamingDocuments(ids string) string {
-	return `select e.payload->>'id' as candidate_id from events e
+const ApprovalAsksNamingDocumentsPrefix = `select e.payload->>'id' as candidate_id from events e
 		where e.type in ` + askStateList + `
 		  and e.payload ? 'approval'
 		  and (jsonb_path_query_array(e.payload, '$.approval.documents[*].artifact_id') ||
-		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| ` + ids
+		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| `
+
+func ApprovalAsksNamingDocuments(ids string) string {
+	return ApprovalAsksNamingDocumentsPrefix + ids
 }
 
 var AsksWordingUnknownStatement = AsksWordingUnknownSQL("$1::text[]", "$2::timestamptz")
@@ -86,7 +100,6 @@ func optionsWithoutIDs(options string) string {
 var commentCreatedTypes = []string{"comment.created", "comment.answered"}
 
 var (
-	askStateList       = sqlList(askStateTypes)
 	askFollowerList    = sqlList(askFollowerTypes)
 	commentCreatedList = sqlList(commentCreatedTypes)
 )

@@ -45,6 +45,18 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed-write commit mark uses that record and commits in the transaction that wrote, without reading a lock table.
   A transaction detached with `store.WithoutAttempt` or `store.AsideFromAttempt` inherits neither the request's ordinary commit steps nor its request-write commit steps.
 
+- An owner's store packages declare SQL as named `store.Statement` values with a transaction class.
+  Statement methods run through the classed transaction, which refuses a mismatched class before sending SQL and records the name beside the SQL and observed class.
+  Typed batches retain each item's class and share the transaction's once-only write hooks.
+  Declared fragments may change a predicate, projection or ordering, but not a write target.
+  The shared ownership reader supplies both SQL lint and the whole-scope migrated-schema preparation inventory.
+
+- Delivery's deploys-owned persistence lives in `delivery/deliverystore`.
+  Project and issue seeding use those tables' owner stores; command composition supplies a checks-owned debt capability without a reverse module dependency.
+  Owner operations share the caller's classed transaction, including expiry updates and check-debt writes that must commit together.
+  Shared records and pure rules live in `delivery/deliverydata`; service code retains actor conversion, external calls, transaction orchestration and publication after commit.
+  The owner stores and shared records do not import the parent delivery service or its model and display-model types.
+
 - A serialization failure or deadlock restarts a write's handler only before the attempt made anything durable or sent answer bytes.
   The handler runs at most three times.
   Three such conflicting attempts produce `503 WRITE_CONFLICT`.

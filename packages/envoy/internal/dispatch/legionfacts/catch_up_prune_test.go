@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func TestAPruneBetweenTwoPagesOfACatchUpReadsTheCursorAsLost(t *testing.T) {
@@ -76,7 +76,7 @@ func TestAPruneBetweenTwoPagesOfACatchUpReadsTheCursorAsLost(t *testing.T) {
 				t.Errorf("the full page stamped the change cursor %s, want the last read of the whole log, %s, carried forward", at.updatedAt.UTC(), readToEnd.updatedAt.UTC())
 			}
 
-			if _, err := delivery.PruneChanges(t.Context(), run.database.Pool); err != nil {
+			if _, err := deliverystore.PruneChanges(t.Context(), run.database.Pool); err != nil {
 				t.Fatalf("prune the change log: %v", err)
 			}
 			var left int

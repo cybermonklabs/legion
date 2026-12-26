@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -53,7 +53,7 @@ type legacyCIRun struct {
 	startedAt time.Time
 }
 
-func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate, ordinaryHeads map[ciHeadKey]bool) []legacyCIHead {
+func (s *server) readLegacyCIHeads(ctx context.Context, heads []deliverydata.NewestHead, names map[string]struct{}, gate *ciGate, ordinaryHeads map[ciHeadKey]bool) []legacyCIHead {
 	reads := make([]legacyCIHead, len(heads))
 	if gate != nil {
 		snapshot := mergebot.LegacySnapshotChecks(ctx)
@@ -136,7 +136,7 @@ func snapshotJobState(runs []mergewindow.CheckRun, name string) (status, conclus
 	return status, ""
 }
 
-func (s *server) readLegacyCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, error) {
+func (s *server) readLegacyCIRuns(ctx context.Context, head deliverydata.NewestHead, names map[string]struct{}) (map[string]*legacyCIRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
 		return nil, fmt.Errorf("the pull request row's %w", err)
@@ -204,7 +204,7 @@ func legacyCIOKDetail(run *legacyCIRun, at string) string {
 		run.name, at, run.startedAt.UTC().Format(time.RFC3339), ciOKEvidenceEndText)
 }
 
-func ciUnreadDetail(head delivery.NewestHead, err error) string {
+func ciUnreadDetail(head deliverydata.NewestHead, err error) string {
 	return fmt.Sprintf("GitHub could not be read for the check runs of %s at %s: %s.",
 		head.Repo, head.HeadSHA, gitHubErrorText(err, false))
 }

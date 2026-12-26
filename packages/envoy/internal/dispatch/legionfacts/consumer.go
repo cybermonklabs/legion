@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -128,7 +129,7 @@ const feedPage = 1000
 // the last page of the last pass that ended holding none read the observations at, and the cursor
 // of the observations read ahead holds the last id a committed page read, past a row it held, with
 // the moment that page read them at (its at), stamped with that same moment. The change cursor is
-// a delivery.ChangeCursor, stamped with when a page last read the change log to its end. One more
+// a deliverydata.ChangeCursor, stamped with when a page last read the change log to its end. One more
 // row stands in no feed: the roll row holds no position, and its at is the moment the last page
 // that found two stamped builds serving at once computed at (legionProjects), null where no page
 // has, stamped with the moment its pass ran. It is a row of this table rather than a process's own
@@ -550,7 +551,7 @@ func idlePass(ctx context.Context, deps Deps, safe int64, now time.Time) (idlePr
 	}
 	probe := idleProbe{events: cursors.events}
 	if !committed || cursors.events < safe || cursors.observations.ahead > cursors.observations.through ||
-		!cursors.rollAt.Equal(standing.rollAt) || now.Sub(cursors.changes.ReadAt) > delivery.ChangeRetention/2 {
+		!cursors.rollAt.Equal(standing.rollAt) || now.Sub(cursors.changes.ReadAt) > deliverydata.ChangeRetention/2 {
 		return probe, nil
 	}
 	heads, err := readFeedHeads(ctx, deps.Pool, safe, time.Time{})
@@ -669,7 +670,7 @@ func (l passLine) end(log *slog.Logger, c clock.Clock, err error) {
 // before it reads its page of the observations (readPages, pages.at), and ran, the pass's moment,
 // stamps the events cursor and the roll row alone (advanceCursors). The change cursor is judged
 // lost or not, and a read of the change log to its end stamped, by checked, a reading of the clock
-// this page takes before it reads (readPages, delivery.ChangeCursor): a pass that catches up a
+// this page takes before it reads (readPages, deliverydata.ChangeCursor): a pass that catches up a
 // backlog for long enough crosses the change log's retention between two of its pages, and a page
 // judged at the pass's start would read on past what a prune took meanwhile.
 func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran time.Time, unfed bool) ([]string, nextPage, error) {
@@ -912,7 +913,7 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 			observations: observationCursor{
 				through: read.observations.position, ahead: read.observations.ahead, aheadAt: now, stamped: stamped,
 			},
-			changes: delivery.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
+			changes: deliverydata.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
 			rollAt:  judged.rollAt,
 		},
 		now: now,

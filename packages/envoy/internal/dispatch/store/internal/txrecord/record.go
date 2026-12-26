@@ -9,6 +9,7 @@ import (
 )
 
 type Statement struct {
+	Name  string
 	SQL   string
 	Class sqlclass.Class
 }

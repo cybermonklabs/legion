@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -492,7 +493,7 @@ func (r *ciRig) republish(item contracts.Envelope) uint64 {
 	return r.publish(item)
 }
 
-func (r *ciRig) gapRows() []ciGap {
+func (r *ciRig) gapRows() []deliverydata.CIGap {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select stream_epoch, first_seq, last_seq, gap_from, gap_to from ci_event_gaps
 		order by stream_epoch, first_seq`)
@@ -500,14 +501,14 @@ func (r *ciRig) gapRows() []ciGap {
 		r.t.Fatal(err)
 	}
 	defer rows.Close()
-	var gaps []ciGap
+	var gaps []deliverydata.CIGap
 	for rows.Next() {
-		var gap ciGap
+		var gap deliverydata.CIGap
 		var first, last int64
-		if err := rows.Scan(&gap.epoch, &first, &last, &gap.from, &gap.to); err != nil {
+		if err := rows.Scan(&gap.Epoch, &first, &last, &gap.From, &gap.To); err != nil {
 			r.t.Fatal(err)
 		}
-		gap.firstSeq, gap.lastSeq = uint64(first), uint64(last)
+		gap.FirstSeq, gap.LastSeq = uint64(first), uint64(last)
 		gaps = append(gaps, gap)
 	}
 	return gaps

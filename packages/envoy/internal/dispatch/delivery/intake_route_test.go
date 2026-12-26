@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -67,7 +68,7 @@ func TestIntakeDedupesAMergedPullRequestEnvelope(t *testing.T) {
 		t.Fatalf("delivery_pull_requests row count for acme/widgets#42 = %d, want exactly 1 (two envelopes for the same merge must dedupe through the shared upsert)", count)
 	}
 
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 42))
+	pr, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 42))
 	if err != nil {
 		t.Fatalf("scan pull request: %v", err)
 	}
@@ -196,7 +197,7 @@ func TestIntakeHandlesAMergedPullRequestEnvelopeWithAMemberItDoesNotRead(t *test
 			t.Errorf("intake logged an ERROR for a pull request with a member it does not read: %v", record)
 		}
 	}
-	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 7))
+	pr, err := deliverystore.ScanPullRequest(pool.QueryRow(ctx, `select `+deliverystore.PullRequestColumns+` from delivery_pull_requests where repo = $1 and number = $2`, "acme/widgets", 7))
 	if err != nil {
 		t.Fatalf("read the stored pull request acme/widgets#7: %v", err)
 	}
@@ -421,7 +422,7 @@ func TestIntakeRoutesByTheSettingsInForceWhenAnEnvelopeArrives(t *testing.T) {
 	if stored := countRuns(t, ctx, pool); stored != 1 {
 		t.Fatalf("delivery_runs rows = %d, want 1 (only the new path's run)", stored)
 	}
-	run, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = $1`, onNewPath))
+	run, err := deliverystore.ScanRun(pool.QueryRow(ctx, `select `+deliverystore.RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = $1`, onNewPath))
 	if err != nil || run.CreatedAt == nil || !run.CreatedAt.Equal(created) || !run.StartedAt.Equal(rerun) {
 		t.Fatalf("stored run = %+v, %v: want created_at %v beside started_at %v", run, err, created, rerun)
 	}

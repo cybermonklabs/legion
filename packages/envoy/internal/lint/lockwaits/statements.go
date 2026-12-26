@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -20,6 +21,7 @@ type reader struct {
 	pass          *analysis.Pass
 	folded        *sqltext.Result
 	lockFunctions map[string]bool
+	declarations  *tables.Declarations
 }
 
 type siteKind int
@@ -105,9 +107,22 @@ func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement
 		refolded[function.(*ast.FuncDecl).Name.Name] = true
 	}
 	var found []located
+	typedValues := map[string]bool{}
+	eachLocatedNode(syntax, func(node ast.Node, function, value string) {
+		expression, ok := node.(ast.Expr)
+		if !ok || function != "" {
+			return
+		}
+		declaration, typed := r.declarations.Resolve(expression)
+		if !typed || declaration.Kind != "Statement" || declaration.Status != "static" {
+			return
+		}
+		typedValues[value] = true
+		found = append(found, located{value: value, statement: normalSQL(declaration.SQL), at: expression.Pos()})
+	})
 	for _, statement := range statements {
 		function := ownName(statement.Function)
-		if refolded[function] {
+		if refolded[function] || function == "" && typedValues[statement.Value] {
 			continue
 		}
 		found = append(found, located{function: function, value: statement.Value, statement: statement.Text, at: statement.Expr.Pos()})
@@ -122,7 +137,7 @@ func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement
 	}
 	eachLocatedNode(syntax, func(node ast.Node, function, value string) {
 		ast.Inspect(node, func(visited ast.Node) bool {
-			if called, ok := visited.(*ast.CallExpr); ok {
+			if called, ok := visited.(*ast.CallExpr); ok && !typedValues[value] {
 				if text, ok := r.sprintfText(called); ok {
 					found = append(found, located{function: function, value: value, statement: normalSQL(text), at: called.Pos()})
 				}
@@ -215,13 +230,24 @@ func (r *reader) readCalls(f *file, declared ast.Decl) {
 				return true
 			}
 			name := astread.CalledName(node.Fun)
-			c := call{call: node, helper: slices.Contains(helperNames, name) ||
-				name == "Queue" && slices.ContainsFunc(lifts, func(lift token.Pos) bool { return lift < node.Pos() })}
-			for _, arg := range node.Args {
+			_, packageDeclaration := declared.(*ast.GenDecl)
+			constructor := packageDeclaration && r.statementConstructor(node)
+			c := call{call: node, helper: r.helperCall(node) ||
+				name == "Queue" && !r.typedBatchQueue(node) && slices.ContainsFunc(lifts, func(lift token.Pos) bool { return lift < node.Pos() })}
+			receiver, methodExpr := r.statementReceiver(node)
+			if receiver != nil {
+				c.carried = append(c.carried, receiver)
+			}
+			for index, arg := range node.Args {
+				if methodExpr && index == 0 {
+					continue
+				}
 				for _, text := range r.argumentTexts(arg, locals) {
 					c.texts = append(c.texts, normalSQL(text))
 				}
-				c.carried = append(c.carried, r.carriedBy(arg, sprintfs)...)
+				if !constructor {
+					c.carried = append(c.carried, r.carriedBy(arg, sprintfs)...)
+				}
 			}
 			f.calls = append(f.calls, c)
 		}

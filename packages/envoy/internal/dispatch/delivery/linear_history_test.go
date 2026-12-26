@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string, production Production) {
+func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string, production deliverydata.Production) {
 	t.Helper()
 	for _, table := range []string{"pull_request_deploys", "deploys"} {
 		if _, err := pool.Exec(ctx, "delete from "+table); err != nil {
@@ -18,15 +20,15 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 		}
 	}
 	epoch := time.Unix(0, 0)
-	runs, err := listRuns(ctx, pool, repo, DeliveryRunKindDeploy, "main", epoch)
+	runs, err := deliverystore.ListRuns(ctx, pool, repo, deliverydata.DeliveryRunKindDeploy, "main", epoch)
 	if err != nil {
 		t.Fatalf("read the deploy runs: %v", err)
 	}
-	jobs, err := listEveryRunJobForRuns(ctx, pool, repo, runIDsOf(runs))
+	jobs, err := deliverystore.ListEveryRunJobForRuns(ctx, pool, repo, runIDsOf(runs))
 	if err != nil {
 		t.Fatalf("read the deploy runs' jobs: %v", err)
 	}
-	applies := ProductionApplies(runs, jobs, production).Applies
+	applies := deliverydata.ProductionApplies(runs, jobs, production).Applies
 	heads := map[int64]string{}
 	for _, run := range runs {
 		heads[run.RunID] = run.HeadSHA
@@ -57,7 +59,7 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 		if err := rows.Scan(&number, &merged, &merge); err != nil {
 			t.Fatal(err)
 		}
-		holder := slices.IndexFunc(applies, func(apply Apply) bool { return apply.CreatedAt.After(merged) })
+		holder := slices.IndexFunc(applies, func(apply deliverydata.Apply) bool { return apply.CreatedAt.After(merged) })
 		if holder < 0 {
 			continue
 		}

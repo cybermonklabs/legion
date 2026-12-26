@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,12 +58,7 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 // one direct read of the pull request (askWindowApprovalCheckRead), whose own guards ask at most
 // once for each run id. A head the record holds no row of records nothing.
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
-	rows, err := pool.Query(ctx, `
-		select number from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open' order by number`, repo, sha)
-	if err != nil {
-		return fmt.Errorf("read the open pull requests of %s at %s: %w", repo, sha, err)
-	}
-	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	numbers, err := deliverystore.OpenPullRequestsAtHead(ctx, pool, repo, sha)
 	if err != nil || len(numbers) == 0 {
 		return err
 	}
@@ -87,7 +82,7 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 	var ask func(pgx.Tx) error
 	if w.ApprovalCheck.Name != "" {
 		i := slices.IndexFunc(view.Runs, func(run cievents.RunRef) bool { return run.Name == w.ApprovalCheck.Name })
-		held, found, err := heldWindowRun(ctx, pool, repo, number, sha, w.ApprovalCheck.Name)
+		held, found, err := deliverystore.HeldWindowRun(ctx, pool, repo, number, sha, w.ApprovalCheck.Name)
 		if err != nil {
 			return err
 		}
@@ -105,26 +100,4 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 	}
 	_, err := recordWindowObservation(ctx, pool, repo, number, sha, view, ask)
 	return err
-}
-
-func heldWindowRun(ctx context.Context, q store.Queryer, repo string, number int, sha, name string) (cievents.RunRef, bool, error) {
-	var raw []byte
-	err := q.QueryRow(ctx, `
-		select coalesce(settlement->'check_runs', '[]'::jsonb) from pull_request_event_window_checks
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, sha).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return cievents.RunRef{}, false, nil
-	}
-	if err != nil {
-		return cievents.RunRef{}, false, err
-	}
-	var runs []cievents.RunRef
-	if err := json.Unmarshal(raw, &runs); err != nil {
-		return cievents.RunRef{}, false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, sha, err)
-	}
-	i := slices.IndexFunc(runs, func(run cievents.RunRef) bool { return run.Name == name })
-	if i < 0 {
-		return cievents.RunRef{}, false, nil
-	}
-	return runs[i], true, nil
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,7 +52,7 @@ func seedGroupsTimeline(t *testing.T, database *store.Store, firstSessions []str
 		if session != "" {
 			sessions = []string{session}
 		}
-		if err := delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
+		if err := delivery.UpsertPullRequest(ctx, database.Pool, deliverydata.DeliveryPullRequest{
 			Repo: "acme/widgets", Number: number, Title: "change " + strconv.Itoa(number),
 			URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number), Author: "octocat",
 			MergedAt: &at, CreatedAt: &at, Sessions: sessions, Rework: rework[number],

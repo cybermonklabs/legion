@@ -16,6 +16,7 @@ var testHelperSites = map[string][]string{
 		"lockTwice", "ownersLockWell", "queueByHand", "queueTooEarly", "unlockedHelper"},
 	"internal/dispatch/dashboard/dashboard.go": {"lockAssets"},
 	"internal/dispatch/store/ownerlock.go":     {"OwnerLockStatement", "OwnersLock", "QueueLockOwner", "ownerLockExclusive", "ownersLock"},
+	"internal/dispatch/typedstore/typed.go":    {"Lock", "composed", "noLongerLocks"},
 }
 
 var testExemptions = map[string]map[string][]exemption{
@@ -40,46 +41,24 @@ var testExemptions = map[string]map[string][]exemption{
 		"lockTwice": {{"select pg_advisory_xact_lock(12)", rowLockReadsItsAnswer}}},
 	"internal/dispatch/legion/store.go": {
 		"writeSetting": {{"select state_url from legion_settings where project = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/typedstore/typed.go": {
+		"rowRead":   {{"select id from issues for update", rowLockReadsItsAnswer}},
+		"badReason": {{"select pg_advisory_xact_lock(72)", rowLockReadsItsAnswer}}},
 	"internal/pgmigrate/lock.go": {
 		"takeFirstLocks": {{"lock table , in share update exclusive mode", migrationLockWait}}},
 }
 
 var testLockFunctions = []string{"planted_lock", "priority_members_lock"}
 
-// Each lock that waits outside the lock-wait helpers and on neither list is reported: an advisory
-// lock, a row lock, a table lock in each spelling Postgres takes (with and without its table word,
-// its names filled at run time, a semicolon after them, after another statement), a call of a lock
-// function, the owner lock function, a row lock clause held in a folded local, a lock's constant,
-// and a lock planted in an exempt function that no entry names, a table lock and an advisory lock
-// from a list. A helper site that runs its lock through a call that is no helper (tx.Exec, a Queue
-// before the lift) or holds it in a local the rule does not fold is reported, and so is each call
-// of a builder (a function, a function that builds several, a field's function literal, and
-// another package's function, through its fact) whose answer reaches no helper, and each call that
-// passes a lock value (this package's, and another package's, through its fact) to no helper. An
-// exemption whose reason its statement does not bear out, two entries that name one lock, an entry
-// that names two, a site on both lists, and an entry of either list that names no lock (its
-// function's, its function gone, its file gone) are reported, and so is a package with a helper
-// site whose test files declare no test whose name ends in PastTheRolesDefault, in the pass that
-// holds those test files. The helpers themselves, a Queue after a lift of the default, a builder
-// whose answer reaches a helper (as an argument, or through a range each element of which reaches
-// one), a value that is not text, the exemptions whose reasons hold, locks that wait for nothing (a
-// try, skip locked, nowait), the two spellings of a table lock beyond the rule's reach, a test file,
-// test support, a package outside the scope roots, a pass that holds none of its package's test
-// files (api's plain pass) and a helper-site package with no test file are not.
 func TestALockOutsideTheLockWaitHelpersIsReported(t *testing.T) {
 	t.Parallel()
 	const module = report.ModulePath + "/internal/"
 	got := linttest.Reported(t, analysistest.TestData(), newAnalyzer(testHelperSites, testExemptions, testLockFunctions), linttest.Unmatched,
 		module+"dispatch/api", module+"dispatch/dashboard", module+"dispatch/legion", module+"dispatch/store", module+"dispatch/store/storetest",
-		module+"other", module+"pgmigrate")
+		module+"dispatch/typedstore", module+"dispatch/typedcaller", module+"other", module+"pgmigrate")
 	linttest.Expect(t, got)
 }
 
-// takesALockThatWaits reads each spelling Postgres takes of a table lock that waits, with or
-// without its table word and its only, its names a gap or a semicolon after them, alone or after
-// another statement, and texts that take no such lock: the words `lock table` alone, English that
-// starts with lock, a lock with nowait, which waits for nothing, and the two spellings of a table
-// lock beyond its reach. A rendered row is the text the rule reads in the Go source beside it.
 func TestEachSpellingOfATableLockThatWaitsIsALock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -119,10 +98,6 @@ func TestEachSpellingOfATableLockThatWaitsIsALock(t *testing.T) {
 	}
 }
 
-// LockFunctionsIn reads a lock function a migration defines, after a nested comment and an E
-// string, and one whose body calls another lock function; it reads no function that does more
-// than take a lock, none whose language it does not read, and none a later migration redefines to
-// do more.
 func TestTheLockFunctionsOfPlantedMigrationsAreRead(t *testing.T) {
 	t.Parallel()
 	migrations := []string{`

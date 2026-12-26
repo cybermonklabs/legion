@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
@@ -35,7 +36,7 @@ func TestARepositoryGitHubCannotReadStarvesNoOtherRepository(t *testing.T) {
 		t.Fatalf("after three passes acme/widgets#1 is deployed by %d, want %d: the %d pull requests of acme/gadgets, which GitHub cannot answer for, spent each pass before it",
 			got, holder, unreadable)
 	}
-	pending, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+	pending, err := deliverystore.ListUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
 	if err != nil || len(pending) != unreadable {
 		t.Fatalf("the pull requests left to attribute number %d, %v: want acme/gadgets's %d", len(pending), err, unreadable)
 	}

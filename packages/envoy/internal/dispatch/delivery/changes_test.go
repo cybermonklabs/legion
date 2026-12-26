@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -21,33 +23,33 @@ import (
 
 func latestChange(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
-	head, err := ChangesHead(ctx, pool)
+	head, err := deliverystore.ChangesHead(ctx, pool)
 	if err != nil {
 		t.Fatalf("ChangesHead: %v", err)
 	}
 	return head.Seq
 }
 
-func changesAfter(t *testing.T, ctx context.Context, pool *store.Pool, seq int64) []Change {
+func changesAfter(t *testing.T, ctx context.Context, pool *store.Pool, seq int64) []deliverydata.Change {
 	t.Helper()
-	changes, err := ChangesSince(ctx, pool, seq, 1000)
+	changes, err := deliverystore.ChangesSince(ctx, pool, seq, 1000)
 	if err != nil {
 		t.Fatalf("ChangesSince(%d): %v", seq, err)
 	}
 	return changes
 }
 
-func changeTestPR(number int, merged time.Time, title string) DeliveryPullRequest {
+func changeTestPR(number int, merged time.Time, title string) deliverydata.DeliveryPullRequest {
 	created := merged.Add(-time.Hour)
-	return DeliveryPullRequest{
+	return deliverydata.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: number, Title: title, Author: "octocat",
 		URL:       fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
 		CreatedAt: &created, MergedAt: &merged, Sessions: []string{},
 	}
 }
 
-func changeTestRun(id int64, kind DeliveryRunKind, headAt, startedAt time.Time) DeliveryRun {
-	return DeliveryRun{
+func changeTestRun(id int64, kind deliverydata.DeliveryRunKind, headAt, startedAt time.Time) deliverydata.DeliveryRun {
+	return deliverydata.DeliveryRun{
 		Repo: "acme/widgets", RunID: id, Kind: kind, HeadSHA: fmt.Sprintf("sha%d", id),
 		HeadCommitAt: headAt, StartedAt: startedAt, URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
 	}
@@ -183,7 +185,7 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	merged := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 
 	complete := changeTestPR(8, merged, "feat: complete")
-	complete.Attribution = &AttributionInputs{}
+	complete.Attribution = &deliverydata.AttributionInputs{}
 	if err := UpsertPullRequest(ctx, pool, complete); err != nil {
 		t.Fatalf("seed the complete row: %v", err)
 	}
@@ -192,21 +194,21 @@ func TestAReconcileReupsertOfTheSameFactsLogsNothing(t *testing.T) {
 	if err := UpsertPullRequest(ctx, pool, partial); err != nil {
 		t.Fatalf("seed the partial row: %v", err)
 	}
-	run := changeTestRun(500, DeliveryRunKindDeploy, merged, merged.Add(time.Minute))
+	run := changeTestRun(500, deliverydata.DeliveryRunKindDeploy, merged, merged.Add(time.Minute))
 	completed := merged.Add(time.Hour)
-	success := DeliveryRunConclusionSuccess
+	success := deliverydata.DeliveryRunConclusionSuccess
 	run.CompletedAt, run.Conclusion = &completed, &success
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("seed the run: %v", err)
 	}
-	jobSuccess := DeliveryJobConclusionSuccess
-	jobs := []DeliveryRunJob{{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &merged, CompletedAt: &completed, Conclusion: &jobSuccess}}
+	jobSuccess := deliverydata.DeliveryJobConclusionSuccess
+	jobs := []deliverydata.DeliveryRunJob{{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &merged, CompletedAt: &completed, Conclusion: &jobSuccess}}
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, nil, jobs, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed the jobs: %v", err)
 	}
 	after := latestChange(t, ctx, pool)
 
-	for _, pr := range []DeliveryPullRequest{complete, partial} {
+	for _, pr := range []deliverydata.DeliveryPullRequest{complete, partial} {
 		searched := changeTestPR(pr.Number, merged, pr.Title)
 		searched.Partial = true
 		if err := UpsertPullRequest(ctx, pool, searched); err != nil {
@@ -235,13 +237,13 @@ func TestARunChangeLogsItsKindAndItsLaterTime(t *testing.T) {
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	before := latestChange(t, ctx, pool)
 
-	if err := UpsertRun(ctx, pool, changeTestRun(600, DeliveryRunKindDeploy, started.Add(-time.Hour), started)); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(600, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Hour), started)); err != nil {
 		t.Fatalf("UpsertRun deploy: %v", err)
 	}
-	if err := UpsertRun(ctx, pool, changeTestRun(601, DeliveryRunKindPRChecks, started, started.Add(-time.Minute))); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(601, deliverydata.DeliveryRunKindPRChecks, started, started.Add(-time.Minute))); err != nil {
 		t.Fatalf("UpsertRun pr_checks: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 600, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 600, Name: "build", StartedAt: &started}}, ListedWhileRunning()); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 600, nil, []deliverydata.DeliveryRunJob{{Repo: "acme/widgets", RunID: 600, Name: "build", StartedAt: &started}}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)
@@ -280,17 +282,17 @@ func TestFreshnessOnlySettingsWritesLogNoChangeButNotify(t *testing.T) {
 		write func() error
 		want  func(freshnessPayload) bool
 	}{
-		{"RecordEventAt", func() error { return RecordEventAt(ctx, pool) }, func(p freshnessPayload) bool {
+		{"RecordEventAt", func() error { return deliverystore.RecordEventAt(ctx, pool) }, func(p freshnessPayload) bool {
 			if p.LastEventAt == nil || p.LastReconcileAt != nil || p.LastError != nil {
 				return false
 			}
 			eventAt = *p.LastEventAt
 			return true
 		}},
-		{"RecordReconcileSuccess", func() error { return RecordReconcileSuccess(ctx, pool, reconciledAt) }, func(p freshnessPayload) bool {
+		{"RecordReconcileSuccess", func() error { return deliverystore.RecordReconcileSuccess(ctx, pool, reconciledAt) }, func(p freshnessPayload) bool {
 			return sameTime(p.LastEventAt, eventAt) && sameTime(p.LastReconcileAt, reconciledAt) && p.LastError == nil
 		}},
-		{"RecordReconcileError", func() error { return RecordReconcileError(ctx, pool, "rate limited") }, func(p freshnessPayload) bool {
+		{"RecordReconcileError", func() error { return deliverystore.RecordReconcileError(ctx, pool, "rate limited") }, func(p freshnessPayload) bool {
 			return sameTime(p.LastReconcileAt, reconciledAt) && p.LastError != nil && *p.LastError == "rate limited"
 		}},
 	}
@@ -320,7 +322,7 @@ func TestRecordEventAtStampsTheDatabasesClock(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	pool = laggingDatabaseClock(t, ctx, pool, 2*time.Hour)
 	seedDeliverySettings(t, ctx, pool)
-	if err := RecordEventAt(ctx, pool); err != nil {
+	if err := deliverystore.RecordEventAt(ctx, pool); err != nil {
 		t.Fatalf("RecordEventAt: %v", err)
 	}
 	if age := databaseAge(t, ctx, pool, `select last_event_at from delivery_settings where singleton`); !justNow(age) {
@@ -329,7 +331,7 @@ func TestRecordEventAtStampsTheDatabasesClock(t *testing.T) {
 	if _, err := pool.Exec(ctx, `update delivery_settings set last_event_at = now() + interval '1 hour' where singleton`); err != nil {
 		t.Fatalf("stamp last_event_at an hour ahead: %v", err)
 	}
-	if err := RecordEventAt(ctx, pool); err != nil {
+	if err := deliverystore.RecordEventAt(ctx, pool); err != nil {
 		t.Fatalf("RecordEventAt: %v", err)
 	}
 	if age := databaseAge(t, ctx, pool, `select last_event_at from delivery_settings where singleton`); age == nil || *age > -59*time.Minute {
@@ -349,7 +351,7 @@ func TestPruneChangesCutsAtTheDatabasesClock(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed changes: %v", err)
 	}
-	pruned, err := PruneChanges(ctx, pool)
+	pruned, err := deliverystore.PruneChanges(ctx, pool)
 	if err != nil {
 		t.Fatalf("PruneChanges: %v", err)
 	}
@@ -383,7 +385,7 @@ func TestTheFreshnessPayloadStaysUnderTheNotifyLimit(t *testing.T) {
 		"control characters":   strings.Repeat("\x01", 5000),
 		"four-byte characters": strings.Repeat("\U0001F600", 5000),
 	} {
-		if err := RecordReconcileError(ctx, pool, message); err != nil {
+		if err := deliverystore.RecordReconcileError(ctx, pool, message); err != nil {
 			t.Fatalf("RecordReconcileError with 5,000 %s: %v", name, err)
 		}
 		notification := nextNotification(t, conn, "the notification of 5,000 "+name)
@@ -489,17 +491,17 @@ func TestRunJobAndGroupAndSettingsChangesAreLogged(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(700, DeliveryRunKindPRChecks, started, started)); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(700, deliverydata.DeliveryRunKindPRChecks, started, started)); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started}}, ListedWhileRunning()); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []deliverydata.DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started}}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs: %v", err)
 	}
 
 	before := latestChange(t, ctx, pool)
 	finished := started.Add(time.Minute)
-	failure := DeliveryJobConclusionFailure
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started, CompletedAt: &finished, Conclusion: &failure}}, ListedWhileRunning()); err != nil {
+	failure := deliverydata.DeliveryJobConclusionFailure
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []deliverydata.DeliveryRunJob{{Repo: "acme/widgets", RunID: 700, Name: "lint", StartedAt: &started, CompletedAt: &finished, Conclusion: &failure}}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs finished: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)
@@ -575,7 +577,7 @@ func TestACursorAtSeqZeroIsLostOnceThePruneTookAChange(t *testing.T) {
 	if _, err := pool.Exec(ctx, `truncate delivery_changes restart identity`); err != nil {
 		t.Fatal(err)
 	}
-	cursor, err := ChangesHead(ctx, pool)
+	cursor, err := deliverystore.ChangesHead(ctx, pool)
 	if err != nil || cursor.Seq != 0 {
 		t.Fatalf("empty log head = %+v, %v", cursor, err)
 	}
@@ -587,14 +589,14 @@ func TestACursorAtSeqZeroIsLostOnceThePruneTookAChange(t *testing.T) {
 	if _, err := pool.Exec(ctx, `insert into delivery_changes (kind, at) values ('settings', now() - interval '25 hours')`); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := PruneChanges(ctx, pool); n != 1 || err != nil {
+	if n, err := deliverystore.PruneChanges(ctx, pool); n != 1 || err != nil {
 		t.Fatalf("prune removed %d changes, %v; want one", n, err)
 	}
-	if lost, err := CursorLost(ctx, pool, cursor, checked); !lost || err != nil {
+	if lost, err := deliverystore.CursorLost(ctx, pool, cursor, checked); !lost || err != nil {
 		t.Errorf("CursorLost at seq 0 after pruning an unread change = %t, %v; want true", lost, err)
 	}
 	cursor.ReadAt = checked
-	if lost, err := CursorLost(ctx, pool, cursor, checked); lost || err != nil {
+	if lost, err := deliverystore.CursorLost(ctx, pool, cursor, checked); lost || err != nil {
 		t.Errorf("CursorLost after reading the empty log again = %t, %v; want false", lost, err)
 	}
 }
@@ -604,15 +606,15 @@ func TestAChangeCursorStampsOnlyAPageThatReadsToTheEnd(t *testing.T) {
 	before := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	stamped := before.Add(time.Minute)
 	checked := before.Add(2 * time.Minute)
-	cursor := ChangeCursor{Seq: 1, At: &before, ReadAt: before}
+	cursor := deliverydata.ChangeCursor{Seq: 1, At: &before, ReadAt: before}
 	for _, tc := range []struct {
 		name     string
-		page     []Change
+		page     []deliverydata.Change
 		seq      int64
 		at, read time.Time
 	}{
-		{"full", []Change{{Seq: 2, At: before}, {Seq: 3, At: stamped}}, 3, stamped, before},
-		{"short", []Change{{Seq: 2, At: stamped}}, 2, stamped, checked},
+		{"full", []deliverydata.Change{{Seq: 2, At: before}, {Seq: 3, At: stamped}}, 3, stamped, before},
+		{"short", []deliverydata.Change{{Seq: 2, At: stamped}}, 2, stamped, checked},
 		{"empty", nil, 1, before, checked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -636,7 +638,7 @@ func TestDeletingAPullRequestLogsItsOldMergeTime(t *testing.T) {
 		t.Fatalf("UpsertPullRequest: %v", err)
 	}
 	before := latestChange(t, ctx, pool)
-	if err := DeletePullRequest(ctx, pool, "acme/widgets", 13); err != nil {
+	if err := deliverystore.DeletePullRequest(ctx, pool, "acme/widgets", 13); err != nil {
 		t.Fatalf("DeletePullRequest: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)

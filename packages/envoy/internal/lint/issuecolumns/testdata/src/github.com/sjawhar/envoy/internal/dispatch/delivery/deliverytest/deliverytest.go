@@ -1,4 +1,3 @@
-// Package deliverytest is beside the fixture writer, and no writer.
 package deliverytest
 
 func Seed(exec func(string, ...any)) {

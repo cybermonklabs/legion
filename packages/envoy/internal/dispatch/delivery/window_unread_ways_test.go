@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -461,9 +462,9 @@ func (w windowUnreadWay) leave(t *testing.T, r *WindowReconcile) {
 	_ = read(t, r)
 }
 
-func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
+func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) deliverydata.WindowPullRequest {
 	t.Helper()
-	all, err := readWindowPullRequests(t.Context(), r.pool, windowPullRequests, "acme/widgets")
+	all, err := readWindowPullRequests(t.Context(), r.pool, "acme/widgets", false, false)
 	if err != nil {
 		t.Fatalf("read the open pull requests: %v", err)
 	}
@@ -473,10 +474,10 @@ func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest
 		}
 	}
 	t.Fatalf("acme/widgets has no open #%d", n)
-	return WindowPullRequest{}
+	return deliverydata.WindowPullRequest{}
 }
 
-func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
+func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *deliverydata.WindowFacts {
 	t.Helper()
 	return windowOpenPullOf(t, r, n).Facts
 }

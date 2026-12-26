@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -16,23 +18,23 @@ import (
 type resultsHeadsRead struct {
 	read      string
 	function  string
+	operation string
 	statement string
 	text      string
 }
 
 var resultsHeadsReads = []resultsHeadsRead{
-	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
-	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
-	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", statement: "mergeOfIssueQuery", text: mergeOfIssueQuery},
-	{read: "mergeInQuery", function: "Attributor.MergeIn", statement: "mergeInQuery", text: mergeInQuery},
-	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", statement: "newestPullRequestHeadQuery", text: newestPullRequestHeadQuery},
-	{read: "LandingOf", function: "LandingOf", statement: "landingQuery", text: landingQuery},
-	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", statement: "mergedPullRequestOfQuery", text: mergedPullRequestOfQuery},
-	{read: "headForRefresh", function: "headForRefresh", statement: "headForRefreshQuery", text: headForRefreshQuery},
+	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", operation: "HeadsAttributedTo", statement: "deliverystore.HeadsAttributedQuery", text: deliverystore.HeadsAttributedQuery},
+	{read: "HeadStoredAt", function: "HeadStoredAt", operation: "HeadStoredAt", statement: "deliverystore.HeadStoredAtQuery", text: deliverystore.HeadStoredAtQuery},
+	{read: "mergeOfIssueQuery", function: "Attributor.MergeOfIssue", operation: "MergeOfIssue", statement: "deliverystore.MergeOfIssueQuery", text: deliverystore.MergeOfIssueQuery},
+	{read: "mergeInQuery", function: "Attributor.MergeIn", operation: "MergeIn", statement: "deliverystore.MergeInQuery", text: deliverystore.MergeInQuery},
+	{read: "NewestPullRequestHead", function: "NewestPullRequestHead", operation: "NewestPullRequestHead", statement: "deliverystore.NewestPullRequestHeadQuery", text: deliverystore.NewestPullRequestHeadQuery},
+	{read: "LandingOf", function: "LandingOf", operation: "LandingOf", statement: "deliverystore.LandingQuery", text: deliverystore.LandingQuery},
+	{read: "MergedPullRequestOf", function: "MergedPullRequestOf", operation: "MergedPullRequestOf", statement: "deliverystore.MergedPullRequestOfQuery", text: deliverystore.MergedPullRequestOfQuery},
+	{read: "headForRefresh", function: "headForRefresh", operation: "HeadForRefresh", statement: "deliverystore.HeadForRefreshQuery", text: deliverystore.HeadForRefreshQuery},
 }
 
 var answeredReads = []string{
-	"readMerged",
 	"Attributor.ReadPullRequestHead",
 	"Branches.PrefetchDefaultBranchCommit",
 	"Branches.ObserveCommitOnBranch",
@@ -64,8 +66,13 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 				recorder := &storetest.StatementRecorder{}
 				traced := storetest.Traced(t, pool, recorder, nil)
 				for _, question := range foldQuestions(t, history.steps) {
+					tx, err := traced.Begin(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
 					before := len(recorder.Statements())
-					if _, err := foldRead(ctx, traced, attributor, answers, question); err != nil {
+					if _, err := foldRead(ctx, tx, attributor, answers, question); err != nil {
+						_ = tx.Rollback(ctx)
 						t.Errorf("%s, given the request's answers: %v", question, err)
 						continue
 					}
@@ -74,6 +81,9 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 						t.Errorf("%s, given the request's answers, sent %d statements:\n\t%s\nwant one, the read's own, which ends with %s (resultsHeadsReads): "+
 							"both callers of a read run its one statement, and nothing beside it",
 							question, len(sent), strings.Join(sent, "\n\t"), read.statement)
+					}
+					if err := tx.Rollback(ctx); err != nil {
+						t.Fatal(err)
 					}
 				}
 			})
@@ -412,9 +422,8 @@ func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	`, foldLinkingIssue, link); err != nil {
 		t.Fatalf("link %s to %s: %v", foldLinkingIssue, link, err)
 	}
-	attributor := NewAttributor()
-	linked, err := attributor.LinkedPullRequests(ctx, pool, foldLinkingIssue)
-	if err != nil || len(linked) != 1 || linked[0] != (LinkedPullRequest{Repo: deliveryRepo, Number: 5}) {
+	linked, err := deliverystore.LinkedPullRequests(ctx, pool, foldLinkingIssue)
+	if err != nil || len(linked) != 1 || linked[0] != (deliverydata.PullRequestKey{Repo: deliveryRepo, Number: 5}) {
 		t.Fatalf("the pull requests %s links = %v, %v; want %s#5 alone", foldLinkingIssue, linked, err, deliveryRepo)
 	}
 }
@@ -599,7 +608,7 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	return "", fmt.Errorf("no read answers %s", question.read)
 }
 
-func describeAttributedHeads(heads []AttributedHead) string {
+func describeAttributedHeads(heads []deliverydata.AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
 		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q",
@@ -608,7 +617,7 @@ func describeAttributedHeads(heads []AttributedHead) string {
 	return "[" + strings.Join(described, "; ") + "]"
 }
 
-func describeNewestHead(head NewestHead, found bool) string {
+func describeNewestHead(head deliverydata.NewestHead, found bool) string {
 	if !found {
 		return "no head"
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -697,7 +698,7 @@ func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumb
 	}
 	pulls.set(number, "feat: change the widget", branch, headCommit, r.repo, "Dispatch: "+r.issue, time.Now().Add(-time.Hour))
 	r.readClaim(t, number)
-	claimed, err := delivery.MergeBotClaimedHeads(ctx, pool, r.repo, r.issue, number, nil)
+	claimed, err := deliverystore.ReadMergeBotClaimedHeads(ctx, pool, r.repo, r.issue, nil, number)
 	if err != nil || len(claimed) != 1 || claimed[0].HeadRef != branch || claimed[0].HeadSHA != headCommit {
 		t.Fatalf("the fork's explicit claim = %+v (%v), want an open head on %s at %s", claimed, err, branch, headCommit)
 	}

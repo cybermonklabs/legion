@@ -21,6 +21,8 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverydata",
+        "//packages/envoy/internal/dispatch/delivery/deliverystore",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/legion",
@@ -116,6 +118,8 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverydata",
+        "//packages/envoy/internal/dispatch/delivery/deliverystore",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/legion",

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -250,7 +251,7 @@ func (r *CIResultsRepair) readCIResultsRuns(ctx context.Context, c *ciResultsCou
 	if r.CIResults == nil {
 		return nil, ""
 	}
-	defaults, err := r.projectDefaults(ctx)
+	defaults, err := deliverystore.ProjectDefaultRepositories(ctx, r.Pool)
 	if err != nil {
 		if !r.cutShort(ctx, c) {
 			r.Logger.Warn("dispatch: CI-results repair read no default repositories to list the CI-results runs of", "error", err)

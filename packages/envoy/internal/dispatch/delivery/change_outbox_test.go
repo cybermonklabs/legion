@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -152,7 +154,7 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 	if got := moved.Load(); got != recorded+trickled {
 		t.Errorf("the drains moved %d rows together, want %d", got, recorded+trickled)
 	}
-	var changes []Change
+	var changes []deliverydata.Change
 	for page := changesAfter(t, ctx, pool, before); len(page) > 0; page = changesAfter(t, ctx, pool, page[len(page)-1].Seq) {
 		changes = append(changes, page...)
 	}
@@ -225,7 +227,7 @@ func TestAReaderCursorNeverSkipsAChangeWhoseWriterCommitsAfterALaterOne(t *testi
 		t.Fatalf("A's pending id %d is not below B's %d, so the writers did not commit out of id order", aID, bID)
 	}
 
-	read := func(what string) []Change {
+	read := func(what string) []deliverydata.Change {
 		t.Helper()
 		if _, err := DrainPending(ctx, pool); err != nil {
 			t.Fatalf("drain %s: %v", what, err)
@@ -436,7 +438,7 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 			return nil
 		})
 		storetest.WaitForLockWaiters(t, gate, 1)
-		var earlier Change
+		var earlier deliverydata.Change
 		if err := gate.QueryRow(ctx, `insert into delivery_changes (kind) values ('settings') returning seq, at`).Scan(&earlier.Seq, &earlier.At); err != nil {
 			t.Fatal(err)
 		}
@@ -459,12 +461,12 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(811, DeliveryRunKindDeploy, started, started)); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(811, deliverydata.DeliveryRunKindDeploy, started, started)); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
-	unfinished := make([]DeliveryRunJob, 400)
+	unfinished := make([]deliverydata.DeliveryRunJob, 400)
 	for i := range unfinished {
-		unfinished[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started}
+		unfinished[i] = deliverydata.DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started}
 	}
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, ListedWhileRunning()); err != nil {
 		t.Fatalf("write the run's jobs unfinished: %v", err)
@@ -475,10 +477,10 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("mark the run's jobs unfetchable: %v", err)
 	}
-	finished, success := started.Add(10*time.Minute), DeliveryJobConclusionSuccess
-	jobs := make([]DeliveryRunJob, len(unfinished))
+	finished, success := started.Add(10*time.Minute), deliverydata.DeliveryJobConclusionSuccess
+	jobs := make([]deliverydata.DeliveryRunJob, len(unfinished))
 	for i := range jobs {
-		jobs[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started, CompletedAt: &finished, Conclusion: &success}
+		jobs[i] = deliverydata.DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started, CompletedAt: &finished, Conclusion: &success}
 	}
 
 	gate := takeChangeLock(t, ctx, pool)
@@ -499,7 +501,7 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 		t.Fatalf("UpsertRunJobs: %v", answer.err)
 	}
 	held := answer.at.Sub(released)
-	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 811)
+	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 811)
 	if err != nil || len(stored) != len(jobs) {
 		t.Fatalf("jobs after the write = %d, %v; want %d", len(stored), err, len(jobs))
 	}
@@ -533,10 +535,10 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	merged := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 21, merged, deployedIssue)
 	broker := events.NewBroker()
-	shipped := shippedPullRequest{Repo: "acme/widgets", Number: 21, IssueKey: deployedIssue, RunID: 901, CompletedAt: merged.Add(time.Hour)}
+	shipped := deliverydata.ShippedPullRequest{Repo: "acme/widgets", Number: 21, IssueKey: deployedIssue, RunID: 901, CompletedAt: merged.Add(time.Hour)}
 	issue := deployedIssue
 	created := merged.Add(-time.Hour)
-	retitled := DeliveryPullRequest{
+	retitled := deliverydata.DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 21, Title: deployedIssue + ": a widget, retitled", URL: "https://github.com/acme/widgets/pull/21",
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, IssueKey: &issue,
 	}
@@ -680,7 +682,9 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		t.Error("the group's update waits for the change log's lock holding the member it removes: it writes before it takes the lock")
 	}
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	run := goTimed(func() error { return UpsertRun(ctx, pool, changeTestRun(812, DeliveryRunKindDeploy, started, started)) })
+	run := goTimed(func() error {
+		return UpsertRun(ctx, pool, changeTestRun(812, deliverydata.DeliveryRunKindDeploy, started, started))
+	})
 	second := goTimed(func() error {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			_, err := CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
@@ -751,7 +755,9 @@ func TestASessionGroupEditThatChangesNothingWritesNothing(t *testing.T) {
 		t.Fatalf("let the change log's lock go: %v", err)
 	}
 
-	stored, err := getSessionGroup(ctx, pool, crew.ID)
+	stored, err := deliverystore.WithTx(ctx, pool, func(tx pgx.Tx) (SessionGroup, error) {
+		return getSessionGroup(ctx, tx, crew.ID)
+	})
 	if err != nil {
 		t.Fatalf("read the group: %v", err)
 	}
@@ -854,7 +860,7 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 }
 
 var changeLockGoTakers = map[string]string{
-	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"deliverystore/changes.go:QueueLockChanges -> lockChanges":       "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"deliverystore/groups.go:WriteSessionGroup -> QueueLockChanges":  "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"deliverystore/groups.go:DeleteSessionGroup -> QueueLockChanges": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 }

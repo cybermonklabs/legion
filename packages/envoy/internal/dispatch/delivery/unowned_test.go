@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -61,11 +63,11 @@ func TestListUnownedP0(t *testing.T) {
 		{key: "ACMEB-1", number: 1, title: "another project's unowned P0", status: "todo", priority: &p0},
 	})
 
-	unowned, err := ListUnownedP0(ctx, pool, "")
+	unowned, err := deliverystore.ListUnownedP0(ctx, pool, "")
 	if err != nil {
 		t.Fatalf("ListUnownedP0: %v", err)
 	}
-	want := []UnownedIssue{
+	want := []deliverydata.UnownedIssue{
 		{Key: "ACME-2", Title: "an earlier unowned P0"},
 		{Key: "ACME-103", Title: "Production deploy gate flakes"},
 		{Key: "ACMEB-1", Title: "another project's unowned P0"},
@@ -74,7 +76,7 @@ func TestListUnownedP0(t *testing.T) {
 		t.Fatalf("ListUnownedP0 = %+v, want %+v (open, P0, neither claimed nor routed; project then number)", unowned, want)
 	}
 
-	acme, err := ListUnownedP0(ctx, pool, "ACME")
+	acme, err := deliverystore.ListUnownedP0(ctx, pool, "ACME")
 	if err != nil {
 		t.Fatalf("ListUnownedP0 of ACME: %v", err)
 	}
@@ -82,7 +84,7 @@ func TestListUnownedP0(t *testing.T) {
 		t.Fatalf("ListUnownedP0 of ACME = %+v, want %+v (its open P0 issues neither claimed nor routed, by number)", acme, want)
 	}
 	for project, want := range map[string]int{"ACME": 2, "ACMEB": 1} {
-		if count, err := CountUnownedP0(ctx, pool, project); err != nil || count != want {
+		if count, err := deliverystore.CountUnownedP0(ctx, pool, project); err != nil || count != want {
 			t.Errorf("CountUnownedP0 of %s = %d, %v; want %d, the length of its list", project, count, err, want)
 		}
 	}
@@ -100,7 +102,7 @@ func TestListUnownedP0(t *testing.T) {
 		{key: "ACME-160", number: 160, title: "inheriting, closed", status: "done", parent: "ACME-2"},
 	})
 	atCap, pastCap := seedChainPastTheCap(t, ctx, pool, "ACMEC")
-	unowned, err = ListUnownedP0(ctx, pool, "")
+	unowned, err = deliverystore.ListUnownedP0(ctx, pool, "")
 	if err != nil {
 		t.Fatalf("ListUnownedP0 with the inheriting issues: %v", err)
 	}
@@ -137,7 +139,7 @@ func TestListUnownedP0(t *testing.T) {
 	if !slices.Equal(got, wantKeys) {
 		t.Fatalf("ListUnownedP0 with the inheriting issues = %v, want %v (project then number)", got, wantKeys)
 	}
-	acme, err = ListUnownedP0(ctx, pool, "ACME")
+	acme, err = deliverystore.ListUnownedP0(ctx, pool, "ACME")
 	if err != nil {
 		t.Fatalf("ListUnownedP0 of ACME with the inheriting issues: %v", err)
 	}
@@ -149,11 +151,11 @@ func TestListUnownedP0(t *testing.T) {
 		t.Fatalf("ListUnownedP0 of ACME with the inheriting issues = %v, want %v (by number)", got, want)
 	}
 	for project, want := range map[string]int{"ACME": 7, "ACMEB": 1, "ACMEC": 2} {
-		if count, err := CountUnownedP0(ctx, pool, project); err != nil || count != want {
+		if count, err := deliverystore.CountUnownedP0(ctx, pool, project); err != nil || count != want {
 			t.Errorf("CountUnownedP0 of %s with the inheriting issues = %d, %v; want %d", project, count, err, want)
 		}
 	}
-	open, err := OpenP0Keys(ctx, pool)
+	open, err := deliverystore.OpenP0Keys(ctx, pool)
 	if err != nil {
 		t.Fatalf("OpenP0Keys: %v", err)
 	}
@@ -181,9 +183,9 @@ func TestTheUnownedP0ReadsReadTheirPartialIndex(t *testing.T) {
 		statement string
 		arguments []any
 	}{
-		{"every project's", unownedP0Query, nil},
-		{"one project's", projectUnownedP0Query, []any{"PINDEX"}},
-		{"one project's count", projectUnownedP0CountQuery, []any{"PINDEX"}},
+		{"every project's", deliverystore.UnownedP0.SQL(), nil},
+		{"one project's", deliverystore.ProjectUnownedP0.SQL(), []any{"PINDEX"}},
+		{"one project's count", deliverystore.ProjectUnownedP0Count.SQL(), []any{"PINDEX"}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, read.statement, read.arguments...)
@@ -228,14 +230,14 @@ func TestTheOpenP0KeysReadReadsTheOpenP0Index(t *testing.T) {
 		{key: "POPEN-3", number: 3, title: "done", status: "done", priority: &p0},
 		{key: "POPEN-4", number: 4, title: "done under an open P0", status: "done", parent: "POPEN-1"},
 	})
-	keys, err := OpenP0Keys(ctx, pool)
+	keys, err := deliverystore.OpenP0Keys(ctx, pool)
 	if err != nil {
 		t.Fatalf("OpenP0Keys: %v", err)
 	}
 	if want := map[string]struct{}{"POPEN-1": {}, "POPEN-2": {}}; !maps.Equal(keys, want) {
 		t.Fatalf("OpenP0Keys answers %v, want %v: the open P0 issues alone", slices.Sorted(maps.Keys(keys)), slices.Sorted(maps.Keys(want)))
 	}
-	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, openP0KeysQuery)
+	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, deliverystore.OpenP0KeysStatement.SQL())
 	indexScanOf(t, plan, raw, "issues_open_p0")
 	indexScanOf(t, plan, raw, "issues_done_p0")
 	requireDescentThroughParentKey(t, plan, raw)

@@ -7,6 +7,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/delivery/deliverystore",
         "//packages/envoy/internal/dispatch/githubapi",
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",

@@ -40,6 +40,9 @@ func (j judge) exact() []string {
 	var found []string
 	for file, needs := range j.census.Lists {
 		for key, need := range needs {
+			if key.Rule == "untyped" && !j.head.rules[key.Rule] {
+				continue
+			}
 			if line, listed := j.head.files[file][key]; !listed || !covers(line, need) {
 				entry := Entry{file, key}
 				found = append(found, fmt.Sprintf("%s. %s admits %s of it, and the tree needs %q. %s",
@@ -273,6 +276,12 @@ func (j judge) where(entry Entry) string {
 }
 
 func (j judge) remedy(entry Entry) string {
+	if entry.Key.Rule == "untyped" {
+		if !j.head.rules["untyped"] {
+			return fmt.Sprintf("Initialize the existing sites once: `%suntyped`.", ruleCommand)
+		}
+		return "Declare a package-level store.Statement and execute it through its typed methods; the untyped baseline may only shrink. When an existing function moves, move its existing baseline line to the new package without increasing its allowance."
+	}
 	cutoff := j.head.cutoff.PullRequest
 	if j.base != nil {
 		cutoff = j.base.cutoff.PullRequest

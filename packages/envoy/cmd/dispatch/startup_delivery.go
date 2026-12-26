@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -39,7 +40,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 	}()
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
+		WithCheckDebt(checkstore.Debt{}).RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	reconcile.WithCIResults(delivery.NewCIResultsRepair(database.Pool, appCtx.GitHub()))
 	reconcile.PassDeadline = boot.DeliveryReconcilePassDeadline
@@ -70,6 +71,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
 		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels,
+			delivery.WithCheckDebt(checkstore.Debt{}),
 			takeDeadline,
 			delivery.WithShortTestHolds(boot.DeliveryShortHolds),
 			delivery.WithTestStandbyReports(boot.DeliveryStandbyReports))

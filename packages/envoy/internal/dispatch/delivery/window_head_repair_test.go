@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,7 +42,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	read := time.Now()
 	row := PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: base,
-		State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+		State: "open", IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceTitleBody), AttributionComplete: true,
 		Title: issue + ": the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), CheckedAt: &read,
 	}
 	if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {

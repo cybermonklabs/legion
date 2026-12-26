@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -50,7 +51,7 @@ func pushHeads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	} {
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 			Repo: "acme/widgets", Number: row.number, HeadSHA: fmt.Sprintf("%040d", row.number), HeadRef: row.head,
-			BaseRef: row.base, State: row.state, AttributionSource: string(sourceNone), AttributionComplete: true,
+			BaseRef: row.base, State: row.state, AttributionSource: string(deliverydata.AttributionSourceNone), AttributionComplete: true,
 			Title: "the work", URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", row.number),
 			EventAt: &eventAt, CheckedAt: &read,
 		}); err != nil {
@@ -137,7 +138,7 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	eventAt := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 81, HeadSHA: fmt.Sprintf("%040d", 81), HeadRef: "topic", BaseRef: "main",
-		State: "merged", AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work",
+		State: "merged", AttributionSource: string(deliverydata.AttributionSourceNone), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/acme/widgets/pull/81", EventAt: &eventAt, CheckedAt: &read, FromEvent: true,
 	}); err != nil {
 		t.Fatalf("the closed event's write: %v", err)

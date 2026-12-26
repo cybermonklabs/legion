@@ -2,14 +2,13 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"hash/fnv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -170,76 +169,13 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 }
 
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
-	if err := execDiscoveryWrite(ctx, pool, `
-		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
-		on conflict (repo, sha) do update
-			set not_before = case
-				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
-				else greatest(commit_pull_reads.not_before, excluded.not_before)
-			end, answered = true
-	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
-		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
-	}
-	if err := execDiscoveryWrite(ctx, pool, `
-		delete from commit_pull_reads where (repo, sha) in (
-			select repo, sha from commit_pull_reads where not_before <= $1 for update skip locked
-		)
-	`, now); err != nil {
-		return fmt.Errorf("sweep the expired answered reads: %w", err)
-	}
-	return nil
-}
-
-func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	tx, err := pool.Begin(store.WithoutAttempt(ctx))
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, sql, args...); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return deliverystore.RecordCommitPullAnswered(ctx, pool, repoFull, sha, notBefore, now, renamed, CommitPullSettledFor)
 }
 
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {
-	var held bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select 1 from commit_pull_reads where sha = $2 and lower(repo) = lower($1))
-	`, repoFull, sha).Scan(&held); err != nil {
-		return fmt.Errorf("read the holds of %s at %s: %w", repoFull, sha, err)
-	}
-	if !held {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `delete from commit_pull_reads where sha = $2 and lower(repo) = lower($1)`, repoFull, sha); err != nil {
-		return fmt.Errorf("end the holds of %s at %s: %w", repoFull, sha, err)
-	}
-	return nil
+	return deliverystore.EndCommitPullReads(ctx, tx, repoFull, sha)
 }
 
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
-	rows, err := q.Query(ctx, `
-		select repo, sha, not_before from commit_pull_reads where answered and not_before > $1 and sha = any($2)
-	`, now, shas)
-	earliest := map[[2]string]time.Time{}
-	var repo, sha string
-	var until time.Time
-	if err == nil {
-		_, err = pgx.ForEachRow(rows, []any{&repo, &sha, &until}, func() error {
-			pair := [2]string{strings.ToLower(repo), sha}
-			if first, found := earliest[pair]; !found || until.Before(first) {
-				earliest[pair] = until
-			}
-			return nil
-		})
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the answered reads of %d commits: %w", len(shas), err)
-	}
-	answered := make(map[[2]string]bool, len(earliest))
-	for pair, until := range earliest {
-		answered[pair] = until.After(now.Add(CommitPullSettledFor))
-	}
-	return answered, nil
+	return deliverystore.AnsweredCommitPulls(ctx, q, shas, now, CommitPullSettledFor)
 }

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -47,7 +49,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 	for _, pr := range prs {
 		opened, firstCommit := pr.merged.Add(-time.Hour), pr.merged.Add(-90*time.Minute)
 		merge := fmt.Sprintf("%040x", 100+pr.number)
-		if err := delivery.UpsertPullRequest(ctx, pool, delivery.DeliveryPullRequest{
+		if err := delivery.UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 			Repo: repo, Number: pr.number, Title: "feat: a change", URL: fmt.Sprintf("https://github.com/%s/pull/%d", repo, pr.number),
 			Author: "octocat", CreatedAt: &opened, MergedAt: &pr.merged, FirstCommitAt: &firstCommit, MergeCommitSHA: &merge,
 		}); err != nil {
@@ -59,11 +61,11 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		}
 	}
 
-	read, err := delivery.ListPullRequestsInWindow(ctx, pool, day, day.Add(24*time.Hour))
+	read, err := deliverystore.ListPullRequestsInWindow(ctx, pool, day, day.Add(24*time.Hour))
 	if err != nil {
 		t.Fatalf("read the window's pull requests: %v", err)
 	}
-	deployedRepos, err := delivery.ReadDeployedRepositories(ctx, pool)
+	deployedRepos, err := deliverystore.ReadDeployedRepositories(ctx, pool)
 	if err != nil {
 		t.Fatalf("read the deployed repositories: %v", err)
 	}
@@ -87,7 +89,7 @@ func TestAPullRequestMergedBeforeItsRepositorysFirstDeployCountsNoLeadTime(t *te
 		if pr.Deploy == nil || pr.Deploy.DeployID != want.deploy || pr.Deploy.LeadTimed != want.timed {
 			t.Fatalf("#%d's stored deploy is %+v, want deploy %d, lead-timed %t", pr.Number, pr.Deploy, want.deploy, want.timed)
 		}
-		if status := delivery.ComputeDeployedStatus(pr, repo, deployedRepos); status != delivery.DeployedStatusDeployed {
+		if status := deliverydata.ComputeDeployedStatus(pr, repo, deployedRepos); status != deliverydata.DeployedStatusDeployed {
 			t.Errorf("#%d is %q, want deployed", pr.Number, status)
 		}
 		measured[i] = measures.PROf(pr)

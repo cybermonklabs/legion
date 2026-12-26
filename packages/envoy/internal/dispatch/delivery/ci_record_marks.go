@@ -14,11 +14,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -36,6 +37,7 @@ const (
 type recordWatch struct {
 	nats    *bus.Client
 	pool    *store.Pool
+	debt    deliverystore.CheckDebt
 	markAll bool
 	tuning  *intakeTuning
 }
@@ -102,7 +104,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
 		(*hook)()
 	}
-	if err := markOpenHeadsOwed(ctx, w.pool); err != nil {
+	if err := w.markOpenHeads(ctx); err != nil {
 		return err
 	}
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
@@ -129,21 +131,14 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	}
 }
 
-var recordWatchWrite = `
-	with expiry as (
-		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
-		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
-		  and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
-	)
-	` + recordedPullRequestOwed("$5::boolean")
-
-func recordedPullRequestOwed(gate string) string {
-	return `select check_states_owe_pull_request(owed.repo, owed.number) from (
-		select $1::text as repo, $2::integer as number where ` + gate + `
-		union all
-		select h.repo, h.number from pull_request_heads h
-		where ` + gate + ` and lower(h.read_via) = any(check_states_repo_spellings($1)) and h.number = $2
-	) owed`
+func (w *recordWatch) markOpenHeads(ctx context.Context) error {
+	if w.debt == nil {
+		return deliverystore.ErrCheckDebtNotConfigured
+	}
+	if err := deliverystore.Do(ctx, w.pool, func(tx pgx.Tx) error { return w.debt.OpenHeads(ctx, tx) }); err != nil {
+		return fmt.Errorf("mark the check states of every issue holding an open pull request owed: %w", err)
+	}
+	return nil
 }
 
 func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration) error {
@@ -159,12 +154,8 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 	if err != nil || number <= 0 {
 		return nil
 	}
-	expires := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
-	if maxAge > 0 {
-		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
-	}
 	repo := st.Owner + "/" + st.Repo
-	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)); err != nil {
+	if err := deliverystore.RecordCIRecordWrite(ctx, w.pool, w.debt, repo, number, st.SHA, entry.Created(), maxAge, recordOwesMark(st, w.markAll)); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
 	}
 	return nil

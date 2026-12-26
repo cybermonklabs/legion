@@ -6,6 +6,7 @@ import (
 	"go/types"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -15,13 +16,15 @@ import (
 )
 
 var Analyzer = &analysis.Analyzer{
-	Name: "headsreads",
-	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, and a heads read whose statement its one function does not reach or another exported function reaches",
-	Run:  run,
+	Name:      "headsreads",
+	Doc:       "reports stale delivery head-read inventories, request answers retained across requests, and reads that bypass their declared service or owner-store operation",
+	Run:       run,
+	FactTypes: []analysis.Fact{new(storeGraph)},
 }
 
 const (
 	deliveryPackage    = "github.com/sjawhar/envoy/internal/dispatch/delivery"
+	storePackage       = deliveryPackage + "/deliverystore"
 	requestAnswers     = "HeadAnswers"
 	headsStatementType = "headsStatement"
 	readsCensus        = "resultsHeadsReads"
@@ -33,8 +36,8 @@ const (
 var censusNames = []string{readsCensus, answeredCensus, shapesCensus, holdsCensus}
 
 type headsRead struct {
-	read, function, statement       string
-	readAt, functionAt, statementAt token.Pos
+	read, function, operation, statement string
+	readAt, functionAt, statementAt      token.Pos
 }
 
 type named struct {
@@ -47,7 +50,31 @@ type processHold struct {
 	fields []named
 }
 
+type storeGraph struct {
+	Values    map[string]bool
+	Refers    map[string]map[string]bool
+	Declared  map[string][]string
+	Functions map[string]bool
+}
+
+func (*storeGraph) AFact() {}
+
 func run(pass *analysis.Pass) (any, error) {
+	if pass.Pkg.Path() == storePackage {
+		var files []*ast.File
+		for _, file := range pass.Files {
+			if !strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+				files = append(files, file)
+			}
+		}
+		source := readSource(files)
+		functions := make(map[string]bool, len(source.functions))
+		for _, function := range source.functions {
+			functions[function.key] = token.IsExported(function.decl.Name.Name)
+		}
+		pass.ExportPackageFact(&storeGraph{Values: source.values, Refers: source.refers, Declared: source.declared, Functions: functions})
+		return nil, nil
+	}
 	if pass.Pkg.Path() != deliveryPackage {
 		return nil, nil
 	}
@@ -83,6 +110,19 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 
 	source := readSource(files)
+	var storeFunctions map[string]bool
+	for _, imported := range pass.Pkg.Imports() {
+		if imported.Path() != storePackage {
+			continue
+		}
+		var graph storeGraph
+		if !pass.ImportPackageFact(imported, &graph) {
+			report.Absence(pass, token.NoPos, "the heads-read rule cannot read the owner-store declarations and call graph")
+			return nil, nil
+		}
+		storeFunctions = graph.Functions
+		source.includeStore(graph)
+	}
 	keeping := source.keepingTypes(shapes)
 	for _, name := range slices.Sorted(maps.Keys(keeping)) {
 		report.Reportf(pass, source.types[name].Pos(), "the type %s holds %s, so it keeps answers past the request that read them. "+
@@ -152,7 +192,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	for _, read := range reads {
-		if source.function(read.read) == nil && !source.values[read.read] {
+		if read.operation == "" && source.function(read.read) == nil && !source.values[read.read] {
 			report.Reportf(pass, read.readAt, "%s names the read %s, which the package does not declare", readsCensus, read.read)
 		}
 		function := source.function(read.function)
@@ -162,6 +202,29 @@ func run(pass *analysis.Pass) (any, error) {
 		if !source.values[read.statement] {
 			report.Reportf(pass, read.statementAt, "the read %s names its statement %q, which is no constant or variable of the package", read.read, read.statement)
 			continue
+		}
+		if read.operation != "" {
+			operation := "deliverystore." + read.operation
+			if !strings.HasPrefix(read.statement, "deliverystore.") {
+				report.Reportf(pass, read.statementAt, "the read %s must name its owner-store SQL declaration as deliverystore.<name>", read.read)
+			}
+			if _, found := storeFunctions[read.operation]; !found {
+				report.Reportf(pass, read.functionAt, "the read %s names owner-store operation %s, which the owner store does not declare", read.read, operation)
+			} else {
+				if function != nil && !source.reaches(read.function, operation, "") {
+					report.Reportf(pass, function.decl.Pos(), "%s does not call %s, the owner-store operation of the read %s", read.function, operation, read.read)
+				}
+				if !source.reaches(operation, read.statement, "") {
+					report.Reportf(pass, read.statementAt, "%s does not run %s, the statement of the read %s", operation, read.statement, read.read)
+				}
+				for _, other := range slices.Sorted(maps.Keys(storeFunctions)) {
+					exported := storeFunctions[other]
+					from := "deliverystore." + other
+					if exported && from != operation && source.reaches(from, read.statement, operation) {
+						report.Reportf(pass, read.statementAt, "%s runs %s without the read's owner-store operation %s", from, read.statement, operation)
+					}
+				}
+			}
 		}
 		if function != nil && !source.reaches(read.function, read.statement, "") {
 			report.Absence(pass, function.decl.Pos(), "%s does not run %s, the one statement of the read %s", read.function, read.statement, read.read)
@@ -274,6 +337,14 @@ func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 			}
 			*field.value, *field.at = text, expr.Pos()
 		}
+		if expression := fields["operation"]; expression != nil {
+			operation, ok := astread.StringValue(pass, expression)
+			if !ok {
+				report.Reportf(pass, expression.Pos(), "a row of %s whose operation field is no string constant", readsCensus)
+				readable = false
+			}
+			read.operation = operation
+		}
 		if readable {
 			reads = append(reads, read)
 		}
@@ -282,11 +353,12 @@ func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 }
 
 type source struct {
-	functions []packageFunction
-	values    map[string]bool
-	types     map[string]*ast.TypeSpec
-	refers    map[string]map[string]bool
-	declared  map[string][]string
+	functions    []packageFunction
+	values       map[string]bool
+	types        map[string]*ast.TypeSpec
+	refers       map[string]map[string]bool
+	declared     map[string][]string
+	storeAliases map[string]bool
 }
 
 type packageFunction struct {
@@ -313,6 +385,18 @@ func readSource(files []*ast.File) *source {
 		}
 	}
 	for _, file := range files {
+		s.storeAliases = map[string]bool{}
+		for _, imported := range file.Imports {
+			path, err := strconv.Unquote(imported.Path.Value)
+			if err != nil || path != storePackage {
+				continue
+			}
+			alias := "deliverystore"
+			if imported.Name != nil {
+				alias = imported.Name.Name
+			}
+			s.storeAliases[alias] = true
+		}
 		for _, declaration := range file.Decls {
 			switch declaration := declaration.(type) {
 			case *ast.FuncDecl:
@@ -346,6 +430,11 @@ func (s *source) declare(name, key string, node ast.Node) {
 		var visit func(ast.Node) bool
 		visit = func(node ast.Node) bool {
 			switch node := node.(type) {
+			case *ast.SelectorExpr:
+				if identifier, ok := node.X.(*ast.Ident); ok && s.storeAliases[identifier.Name] {
+					refers["deliverystore."+node.Sel.Name] = true
+					return false
+				}
 			case *ast.Ident:
 				refers[node.Name] = true
 			case *ast.CompositeLit:
@@ -370,6 +459,25 @@ func (s *source) declare(name, key string, node ast.Node) {
 		ast.Inspect(node, visit)
 	}
 	s.refers[key] = refers
+}
+
+func (s *source) includeStore(graph storeGraph) {
+	for name, value := range graph.Values {
+		s.values["deliverystore."+name] = value
+	}
+	for name, declared := range graph.Declared {
+		key := "deliverystore." + name
+		for _, target := range declared {
+			s.declared[key] = append(s.declared[key], "deliverystore."+target)
+		}
+	}
+	for name, references := range graph.Refers {
+		key := "deliverystore." + name
+		s.refers[key] = make(map[string]bool, len(references))
+		for reference := range references {
+			s.refers[key]["deliverystore."+reference] = true
+		}
+	}
 }
 
 func (s *source) holdsHeadsStatement(typeName, field string) bool {

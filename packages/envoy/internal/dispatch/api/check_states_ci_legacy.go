@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,7 +31,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 	if !needed {
 		return nil, nil, nil
 	}
-	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
+	at := deliverydata.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	owner, repo, err := refs.SplitGitHubRepo(head.repo)
 	var states []cistore.State
 	var expiries map[int]legacyHeadExpiry
@@ -129,7 +130,7 @@ func legacyCheckStatesWithBridge(ctx context.Context, reader delivery.CIRecords,
 	if bucket.err != nil && !errors.Is(bucket.err, cistore.ErrRecordOverflowed) && err == nil {
 		err = bucket.err
 	}
-	at := delivery.NewestHead{Repo: head.repo, HeadSHA: head.sha}
+	at := deliverydata.NewestHead{Repo: head.repo, HeadSHA: head.sha}
 	for _, pr := range head.pullRequests {
 		if at.Number == 0 || pr.number < at.Number {
 			at.Number = pr.number

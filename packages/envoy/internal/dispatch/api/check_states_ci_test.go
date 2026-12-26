@@ -27,7 +27,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -495,7 +497,7 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{r.uri}, bus.WithName(name))
-	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil)
+	}, r.database.Pool, leases, r.served.deps.GitHub, r.served.deps.Events, nil, nil, r.served.deps.Attributor, nil, nil, nil, delivery.WithCheckDebt(checkstore.Debt{}))
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -1110,7 +1112,7 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := delivery.NewestHead{Repo: ciJobRepository, HeadSHA: eachHeadH1, Number: 70}
+	at := deliverydata.NewestHead{Repo: ciJobRepository, HeadSHA: eachHeadH1, Number: 70}
 	selected, _ := ciSelect(recorded, rig.settler.dispatch, cichecks.Map{}, []string{checkStatesJobB}, true, at)
 	if !eventAbsenceVerified(recorded) || selected[checkStatesJobB].Case != cichecks.CaseAbsent {
 		t.Fatalf("ordinary selection with the filtered queued run: %+v, want absent from a complete record", selected[checkStatesJobB])
@@ -1286,7 +1288,7 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		const formerH5 = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 		rig.exec(t, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, 70, $2, now())`, parent, formerH5)
 
-		subjects, err := checkStateSubjects(t.Context(), rig.settler.pool, []delivery.AttributedHead{{
+		subjects, err := checkStateSubjects(t.Context(), rig.settler.pool, []deliverydata.AttributedHead{{
 			Repo: ciJobRepository, PullRepo: parent, Number: 70, HeadSHA: eachHeadH3, Open: true,
 		}})
 		if err != nil {

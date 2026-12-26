@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -157,7 +158,7 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 			gap := r.awaitGaps(1)[0]
 			r.awaitFetches(3)
 			if len(r.gapRows()) != 1 || r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 ||
-				gap.from.Sub(stored.Time) >= time.Millisecond || stored.Time.Sub(gap.from) >= time.Millisecond {
+				gap.From.Sub(stored.Time) >= time.Millisecond || stored.Time.Sub(gap.From) >= time.Millisecond {
 				t.Errorf("gap %+v, rows %+v, count %d, logs %d; want one time-based gap", gap, r.gapRows(), r.gapCounter(), len(r.logged(ciGapsLost)))
 			}
 		})
@@ -210,7 +211,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		pool := storetest.Open(t).Pool
 		base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		reading := ciStreamReading{epoch: 1, lastSeq: 5, consumerCreated: 7, now: base, maxAge: time.Hour, quiet: true}
-		check := func(at time.Time, quiet bool, created int64) []ciGap {
+		check := func(at time.Time, quiet bool, created int64) []deliverydata.CIGap {
 			t.Helper()
 			reading.now, reading.quiet, reading.consumerCreated = at, quiet, created
 			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
@@ -223,13 +224,13 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		}
 		check(base, true, 7)
 		stall := base.Add(2 * time.Hour)
-		if counted := check(stall, false, 7); len(counted) != 1 || counted[0].reason != ciGapOldestUncommitted {
+		if counted := check(stall, false, 7); len(counted) != 1 || counted[0].Reason != deliverydata.CIGapOldestUncommitted {
 			t.Fatalf("the stall counted %+v, want one time-rule gap", counted)
 		}
 		if counted := check(stall.Add(time.Minute), false, 7); len(counted) != 0 {
 			t.Fatalf("the stall's second check counted %+v, want nothing", counted)
 		}
-		if counted := check(stall.Add(2*time.Minute), false, 8); len(counted) != 1 || counted[0].reason != ciGapConsumerRecreated {
+		if counted := check(stall.Add(2*time.Minute), false, 8); len(counted) != 1 || counted[0].Reason != deliverydata.CIGapConsumerRecreated {
 			t.Fatalf("the changed durable counted %+v, want one gap", counted)
 		}
 		var rows, open int
@@ -257,7 +258,7 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 	readAt := time.Now()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "octo-org/octo-repo", Number: 44, HeadSHA: strings.Repeat("cd", 20), HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/octo-org/octo-repo/pull/44", EventAt: &readAt, CheckedAt: &readAt,
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#44: %v", err)
@@ -355,7 +356,7 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	testwait.Span(t, 3*time.Second, "pending message to expire")
 	r.start()
 	gap := r.awaitGaps(1)[0]
-	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 {
+	if p.behindSince == nil || !gap.From.Equal(*p.behindSince) || r.gapCounter() != 1 {
 		t.Errorf("gap %+v, stored %+v, count %d", gap, p, r.gapCounter())
 	}
 }
@@ -464,7 +465,7 @@ func TestALostCIDurableIsCreatedAgainAtItsPositionAndRecordsAGap(t *testing.T) {
 				t.Errorf("applied %d messages, want %d", calls.count(), want)
 			}
 			gap := r.awaitGaps(1)[0]
-			if gap.firstSeq != first+1 || gap.lastSeq != first+1 || r.gapCounter() != 1 {
+			if gap.FirstSeq != first+1 || gap.LastSeq != first+1 || r.gapCounter() != 1 {
 				t.Errorf("recreation gap %+v, count %d, want unknown size at %d", gap, r.gapCounter(), first+1)
 			}
 		})

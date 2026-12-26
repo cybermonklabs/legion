@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type windowReadinessReviewRef struct {
@@ -114,31 +114,32 @@ func readinessRunPhase(state string) int {
 }
 
 func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
+	return deliverystore.LockWindowReadinessChecks(ctx, tx, repo, sha)
 }
 
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {
 	if len(checks) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `
-		insert into merge_window_readiness_check_runs (repo, sha, name, app, recorded_at, witness)
-		select $1, item->>'sha', item->>'context', coalesce((item->>'app')::bigint, 0), clock_timestamp(), item
-		from jsonb_array_elements($2::jsonb) as checks(item)
-		on conflict (repo, sha, name, app) do update
-		set recorded_at = excluded.recorded_at, witness = excluded.witness`, repo, checks)
-	return err
+	return deliverystore.WriteWindowReadinessChecks(ctx, tx, repo, checks)
 }
 
 func recordRecentReadinessCheck(ctx context.Context, tx pgx.Tx, repo string, s windowReadinessStatus) error {
 	if err := lockReadinessChecks(ctx, tx, repo, s.SHA); err != nil {
 		return err
 	}
+	raw, found, err := deliverystore.ReadWindowReadinessCheck(ctx, tx, repo, s.SHA, s.Context, s.App)
+	if err != nil {
+		return err
+	}
 	var old windowReadinessStatus
-	err := tx.QueryRow(ctx, `select witness from merge_window_readiness_check_runs
-		where repo = $1 and sha = $2 and name = $3 and app = $4`, repo, s.SHA, s.Context, s.App).Scan(&old)
+	if found {
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return err
+		}
+	}
 	switch {
-	case err == pgx.ErrNoRows || err == nil && s.supersedes(old):
+	case !found || s.supersedes(old):
 		return writeRecentReadinessChecks(ctx, tx, repo, []windowReadinessStatus{s})
 	default:
 		return err
@@ -161,14 +162,17 @@ func recentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, o *merge
 			return nil, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select witness from merge_window_readiness_check_runs
-		where repo = $1 and sha in ($2, $3) order by sha, name, app`, repo, a, b)
+	raw, err := deliverystore.ReadWindowReadinessChecks(ctx, tx, repo, a, b)
 	if err != nil {
 		return nil, err
 	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[windowReadinessStatus])
-	if err != nil {
-		return nil, err
+	held := make([]windowReadinessStatus, 0, len(raw))
+	for _, witness := range raw {
+		var status windowReadinessStatus
+		if err := json.Unmarshal(witness, &status); err != nil {
+			return nil, err
+		}
+		held = append(held, status)
 	}
 	index := make(map[windowReadinessCheckKey]int, len(held))
 	for i, s := range held {
@@ -398,8 +402,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		}
 		sha = p["head_sha"]
 		if number > 0 && sha != "" {
-			if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha)
-				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
+			if _, err := deliverystore.InsertWindowPull(ctx, tx, source.repo, number, sha); err != nil {
 				return err
 			}
 		}
@@ -415,15 +418,12 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		if !ok || branch == "" {
 			return nil
 		}
-		var recorded bool
-		if err := tx.QueryRow(ctx, `select exists(select from merge_window_repositories
-			where repo = $1 and default_branch = $2 and base_sha = $3)`, source.repo, branch, p["after"]).Scan(&recorded); err != nil {
+		recorded, err := deliverystore.WindowReadinessBaseRecorded(ctx, tx, source.repo, branch, p["after"])
+		if err != nil {
 			return err
 		}
 		if recorded {
-			_, err := tx.Exec(ctx, `select pg_notify($2, $1) where exists (`+windowReadinessLandingMembers+`)`,
-				source.repo, MergeWindowRefreshChannel)
-			return err
+			return deliverystore.NotifyWindowReadinessLanding(ctx, tx, source.repo, MergeWindowRefreshChannel)
 		}
 	case "checks":
 		sha = p["sha"]
@@ -450,38 +450,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if number == 0 && kind != "push" && kind != "policy" && kind != "status" {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
-			proof.verified,
-			case when proof.bootstrap then w.required_checks end,
-			case when proof.bootstrap then w.required_check_apps end
-		from pull_request_window_facts f
-		cross join lateral (
-			select f.github_readiness->>'head' as head,
-				coalesce(f.github_readiness->>'merge_commit', f.github_readiness->'merge_checks'->>'commit') as merge_commit
-		) as seen
-		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
-			then f.github_readiness end as observation) v
-		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
-		cross join (
-			select max(recorded_at) as at from merge_window_readiness_policy_fences
-			where repo = $1 and $5 <> ''
-		) witness
-		cross join lateral (
-			select coalesce(v.observation->'rules'->>'ref' = w.default_branch and
-				((v.observation->'rules'->>'policy_at')::timestamptz is not distinct from witness.at), false) as verified,
-				(f.github_readiness is null and witness.at is null and w.merge_queue is not null and exists (
-					select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number
-					and h.head_sha = f.head_sha and h.base_ref = w.default_branch and h.state = 'open'
-				)) as bootstrap
-		) proof
-		where f.repo = $1 and ($2 = 0 or f.number = $2)
-		and ($3 = '' or f.github_readiness->>'base_ref' = $3)
-		and ($4 = '' or $4 in (f.head_sha, seen.head, seen.merge_commit))
-		and ($5 = '' or (v.observation->>'non_candidate' is distinct from 'true' and
-			case when proof.verified then v.observation->'rules'->'required' ? $5
-				when proof.bootstrap then $5 = any(w.required_checks)
-				else true end))
-		order by f.number for update of f`, source.repo, number, branch, sha, contextName)
+	rows, err := deliverystore.LockWindowReadinessForInvalidate(ctx, tx, source.repo, number, branch, sha, contextName)
 	if err != nil {
 		return err
 	}
@@ -494,13 +463,15 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		required []string
 		apps     map[string][]int64
 	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (held, error) {
-		var h held
-		err := row.Scan(&h.number, &h.head, &h.o, &h.f, &h.verified, &h.required, &h.apps)
-		return h, err
-	})
-	if err != nil {
-		return err
+	found := make([]held, 0, len(rows))
+	for _, row := range rows {
+		h := held{number: row.Number, head: row.Head, o: row.Observation, verified: row.Verified, required: row.Required, apps: row.Apps}
+		if len(row.Fence) != 0 {
+			if err := json.Unmarshal(row.Fence, &h.f); err != nil {
+				return err
+			}
+		}
+		found = append(found, h)
 	}
 	changed := false
 	for _, h := range found {
@@ -539,9 +510,8 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 			if h.o == nil {
 				continue
 			}
-			var settlement []byte
-			if err := tx.QueryRow(ctx, `select (select settlement from pull_request_window_checks
-				where repo = $1 and number = $2 and head_sha = $3)`, source.repo, h.number, h.head).Scan(&settlement); err != nil {
+			settlement, err := deliverystore.ReadWindowReadinessSettlement(ctx, tx, source.repo, h.number, h.head)
+			if err != nil {
 				return err
 			}
 			if readinessChecksNotBehind(h.o.HeadChecks, h.o.Rules, settlement) {
@@ -584,9 +554,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				h.o.NonCandidate = false
 			}
 		}
-		if _, err := tx.Exec(ctx, `update pull_request_window_facts set github_readiness = $3, github_readiness_fence = $4,
-			github_readiness_invalidated_at = case when $5 then clock_timestamp() else github_readiness_invalidated_at end
-			where repo = $1 and number = $2`, source.repo, h.number, h.o, h.f, invalidate); err != nil {
+		if err := deliverystore.WriteWindowReadinessInvalidation(ctx, tx, source.repo, h.number, h.o, h.f, invalidate); err != nil {
 			return err
 		}
 		changed = changed || invalidate
@@ -594,31 +562,31 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	if !changed {
 		return nil
 	}
-	_, err = tx.Exec(ctx, `select pg_notify($1, $2), pg_notify($3, $2)`, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
-	return err
+	return deliverystore.NotifyWindowReadinessBoth(ctx, tx, MergeWindowRefreshChannel, source.repo, mergewindow.MergeWindowChannel)
 }
 
 func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string, cost *windowPassCost) (map[int]windowReadinessReviewFences, error) {
 	if held, ok := cost.readinessReviewFences[repo]; ok {
 		return held, nil
 	}
-	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence->'dismissals', github_readiness_fence->'change_requests'
-		from pull_request_window_facts where repo = $1 and github_readiness_fence ?| array['dismissals', 'change_requests']`, repo)
+	rows, err := deliverystore.ReadWindowReadinessReviewFences(ctx, r.pool, repo)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	held := make(map[int]windowReadinessReviewFences)
-	for rows.Next() {
-		var number int
+	held := make(map[int]windowReadinessReviewFences, len(rows))
+	for _, row := range rows {
 		var reviews windowReadinessReviewFences
-		if err := rows.Scan(&number, &reviews.dismissals, &reviews.requests); err != nil {
-			return nil, err
+		if len(row.Dismissals) != 0 {
+			if err := json.Unmarshal(row.Dismissals, &reviews.dismissals); err != nil {
+				return nil, err
+			}
 		}
-		held[number] = reviews
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		if len(row.Requests) != 0 {
+			if err := json.Unmarshal(row.Requests, &reviews.requests); err != nil {
+				return nil, err
+			}
+		}
+		held[row.Number] = reviews
 	}
 	if cost.readinessReviewFences == nil {
 		cost.readinessReviewFences = make(map[string]map[int]windowReadinessReviewFences)

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -570,7 +571,7 @@ func TestStepFOldReceiptCannotUseReplacementStreamAbsence(t *testing.T) {
 	defer stop()
 	r.awaitFetches(2)
 	r.step.Run(t.Context(), time.Now().Add(10*time.Second))
-	if p, ok := r.ciRig.position(); !ok || p.epoch != state.Epoch || !strings.Contains(r.logs.String(), ciGapStreamRecreated) {
+	if p, ok := r.ciRig.position(); !ok || p.epoch != state.Epoch || !strings.Contains(r.logs.String(), deliverydata.CIGapStreamRecreated) {
 		t.Fatalf("the intake must record and report replacement before attempting recovery: %+v", p)
 	}
 	if got := r.gh.Requests(); len(got) != 0 {

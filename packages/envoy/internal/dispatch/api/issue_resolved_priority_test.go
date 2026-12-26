@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -544,7 +545,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		merged := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
 		for number, key := range map[int]string{1: seed.m0c, 2: seed.nc} {
 			at := merged.Add(time.Duration(number) * time.Minute)
-			if err := delivery.UpsertPullRequest(ctx, database.Pool, delivery.DeliveryPullRequest{
+			if err := delivery.UpsertPullRequest(ctx, database.Pool, deliverydata.DeliveryPullRequest{
 				Repo: "acme/widgets", Number: number, Title: "feat: " + seed.issueNames[key], Author: "octocat",
 				URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number), IssueKey: &key, MergedAt: &at, CreatedAt: &at,
 			}); err != nil {

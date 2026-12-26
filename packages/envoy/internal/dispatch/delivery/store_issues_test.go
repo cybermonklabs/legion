@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -109,7 +110,7 @@ func TestOpenP0KeysListsOpenP0sOnly(t *testing.T) {
 	})
 	atCap, pastCap := seedChainPastTheCap(t, ctx, pool, "LIVEK")
 
-	open, err := OpenP0Keys(ctx, pool)
+	open, err := deliverystore.OpenP0Keys(ctx, pool)
 	if err != nil {
 		t.Fatalf("OpenP0Keys: %v", err)
 	}
@@ -145,7 +146,7 @@ func TestOpenP0KeysListsOpenP0sOnly(t *testing.T) {
 	}
 	seedIssues(t, ctx, pool, "LIVEP", []issueSeed{{key: "LIVEP-1", priority: &p0, status: "done"}})
 	seedIssues(t, ctx, pool, "LIVEQ", nil)
-	open, err = OpenP0Keys(ctx, pool)
+	open, err = deliverystore.OpenP0Keys(ctx, pool)
 	if err != nil {
 		t.Fatalf("OpenP0Keys again: %v", err)
 	}
@@ -183,7 +184,7 @@ func TestIssueAncestorsReturnsEveryAncestor(t *testing.T) {
 		{keys: []string{"LIVEA-404"}, want: nil},
 		{keys: nil, want: nil},
 	} {
-		ancestors, err := IssueAncestors(ctx, pool, tc.keys, 32)
+		ancestors, err := deliverystore.IssueAncestors(ctx, pool, tc.keys, 32)
 		if err != nil {
 			t.Fatalf("IssueAncestors(%v): %v", tc.keys, err)
 		}
@@ -208,7 +209,7 @@ func TestIssueAncestorsStopsAtTheDepthCap(t *testing.T) {
 		{key: "LIVEC-5", parent: "LIVEC-4"},
 		{key: "LIVEC-6", parent: "LIVEC-5"},
 	})
-	capped, err := IssueAncestors(ctx, pool, []string{"LIVEC-6"}, 3)
+	capped, err := deliverystore.IssueAncestors(ctx, pool, []string{"LIVEC-6"}, 3)
 	if err != nil {
 		t.Fatalf("IssueAncestors past the cap: %v", err)
 	}
@@ -224,7 +225,7 @@ func TestIssueAncestorsStopsAtTheDepthCap(t *testing.T) {
 	setParent(t, ctx, pool, "LIVED-1", "LIVED-3")
 	bounded := testwait.Context(t)
 	for _, maxDepth := range []int{1, 2, 32} {
-		ancestors, err := IssueAncestors(bounded, pool, []string{"LIVED-2"}, maxDepth)
+		ancestors, err := deliverystore.IssueAncestors(bounded, pool, []string{"LIVED-2"}, maxDepth)
 		if err != nil {
 			t.Fatalf("IssueAncestors over a cycle, maxDepth %d: %v", maxDepth, err)
 		}
@@ -262,7 +263,7 @@ func TestIssueAncestorsStopsAtTheProjectEdge(t *testing.T) {
 		{keys: []string{"ALPHA-5"}, want: []string{"ALPHA-1"}},
 		{keys: []string{"BETA-2", "ALPHA-5"}, want: []string{"ALPHA-1", "BETA-1"}},
 	} {
-		ancestors, err := IssueAncestors(ctx, pool, tc.keys, 32)
+		ancestors, err := deliverystore.IssueAncestors(ctx, pool, tc.keys, 32)
 		if err != nil {
 			t.Fatalf("IssueAncestors(%v): %v", tc.keys, err)
 		}

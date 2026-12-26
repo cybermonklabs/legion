@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -669,7 +669,7 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	}
 
 	upsertPR(t, rig.database, hubPR(2, now.Add(-2*time.Hour)))
-	head, err := delivery.ChangesHead(t.Context(), rig.database.Pool)
+	head, err := deliverystore.ChangesHead(t.Context(), rig.database.Pool)
 	if err != nil {
 		t.Fatalf("read the newest delivery change after the merge: %v", err)
 	}

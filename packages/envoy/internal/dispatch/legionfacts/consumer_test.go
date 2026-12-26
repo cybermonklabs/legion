@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -1533,9 +1533,9 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	requireNotIdle(t, run, "with the compare a new listener connection owes")
 	untilIdle(t, run, "after the compare")
 
-	run.at = run.at.Add(delivery.ChangeRetention/2 + time.Minute)
+	run.at = run.at.Add(deliverydata.ChangeRetention/2 + time.Minute)
 	requireNotIdle(t, run, "after half the change log's retention passed since a page read it to its end")
-	if stamped := run.cursors(t)[changesCursor].updatedAt; run.at.Sub(stamped) > delivery.ChangeRetention/2 {
+	if stamped := run.cursors(t)[changesCursor].updatedAt; run.at.Sub(stamped) > deliverydata.ChangeRetention/2 {
 		t.Errorf("the pass left the change cursor's read of the log to its end at %s, %s before its own moment, over half the retention",
 			stamped.UTC(), run.at.Sub(stamped))
 	}

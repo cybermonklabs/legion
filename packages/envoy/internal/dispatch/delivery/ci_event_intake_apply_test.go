@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -403,7 +404,7 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 	readAt := time.Now()
 	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
 		Repo: "octo-org/octo-repo", Number: 41, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/octo-org/octo-repo/pull/41", EventAt: &readAt, CheckedAt: &readAt,
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#41 at %s: %v", head, err)
@@ -452,7 +453,7 @@ func TestTheIntakeTakingTheHoldMarksEveryOpenHeadOwed(t *testing.T) {
 	readAt := time.Now()
 	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
 		Repo: "octo-org/octo-repo", Number: 42, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/octo-org/octo-repo/pull/42", EventAt: &readAt, CheckedAt: &readAt,
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#42 at %s: %v", head, err)
@@ -487,7 +488,7 @@ func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	readAt := time.Now()
 	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
 		Repo: "octo-org/octo-repo", Number: 43, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/octo-org/octo-repo/pull/43", EventAt: &readAt, CheckedAt: &readAt,
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)

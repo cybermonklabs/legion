@@ -1,14 +1,11 @@
 dynamic func Broker.QueueAppendWithLogins sites=1 writes=
-dynamic func Horizon.WriterFloor sites=1 writes=
-dynamic func Horizon.take sites=1 writes=
-dynamic func Horizon.warnStall sites=1 writes=
 dynamic func OpenedEventIDs sites=1 writes=
 dynamic func QueueOpenedEventIDs sites=1 writes=
 dynamic func ThreadLogins sites=1 writes=
 dynamic func lockEventOwner sites=1 writes=
 place decl StallHolderSQL sites=1 writes=
 place decl markSQL sites=1 writes=
-place decl oldestEventWriterSQL sites=2 writes=
+place decl oldestEventWriterSQL sites=1 writes=
 place decl openedEventIDsStatement sites=1 writes=
 place decl persistHorizonSQL sites=1 writes=event_horizon
 place decl persistedHorizonSQL sites=1 writes=

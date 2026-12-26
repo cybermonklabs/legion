@@ -23,7 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -445,7 +445,7 @@ func TestAResultThroughTheMapCarriesTheOutputBoundOfOneRun(t *testing.T) {
 		{id: 72, name: ciMapRace, status: ciRunCompleted, conclusion: "success", summary: long, htmlURL: ciRunURL(72)},
 	}
 	check := displaymodel.CheckBlock{BlockID: "c1"}
-	head := delivery.NewestHead{Repo: "acme/widgets", Number: 1, HeadSHA: ciMapCommit}
+	head := deliverydata.NewestHead{Repo: "acme/widgets", Number: 1, HeadSHA: ciMapCommit}
 	result, url := ciMappedResult(check, head, runs, model.CIStatePass)
 	if url != "" {
 		t.Fatalf("the aggregate result has a single-job URL %q, want none", url)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -142,8 +143,8 @@ func (s *server) proposedCloseBasis(ctx context.Context, q queryer, key string, 
 	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), true, nil
 }
 
-func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
-	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open })
+func hasMergedCloseHead(heads []deliverydata.AttributedHead) bool {
+	return slices.ContainsFunc(heads, func(head deliverydata.AttributedHead) bool { return !head.Open })
 }
 
 func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string) (closeCheckBasis, error) {
@@ -162,7 +163,7 @@ func (s *server) readCloseCheckBasis(ctx context.Context, q queryer, key string)
 	return closeCheckBasisOf(repo, heads), nil
 }
 
-func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheckBasis {
+func closeCheckBasisOf(repo *string, heads []deliverydata.AttributedHead) closeCheckBasis {
 	basis := closeCheckBasis{merged: true}
 	if repo != nil {
 		basis.repo = *repo

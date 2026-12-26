@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -117,36 +118,17 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 		"unreadable", counts.unreadable.Load(), "failed", counts.failed.Load())
 }
 
-const dueParentPullRequestsQuery = `
-	select repo, number, head_sha, state from pull_request_heads
-	where read_via is not null
-	  and ((state = 'open' and (checked_at is null or checked_at <= $1))
-	    or (state = 'merged' and checked_at is null))
-	order by checked_at nulls first, repo, number
-	limit $2`
-
 func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore time.Time, limit int) ([]PullRequestHead, error) {
-	rows, err := pool.Query(ctx, dueParentPullRequestsQuery, readBefore, limit)
+	rows, err := deliverystore.DueParentPullRequests(ctx, pool, readBefore, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
+		return nil, err
 	}
-	heads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequestHead, error) {
-		var head PullRequestHead
-		return head, row.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.State)
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list the parent pull requests due a read: %w", err)
+	heads := make([]PullRequestHead, len(rows))
+	for i, row := range rows {
+		heads[i] = PullRequestHeadFromRecord(row)
 	}
 	return heads, nil
 }
-
-const owedMovesQuery = `
-	select o.repo, o.number, o.revision, pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via)
-	from pull_request_moves_owed o
-	left join pull_request_heads h on h.repo = o.repo and h.number = o.number
-	order by o.repo, o.number`
-
-const settleMoveQuery = `delete from pull_request_moves_owed where repo = $1 and number = $2 and revision = $3`
 
 type parentRowCandidate struct {
 	repo     string
@@ -173,21 +155,13 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 			"build", r.buildCommit)
 		return 0, nil
 	}
-	rows, err := r.pool.Query(ctx, owedMovesQuery)
+	rows, err := deliverystore.OwedParentMoves(ctx, r.pool)
 	if err != nil {
-		return 0, fmt.Errorf("list the rows owed a check of their move: %w", err)
+		return 0, err
 	}
-	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentRowCandidate, error) {
-		var candidate parentRowCandidate
-		var urlRepo *string
-		err := row.Scan(&candidate.repo, &candidate.number, &candidate.revision, &urlRepo)
-		if urlRepo != nil {
-			candidate.urlRepo = *urlRepo
-		}
-		return candidate, err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("list the rows owed a check of their move: %w", err)
+	owed := make([]parentRowCandidate, len(rows))
+	for i, row := range rows {
+		owed[i] = parentRowCandidate{repo: row.Repo, number: row.Number, revision: row.Revision, urlRepo: row.URLRepo}
 	}
 	installedNow, failedNow, forkParents := map[string]bool{}, map[string]bool{}, map[string]string{}
 	moved := 0
@@ -245,7 +219,7 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 }
 
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
-	if _, err := r.pool.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
+	if err := deliverystore.SettleParentMove(ctx, r.pool, row.repo, row.number, row.revision); err != nil {
 		r.logger().Warn("dispatch delivery: settle the check of a row's move", "repo", row.repo, "number", row.number, "error", err)
 		githubreads.NoteFailuref(ctx, "settle the check of the move of %s#%d: %w", row.repo, row.number, err)
 	}
@@ -319,40 +293,36 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	}
-	var urlRepo *string
-	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
-		row.repo, row.number).Scan(&urlRepo)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	urlRepo, err := deliverystore.ParentMoveDestination(ctx, tx, row.repo, row.number)
+	if err != nil {
 		return false, failed(err)
 	}
 	if urlRepo == nil || !strings.EqualFold(*urlRepo, row.urlRepo) {
 		return false, nil
 	}
-	if _, err := tx.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
+	if err := deliverystore.SettleParentMove(ctx, tx, row.repo, row.number, row.revision); err != nil {
 		return false, failed(err)
 	}
-	var survivor string
-	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
-		row.urlRepo, row.number).Scan(&survivor)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	survivor, err := deliverystore.ParentMoveSurvivor(ctx, tx, row.urlRepo, row.number)
+	if err != nil {
 		return false, failed(err)
 	}
 	var moves []model.Event
 	if survivor == "" {
-		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
-			row.repo, row.number, row.urlRepo); err != nil {
+		if err := deliverystore.MoveParentHead(ctx, tx, row.repo, row.number, row.urlRepo); err != nil {
 			return false, failed(err)
 		}
 	} else {
 		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
 			return false, failed(err)
 		}
-		if _, err := tx.Exec(ctx, `
-			update pull_request_heads set read_via = $3 where repo = $1 and number = $2 and read_via is null
-		`, survivor, row.number, row.repo); err != nil {
+		if err := deliverystore.SetParentReadVia(ctx, tx, survivor, row.number, row.repo); err != nil {
 			return false, failed(err)
 		}
-		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, survivor, row.number); err != nil {
+		if r.checkDebt == nil {
+			return false, failed(deliverystore.ErrCheckDebtNotConfigured)
+		}
+		if err := r.checkDebt.PullRequest(ctx, tx, survivor, row.number); err != nil {
 			return false, failed(err)
 		}
 	}

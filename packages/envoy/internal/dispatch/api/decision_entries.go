@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -495,7 +495,7 @@ func decisionDeciderTitles(ctx context.Context, tx pgx.Tx, entries []decisionEnt
 		}
 	}
 	slices.Sort(sessions)
-	titles, err := delivery.ResolveSessionTitles(ctx, tx, slices.Compact(sessions))
+	titles, err := deliverystore.ResolveSessionTitles(ctx, tx, slices.Compact(sessions))
 	if err != nil {
 		return err
 	}

@@ -14,18 +14,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const readinessPolicyLockKey = `hashtextextended('merge-window-readiness-policy:' || $1, 0)`
-
 func lockReadinessPolicy(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+readinessPolicyLockKey+`)`, repo)
+	return deliverystore.LockWindowReadinessPolicy(ctx, tx, repo)
 }
 
 func lockReadinessPolicyShared(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, repo)
+	return deliverystore.LockWindowReadinessPolicyShared(ctx, tx, repo)
 }
 
 type windowReadinessPolicy struct {
@@ -45,34 +43,27 @@ func recordReadinessPolicy(ctx context.Context, tx pgx.Tx, source windowSource) 
 	if err := lockReadinessPolicy(ctx, tx, source.repo); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-		values ($1, $2, clock_timestamp(), $3)
-		on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at, witness = excluded.witness
-		where (merge_window_readiness_policy_fences.witness->>'updated_at')::timestamptz <= (excluded.witness->>'updated_at')::timestamptz
-			or excluded.witness->>'action' = 'deleted'`, source.repo, witness.ID, witness)
-	return err
+	return deliverystore.WriteWindowReadinessPolicy(ctx, tx, source.repo, witness.ID, witness)
 }
 
 func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string) ([]windowReadinessPolicy, time.Time, error) {
-	rows, err := r.pool.Query(ctx, `select witness, recorded_at from merge_window_readiness_policy_fences where repo = $1`, repo)
+	rows, err := deliverystore.ReadWindowReadinessPolicies(ctx, r.pool, repo)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	defer rows.Close()
 	var policies []windowReadinessPolicy
 	var policyAt time.Time
-	for rows.Next() {
+	for _, row := range rows {
 		var witness windowReadinessPolicy
-		var at time.Time
-		if err := rows.Scan(&witness, &at); err != nil {
+		if err := json.Unmarshal(row.Witness, &witness); err != nil {
 			return nil, time.Time{}, err
 		}
 		policies = append(policies, witness)
-		if at.After(policyAt) {
-			policyAt = at
+		if row.RecordedAt.After(policyAt) {
+			policyAt = row.RecordedAt
 		}
 	}
-	return policies, policyAt, rows.Err()
+	return policies, policyAt, nil
 }
 
 func (p windowReadinessPolicy) matches(branch string, effective []githubapp.BranchRuleEvidence) bool {

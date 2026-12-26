@@ -1,14 +1,19 @@
 package refs
 
+const (
+	PullRequestHeadLockKeyPrefix = `hashtextextended('pull-request-link-read:' || lower(`
+	PullRequestHeadLockKeySuffix = `) || '#' || number::text, 0)`
+)
+
 func PullRequestHeadLockKeyOf(repo string) string {
-	return `hashtextextended('pull-request-link-read:' || lower(` + repo + `) || '#' || number::text, 0)`
+	return PullRequestHeadLockKeyPrefix + repo + PullRequestHeadLockKeySuffix
 }
 
-var PullRequestHeadLockKey = PullRequestHeadLockKeyOf("$1")
+const PullRequestHeadLockKey = PullRequestHeadLockKeyPrefix + "$1" + PullRequestHeadLockKeySuffix
 
-var PullRequestHeadLock = `select pg_advisory_xact_lock(` + PullRequestHeadLockKey + `) from (values ($2::bigint)) pr(number)`
+const PullRequestHeadLock = `select pg_advisory_xact_lock(` + PullRequestHeadLockKey + `) from (values ($2::bigint)) pr(number)`
 
-var PullRequestHeadsLock = `
+const PullRequestHeadsLock = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct ` + PullRequestHeadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`

@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func (m *everyMove) storeHeadRepo(number int, headRepo *string) {
@@ -43,11 +46,13 @@ func (m *everyMove) storedHeadRepo(number int) string {
 
 func (m *everyMove) unread(number int) bool {
 	m.t.Helper()
-	listed, err := ListUnreadAttributionPullRequests(m.ctx, m.pool, 1000)
+	listed, err := deliverystore.ListUnreadAttributionPullRequests(m.ctx, m.pool, 1000)
 	if err != nil {
 		m.t.Fatalf("list the unread attribution inputs: %v", err)
 	}
-	return slices.ContainsFunc(listed, func(pr DeliveryPullRequest) bool { return pr.Repo == "acme/gadgets" && pr.Number == number })
+	return slices.ContainsFunc(listed, func(pr deliverydata.DeliveryPullRequest) bool {
+		return pr.Repo == "acme/gadgets" && pr.Number == number
+	})
 }
 
 func ownRepository() *string {
@@ -84,11 +89,11 @@ func TestALinkAddedAfterTheDeployMovesAPullRequestMergedBeforeIt(t *testing.T) {
 				m.heads()
 				m.stored()
 				m.rows(number, "a pass before the read", m.issues.bystander, m.issues.bystander)
-				m.moved("a pass before the read", number, "", m.issues.bystander, sourceTitleBody, map[string]int{m.issues.bystander: 1})
+				m.moved("a pass before the read", number, "", m.issues.bystander, deliverydata.AttributionSourceTitleBody, map[string]int{m.issues.bystander: 1})
 			}
 			m.pass()
 			m.credited(number, "a link of the cited issue added after the deploy, and a whole pass", m.issues.own)
-			m.moved("a link of the cited issue added after the deploy, and a whole pass", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink, moved)
+			m.moved("a link of the cited issue added after the deploy, and a whole pass", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceGitHubIssueLink, moved)
 			if got := m.storedHeadRepo(number); got != "acme/gadgets" {
 				t.Fatalf("after a whole pass #%d stores head repository %q, want acme/gadgets", number, got)
 			}
@@ -97,7 +102,7 @@ func TestALinkAddedAfterTheDeployMovesAPullRequestMergedBeforeIt(t *testing.T) {
 			}
 
 			m.pass()
-			m.moved("a pass that changes nothing", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink, moved)
+			m.moved("a pass that changes nothing", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceGitHubIssueLink, moved)
 		})
 	}
 }
@@ -150,13 +155,13 @@ func TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade(t *testing.T) {
 			m.stored()
 			if row.headRepo == nil {
 				m.rows(number, "the first pass after the deploy", m.issues.bystander, m.issues.own)
-				m.moved("the first pass after the deploy", number, "", m.issues.bystander, sourceTitleBody, map[string]int{m.issues.bystander: 1})
+				m.moved("the first pass after the deploy", number, "", m.issues.bystander, deliverydata.AttributionSourceTitleBody, map[string]int{m.issues.bystander: 1})
 				m.backfill()
 				m.rows(number, "the backfill's read", m.issues.bystander, m.issues.own)
 				m.stored()
 			}
 			m.credited(number, "the pass that judges the read inputs", m.issues.own)
-			m.moved("the pass that judges the read inputs", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink,
+			m.moved("the pass that judges the read inputs", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceGitHubIssueLink,
 				map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 		})
 	}
@@ -218,7 +223,7 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	m.link(m.issues.own, cited)
 	m.stored()
 	m.credited(number, "a link of the cited issue after the gone read", m.issues.own)
-	m.moved("a link of the cited issue after the gone read", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink,
+	m.moved("a link of the cited issue after the gone read", number, m.issues.bystander, m.issues.own, deliverydata.AttributionSourceGitHubIssueLink,
 		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
 }
 

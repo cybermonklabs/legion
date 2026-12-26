@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -63,122 +64,76 @@ func (e *SessionGroupNameIsTitleError) Error() string {
 	return fmt.Sprintf("the group name %q is the title of session %s, which is not in the group; add that session to it or choose another name", e.Name, e.Session)
 }
 
-const sessionGroupColumns = `g.id::text, g.name,
-	coalesce(array_agg(m.session_id order by m.session_id) filter (where m.session_id is not null), '{}'),
-	g.created_by, g.created_at, g.updated_by, g.updated_at`
-
-const sessionGroupFrom = `from delivery_session_groups g
-	left join delivery_session_group_members m on m.group_id = g.id`
-
-func scanSessionGroup(row pgx.Row) (SessionGroup, error) {
-	var group SessionGroup
-	var createdBy, updatedBy []byte
-	if err := row.Scan(&group.ID, &group.Name, &group.Sessions, &createdBy, &group.CreatedAt, &updatedBy, &group.UpdatedAt); err != nil {
-		return SessionGroup{}, err
-	}
-	if err := json.Unmarshal(createdBy, &group.CreatedBy); err != nil {
+func groupFromRecord(row deliverystore.SessionGroupRecord) (SessionGroup, error) {
+	group := SessionGroup{ID: row.ID, Name: row.Name, Sessions: row.Sessions, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	if err := json.Unmarshal(row.CreatedBy, &group.CreatedBy); err != nil {
 		return SessionGroup{}, fmt.Errorf("decode session group creator: %w", err)
 	}
-	if err := json.Unmarshal(updatedBy, &group.UpdatedBy); err != nil {
+	if err := json.Unmarshal(row.UpdatedBy, &group.UpdatedBy); err != nil {
 		return SessionGroup{}, fmt.Errorf("decode session group editor: %w", err)
 	}
 	return group, nil
 }
 
 func ListSessionGroups(ctx context.Context, q store.Queryer) ([]SessionGroup, error) {
-	rows, err := q.Query(ctx, `select `+sessionGroupColumns+` `+sessionGroupFrom+`
-		group by g.id order by lower(g.name), g.id`)
+	rows, err := deliverystore.ListSessionGroups(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	groups := []SessionGroup{}
-	for rows.Next() {
-		group, err := scanSessionGroup(rows)
+	groups := make([]SessionGroup, 0, len(rows))
+	for _, row := range rows {
+		group, err := groupFromRecord(row)
 		if err != nil {
 			return nil, err
 		}
 		groups = append(groups, group)
 	}
-	return groups, rows.Err()
+	return groups, nil
 }
 
-const sessionGroupByID = `select ` + sessionGroupColumns + ` ` + sessionGroupFrom + ` where g.id = $1::uuid group by g.id`
-
-func getSessionGroup(ctx context.Context, q store.Queryer, id string) (SessionGroup, error) {
-	group, err := scanSessionGroup(q.QueryRow(ctx, sessionGroupByID, id))
+func getSessionGroup(ctx context.Context, q pgx.Tx, id string) (SessionGroup, error) {
+	row, err := deliverystore.SessionGroup(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionGroup{}, ErrSessionGroupNotFound
 	}
-	return group, err
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	return groupFromRecord(row)
 }
 
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`); err != nil {
-		return fmt.Errorf("lock session groups: %w", err)
+	return deliverystore.LockSessionGroups(ctx, tx)
+}
+
+func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string) error {
+	held, found, err := deliverystore.HeldGroupSession(ctx, tx, groupID, sessions)
+	if err != nil {
+		return err
+	}
+	if found {
+		return &SessionInGroupError{Session: held.Session, GroupID: held.GroupID, GroupName: held.GroupName}
 	}
 	return nil
 }
 
-func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
-	batch := &pgx.Batch{}
-	queueLockChanges(batch)
-	queue(batch)
-	var group SessionGroup
-	batch.Queue(sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
-		var err error
-		group, err = scanSessionGroup(row)
-		return err
-	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return SessionGroup{}, err
-	}
-	return group, nil
-}
-
-func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string) error {
-	if len(sessions) == 0 {
-		return nil
-	}
-	var held SessionInGroupError
-	err := tx.QueryRow(ctx, `
-		select m.session_id, g.id::text, g.name
-		from delivery_session_group_members m
-		join delivery_session_groups g on g.id = m.group_id
-		where m.session_id = any($1) and g.id is distinct from $2::uuid
-		order by m.session_id
-		limit 1
-	`, sessions, groupID).Scan(&held.Session, &held.GroupID, &held.GroupName)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return &held
-}
-
 func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name string) error {
-	var taken string
-	err := tx.QueryRow(ctx, `
-		select name from delivery_session_groups
-		where lower(name) = lower($1) and id is distinct from $2::uuid
-	`, name, groupID).Scan(&taken)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
+	taken, found, err := deliverystore.TakenGroupName(ctx, tx, groupID, name)
 	if err != nil {
 		return err
 	}
-	return &SessionGroupNameTakenError{Name: taken}
+	if found {
+		return &SessionGroupNameTakenError{Name: taken}
+	}
+	return nil
 }
 
 func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string) ([]string, error) {
-	sessionIDs, err := ListPopulationSessionIDs(ctx, tx)
+	sessionIDs, err := deliverystore.ListPopulationSessionIDs(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	titles, err := ResolveSessionTitles(ctx, tx, sessionIDs)
+	titles, err := deliverystore.ResolveSessionTitles(ctx, tx, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -226,15 +181,11 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 		return SessionGroup{}, fmt.Errorf("encode session group author: %w", err)
 	}
 	id := uuid.NewString()
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
-		batch.Queue(`
-			insert into delivery_session_groups (id, name, created_by, updated_by) values ($1::uuid, $2, $3, $3)
-		`, id, name, actorJSON)
-		batch.Queue(`
-			insert into delivery_session_group_members (session_id, group_id)
-			select unnest($1::text[]), $2::uuid
-		`, sessions, id)
-	})
+	row, err := deliverystore.WriteSessionGroup(ctx, tx, id, name, actorJSON, true, sessions, nil)
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	return groupFromRecord(row)
 }
 
 type SessionGroupUpdate struct {
@@ -293,39 +244,20 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if err != nil {
 		return SessionGroup{}, fmt.Errorf("encode session group editor: %w", err)
 	}
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
-		batch.Queue(`
-			update delivery_session_groups
-			set name = $2, updated_by = $3,
-				updated_at = greatest(updated_at + interval '1 microsecond', clock_timestamp())
-			where id = $1::uuid
-		`, id, name, actorJSON)
-		if len(removed) > 0 {
-			batch.Queue(`
-				delete from delivery_session_group_members where group_id = $1::uuid and session_id = any($2)
-			`, id, removed)
-		}
-		if len(added) > 0 {
-			batch.Queue(`
-				insert into delivery_session_group_members (session_id, group_id)
-				select unnest($2::text[]), $1::uuid
-			`, id, added)
-		}
-	})
+	row, err := deliverystore.WriteSessionGroup(ctx, tx, id, name, actorJSON, false, added, removed)
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	return groupFromRecord(row)
 }
 
 func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return err
 	}
-	batch := &pgx.Batch{}
-	queueLockChanges(batch)
-	batch.Queue(`delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(new(string))
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrSessionGroupNotFound
-		}
-		return err
-	})
-	return tx.SendBatch(ctx, batch).Close()
+	err := deliverystore.DeleteSessionGroup(ctx, tx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSessionGroupNotFound
+	}
+	return err
 }

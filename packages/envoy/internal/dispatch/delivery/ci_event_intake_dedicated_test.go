@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -48,12 +50,12 @@ func TestDedicatedCIIntakeWaitsForProvisionedCopyConsumerWithoutBlockingRepairsO
 	await := func(stream, durable, key string, seq uint64) {
 		t.Helper()
 		testwait.Until(t, "the checkpoint and acknowledgment for "+durable, func() (string, bool) {
-			position, posErr := readCIPosition(ctx, r.pool, key, false)
+			position, posErr := deliverystore.ReadCIPosition(ctx, r.pool, key, false)
 			info, infoErr := r.js.ConsumerInfo(stream, durable)
 			streamInfo, streamErr := r.js.StreamInfo(stream)
 			return fmt.Sprintf("position=%+v (%v), consumer=%+v (%v), stream error=%v", position, posErr, info, infoErr, streamErr),
 				posErr == nil && infoErr == nil && streamErr == nil &&
-					position.epoch == streamInfo.Created.UnixMicro() && position.lastAppliedSeq == seq && info.AckFloor.Stream >= seq
+					position.Epoch == streamInfo.Created.UnixMicro() && position.LastAppliedSeq == seq && info.AckFloor.Stream >= seq
 		})
 	}
 	await(bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable, 0)
@@ -103,15 +105,15 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := readCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
-	if err != nil || !legacy.stored || legacy.lastAppliedSeq != 35 {
+	legacy, err := deliverystore.ReadCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
+	if err != nil || !legacy.Stored || legacy.LastAppliedSeq != 35 {
 		t.Fatalf("legacy control position=%+v, err=%v; want sequence 35", legacy, err)
 	}
 	head, issue := strings.Repeat("a2", 20), seedHeadIssue(t, ctx, r.pool, 42)
 	at := time.Now()
 	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
 		Repo: "octo-org/octo-repo", Number: 42, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		IssueKey: &issue, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true, Title: "the work",
 		URL: "https://github.com/octo-org/octo-repo/pull/42", EventAt: &at, CheckedAt: &at,
 	}); err != nil {
 		t.Fatal(err)
@@ -146,12 +148,12 @@ func TestDedicatedCopyBindDoesNotTakeOverLegacyIntakeState(t *testing.T) {
 		exists (select from duty_holds where name='delivery-intake-dispatch-ci-copies' and expires_at > now())`).Scan(&legacyHold, &copyHold); err != nil || !legacyHold || !copyHold {
 		t.Fatalf("legacy hold=%t, dedicated copy hold=%t, err=%v; want both holds", legacyHold, copyHold, err)
 	}
-	unchanged, err := readCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
+	unchanged, err := deliverystore.ReadCIPosition(ctx, r.pool, bus.DispatchCIDurable, false)
 	if err != nil || unchanged != legacy {
 		t.Fatalf("legacy position changed from %+v to %+v, err=%v", legacy, unchanged, err)
 	}
-	copies, err := readCIPosition(ctx, r.pool, "dispatch-ci-copies", false)
-	if err != nil || !copies.stored || copies.epoch == legacy.epoch || copies.lastAppliedSeq != 0 {
+	copies, err := deliverystore.ReadCIPosition(ctx, r.pool, "dispatch-ci-copies", false)
+	if err != nil || !copies.Stored || copies.Epoch == legacy.Epoch || copies.LastAppliedSeq != 0 {
 		t.Fatalf("copy position=%+v, err=%v; want its own epoch and no applied messages", copies, err)
 	}
 	var gaps, owed int
@@ -212,8 +214,8 @@ func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 			if err := pool.QueryRow(ctx, `select count(*) from ci_event_gaps`).Scan(&gaps); err != nil || gaps != lane.want {
 				t.Fatalf("gap count=%d, err=%v, want %d", gaps, err, lane.want)
 			}
-			p, err := readCIPosition(ctx, pool, lane.durable, false)
-			if err != nil || p.epoch != 202 || p.lastAppliedSeq != 0 {
+			p, err := deliverystore.ReadCIPosition(ctx, pool, lane.durable, false)
+			if err != nil || p.Epoch != 202 || p.LastAppliedSeq != 0 {
 				t.Fatalf("recreated position=%+v, err=%v; want epoch 202 and no applied messages", p, err)
 			}
 		})

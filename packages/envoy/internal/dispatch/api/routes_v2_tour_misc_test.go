@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -569,16 +570,16 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 		t.Fatalf("configure delivery: %v", err)
 	}
 	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	if err := delivery.UpsertRun(ctx, tour.database.Pool, delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: tourDeployRun, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "abc",
+	if err := delivery.UpsertRun(ctx, tour.database.Pool, deliverydata.DeliveryRun{
+		Repo: "acme/widgets", RunID: tourDeployRun, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: "abc",
 		HeadCommitAt: start, StartedAt: start, URL: "https://github.com/acme/widgets/actions/runs/7",
 		HeadBranch: new("main"), Event: new("push"),
 	}); err != nil {
 		t.Fatalf("record a deploy run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []deliverydata.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
-		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
+		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(deliverydata.DeliveryJobConclusionSuccess),
 	}}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("record the run's job: %v", err)
 	}

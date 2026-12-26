@@ -3,6 +3,8 @@ package delivery
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 )
 
 func TestAttributionRuleNamesTheDecidingInput(t *testing.T) {
@@ -84,14 +86,14 @@ func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T)
 		n           int
 		read, keyed string
 	}{
-		{rankExternalLink, 1, "the external link " + url + " on GDGT-48", "the external link " + url + " on GDGT-48"},
-		{rankCitedIssue, 1, "the body cites " + cited + ", which GDGT-48 links", "the body cites " + cited + ", which GDGT-48 links"},
-		{rankBranch, 1, "the head branch " + ref, "the head branch " + ref},
-		{rankSingleTitle, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title"},
-		{rankBodyTrailer, 1, `the body's trailer "Dispatch: GDGT-48"`, "a Dispatch: trailer of the body names GDGT-48"},
-		{rankCommitTrailer, 1, `the trailer "Dispatch: GDGT-48" of commit 2 of 2`, "a Dispatch: trailer of a commit names GDGT-48"},
-		{rankTitleBodyMention, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title or the body"},
-		{rankCommitMention, 1, "GDGT-48 mentioned in commit 2 of 2", "GDGT-48 mentioned in a commit message"},
+		{deliverydata.AttributionRankExternalLink, 1, "the external link " + url + " on GDGT-48", "the external link " + url + " on GDGT-48"},
+		{deliverydata.AttributionRankCitedIssue, 1, "the body cites " + cited + ", which GDGT-48 links", "the body cites " + cited + ", which GDGT-48 links"},
+		{deliverydata.AttributionRankBranch, 1, "the head branch " + ref, "the head branch " + ref},
+		{deliverydata.AttributionRankSingleTitle, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title"},
+		{deliverydata.AttributionRankBodyTrailer, 1, `the body's trailer "Dispatch: GDGT-48"`, "a Dispatch: trailer of the body names GDGT-48"},
+		{deliverydata.AttributionRankCommitTrailer, 1, `the trailer "Dispatch: GDGT-48" of commit 2 of 2`, "a Dispatch: trailer of a commit names GDGT-48"},
+		{deliverydata.AttributionRankTitleBodyMention, 1, "GDGT-48 mentioned in the title", "GDGT-48 mentioned in the title or the body"},
+		{deliverydata.AttributionRankCommitMention, 1, "GDGT-48 mentioned in commit 2 of 2", "GDGT-48 mentioned in a commit message"},
 	} {
 		candidate := attributionCandidate{key: "GDGT-48", rank: tc.rank, n: tc.n}
 		if got := candidate.decidingInput(url, ref, []string{cited}, texts); got != tc.read {
@@ -101,26 +103,26 @@ func TestEveryRankStatesItsDecidingInputFromTheTextsAndFromTheKeys(t *testing.T)
 			t.Errorf("rank %d from the keys = %q, want %q", tc.rank, got, tc.keyed)
 		}
 	}
-	if got := (attributionCandidate{key: "GDGT-48", rank: rankBranch}).decidingInput(url, "", nil, nil); got != "the head branch names GDGT-48" {
+	if got := (attributionCandidate{key: "GDGT-48", rank: deliverydata.AttributionRankBranch}).decidingInput(url, "", nil, nil); got != "the head branch names GDGT-48" {
 		t.Errorf("a branch with no head row = %q", got)
 	}
 }
 
 func TestTheVerdictHoldsAForksHeadToNobodyAndSaysWhy(t *testing.T) {
 	t.Parallel()
-	picked := &attributionCandidate{key: "GDGT-48", source: sourceBranch, rank: rankBranch, n: 1, held: true}
+	picked := &attributionCandidate{key: "GDGT-48", source: deliverydata.AttributionSourceBranch, rank: deliverydata.AttributionRankBranch, n: 1, held: true}
 	describe := func(candidate attributionCandidate) string { return candidate.key + " named" }
 	const own = "Acme/Gadgets"
 	for _, tc := range []struct {
 		name     string
 		headRepo string
 		issue    string
-		source   attributionSource
+		source   deliverydata.AttributionSource
 		reason   string
 	}{
-		{"the pull request's own repository, in another case", own, "GDGT-48", sourceBranch, "GDGT-48 named"},
-		{"a fork", "someone/gadgets", "", sourceNone, "the head branch is in someone/gadgets, not acme/gadgets"},
-		{"a deleted fork", "", "", sourceNone, "the head branch names no repository"},
+		{"the pull request's own repository, in another case", own, "GDGT-48", deliverydata.AttributionSourceBranch, "GDGT-48 named"},
+		{"a fork", "someone/gadgets", "", deliverydata.AttributionSourceNone, "the head branch is in someone/gadgets, not acme/gadgets"},
+		{"a deleted fork", "", "", deliverydata.AttributionSourceNone, "the head branch names no repository"},
 	} {
 		issue, source := attributedTo("acme/gadgets", tc.headRepo, picked)
 		reason := attributionReasonOf("acme/gadgets", tc.headRepo, picked, picked, describe)
@@ -128,7 +130,7 @@ func TestTheVerdictHoldsAForksHeadToNobodyAndSaysWhy(t *testing.T) {
 			t.Errorf("%s: %q from %q because %q, want %q from %q because %q", tc.name, creditedTo(issue), source, reason, tc.issue, tc.source, tc.reason)
 		}
 	}
-	passed := &attributionCandidate{key: "HEAD-9", rank: rankTitleBodyMention, n: 1}
+	passed := &attributionCandidate{key: "HEAD-9", rank: deliverydata.AttributionRankTitleBodyMention, n: 1}
 	if got := attributionReasonOf("acme/gadgets", own, nil, passed, describe); got != "HEAD-9 named, but HEAD-9 is not an issue of acme/gadgets" {
 		t.Errorf("no held candidate = %q", got)
 	}

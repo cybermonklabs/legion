@@ -1,29 +1,6 @@
-load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:export_data.bzl", "go_export_data")  # keep
-
-_TREES = [
-    "cmd/dispatch",
-    "cmd/dispatch-",
-    "cmd/merge-",
-    "dispatchbody",
-    "dispatchwire",
-    "going",
-    "internal/cistore",
-    "internal/contracts",
-    "internal/dispatch",
-    "mergegroupcancel",
-    "steprecord",
-]
-
-_READ = [
-    package
-    for package, _ in PACKAGES
-    if any([
-        package == "packages/envoy/" + tree or package.startswith("packages/envoy/" + tree + ("" if tree.endswith("-") else "/"))
-        for tree in _TREES
-    ])
-]
+load(":scope.bzl", "DISPATCH_SQL_PACKAGES", "DISPATCH_SQL_SOURCES")  # keep
 
 go_library(
     name = "sqllint",
@@ -47,7 +24,8 @@ go_library(
 go_export_data(
     name = "dispatch_exports",
     testonly = True,
-    deps = ["//%s:go_tree_srcs" % package for package in _READ],
+    visibility = ["//packages/envoy/internal/dispatch/tables:__subpackages__"],
+    deps = ["//%s:go_tree_srcs" % package for package in DISPATCH_SQL_PACKAGES],
 )
 
 go_test(
@@ -58,12 +36,11 @@ go_test(
         "load_test.go",
         "loader_test.go",
         "remedy_test.go",
+        "typed_test.go",
     ],
     data = [
         ":dispatch_exports",  # keep
-        "//:dispatch_architecture",  # keep
-        "//packages/envoy:go_tree",  # keep
-        "//packages/envoy/internal/dispatch/tables:all_files",  # keep
+    ] + DISPATCH_SQL_SOURCES + [
         "@dispatch_change//:context",  # keep
         "@dispatch_sql_sources_base//:base",  # keep
         "@dispatch_tables_base//:base",  # keep

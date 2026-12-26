@@ -13,11 +13,12 @@ import (
 type Class = sqlclass.Class
 
 const (
-	Read        = sqlclass.Read
-	Lock        = sqlclass.Lock
-	Write       = sqlclass.Write
-	Copy        = sqlclass.Copy
-	Batch       = sqlclass.Batch
+	Read  = sqlclass.Read
+	Lock  = sqlclass.Lock
+	Write = sqlclass.Write
+	Copy  = sqlclass.Copy
+	// BatchClass identifies a batch observation; each queued item retains its own class.
+	BatchClass  = sqlclass.Batch
 	Bookkeeping = sqlclass.Bookkeeping
 )
 

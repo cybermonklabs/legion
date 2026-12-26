@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "deliverydata",
+    srcs = [
+        "ci.go",
+        "deploys.go",
+        "head.go",
+        "model.go",
+        "window.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/mergewindow",
+    ],
+)

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -77,7 +79,7 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
 			var p0 map[string]struct{}
 			if err == nil {
-				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
+				if p0, err = deliverystore.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
 					feed.cancel()
 				}
 			}
@@ -112,7 +114,7 @@ func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
 
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 	checked := h.clock.Now()
-	head, err := delivery.ChangesHead(g.readContext(), h.server.deps.Store.Pool)
+	head, err := deliverystore.ChangesHead(g.readContext(), h.server.deps.Store.Pool)
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read where the change log stands; retrying", "error", err)
@@ -143,12 +145,12 @@ func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 		cursor := g.change
 		h.mu.Unlock()
 		checked := h.clock.Now()
-		lost, err := delivery.CursorLost(ctx, pool, cursor, checked)
+		lost, err := deliverystore.CursorLost(ctx, pool, cursor, checked)
 		if err != nil {
 			return err
 		}
 		if lost {
-			head, err := delivery.ChangesHead(ctx, pool)
+			head, err := deliverystore.ChangesHead(ctx, pool)
 			if err != nil {
 				return err
 			}
@@ -161,7 +163,7 @@ func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 			h.dirtyAllLocked(g, now, deliveryMarkCursorLost)
 			return nil
 		}
-		changes, err := delivery.ChangesSince(ctx, pool, cursor.Seq, deliveryLivePage)
+		changes, err := deliverystore.ChangesSince(ctx, pool, cursor.Seq, deliveryLivePage)
 		if err != nil {
 			return err
 		}
@@ -322,7 +324,7 @@ func (h *deliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark strin
 	}
 }
 
-func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) {
+func (h *deliveryHub) markChangesLocked(g *hubGeneration, changes []deliverydata.Change, now time.Time) {
 	for _, change := range changes {
 		for _, view := range g.views {
 			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
@@ -355,7 +357,7 @@ func (view *deliveryView) countMark(mark string) {
 	view.marks[mark]++
 }
 
-func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
+func (view *deliveryView) touchedBy(change deliverydata.Change, now time.Time) bool {
 	switch change.Kind {
 	case delivery.ChangeKindIssueFacts:
 		return view.spec.kind == legionBoardView && view.spec.project == change.Repo
@@ -366,7 +368,7 @@ func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool 
 	}
 }
 
-func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.Time) bool {
+func (view *deliveryView) touchedByDeliveryRow(change deliverydata.Change, now time.Time) bool {
 	var times []time.Time
 	for _, t := range []*time.Time{change.TOld, change.TNew} {
 		if t != nil {
@@ -388,9 +390,9 @@ func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.
 		}
 	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
 		switch change.RunKind {
-		case string(delivery.DeliveryRunKindPRChecks):
+		case string(deliverydata.DeliveryRunKindPRChecks):
 			return view.spec.kind == deliveryLivePipeline && (len(times) == 0 || some(atOrAfterFrom))
-		case string(delivery.DeliveryRunKindDeploy):
+		case string(deliverydata.DeliveryRunKindDeploy):
 			switch view.spec.kind {
 			case deliveryLiveTimeline, deliveryLiveMeasures:
 				return true

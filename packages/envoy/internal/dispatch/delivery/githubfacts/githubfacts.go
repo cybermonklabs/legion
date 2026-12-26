@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -26,29 +27,16 @@ type Store struct {
 
 var _ githubapi.Facts = Store{}
 
-// pullRequestHead reads a pull request's head row where the write that last carried its facts
-// also made its last read time (facts_at = checked_at). A row whose read time is null holds facts no
-// complete write stamped, among them an envelope that did not state the pull request's state, two
-// copies of one second that disagree on its head or state, and a push that says the pull request may
-// have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time is later than
-// its facts was last stamped by a read that brought no facts: the repository unreadable, or the pull
-// request gone (delivery.MarkPullRequestHeadChecked), or a write of a release before facts_at.
-// Neither is an answer: the proxy asks GitHub until a head write stamps the row again. Two copies of
-// one second that differ in the title alone keep the title written last until the next event, as
-// the row does for every other reader.
-const pullRequestHead = `select head_sha, state, title from pull_request_heads
-	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at
-	order by repo limit 1`
-
 // PullRequest is the stored head row of repository#number: its head commit, its state (a merged
 // row is GitHub's closed and merged) and its title.
 func (s Store) PullRequest(ctx context.Context, repository string, number int) (githubapi.PullRequest, bool, error) {
 	if number <= 0 || number > math.MaxInt32 {
 		return githubapi.PullRequest{}, false, nil
 	}
-	var pull githubapi.PullRequest
-	var state string
-	err := s.DB.QueryRow(ctx, pullRequestHead, repository, number).Scan(&pull.Head.SHA, &state, &pull.Title)
+	head, err := deliverystore.GitHubPullRequestHead(ctx, s.DB, repository, number)
+	pull := githubapi.PullRequest{Title: head.Title}
+	pull.Head.SHA = head.SHA
+	state := head.State
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return githubapi.PullRequest{}, false, nil

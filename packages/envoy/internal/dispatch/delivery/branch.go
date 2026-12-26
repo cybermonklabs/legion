@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,11 +42,6 @@ func (a BranchAnswer) String() string {
 	default:
 		return "unknown"
 	}
-}
-
-type BranchCommit struct {
-	OnBranch  bool
-	CheckedAt time.Time
 }
 
 const BranchCommitStaleAfter = 5 * time.Minute
@@ -150,8 +145,8 @@ func (o StoredBranchObservation) StillCurrent(ctx context.Context, q store.Query
 	return o.answer == effectiveStoredBranchAnswer(row, found, now), err
 }
 
-func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) BranchAnswer {
-	if found && row.stands(now) {
+func effectiveStoredBranchAnswer(row deliverydata.BranchCommit, found bool, now time.Time) BranchAnswer {
+	if found && branchCommitStands(row, now) {
 		return branchAnswerOf(row.OnBranch)
 	}
 	return BranchUnknown
@@ -179,7 +174,7 @@ type BranchComparison struct {
 	err      error
 }
 
-func (b BranchCommit) stands(now time.Time) bool {
+func branchCommitStands(b deliverydata.BranchCommit, now time.Time) bool {
 	return b.OnBranch || now.Sub(b.CheckedAt) < BranchCommitStaleAfter
 }
 
@@ -193,7 +188,7 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
 	if err != nil || mergeLearnedOnBranch(answers, repoFull, branch, sha) ||
-		found && stored.stands(now) || ctx.Err() != nil {
+		found && branchCommitStands(stored, now) || ctx.Err() != nil {
 		return nil
 	}
 	onBranch, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
@@ -232,9 +227,9 @@ func (c *Branches) readCommitOnBranch(
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
-		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
+		stored, found = deliverydata.BranchCommit{OnBranch: true, CheckedAt: now}, true
 	}
-	if found && stored.stands(now) {
+	if found && branchCommitStands(stored, now) {
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
 	if read != RepositoryReadable {
@@ -348,19 +343,8 @@ func cannotSeeRepository(err error) bool {
 	return RepositoryUnreadable(err) || errors.Is(err, githubapp.ErrNoAppKey)
 }
 
-func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
-	var answer BranchCommit
-	err := q.QueryRow(ctx, `
-		select on_branch, checked_at from branch_commits
-		where repo = lower($1) and branch = $2 and sha = $3
-	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return BranchCommit{}, false, nil
-	}
-	if err != nil {
-		return BranchCommit{}, false, fmt.Errorf("read whether %s@%s is on %s: %w", repoFull, sha, branch, err)
-	}
-	return answer, true, nil
+func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (deliverydata.BranchCommit, bool, error) {
+	return deliverystore.ReadBranchCommit(ctx, q, repoFull, branch, sha)
 }
 
 func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, branch, sha string, onBranch bool, now time.Time) error {
@@ -375,17 +359,8 @@ func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, bra
 	return tx.Commit(ctx)
 }
 
-func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
-	_, err := db.Exec(ctx, `
-		insert into branch_commits (repo, branch, sha, on_branch, checked_at)
-		values (lower($1), $2, $3, $4, $5)
-		on conflict (repo, branch, sha) do update set on_branch = excluded.on_branch, checked_at = excluded.checked_at
-		where not branch_commits.on_branch or excluded.on_branch
-	`, repoFull, branch, sha, onBranch, now)
-	if err != nil {
-		return fmt.Errorf("record whether %s@%s is on %s: %w", repoFull, sha, branch, err)
-	}
-	return nil
+func writeBranchCommit(ctx context.Context, db any, repoFull, branch, sha string, onBranch bool, now time.Time) error {
+	return deliverystore.WriteBranchCommit(ctx, db, repoFull, branch, sha, onBranch, now)
 }
 
 func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull string) (owner, repo, token string, err error) {

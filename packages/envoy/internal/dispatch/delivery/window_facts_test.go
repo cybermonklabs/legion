@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -146,7 +147,7 @@ func TestReadWindowAnswersAPullRequestWhoseStackReadFailed(t *testing.T) {
 		every bool
 		want  string
 	}{{false, "1"}, {true, "1 2"}} {
-		read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, row.every)
+		read, err := readWindow(ctx, pool, "acme/widgets", mergewindow.ApprovalCheck{}, row.every, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,7 +408,7 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 		t.Fatal(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
+	if err := writeWindowReview(ctx, tx, deliverydata.PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
 		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -417,16 +418,20 @@ func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, num
 }
 
 type readWindowQueryer struct {
-	store.Queryer
 	queries int
 	between func()
 }
 
-func (q *readWindowQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if q.queries++; q.queries == 2 {
-		q.between()
+func (q *readWindowQueryer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "from pull_request_heads h") || strings.Contains(data.SQL, "from pull_request_reviews") {
+		if q.queries++; q.queries == 2 {
+			q.between()
+		}
 	}
-	return q.Queryer.Query(ctx, sql, args...)
+	return ctx
+}
+
+func (*readWindowQueryer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
 }
 
 func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
@@ -449,12 +454,12 @@ func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			seedWriterApproval(t, ctx, pool, 8, "bob", "head-8")
-			q := &readWindowQueryer{Queryer: pool, between: func() {
+			q := &readWindowQueryer{between: func() {
 				if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'open' where repo = 'acme/widgets' and number = 8`); err != nil {
 					t.Error(err)
 				}
 			}}
-			read, err := ReadWindow(ctx, q, "acme/widgets")
+			read, err := ReadWindow(ctx, storetest.Traced(t, pool, q, nil), "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -494,14 +499,14 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 			}
 			var factsBefore bool
 			var reviewsBefore, reviewsAfter string
-			q := &readWindowQueryer{Queryer: pool, between: func() {
+			q := &readWindowQueryer{between: func() {
 				factsBefore = strings.Contains(windowRows(t, ctx, pool), "facts head=")
 				reviewsBefore = windowReviewRows(t, ctx, pool)
 				recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": "7", "author": "alice", "review_id": "99",
 					"state": "approved", "commit_id": "head-7", "head_sha": "head-7", "submitted_at": "2026-01-02T00:00:00Z"})
 				reviewsAfter = windowReviewRows(t, ctx, pool)
 			}}
-			read, err := ReadWindow(ctx, q, "acme/widgets")
+			read, err := ReadWindow(ctx, storetest.Traced(t, pool, q, nil), "acme/widgets")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -509,8 +514,8 @@ func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
 				t.Fatalf("the replacement did not come between ReadWindow's reads as planned: %d queries, a stored facts row before the hook %t, reviews %q before and %q after",
 					q.queries, factsBefore, reviewsBefore, reviewsAfter)
 			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-			counted := i >= 0 && slices.ContainsFunc(read.PullRequests[i].Reviews, func(r PullRequestReview) bool { return r.Reviewer == "alice" && r.State == "APPROVED" })
+			i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
+			counted := i >= 0 && slices.ContainsFunc(read.PullRequests[i].Reviews, func(r deliverydata.PullRequestReview) bool { return r.Reviewer == "alice" && r.State == "APPROVED" })
 			unread := i >= 0 && read.PullRequests[i].Facts != nil && slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews)
 			if !counted && !unread {
 				t.Fatalf("ReadWindow with alice's approval of #7 replaced between its reads answered %+v, want #7 with her approval counted or its reviews unread", read.PullRequests)
@@ -590,7 +595,7 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+			i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 			if i < 0 {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
@@ -649,7 +654,7 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
+			i := slices.IndexFunc(read.PullRequests, func(p deliverydata.WindowPullRequest) bool { return p.Head.Number == 7 })
 			if i < 0 {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}

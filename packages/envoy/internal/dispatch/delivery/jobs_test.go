@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -60,7 +62,7 @@ func newJobsFake(t *testing.T) *jobsFake {
 func seedRunningDeployRun(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(500, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
 		t.Fatalf("seed run 500: %v", err)
 	}
 }
@@ -124,24 +126,24 @@ func TestAJobOfATrackedDeployRunRecordsItsJobsWhileItRuns(t *testing.T) {
 	if calls := fake.calls.Load(); calls != 1 {
 		t.Fatalf("jobs reads = %d, want 1", calls)
 	}
-	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
+	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 500)
 	if err != nil {
 		t.Fatalf("ListRunJobs: %v", err)
 	}
-	var production *DeliveryRunJob
+	var production *deliverydata.DeliveryRunJob
 	for i := range stored {
 		if stored[i].Name == "widgets-release / widgets-release" {
 			production = &stored[i]
 		}
 	}
-	if production == nil || production.CompletedAt == nil || production.Conclusion == nil || *production.Conclusion != DeliveryJobConclusionSuccess {
+	if production == nil || production.CompletedAt == nil || production.Conclusion == nil || *production.Conclusion != deliverydata.DeliveryJobConclusionSuccess {
 		t.Fatalf("the production job = %+v, want it stored finished with success", production)
 	}
 	if readJobsComplete(t, ctx, pool, 500) {
 		t.Fatal("jobs_complete = true for a run that has not ended")
 	}
 	changes := changesAfter(t, ctx, pool, before)
-	if !slices.ContainsFunc(changes, func(c Change) bool { return c.Kind == "run_job" && c.Ref == "500" }) {
+	if !slices.ContainsFunc(changes, func(c deliverydata.Change) bool { return c.Kind == "run_job" && c.Ref == "500" }) {
 		t.Fatalf("changes = %+v, want a run_job change of run 500", changes)
 	}
 }
@@ -168,7 +170,7 @@ func TestAJobIntakeRecordsTheConfiguredProductionApplyStep(t *testing.T) {
 	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
 	jobs.receive(ctx, jobPayload("acme/widgets", 500))
 	clock.Advance(jobQuiet)
-	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
+	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 500)
 	if err != nil || len(stored) != 2 {
 		t.Fatalf("ListRunJobs = %+v, %v; want the two fetched jobs", stored, err)
 	}
@@ -176,7 +178,7 @@ func TestAJobIntakeRecordsTheConfiguredProductionApplyStep(t *testing.T) {
 		if job.Name != "widgets-release / widgets-release" {
 			continue
 		}
-		if job.ApplyStep == nil || *job.ApplyStep != step || job.ApplyStepConclusion == nil || *job.ApplyStepConclusion != DeliveryJobConclusionSuccess {
+		if job.ApplyStep == nil || *job.ApplyStep != step || job.ApplyStepConclusion == nil || *job.ApplyStepConclusion != deliverydata.DeliveryJobConclusionSuccess {
 			t.Fatalf("production job = %+v, want configured apply step success", job)
 		}
 		return
@@ -226,7 +228,7 @@ func TestAJobOfTheDeployRepositorySpelledInCapitalsRecordsItsJobs(t *testing.T) 
 	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
 	jobs.receive(ctx, jobPayload("Acme/Widgets", 500))
 	clock.Advance(jobQuiet)
-	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
+	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 500)
 	if err != nil || len(stored) != 2 {
 		t.Fatalf("jobs of run 500 under acme/widgets = %+v, %v; want the two listed jobs", stored, err)
 	}
@@ -282,8 +284,8 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	fake := newJobsFake(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	ended := started.Add(15 * time.Minute)
-	success := DeliveryRunConclusionSuccess
-	run := changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)
+	success := deliverydata.DeliveryRunConclusionSuccess
+	run := changeTestRun(500, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Minute), started)
 	run.CompletedAt, run.Conclusion = &ended, &success
 	completed := make(chan error, 1)
 	fake.mu.Lock()
@@ -298,7 +300,7 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	fake.mu.Unlock()
 
 	jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), fakeIntakeClock(), nil)
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, Production{})
+	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, deliverydata.Production{})
 	if err := testwait.Receive(t, "the run completion the job read's answer stores", completed); err != nil {
 		t.Fatalf("store the run completion: %v", err)
 	}
@@ -311,14 +313,14 @@ func TestAStaleJobsReadStaysForTheBackfill(t *testing.T) {
 	}
 
 	finished := started.Add(9 * time.Minute)
-	jobSuccess := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, nil, []DeliveryRunJob{
+	jobSuccess := deliverydata.DeliveryJobConclusionSuccess
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, nil, []deliverydata.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 500, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 		{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 	}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("store the completion listing: %v", err)
 	}
-	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
+	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 500)
 	if err != nil {
 		t.Fatalf("ListRunJobs after completion listing: %v", err)
 	}
@@ -355,14 +357,14 @@ func TestAReadThatLandsAfterTheRunEndedUndoesNothing(t *testing.T) {
 
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	ended, finished := started.Add(15*time.Minute), started.Add(9*time.Minute)
-	success := DeliveryRunConclusionSuccess
-	run := changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)
+	success := deliverydata.DeliveryRunConclusionSuccess
+	run := changeTestRun(500, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Minute), started)
 	run.CompletedAt, run.Conclusion = &ended, &success
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
-	jobSuccess := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, nil, []DeliveryRunJob{
+	jobSuccess := deliverydata.DeliveryJobConclusionSuccess
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, nil, []deliverydata.DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 500, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 		{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: &started, CompletedAt: &finished, Conclusion: &jobSuccess},
 	}, ListedAfterEnd(nil)); err != nil {
@@ -371,7 +373,7 @@ func TestAReadThatLandsAfterTheRunEndedUndoesNothing(t *testing.T) {
 	release()
 	joinRead(t)
 
-	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
+	stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 500)
 	if err != nil {
 		t.Fatalf("ListRunJobs: %v", err)
 	}
@@ -418,7 +420,7 @@ func TestAJobsReadThatFailsIsLoggedAndTheRunIsReadAtItsEnd(t *testing.T) {
 	if changes := changesAfter(t, ctx, pool, before); len(changes) != 0 {
 		t.Fatalf("a failed read logged %+v, want nothing", changes)
 	}
-	if stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500); err != nil || len(stored) != 0 {
+	if stored, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 500); err != nil || len(stored) != 0 {
 		t.Fatalf("jobs after a failed read = %+v, %v, want none", stored, err)
 	}
 	ended := time.Date(2026, 9, 3, 12, 15, 0, 0, time.UTC)
@@ -474,7 +476,7 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	const runs = 3 * reconcilePartialConcurrency
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	for id := int64(600); id < 600+runs; id++ {
-		if err := UpsertRun(ctx, pool, changeTestRun(id, DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
+		if err := UpsertRun(ctx, pool, changeTestRun(id, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
 	}
@@ -501,7 +503,7 @@ func TestTheJobIntakeReadsAtMostABoundedNumberOfRunsAtOnce(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(600); id < 600+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, deliverydata.Production{})
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {
@@ -539,7 +541,7 @@ func TestAQueuedJobReadsDeadlineStartsOnceItHoldsItsSlot(t *testing.T) {
 	const runs = reconcilePartialConcurrency + 1
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	for id := int64(700); id < 700+runs; id++ {
-		if err := UpsertRun(ctx, pool, changeTestRun(id, DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
+		if err := UpsertRun(ctx, pool, changeTestRun(id, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
 	}
@@ -576,7 +578,7 @@ func TestAQueuedJobReadsDeadlineStartsOnceItHoldsItsSlot(t *testing.T) {
 	waits := newSlotWaitContext()
 	jobs.ctx = waits
 	for id := int64(700); id < 700+runs; id++ {
-		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, Production{})
+		jobs.schedule(runKey{repo: "acme/widgets", runID: id}, deliverydata.Production{})
 	}
 	fired := clock.fireAll()
 	t.Cleanup(func() {
@@ -684,7 +686,7 @@ func TestAJobEventHandledAfterTheIntakeStoppedIsHandedBackToTheNextHolderAtOnce(
 	seedDeliverySettings(t, ctx, pool)
 	seedRunningDeployRun(t, ctx, pool)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(501, DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
+	if err := UpsertRun(ctx, pool, changeTestRun(501, deliverydata.DeliveryRunKindDeploy, started.Add(-time.Minute), started)); err != nil {
 		t.Fatalf("seed run 501: %v", err)
 	}
 	fake := newJobsFake(t)

@@ -10,10 +10,11 @@ import (
 )
 
 type WriteBatch struct {
-	batch  pgx.Batch
-	builds []func() ([]any, error)
-	last   []*lastStatement
-	run    string
+	batch        pgx.Batch
+	builds       []func() ([]any, error)
+	last         []*lastStatement
+	run          string
+	declarations []statementDeclaration
 }
 
 type lastStatement struct {
@@ -59,6 +60,9 @@ type Queued struct {
 func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 	queued := Queued{query: b.batch.Queue(sql, args...), what: what}
 	b.builds = append(b.builds, nil)
+	if b.declarations != nil {
+		b.declarations = append(b.declarations, statementDeclaration{})
+	}
 	queued.Exec(nil)
 	return queued
 }
@@ -69,6 +73,9 @@ func (b *WriteBatch) QueueBuilt(what, sql string, build func() ([]any, error)) Q
 		arguments, err := build()
 		return arguments, queued.failed(err)
 	})
+	if b.declarations != nil {
+		b.declarations = append(b.declarations, statementDeclaration{})
+	}
 	queued.Exec(nil)
 	return queued
 }
@@ -144,8 +151,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	if b.batch.Len() == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	queued, builds, declarations := b.batch.QueuedQueries, b.builds, b.declarations
+	b.batch, b.builds, b.declarations = pgx.Batch{}, nil, nil
 	measured := make([]int, len(queued))
 	for index := range measured {
 		measured[index] = -1
@@ -172,6 +179,13 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		end, buildErr := partEnd(start, len(queued), sendBound, size)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
+			if declarations != nil {
+				classed, ok := tx.(*classedTx)
+				if !ok || classed == nil {
+					return &RefusedMethodError{Method: "WriteBatch.Send with declared statements without a store transaction"}
+				}
+				classed.declarations = declarations[start:end]
+			}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 				return err
 			}

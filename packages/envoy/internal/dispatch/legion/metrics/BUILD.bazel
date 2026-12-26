@@ -22,7 +22,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/metrics",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/delivery/deliverystore",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",

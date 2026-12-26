@@ -1399,6 +1399,9 @@ const (
 	ArtifactRolePlan         = "plan"
 )
 
+const VerificationDocumentSlug = "verification-md"
+const PlanDocumentSlug = "plan-md"
+
 // ArtifactRoles are the non-empty document roles this build writes.
 var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
 
@@ -1434,8 +1437,8 @@ func ArtifactSlug(name string) string {
 // hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
 // read, and documentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
-	ArtifactRoleVerification: "verification-md",
-	ArtifactRolePlan:         "plan-md",
+	ArtifactRoleVerification: VerificationDocumentSlug,
+	ArtifactRolePlan:         PlanDocumentSlug,
 }
 
 // RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug

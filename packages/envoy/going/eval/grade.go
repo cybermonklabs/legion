@@ -101,7 +101,8 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 		Documents: map[string]StoredDocument{}, Asks: map[string]StoredAsk{},
 	}
 	if err := q.QueryRow(ctx, `
-		select to_regclass('going_landings') is not null and to_regclass('going_plan_rows') is not null
+		select to_regclass('going_plan_landings') is not null and to_regclass('going_plan_rows') is not null
+		  and to_regclass('going_plans') is not null and to_regclass('going_runs') is not null
 	`).Scan(&store.hasPlanTables); err != nil {
 		return nil, fmt.Errorf("eval: check whether the store has plan tables: %w", err)
 	}

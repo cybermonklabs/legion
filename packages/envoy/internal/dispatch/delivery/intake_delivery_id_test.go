@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -104,7 +106,7 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	settings := seedDeliverySettings(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 950)
 	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 76, base.Add(3*time.Hour), base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 76, base.Add(3*time.Hour), base.Add(4*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +114,7 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		select 'acme/widgets', 42, $1, id from deploys where run_id = 76`, fmt.Sprintf("%040x", 4242)); err != nil {
 		t.Fatal(err)
 	}
-	seedDeployRun(t, ctx, pool, 77, base.Add(5*time.Hour), base.Add(6*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 77, base.Add(5*time.Hour), base.Add(6*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 
 	fake := deliveryGitHub(t, issue, base.Add(7*time.Hour))
 	natsClient := intakeTestClient(t)
@@ -234,15 +236,15 @@ func TestTheAppliedDeliveriesOlderThanSevenDaysArePruned(t *testing.T) {
 	for _, applied := range []struct {
 		delivery string
 		at       time.Time
-	}{{"old", now.Add(-AppliedDeliveriesKept - time.Hour)}, {"recent", now.Add(-AppliedDeliveriesKept + time.Hour)}} {
+	}{{"old", now.Add(-deliverydata.AppliedDeliveriesKept - time.Hour)}, {"recent", now.Add(-deliverydata.AppliedDeliveriesKept + time.Hour)}} {
 		if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at) values ($1, $2, $3)`,
 			applied.delivery, effectRun, applied.at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	pruned, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept))
+	pruned, err := deliverystore.PruneAppliedDeliveries(ctx, pool, now.Add(-deliverydata.AppliedDeliveriesKept))
 	if err != nil || pruned != 1 {
-		t.Fatalf("the prune deleted %d records, %v: want the one older than %s", pruned, err, AppliedDeliveriesKept)
+		t.Fatalf("the prune deleted %d records, %v: want the one older than %s", pruned, err, deliverydata.AppliedDeliveriesKept)
 	}
 	if left := appliedEffects(t, ctx, pool, "recent"); left[effectRun] != 1 {
 		t.Fatalf("the recent record is gone: %v", left)
@@ -281,7 +283,7 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 		values ('old-matched-raw', 'ci_check_run', $1), ('live-matched-raw', 'ci_check_run', $1)`, now.Add(-8*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil || got != 2 {
+	if got, err := deliverystore.PruneAppliedDeliveries(ctx, pool, now.Add(-deliverydata.AppliedDeliveriesKept)); err != nil || got != 2 {
 		t.Fatalf("pruned %d old claims, %v; want 2", got, err)
 	}
 	rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by delivery_guid`)

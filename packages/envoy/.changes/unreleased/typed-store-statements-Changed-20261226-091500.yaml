@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Store statements declare their name, SQL and transaction class together. Execution checks the
+  declaration through the existing classed transaction and records its name with the observed
+  class. Typed batches keep per-item declarations and the transaction's commit hooks. Delivery's
+  deploys-owned SQL and row collection live in its store; project, issue and check-debt writes
+  use their table owners' stores. Shared records stay separate from service orchestration.
+  The SQL lint refuses new untyped store calls, and a PostgreSQL 18 check prepares the complete
+  static SQL inventory against the migrated schema.
+time: 2026-12-26T09:15:00Z
+custom:
+  Issue: typed-store-statements

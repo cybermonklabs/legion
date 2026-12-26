@@ -130,9 +130,17 @@ func (b guardedBatch) Close() error {
 func (b guardedBatch) Tx() pgx.Tx { return nil }
 
 func checkBatch(batch *pgx.Batch, snapshot bool) (bool, error) {
+	return checkDeclaredBatch(batch, snapshot, nil)
+}
+
+func checkDeclaredBatch(batch *pgx.Batch, snapshot bool, declarations []statementDeclaration) (bool, error) {
 	var wrote bool
-	for _, item := range batch.QueuedQueries {
-		class, err := checkedClass(item.SQL, item.Arguments, snapshot)
+	for i, item := range batch.QueuedQueries {
+		var declaration *Statement
+		if declarations != nil && declarations[i].declared {
+			declaration = &declarations[i].statement
+		}
+		class, err := checkedStatementClass(item.SQL, item.Arguments, snapshot, declaration)
 		if err != nil {
 			return false, err
 		}
@@ -164,10 +172,12 @@ func replaceWithConflict(batch *pgx.Batch, index int, sqlstate string) {
 }
 
 func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	declarations := t.declarations
+	t.declarations = nil
 	if err := t.refusal(); err != nil {
 		return errBatchResults{err: err}
 	}
-	wrote, err := checkBatch(batch, t.state.snapshot)
+	wrote, err := checkDeclaredBatch(batch, t.state.snapshot, declarations)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
@@ -194,10 +204,13 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		}
 	}
 	if batch.Len() != 0 {
-		s.record(RanStatement{Class: Batch})
+		s.record(RanStatement{Class: BatchClass})
 	}
 	for i, item := range batch.QueuedQueries {
 		statement := RanStatement{SQL: item.SQL, Class: ClassOf(item.SQL)}
+		if declarations != nil && declarations[i].declared {
+			statement.Name = declarations[i].statement.name
+		}
 		if fault := t.fault(item.SQL, statement.Class); fault != "" {
 			if bound != nil {
 				bound[i].sql, bound[i].args = conflictSQL(fault), nil
@@ -215,7 +228,7 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 		return guardedBatch{&cutBatchResults{ctx: ctx, tx: t.inner, statements: bound}, s.attempt}
 	}
 	if observingCensus() {
-		return guardedBatch{sampleBatch(ctx, classCensus, batch, t.inner, nil), s.attempt}
+		return guardedBatch{sampleDeclaredBatch(ctx, classCensus, batch, t.inner, nil, declarations), s.attempt}
 	}
 	return guardedBatch{t.inner.SendBatch(ctx, batch), s.attempt}
 }

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -339,10 +339,10 @@ func pruneTheRestingChange(t *testing.T, run *consumer) {
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
 	run.exec(t, "age the log past its retention", `update delivery_changes set at = now() - interval '25 hours'`)
-	if _, err := delivery.PruneChanges(t.Context(), run.database.Pool); err != nil {
+	if _, err := deliverystore.PruneChanges(t.Context(), run.database.Pool); err != nil {
 		t.Fatalf("prune the change log: %v", err)
 	}
-	if head, err := delivery.ChangesHead(t.Context(), run.database.Pool); err != nil || head.Seq != 0 {
+	if head, err := deliverystore.ChangesHead(t.Context(), run.database.Pool); err != nil || head.Seq != 0 {
 		t.Fatalf("the change log's head after the prune is %d (%v), want an empty log", head.Seq, err)
 	}
 }

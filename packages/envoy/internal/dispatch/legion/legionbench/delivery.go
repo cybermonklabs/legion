@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -90,7 +91,7 @@ type plannedPR struct {
 }
 
 type plannedRun struct {
-	kind     delivery.DeliveryRunKind
+	kind     deliverydata.DeliveryRunKind
 	created  time.Time
 	prNumber int
 	draw     uint64
@@ -98,7 +99,7 @@ type plannedRun struct {
 
 type deliveryRow struct {
 	id         int64
-	kind       delivery.DeliveryRunKind
+	kind       deliverydata.DeliveryRunKind
 	prNumber   *int32
 	sha        string
 	headAt     time.Time
@@ -204,7 +205,7 @@ func planRuns(spec Spec, prs []plannedPR) []plannedRun {
 	for day := range runDays {
 		from := start.AddDate(0, 0, day)
 		for range deploys {
-			runs = append(runs, plannedRun{kind: delivery.DeliveryRunKindDeploy, created: from.Add(within(rng, 24*time.Hour)), draw: rng.Uint64()})
+			runs = append(runs, plannedRun{kind: deliverydata.DeliveryRunKindDeploy, created: from.Add(within(rng, 24*time.Hour)), draw: rng.Uint64()})
 		}
 		for range checks {
 			created := from.Add(within(rng, 24*time.Hour))
@@ -216,7 +217,7 @@ func planRuns(spec Spec, prs []plannedPR) []plannedRun {
 			} else if len(deployPRs) > 0 {
 				number = deployPRs[rng.IntN(len(deployPRs))].number
 			}
-			runs = append(runs, plannedRun{kind: delivery.DeliveryRunKindPRChecks, created: created, prNumber: number, draw: rng.Uint64()})
+			runs = append(runs, plannedRun{kind: deliverydata.DeliveryRunKindPRChecks, created: created, prNumber: number, draw: rng.Uint64()})
 		}
 	}
 	slices.SortStableFunc(runs, func(a, b plannedRun) int { return a.created.Compare(b.created) })
@@ -228,8 +229,8 @@ func (run plannedRun) build(spec Spec, id int64) deliveryRow {
 	row := deliveryRow{id: id, kind: run.kind, sha: sha(rng), created: run.created}
 	var jobs []jobRow
 	var last time.Time
-	conclusion := string(delivery.DeliveryRunConclusionSuccess)
-	if run.kind == delivery.DeliveryRunKindDeploy {
+	conclusion := string(deliverydata.DeliveryRunConclusionSuccess)
+	if run.kind == deliverydata.DeliveryRunKindDeploy {
 		row.branch, row.event = "main", "push"
 		row.headAt = run.created.Add(-between(rng, 10*time.Second, 3*time.Minute))
 		row.started = run.created.Add(between(rng, 5*time.Second, time.Minute))
@@ -259,7 +260,7 @@ func (run plannedRun) build(spec Spec, id int64) deliveryRow {
 	return row
 }
 
-func finishedJob(name string, started, completed time.Time, conclusion delivery.DeliveryJobConclusion) jobRow {
+func finishedJob(name string, started, completed time.Time, conclusion deliverydata.DeliveryJobConclusion) jobRow {
 	return jobRow{name: name, started: started, completed: &completed, conclusion: new(string(conclusion))}
 }
 
@@ -279,13 +280,13 @@ func deployJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Tim
 	case u < 0.26:
 		cancelled = productionStage
 	}
-	conclusion := delivery.DeliveryRunConclusionSuccess
+	conclusion := deliverydata.DeliveryRunConclusionSuccess
 	jobs := make([]jobRow, 0, len(deployStages))
 	at := started.Add(between(rng, 5*time.Second, 20*time.Second))
 	stopped := false
 	for stage, step := range deployStages {
 		if stopped {
-			jobs = append(jobs, finishedJob(step.name, at, at, delivery.DeliveryJobConclusionSkipped))
+			jobs = append(jobs, finishedJob(step.name, at, at, deliverydata.DeliveryJobConclusionSkipped))
 			continue
 		}
 		begun := at.Add(between(rng, 2*time.Second, 20*time.Second))
@@ -293,19 +294,19 @@ func deployJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Tim
 		switch stage {
 		case cancelled:
 			at = begun.Add(time.Duration(float64(took) * (0.2 + 0.6*rng.Float64())).Round(time.Second))
-			jobs = append(jobs, finishedJob(step.name, begun, at, delivery.DeliveryJobConclusionCancelled))
-			conclusion, stopped = delivery.DeliveryRunConclusionCancelled, true
+			jobs = append(jobs, finishedJob(step.name, begun, at, deliverydata.DeliveryJobConclusionCancelled))
+			conclusion, stopped = deliverydata.DeliveryRunConclusionCancelled, true
 		case failed:
-			result := delivery.DeliveryJobConclusionFailure
+			result := deliverydata.DeliveryJobConclusionFailure
 			at = begun.Add(time.Duration(float64(took) * (0.3 + 0.7*rng.Float64())).Round(time.Second))
 			if timedOut {
-				result, at = delivery.DeliveryJobConclusionTimedOut, begun.Add(45*time.Minute)
+				result, at = deliverydata.DeliveryJobConclusionTimedOut, begun.Add(45*time.Minute)
 			}
 			jobs = append(jobs, finishedJob(step.name, begun, at, result))
-			conclusion, stopped = delivery.DeliveryRunConclusionFailure, true
+			conclusion, stopped = deliverydata.DeliveryRunConclusionFailure, true
 		default:
 			at = begun.Add(took)
-			jobs = append(jobs, finishedJob(step.name, begun, at, delivery.DeliveryJobConclusionSuccess))
+			jobs = append(jobs, finishedJob(step.name, begun, at, deliverydata.DeliveryJobConclusionSuccess))
 		}
 	}
 	return jobs, string(conclusion), at
@@ -317,36 +318,36 @@ func checkJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Time
 	for _, check := range checkStages {
 		begun := started.Add(between(rng, 0, 90*time.Second))
 		if rng.Float64() >= check.runs {
-			jobs = append(jobs, finishedJob(check.name, begun, begun, delivery.DeliveryJobConclusionSkipped))
+			jobs = append(jobs, finishedJob(check.name, begun, begun, deliverydata.DeliveryJobConclusionSkipped))
 			continue
 		}
 		took := max(lasting(rng, check.median, 0.35).Round(time.Second), time.Second)
-		result, ended := delivery.DeliveryJobConclusionSuccess, begun.Add(took)
+		result, ended := deliverydata.DeliveryJobConclusionSuccess, begun.Add(took)
 		if rng.Float64() < check.fails {
 			anyFailed = true
-			result, ended = delivery.DeliveryJobConclusionFailure, begun.Add(time.Duration(float64(took)*(0.3+0.7*rng.Float64())).Round(time.Second))
+			result, ended = deliverydata.DeliveryJobConclusionFailure, begun.Add(time.Duration(float64(took)*(0.3+0.7*rng.Float64())).Round(time.Second))
 		}
 		jobs = append(jobs, finishedJob(check.name, begun, ended, result))
 		if ended.After(last) {
 			last = ended
 		}
 	}
-	conclusion := delivery.DeliveryRunConclusionSuccess
+	conclusion := deliverydata.DeliveryRunConclusionSuccess
 	if rng.Float64() < 0.05 {
 		stop := started.Add(time.Duration(float64(last.Sub(started)) * (0.1 + 0.8*rng.Float64())).Round(time.Second))
 		for i, job := range jobs {
-			if *job.conclusion == string(delivery.DeliveryJobConclusionSkipped) || !job.completed.After(stop) {
+			if *job.conclusion == string(deliverydata.DeliveryJobConclusionSkipped) || !job.completed.After(stop) {
 				continue
 			}
-			jobs[i] = finishedJob(job.name, earlier(job.started, stop), stop, delivery.DeliveryJobConclusionCancelled)
+			jobs[i] = finishedJob(job.name, earlier(job.started, stop), stop, deliverydata.DeliveryJobConclusionCancelled)
 		}
-		jobs = append(jobs, finishedJob(rollupJob, stop, stop, delivery.DeliveryJobConclusionCancelled))
-		return jobs, string(delivery.DeliveryRunConclusionCancelled), stop
+		jobs = append(jobs, finishedJob(rollupJob, stop, stop, deliverydata.DeliveryJobConclusionCancelled))
+		return jobs, string(deliverydata.DeliveryRunConclusionCancelled), stop
 	}
 	begun := last.Add(between(rng, 2*time.Second, 10*time.Second))
-	result := delivery.DeliveryJobConclusionSuccess
+	result := deliverydata.DeliveryJobConclusionSuccess
 	if anyFailed {
-		conclusion, result = delivery.DeliveryRunConclusionFailure, delivery.DeliveryJobConclusionFailure
+		conclusion, result = deliverydata.DeliveryRunConclusionFailure, deliverydata.DeliveryJobConclusionFailure
 	}
 	last = begun.Add(between(rng, 3*time.Second, 15*time.Second))
 	jobs = append(jobs, finishedJob(rollupJob, begun, last, result))

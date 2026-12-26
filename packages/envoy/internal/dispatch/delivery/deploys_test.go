@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,7 +30,7 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	}
 	base := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
 	for _, id := range []int64{100, 200} {
-		seedDeployRun(t, ctx, pool, id, base, base.Add(time.Duration(id/100)*time.Hour), DeliveryJobConclusionSuccess)
+		seedDeployRun(t, ctx, pool, id, base, base.Add(time.Duration(id/100)*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	}
 	broker := events.NewBroker()
 	pass := func(want int) {
@@ -63,11 +65,11 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	current(fmt.Sprintf("%040d", 200), base.Add(2*time.Hour))
 	countEvents(0)
 	pass(0)
-	seedDeployRun(t, ctx, pool, 300, base, base.Add(3*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 300, base, base.Add(3*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 300), base.Add(3*time.Hour))
 	countEvents(1)
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 100, base, base.Add(4*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	if _, err := pool.Exec(ctx, `update delivery_runs set run_attempt = 2 where repo = 'acme/widgets' and run_id = 100`); err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +80,11 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	if err := pool.QueryRow(ctx, `select run_attempt from deploys where source = 'delivery_run' and run_id = 100`).Scan(&attempt); err != nil || attempt == nil || *attempt != 2 {
 		t.Fatalf("rerun attempt = %v, %v, want 2", attempt, err)
 	}
-	seedDeployRun(t, ctx, pool, 100, base, base.Add(5*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 100, base, base.Add(5*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
-	seedDeployRun(t, ctx, pool, 400, base, base.Add(6*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 400, base, base.Add(6*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	if _, err := pool.Exec(ctx, `update delivery_runs set head_sha = $1 where repo = 'acme/widgets' and run_id = 400`, fmt.Sprintf("%040d", 100)); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
 	pass(0)
-	seedDeployRun(t, ctx, pool, 500, base, base.Add(7*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 500, base, base.Add(7*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 500), base.Add(7*time.Hour))
 	countEvents(3)
@@ -114,11 +116,11 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &item); err != nil {
 				t.Fatal(err)
 			}
-			run := StoredRun("acme/widgets", DeliveryRunKindDeploy, fetchedRunFromItem(item))
+			run := StoredRun("acme/widgets", deliverydata.DeliveryRunKindDeploy, fetchedRunFromItem(item))
 			if err := UpsertRun(ctx, pool, run); err != nil {
 				t.Fatal(err)
 			}
-			stored, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = 700`))
+			stored, err := deliverystore.ScanRun(pool.QueryRow(ctx, `select `+deliverystore.RunColumns+` from delivery_runs where repo = 'acme/widgets' and run_id = 700`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,8 +128,8 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 				t.Fatalf("stored attempt = %v, want %v", stored.RunAttempt, test.want)
 			}
 			completed := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
-			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.want, []DeliveryRunJob{{
-				Repo: "acme/widgets", RunID: 700, Name: settings.Production().JobNames[0], CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.want, []deliverydata.DeliveryRunJob{{
+				Repo: "acme/widgets", RunID: 700, Name: settings.Production().JobNames[0], CompletedAt: &completed, Conclusion: new(deliverydata.DeliveryJobConclusionSuccess),
 			}}, ListedAfterEnd(run.RunAttempt)); err != nil {
 				t.Fatal(err)
 			}
@@ -256,9 +258,19 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	}
 	stored := func(runID int64) displaymodel.Deploy {
 		t.Helper()
-		deploy, err := scanDeploy(pool.QueryRow(ctx, `select `+deployColumns+` from deploys where source = 'delivery_run' and run_id = $1`, runID))
+		var deploy displaymodel.Deploy
+		var actor json.RawMessage
+		err := pool.QueryRow(ctx, `select id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url,
+			recorded_at, recorded_by, generation, image_digest, config_fingerprint
+			from deploys where source = 'delivery_run' and run_id = $1`, runID).Scan(
+			&deploy.ID, &deploy.Repo, &deploy.Program, &deploy.Commit, &deploy.DeployedAt, &deploy.Source,
+			&deploy.RunID, &deploy.RunAttempt, &deploy.URL, &deploy.RecordedAt, &actor, &deploy.Generation,
+			&deploy.ImageDigest, &deploy.ConfigFingerprint)
 		if err != nil {
 			t.Fatalf("read the deploy of run %d: %v", runID, err)
+		}
+		if err := json.Unmarshal(actor, &deploy.RecordedBy); err != nil {
+			t.Fatalf("decode the actor of run %d's deploy: %v", runID, err)
 		}
 		return deploy
 	}
@@ -278,13 +290,13 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	}
 
 	base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
-	seedDeployRun(t, ctx, pool, 300, base, base.Add(3*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 300, base, base.Add(3*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
 		t.Fatalf("record production deploys = %d, %v, want 1", recorded, err)
 	}
 	run := stored(300)
 	appended(2, run)
-	seedDeployRun(t, ctx, pool, 300, base, base.Add(4*time.Hour), DeliveryJobConclusionSuccess)
+	seedDeployRun(t, ctx, pool, 300, base, base.Add(4*time.Hour), deliverydata.DeliveryJobConclusionSuccess)
 	if _, err := pool.Exec(ctx, `update delivery_runs set run_attempt = 2 where repo = $1 and run_id = 300`, deliveryRepo); err != nil {
 		t.Fatal(err)
 	}

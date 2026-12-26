@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 func TestAPullRequestNoDeployHoldsHoldsBackNoOtherPullRequest(t *testing.T) {
@@ -67,7 +69,7 @@ func TestAPullRequestNoDeployHoldsHoldsBackNoOtherPullRequest(t *testing.T) {
 		t.Fatalf("a pair was asked %d times, want once: each answer is stored", most)
 	}
 
-	pending, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+	pending, err := deliverystore.ListUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("with every candidate answered the listing holds %+v, %v: want nothing", pending, err)
 	}
@@ -80,16 +82,16 @@ func TestAPullRequestNoDeployHoldsHoldsBackNoOtherPullRequest(t *testing.T) {
 	untried := 3
 	rig.merged(t, "acme/widgets", untried, commitNumbered(1003), merged.Add((candidates+1)*time.Minute))
 	rig.deployed(t, "acme/widgets", "renderer", commitNumbered(candidates+1), merged.Add((candidates+2)*time.Minute))
-	pending, err = listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+	pending, err = deliverystore.ListUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
 	if err != nil {
 		t.Fatal(err)
 	}
 	listed := make([]int, 0, len(pending))
 	for _, pr := range pending {
-		if pr.repo != "acme/widgets" {
-			t.Fatalf("the listing holds %s#%d, want acme/widgets's alone", pr.repo, pr.number)
+		if pr.Repo != "acme/widgets" {
+			t.Fatalf("the listing holds %s#%d, want acme/widgets's alone", pr.Repo, pr.Number)
 		}
-		listed = append(listed, pr.number)
+		listed = append(listed, pr.Number)
 	}
 	if want := []int{untried, 1}; !slices.Equal(listed, want) {
 		t.Fatalf("after a new deploy the listing is acme/widgets %v, want %v: #1, whose last turn ended with no holder, behind #%d, which no turn has tried", listed, want, untried)

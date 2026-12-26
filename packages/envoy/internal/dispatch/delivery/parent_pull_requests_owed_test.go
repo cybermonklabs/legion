@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile/checkstore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -108,7 +109,7 @@ func TestAPassOverRowsNoWriteChangedAsksGitHubNothingAndWritesNothing(t *testing
 		"elsewhere/widgets#43": transferredPull(43, "elsewhere/widgets"),
 	})
 
-	first := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	first := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	if err := first.ReadParentPullRequests(ctx, now); err != nil {
 		t.Fatalf("the first pass: %v", err)
 	}
@@ -133,7 +134,7 @@ func TestAPassOverRowsNoWriteChangedAsksGitHubNothingAndWritesNothing(t *testing
 	before := rowVersions(t, ctx, pool)
 
 	client, sent := recordedClient(t, fake)
-	second := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	second := NewReconcile(pool, client, events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	if err := second.ReadParentPullRequests(ctx, now.Add(5*time.Minute)); err != nil {
 		t.Fatalf("the second process's pass: %v", err)
 	}
@@ -162,7 +163,7 @@ func TestARowTheReleaseBeforeWritesUnderTheForkIsCheckedOnceAfterItsWrite(t *tes
 		parentRepo + "#48":     parentPullJSON(48, "the work", "legion/work", fmt.Sprintf("%040x", 48), "open"),
 		"elsewhere/widgets#47": transferredPull(47, "elsewhere/widgets"),
 	})
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	if err := reconcile.ReadParentPullRequests(ctx, now); err != nil {
 		t.Fatalf("the pass over no row: %v", err)
 	}
@@ -203,7 +204,7 @@ func TestARowTheReleaseBeforeWritesUnderTheForkIsCheckedOnceAfterItsWrite(t *tes
 	}
 
 	client, sent := recordedClient(t, fake)
-	second := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
+	second := NewReconcile(pool, client, events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	if err := second.ReadParentPullRequests(ctx, now.Add(10*time.Minute)); err != nil {
 		t.Fatalf("the second process's pass: %v", err)
 	}
@@ -272,7 +273,7 @@ func TestAWriteThatOwesTheMoveDuringItsReadStands(t *testing.T) {
 		parentRepo + "#59": parentPullJSON(59, "the work", "legion/work", fmt.Sprintf("%040x", 59), "open"),
 	})
 	var buffer lockedBuffer
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 	reconcile.log = slog.New(slog.NewJSONHandler(&buffer, nil))
 
 	moved, err := reconcile.moveParentPullRequests(ctx)
@@ -308,7 +309,7 @@ func TestARowWhoseMoveReadFailsIsCheckedAgainAtTheNextPass(t *testing.T) {
 		}
 		mustEncode(t, w, parentPullJSON(60, "the work", "legion/work", fmt.Sprintf("%040x", 60), "open"))
 	})
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).WithCheckDebt(checkstore.Debt{})
 
 	moved, err := reconcile.moveParentPullRequests(ctx)
 	if got := asked.Load(); got != 1 {

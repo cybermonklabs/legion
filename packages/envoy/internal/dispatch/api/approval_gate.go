@@ -2,13 +2,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueGatedStepsStatement = `
@@ -62,16 +67,70 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	return approvalGate(steps, documents)
 }
 
-func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
+func queueTypedApprovalGates(ctx context.Context, b *store.Batch, keys []string) func() (map[string][]displaymodel.ApprovalGateLine, error) {
 	if len(keys) == 0 {
-		return nil
+		return func() (map[string][]displaymodel.ApprovalGateLine, error) { return nil, nil }
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
-	gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))
-	facts := queueApprovalFacts(ctx, b, keys, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateOpenAsksAtCut)
-	collect := func(rows pgx.Rows) error {
+	_, atCut := asof.CutFrom(ctx)
+	details := inboxstore.QueueGateDetails(b, keys, atCut)
+	return func() (map[string][]displaymodel.ApprovalGateLine, error) {
+		facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
+		for _, row := range details.Reviews {
+			review := model.ArtifactReview{ID: row.ID, ArtifactID: row.ArtifactID, Version: row.Version,
+				State: row.State, Kind: row.Kind, CarriesVersion: row.CarriesVersion, Reason: row.Reason, AskID: row.AskID,
+				CreatedAt: row.CreatedAt, EventSeq: row.EventSeq, ContentSHA256: row.ContentSHA256,
+				ContentSHA256Source: row.ContentSHA256Source, ParentIssueKey: row.ParentIssueKey}
+			if err := json.Unmarshal(row.Actor, &review.Actor); err != nil {
+				return nil, fmt.Errorf("decode review actor: %w", err)
+			}
+			facts.reviews[review.ArtifactID] = review
+		}
+		for _, row := range details.Requests {
+			var actor model.Actor
+			if err := json.Unmarshal(row.Author, &actor); err != nil {
+				return nil, fmt.Errorf("decode approval ask author: %w", err)
+			}
+			request := openApprovalRequest{id: row.ID, author: actor, waitingOn: row.WaitingOn, documentsUnknown: row.Documents == nil}
+			var documents []model.AskApprovalDocument
+			if row.Documents != nil {
+				if err := json.Unmarshal(row.Documents, &documents); err != nil {
+					return nil, fmt.Errorf("decode approval ask documents: %w", err)
+				}
+			}
+			if len(documents) > 1 {
+				request.documents = documents
+			}
+			facts.requests[row.ArtifactID] = request
+		}
+		gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))
 		inputs := make(map[string]*gateInput, len(keys))
+		for _, row := range details.Versions {
+			input := inputs[row.Key]
+			if input == nil {
+				input = &gateInput{steps: row.Steps}
+				inputs[row.Key] = input
+			}
+			line := displaymodel.ApprovalGateLine{ArtifactID: row.ArtifactID}
+			if row.Latest != nil {
+				line.Approval = artifactApprovalWithTree(applyApprovals(*row.ArtifactID, *row.Latest, row.Retired, facts))
+			}
+			if row.Primary {
+				input.documents.primary = line
+			}
+			if row.Verification {
+				input.documents.verification = line
+			}
+		}
+		fillGates(gates, inputs)
+		return gates, nil
+	}
+}
+
+func collectApprovalGates(gates map[string][]displaymodel.ApprovalGateLine, facts approvalFacts, keys int) func(pgx.Rows) error {
+	return func(rows pgx.Rows) error {
+		inputs := make(map[string]*gateInput, keys)
 		for rows.Next() {
 			if err := addGateVersion(rows, facts, inputs); err != nil {
 				return err
@@ -83,7 +142,17 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 		fillGates(gates, inputs)
 		return nil
 	}
-	b.Queue(inboxsql.GateVersions, keys).Query(collect)
+}
+
+func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))
+	facts := queueApprovalFacts(ctx, b, keys, inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateOpenAsksAtCut)
+	b.Queue(inboxsql.GateVersions, keys).Query(collectApprovalGates(gates, facts, len(keys)))
 	return gates
 }
 

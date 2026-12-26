@@ -11,18 +11,28 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
+type sqlSpan struct {
+	start int
+	end   int
+}
+
 type sqlDetails struct {
-	parseErr      error
-	standalone    bool
-	readOnly      bool
-	reads, writes []string
-	unreadable    string
-	firstTable    string
-	firstOffset   int32
+	parseErr        error
+	standalone      bool
+	readOnly        bool
+	reads, writes   []string
+	unreadable      string
+	firstTable      string
+	firstOffset     int32
+	text            string
+	tokens          []*pg.ScanToken
+	scanned         bool
+	targets         []sqlSpan
+	unlocatedTarget bool
 }
 
 func parseSQL(text string, functions map[string][]string) *sqlDetails {
-	d := &sqlDetails{firstOffset: -1}
+	d := &sqlDetails{firstOffset: -1, text: text}
 	tree, err := pgquery.Parse(text)
 	if err != nil {
 		d.parseErr = err
@@ -198,6 +208,46 @@ func (d *sqlDetails) write(rel *pg.RangeVar) {
 func (d *sqlDetails) recordWrite(name string, offset int32) {
 	d.writes = addName(d.writes, name)
 	d.table(name, offset)
+	if offset >= 0 {
+		start := int(offset)
+		d.targets = append(d.targets, sqlSpan{start: start, end: d.targetEnd(start)})
+	} else {
+		d.unlocatedTarget = true
+	}
+}
+
+func (d *sqlDetails) targetEnd(start int) int {
+	if !d.scanned {
+		d.scanned = true
+		if scan, err := pgquery.Scan(d.text); err == nil {
+			d.tokens = scan.GetTokens()
+		}
+	}
+	for i, tok := range d.tokens {
+		if int(tok.GetStart()) != start {
+			continue
+		}
+		end := int(tok.GetEnd())
+		for j := i + 1; j < len(d.tokens); j++ {
+			piece := d.text[d.tokens[j].GetStart():d.tokens[j].GetEnd()]
+			if strings.HasPrefix(piece, "--") || strings.HasPrefix(piece, "/*") {
+				continue
+			}
+			if piece != "." {
+				break
+			}
+			for j++; j < len(d.tokens); j++ {
+				next := d.text[d.tokens[j].GetStart():d.tokens[j].GetEnd()]
+				if strings.HasPrefix(next, "--") || strings.HasPrefix(next, "/*") {
+					continue
+				}
+				end = int(d.tokens[j].GetEnd())
+				break
+			}
+		}
+		return end
+	}
+	return sqlTargetEnd(d.text, start)
 }
 
 func (d *sqlDetails) opaque(reason string) {

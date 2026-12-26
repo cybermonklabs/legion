@@ -2,3 +2,14 @@ dynamic func IssueRunsRevision sites=1 writes=
 dynamic func IssuesPlans sites=1 writes=
 dynamic func ProjectPlans sites=1 writes=
 dynamic func readSteps sites=1 writes=
+untyped func IssueRunsRevision sites=2 writes=
+untyped func IssuesPlans sites=1 writes=
+untyped func NewestPlan sites=1 writes=
+untyped func PlanOfIssue sites=1 writes=
+untyped func ProjectPlans sites=1 writes=
+untyped func PutPlan sites=1 writes=
+untyped func appendTuples sites=1 writes=
+untyped func putNode sites=3 writes=
+untyped func putStep sites=1 writes=
+untyped func readAttestations sites=1 writes=
+untyped func readSteps sites=1 writes=

@@ -2,12 +2,15 @@ package linearhistory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,7 +22,7 @@ func deployCommit(head string, runID int64) string {
 }
 
 type Shipping struct {
-	Applies []delivery.Apply
+	Applies []deliverydata.Apply
 	Shipped map[int]int64
 }
 
@@ -32,7 +35,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 	if rows.ReachedBound() {
 		return Shipping{}, fmt.Errorf("the deploy runs of %s reach the bound of one read (%d runs): a linear history this large is refused, not attributed in part", repo, len(rows.Runs))
 	}
-	shipping := Shipping{Applies: delivery.ProductionApplies(rows.Runs, rows.Jobs, settings.Production()).Applies, Shipped: map[int]int64{}}
+	shipping := Shipping{Applies: deliverydata.ProductionApplies(rows.Runs, rows.Jobs, settings.Production()).Applies, Shipped: map[int]int64{}}
 	heads := make(map[int64]string, len(rows.Runs))
 	for _, run := range rows.Runs {
 		heads[run.RunID] = run.HeadSHA
@@ -41,62 +44,32 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 	for i, apply := range shipping.Applies {
 		runs[i], commits[i], at[i] = apply.RunID, deployCommit(heads[apply.RunID], apply.RunID), apply.CompletedAt
 	}
-	actor := fmt.Sprintf(`{"kind":%q,"id":%q}`, delivery.DeployedEventActor.Kind, delivery.DeployedEventActor.ID)
-	if _, err := pool.Exec(ctx, `
-		insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
-		select lower($1), 'delivery', commit, at, 'delivery_run', run, '', $5::jsonb, at, at
-		from unnest($2::bigint[], $3::text[], $4::timestamptz[]) with ordinality as applied(run, commit, at, i)
-		order by applied.i
-		on conflict (source, run_id) where run_id is not null do nothing`,
-		repo, runs, commits, at, actor); err != nil {
+	actor := json.RawMessage(fmt.Sprintf(`{"kind":%q,"id":%q}`, delivery.DeployedEventActor.Kind, delivery.DeployedEventActor.ID))
+	if err := deliverystore.RecordLinearDeploys(ctx, pool, repo, runs, commits, at, actor); err != nil {
 		return Shipping{}, fmt.Errorf("record the deploys of %s: %w", repo, err)
 	}
-	prs, err := pool.Query(ctx, `
-		select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests
-		where lower(repo) = lower($1) and merged_at is not null
-		order by merged_at, (repo || '#' || number) collate "C"`, repo)
+	prs, err := deliverystore.LinearMergedPullRequests(ctx, pool, repo)
 	if err != nil {
 		return Shipping{}, fmt.Errorf("read the pull requests of %s: %w", repo, err)
 	}
-	defer prs.Close()
 	var numbers []int32
 	var merges []string
 	var merged []time.Time
 	var shippedBy []int64
-	for prs.Next() {
-		var number int32
-		var mergedAt time.Time
-		var merge string
-		if err := prs.Scan(&number, &mergedAt, &merge); err != nil {
-			return Shipping{}, fmt.Errorf("read the pull requests of %s: %w", repo, err)
-		}
-		holder := slices.IndexFunc(shipping.Applies, func(apply delivery.Apply) bool { return apply.CreatedAt.After(mergedAt) })
+	for _, pr := range prs {
+		holder := slices.IndexFunc(shipping.Applies, func(apply deliverydata.Apply) bool { return apply.CreatedAt.After(pr.MergedAt) })
 		if holder < 0 {
 			continue
 		}
+		merge := pr.Merge
 		if merge == "" {
-			merge = fmt.Sprintf("%040x", number)
+			merge = fmt.Sprintf("%040x", pr.Number)
 		}
 		run := shipping.Applies[holder].RunID
-		shipping.Shipped[int(number)] = run
-		numbers, merges, merged, shippedBy = append(numbers, number), append(merges, merge), append(merged, mergedAt), append(shippedBy, run)
+		shipping.Shipped[int(pr.Number)] = run
+		numbers, merges, merged, shippedBy = append(numbers, pr.Number), append(merges, merge), append(merged, pr.MergedAt), append(shippedBy, run)
 	}
-	if err := prs.Err(); err != nil {
-		return Shipping{}, fmt.Errorf("read the pull requests of %s: %w", repo, err)
-	}
-	if _, err := pool.Exec(ctx, `
-		with shipped as (
-			select * from unnest($2::int[], $3::text[], $4::timestamptz[], $5::bigint[]) with ordinality as pr(number, merge, merged, run, i)
-		), attributed as (
-			insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
-			select lower($1), shipped.number, shipped.merge, d.id
-			from shipped join deploys d on d.source = 'delivery_run' and d.run_id = shipped.run
-			returning number
-		)
-		select delivery_change_log('pull_request', null::text, $1::text, shipped.number::text, shipped.merged, shipped.merged)
-		from attributed join shipped on shipped.number = attributed.number
-		order by shipped.i`,
-		repo, numbers, merges, merged, shippedBy); err != nil {
+	if err := deliverystore.AttributeLinearPullRequests(ctx, pool, repo, numbers, merges, merged, shippedBy); err != nil {
 		return Shipping{}, fmt.Errorf("attribute the pull requests of %s: %w", repo, err)
 	}
 	return shipping, nil

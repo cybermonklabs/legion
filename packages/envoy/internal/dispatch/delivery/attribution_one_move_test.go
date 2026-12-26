@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -26,7 +30,7 @@ func TestAFirstHeadWriteDuringAWalkStopsItsMoveOfTheRowWithNoHeadRow(t *testing.
 	m.link(m.issues.own, cited)
 
 	attributor := NewAttributor()
-	pause := &pauseAfterQuery{sql: attributor.batchQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	pause := &pauseAfterQuery{sql: deliverystore.AttributionBatchStatement.SQL(), paused: make(chan struct{}), release: make(chan struct{})}
 	traced := storetest.Traced(t, m.pool, pause, nil)
 	walked := make(chan error, 1)
 	go func() {
@@ -204,10 +208,10 @@ func TestAnIncompleteFirstHeadWriteKeepsTheSourceThatNamedTheIssue(t *testing.T)
 		name   string
 		number int
 		moved  bool
-		source attributionSource
+		source deliverydata.AttributionSource
 	}{
-		{"a row the walk credited", 2321, true, sourceGitHubIssueLink},
-		{"control: a row a release before credited", 2322, false, sourceNone},
+		{"a row the walk credited", 2321, true, deliverydata.AttributionSourceGitHubIssueLink},
+		{"control: a row a release before credited", 2322, false, deliverydata.AttributionSourceNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -259,13 +263,13 @@ func TestAProjectsDefaultRepositoryMovesAMergedPullRequestWithItsEvents(t *testi
 	defaultRepository("acme/elsewhere")
 	m.pass()
 	m.credited(number, "the default repository moved", "")
-	m.moved("the default repository moved", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
+	m.moved("the default repository moved", number, m.issues.own, "", deliverydata.AttributionSourceNone, map[string]int{m.issues.own: 2})
 	m.pass()
-	m.moved("a pass that changes nothing", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 2})
+	m.moved("a pass that changes nothing", number, m.issues.own, "", deliverydata.AttributionSourceNone, map[string]int{m.issues.own: 2})
 	defaultRepository("acme/gadgets")
 	m.pass()
 	m.credited(number, "the default repository back", m.issues.own)
-	m.moved("the default repository back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 3})
+	m.moved("the default repository back", number, "", m.issues.own, deliverydata.AttributionSourceBranch, map[string]int{m.issues.own: 3})
 }
 
 func TestAnIssueCreatedLaterCreditsAMergedPullRequestWithOneEvent(t *testing.T) {
@@ -303,13 +307,13 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 	}
 
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
-	if err := ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
+	if err := deliverystore.ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
 		t.Fatalf("mark #%d's inputs stale under %s: %v", number, renamed, err)
 	}
 	edited := time.Now()
 	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
 		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "merged", IssueKey: &m.issues.own, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+		State: "merged", IssueKey: &m.issues.own, AttributionSource: string(deliverydata.AttributionSourceTitleBody), AttributionComplete: true,
 		AttributionReason: `the body's trailer "Dispatch: ` + m.issues.own + `"`, URL: firstSourceURL(number),
 		EventAt: &edited, CheckedAt: &edited,
 	}); err != nil {
@@ -339,7 +343,7 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 	}
 
 	pull.body, pull.updated = "Dispatch: "+m.issues.bystander, "2026-11-28T14:30:00Z"
-	if err := ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
+	if err := deliverystore.ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
 		t.Fatalf("mark #%d's inputs stale under %s again: %v", number, renamed, err)
 	}
 	reedited := time.Now()
@@ -404,7 +408,7 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 	before := m.moves()
 
 	attributor := NewAttributor()
-	pause := &pauseAfterQuery{sql: attributor.batchQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	pause := &pauseAfterQuery{sql: deliverystore.AttributionBatchStatement.SQL(), paused: make(chan struct{}), release: make(chan struct{})}
 	traced := storetest.Traced(t, m.pool, pause, nil)
 	walked := make(chan error, 1)
 	go func() {
@@ -417,8 +421,12 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 		t.Fatalf("the walk ended before its judgement paused: %v", err)
 	}
 	written := time.Now()
-	if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, other, number, firstSourceHead(number), pull.branch, "main",
-		"merged", &written, nil, AttributionRuleVersion, nil, string(sourceNone)); err != nil {
+	if err := deliverystore.Do(m.ctx, m.pool, func(tx pgx.Tx) error {
+		return deliverystore.InsertHeadForAttribution(m.ctx, tx, deliverydata.HeadRecord{
+			Repo: other, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+			State: "merged", EventAt: &written,
+		}, AttributionRuleVersion, nil, string(deliverydata.AttributionSourceNone))
+	}); err != nil {
 		t.Fatalf("store the second head row: %v", err)
 	}
 	close(pause.release)
@@ -444,7 +452,7 @@ func TestAGoneReadAfterAnEditKeepsTheEditsIssue(t *testing.T) {
 	m.credited(number, "the merge", m.issues.bystander)
 
 	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
-	if err := ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
+	if err := deliverystore.ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
 		t.Fatalf("mark #%d's inputs stale: %v", number, err)
 	}
 	m.refresh(number)
@@ -481,7 +489,7 @@ func TestAGoneReadAfterAnEditKeepsTheEditsIssue(t *testing.T) {
 	}
 	m.pass()
 	m.credited(number, "a pass after the App was installed again and the back-off ended", "")
-	m.moved("a pass after the App was installed again and the back-off ended", number, m.issues.own, "", sourceNone,
+	m.moved("a pass after the App was installed again and the back-off ended", number, m.issues.own, "", deliverydata.AttributionSourceNone,
 		map[string]int{m.issues.bystander: 2, m.issues.own: 2})
 	if m.stale(number) {
 		t.Fatalf("after the App was installed again #%d is still marked stale", number)
@@ -560,7 +568,7 @@ func TestManyGoneRowsDoNotStarveAnOlderUnreadRow(t *testing.T) {
 	serveFirstSourcePull(t, m.fake, older, &olderPull)
 	storeFirstSourceDelivery(t, m.ctx, m.pool, older, olderPull, &m.issues.own)
 	for number := older; number < first+gone; number++ {
-		if err := ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
+		if err := deliverystore.ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
 			t.Fatalf("mark #%d's inputs stale: %v", number, err)
 		}
 	}
@@ -631,8 +639,12 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			}
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
-			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+			if err := deliverystore.Do(m.ctx, m.pool, func(tx pgx.Tx) error {
+				return deliverystore.InsertHeadForAttribution(m.ctx, tx, deliverydata.HeadRecord{
+					Repo: "Acme/Gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main",
+					State: "merged", EventAt: &stored, CheckedAt: &stored,
+				}, AttributionRuleVersion, &m.issues.bystander, string(deliverydata.AttributionSourceTitleBody))
+			}); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string
@@ -659,7 +671,7 @@ func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
 			written := time.Now()
 			if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
 				Repo: dropped, Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main", State: "merged",
-				IssueKey: writes, AttributionSource: string(sourceBranch), AttributionComplete: true,
+				IssueKey: writes, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true,
 				AttributionReason: "the head branch " + pull.branch, URL: firstSourceURL(tc.number), EventAt: &written, CheckedAt: &written,
 			}); err != nil {
 				t.Fatalf("write #%d under %s: %v", tc.number, dropped, err)
@@ -711,8 +723,12 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 			}
 			m.merge(tc.number, pull)
 			stored := time.Now().Add(-time.Hour)
-			if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", tc.number, firstSourceHead(tc.number), pull.branch, "main",
-				"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+			if err := deliverystore.Do(m.ctx, m.pool, func(tx pgx.Tx) error {
+				return deliverystore.InsertHeadForAttribution(m.ctx, tx, deliverydata.HeadRecord{
+					Repo: "Acme/Gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main",
+					State: "merged", EventAt: &stored, CheckedAt: &stored,
+				}, AttributionRuleVersion, &m.issues.bystander, string(deliverydata.AttributionSourceTitleBody))
+			}); err != nil {
 				t.Fatalf("store the legacy head row: %v", err)
 			}
 			var survivor string
@@ -753,7 +769,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 				now := time.Now()
 				written <- UpsertPullRequestHead(m.ctx, traced, m.broker, PullRequestHead{
 					Repo: dropped, Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main", State: "merged",
-					IssueKey: &writes, AttributionSource: string(sourceBranch), AttributionComplete: true,
+					IssueKey: &writes, AttributionSource: string(deliverydata.AttributionSourceBranch), AttributionComplete: true,
 					AttributionReason: "the head branch " + pull.branch, URL: firstSourceURL(tc.number), EventAt: &now, CheckedAt: &now,
 				})
 			}()

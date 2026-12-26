@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -59,7 +60,7 @@ func attributionEvents(t *testing.T, ctx context.Context, pool *store.Pool, issu
 	return found
 }
 
-func attributedHeadRow(number int, issue *string, source attributionSource) PullRequestHead {
+func attributedHeadRow(number int, issue *string, source deliverydata.AttributionSource) PullRequestHead {
 	head := PullRequestHead{
 		Repo: "acme/widgets", Number: number, HeadSHA: "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
 		HeadRef: "legion/work", BaseRef: "main", State: "open", IssueKey: issue,
@@ -67,7 +68,7 @@ func attributedHeadRow(number int, issue *string, source attributionSource) Pull
 		AttributionReason: noAttributionReason,
 		URL:               "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
 	}
-	if source == sourceBranch {
+	if source == deliverydata.AttributionSourceBranch {
 		head.AttributionReason = "the head branch " + head.HeadRef
 	} else if issue != nil {
 		head.Title = *issue + ": the work"
@@ -83,7 +84,7 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 	reached := seedHeadIssue(t, ctx, pool, 71)
 	broker := events.NewBroker()
 
-	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, &left, sourceTitleBody)); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, &left, deliverydata.AttributionSourceTitleBody)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", left, err)
 	}
 	first := attributionEvents(t, ctx, pool, left)
@@ -95,7 +96,7 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 			first[0].Actor, first[0].Notify, first[0].Seq)
 	}
 
-	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, &reached, sourceBranch)); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, &reached, deliverydata.AttributionSourceBranch)); err != nil {
 		t.Fatalf("move the head to %s: %v", reached, err)
 	}
 	moved := attributionEvents(t, ctx, pool, left)
@@ -113,8 +114,8 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 		if event.Payload.To == nil || *event.Payload.To != reached {
 			t.Errorf("the move's `to` = %v, want %s", event.Payload.To, reached)
 		}
-		if event.Payload.Source != string(sourceBranch) {
-			t.Errorf("the move's source = %q, want %q", event.Payload.Source, sourceBranch)
+		if event.Payload.Source != string(deliverydata.AttributionSourceBranch) {
+			t.Errorf("the move's source = %q, want %q", event.Payload.Source, deliverydata.AttributionSourceBranch)
 		}
 		if event.Payload.Reason != "the head branch legion/work" {
 			t.Errorf("the move's reason = %q, want the deciding head branch", event.Payload.Reason)
@@ -124,7 +125,7 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 		}
 	}
 
-	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, nil, sourceNone)); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(170, nil, deliverydata.AttributionSourceNone)); err != nil {
 		t.Fatalf("uncredit the head: %v", err)
 	}
 	uncredited := attributionEvents(t, ctx, pool, reached)
@@ -165,7 +166,7 @@ func TestAnAttributionMoveRecordsTheDecidingInput(t *testing.T) {
 			number := 1800 + i
 			head := PullRequestHead{
 				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: "topic", BaseRef: "main",
-				State: "open", IssueKey: &issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+				State: "open", IssueKey: &issues.bystander, AttributionSource: string(deliverydata.AttributionSourceTitleBody), AttributionComplete: true,
 				AttributionReason: issues.bystander + " mentioned in the title", URL: firstSourceURL(number),
 			}
 			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
@@ -198,18 +199,18 @@ func TestAnAttributionThatStaysIsRecordedNowhere(t *testing.T) {
 	issue := seedHeadIssue(t, ctx, pool, 72)
 	broker := events.NewBroker()
 
-	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(172, &issue, sourceBranch)); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, broker, attributedHeadRow(172, &issue, deliverydata.AttributionSourceBranch)); err != nil {
 		t.Fatalf("store the head attributed to %s: %v", issue, err)
 	}
 	for _, again := range []PullRequestHead{
-		attributedHeadRow(172, &issue, sourceBranch),
-		attributedHeadRow(172, &issue, sourceTitleBody),
+		attributedHeadRow(172, &issue, deliverydata.AttributionSourceBranch),
+		attributedHeadRow(172, &issue, deliverydata.AttributionSourceTitleBody),
 	} {
 		if err := UpsertPullRequestHead(ctx, pool, broker, again); err != nil {
 			t.Fatalf("write the head again: %v", err)
 		}
 	}
-	incomplete := attributedHeadRow(172, nil, sourceNone)
+	incomplete := attributedHeadRow(172, nil, deliverydata.AttributionSourceNone)
 	incomplete.AttributionComplete = false
 	if err := UpsertPullRequestHead(ctx, pool, broker, incomplete); err != nil {
 		t.Fatalf("write the head from an incomplete read: %v", err)
@@ -229,7 +230,7 @@ func TestTheMergedArmTakesARowAnOlderRuleCredited(t *testing.T) {
 	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	read := time.Now().Add(-time.Hour)
 	merged := func(number int) PullRequestHead {
-		head := attributedHeadRow(number, &parent, sourceTitleBody)
+		head := attributedHeadRow(number, &parent, deliverydata.AttributionSourceTitleBody)
 		head.State, head.EventAt, head.CheckedAt = "merged", &eventAt, &read
 		return head
 	}
@@ -268,14 +269,14 @@ func TestOnePassOffersBoundedlyManyRowsARaisedRuleBroughtBack(t *testing.T) {
 	eventAt := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	read := time.Now().Add(-time.Hour)
 	for number := 300; number < 300+RejudgedHeadsPerPass+10; number++ {
-		head := attributedHeadRow(number, &issue, sourceTitleBody)
+		head := attributedHeadRow(number, &issue, deliverydata.AttributionSourceTitleBody)
 		head.State, head.EventAt, head.CheckedAt = "merged", &eventAt, &read
 		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 			t.Fatalf("store the merged head #%d: %v", number, err)
 		}
 		stampLegacyAttributionRule(t, ctx, pool, "acme/widgets", number)
 	}
-	open := attributedHeadRow(400, &issue, sourceTitleBody)
+	open := attributedHeadRow(400, &issue, deliverydata.AttributionSourceTitleBody)
 	open.State, open.EventAt = "open", &eventAt
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
 		t.Fatalf("store the open head: %v", err)

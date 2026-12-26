@@ -43,17 +43,22 @@ func sampleBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch,
 	return &sampledBatch{ctx: ctx, census: census, tx: tx, end: end, items: batch.QueuedQueries}
 }
 
+func sampleDeclaredBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch, tx pgx.Tx, end func(error) error, declarations []statementDeclaration) pgx.BatchResults {
+	return &sampledBatch{ctx: ctx, census: census, tx: tx, end: end, items: batch.QueuedQueries, declarations: declarations}
+}
+
 type sampledBatch struct {
-	ctx     context.Context
-	census  *txrecord.Census
-	tx      pgx.Tx
-	end     func(error) error
-	items   []*pgx.QueuedQuery
-	next    int
-	pending pgx.Rows
-	err     error
-	failed  bool
-	closed  bool
+	ctx          context.Context
+	census       *txrecord.Census
+	tx           pgx.Tx
+	end          func(error) error
+	items        []*pgx.QueuedQuery
+	next         int
+	pending      pgx.Rows
+	err          error
+	failed       bool
+	closed       bool
+	declarations []statementDeclaration
 }
 
 func (b *sampledBatch) answer(err error) {
@@ -100,11 +105,19 @@ func (b *sampledBatch) take() (int, error) {
 	return b.next - 1, nil
 }
 
+func (b *sampledBatch) statement(i int) RanStatement {
+	statement := RanStatement{SQL: b.items[i].SQL, Class: ClassOf(b.items[i].SQL)}
+	if b.declarations != nil && b.declarations[i].declared {
+		statement.Name = b.declarations[i].statement.name
+	}
+	return statement
+}
+
 func (b *sampledBatch) observe(i int) *statementObservation {
 	if strings.HasPrefix(b.items[i].SQL, conflictComment) {
 		return nil
 	}
-	return observeStatement(b.census, b.ctx, b.tx, RanStatement{SQL: b.items[i].SQL})
+	return observeStatement(b.census, b.ctx, b.tx, b.statement(i))
 }
 
 func (b *sampledBatch) exec(i int) (pgconn.CommandTag, error) {
@@ -164,8 +177,8 @@ func (b *sampledBatch) Close() error {
 		_, _ = b.exec(b.next - 1)
 	}
 	if b.failed {
-		for _, item := range b.items[b.next:] {
-			recordUnobserved(b.census, RanStatement{SQL: item.SQL}, txrecord.UnobservedFailed)
+		for i := b.next; i < len(b.items); i++ {
+			recordUnobserved(b.census, b.statement(i), txrecord.UnobservedFailed)
 		}
 	}
 	b.closed = true

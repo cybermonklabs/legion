@@ -4,6 +4,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -99,7 +100,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 				linkPull(t, ctx, pool, "LINK-2", parkedLinkURL)
 			}
 			if order != "park locks first" {
-				pause := &pauseAfterQuery{sql: unparkLinkedRead, paused: make(chan struct{}), release: make(chan struct{})}
+				pause := &pauseAfterQuery{sql: deliverystore.UnparkLinkedReadStatement.SQL(), paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				defer release()
 				writer := storetest.Traced(t, pool, pause, nil)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -279,7 +280,7 @@ func TestAnAcceptedDeployReplaysItsMissingJobs(t *testing.T) {
 	recovered.Store(true)
 	r := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	r.runOnce(ctx)
-	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 900)
+	jobs, err := deliverystore.ListRunJobs(ctx, pool, "acme/widgets", 900)
 	if err != nil || len(jobs) != 1 || jobs[0].Name != "widgets-release / widgets-release" {
 		t.Fatalf("jobs after replay = %+v, %v; want the stored production job", jobs, err)
 	}

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,7 +20,7 @@ type waitingRun struct {
 	branch              string
 	head, started, done time.Time
 	created             *time.Time
-	result              DeliveryJobConclusion
+	result              deliverydata.DeliveryJobConclusion
 	jobName             string
 	stoodDown           bool
 	withoutStepData     bool
@@ -50,14 +52,14 @@ func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 	day := func(d, h int) time.Time { return time.Date(2024, 3, d, h, 0, 0, 0, time.UTC) }
 
 	runs := []waitingRun{
-		{id: 300, branch: "main", head: day(1, 0).Add(-20 * time.Minute), started: day(1, 0), done: day(1, 1), result: DeliveryJobConclusionSuccess},
-		{id: 301, branch: "main", head: day(2, 11), created: new(day(3, 0)), started: day(3, 0), done: day(3, 1), result: DeliveryJobConclusionSuccess},
-		{id: 302, branch: "feature/x", head: day(5, 0), created: new(day(5, 0)), started: day(5, 0), done: day(5, 1), result: DeliveryJobConclusionSuccess},
-		{id: 303, branch: "main", head: day(6, 0).Add(-30 * time.Minute), created: new(day(6, 0)), started: day(6, 0), done: day(11, 0), result: DeliveryJobConclusionSuccess},
-		{id: 304, branch: "main", head: day(8, 0), created: new(day(8, 0)), started: day(8, 0), done: day(8, 1), result: DeliveryJobConclusionFailure},
-		{id: 305, branch: "main", head: day(8, 12), created: new(day(8, 12)), started: day(8, 12), done: day(8, 13), result: DeliveryJobConclusionCancelled},
-		{id: 306, branch: "main", head: day(9, 0).Add(-10 * time.Minute), created: new(day(9, 0)), started: day(9, 2), done: day(12, 0), result: DeliveryJobConclusionSuccess},
-		{id: 307, branch: "main", head: day(9, 3), created: new(day(9, 3)), started: day(9, 3), done: day(9, 4), result: DeliveryJobConclusionSuccess, stoodDown: true},
+		{id: 300, branch: "main", head: day(1, 0).Add(-20 * time.Minute), started: day(1, 0), done: day(1, 1), result: deliverydata.DeliveryJobConclusionSuccess},
+		{id: 301, branch: "main", head: day(2, 11), created: new(day(3, 0)), started: day(3, 0), done: day(3, 1), result: deliverydata.DeliveryJobConclusionSuccess},
+		{id: 302, branch: "feature/x", head: day(5, 0), created: new(day(5, 0)), started: day(5, 0), done: day(5, 1), result: deliverydata.DeliveryJobConclusionSuccess},
+		{id: 303, branch: "main", head: day(6, 0).Add(-30 * time.Minute), created: new(day(6, 0)), started: day(6, 0), done: day(11, 0), result: deliverydata.DeliveryJobConclusionSuccess},
+		{id: 304, branch: "main", head: day(8, 0), created: new(day(8, 0)), started: day(8, 0), done: day(8, 1), result: deliverydata.DeliveryJobConclusionFailure},
+		{id: 305, branch: "main", head: day(8, 12), created: new(day(8, 12)), started: day(8, 12), done: day(8, 13), result: deliverydata.DeliveryJobConclusionCancelled},
+		{id: 306, branch: "main", head: day(9, 0).Add(-10 * time.Minute), created: new(day(9, 0)), started: day(9, 2), done: day(12, 0), result: deliverydata.DeliveryJobConclusionSuccess},
+		{id: 307, branch: "main", head: day(9, 3), created: new(day(9, 3)), started: day(9, 3), done: day(9, 4), result: deliverydata.DeliveryJobConclusionSuccess, stoodDown: true},
 	}
 	prs := []waitingPR{
 		{waitingRepo, 401, time.Date(2024, 2, 28, 0, 0, 0, 0, time.UTC)},
@@ -72,7 +74,7 @@ func TestTheWaitingSQLAgreesWithTheShippingRule(t *testing.T) {
 		{"acme/other", 408, day(7, 0)},
 	}
 	seedWaitingHistory(t, ctx, pool, runs, prs)
-	sqlSet, goSet := waitingSets(t, ctx, pool, at, Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)})
+	sqlSet, goSet := waitingSets(t, ctx, pool, at, deliverydata.Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)})
 	if !maps.Equal(sqlSet, goSet) {
 		t.Fatalf("waiting at %s:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (the stored deploys):        %s",
 			at.Format(time.RFC3339), describeWaiting(sqlSet), describeWaiting(goSet))
@@ -94,7 +96,7 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(
 	day := func(d int) time.Time { return time.Date(2024, 4, d, 0, 0, 0, 0, time.UTC) }
 	for _, test := range []struct {
 		name       string
-		production Production
+		production deliverydata.Production
 		runs       []waitingRun
 		prs        []waitingPR
 		at         time.Time
@@ -102,10 +104,10 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(
 	}{
 		{
 			name:       "both production job names",
-			production: Production{JobNames: []string{waitingJob, renamedWaitingJob}, ApplyStep: new(waitingStep)},
+			production: deliverydata.Production{JobNames: []string{waitingJob, renamedWaitingJob}, ApplyStep: new(waitingStep)},
 			runs: []waitingRun{
-				{id: 401, branch: "main", head: day(1).Add(-time.Hour), created: new(day(1)), started: day(1), done: day(1).Add(time.Hour), result: DeliveryJobConclusionSuccess},
-				{id: 402, branch: "main", head: day(2).Add(-time.Hour), created: new(day(2)), started: day(2), done: day(2).Add(time.Hour), result: DeliveryJobConclusionSuccess, jobName: renamedWaitingJob},
+				{id: 401, branch: "main", head: day(1).Add(-time.Hour), created: new(day(1)), started: day(1), done: day(1).Add(time.Hour), result: deliverydata.DeliveryJobConclusionSuccess},
+				{id: 402, branch: "main", head: day(2).Add(-time.Hour), created: new(day(2)), started: day(2), done: day(2).Add(time.Hour), result: deliverydata.DeliveryJobConclusionSuccess, jobName: renamedWaitingJob},
 			},
 			prs: []waitingPR{
 				{waitingRepo, 701, day(1).Add(-time.Hour)},
@@ -116,9 +118,9 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(
 		},
 		{
 			name:       "listed job without apply step data",
-			production: Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)},
+			production: deliverydata.Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)},
 			runs: []waitingRun{
-				{id: 403, branch: "main", head: day(1).Add(-time.Hour), created: new(day(1)), started: day(1), done: day(1).Add(time.Hour), result: DeliveryJobConclusionSuccess, withoutStepData: true},
+				{id: 403, branch: "main", head: day(1).Add(-time.Hour), created: new(day(1)), started: day(1), done: day(1).Add(time.Hour), result: deliverydata.DeliveryJobConclusionSuccess, withoutStepData: true},
 			},
 			prs:  []waitingPR{{waitingRepo, 703, day(1).Add(-time.Hour)}},
 			at:   day(4),
@@ -126,10 +128,10 @@ func TestTheWaitingSQLAgreesWithTheShippingRuleForProductionJobNamesAndStepData(
 		},
 		{
 			name:       "later listed job applied",
-			production: Production{JobNames: []string{renamedWaitingJob, waitingJob}, ApplyStep: new(waitingStep)},
+			production: deliverydata.Production{JobNames: []string{renamedWaitingJob, waitingJob}, ApplyStep: new(waitingStep)},
 			runs: []waitingRun{{
 				id: 404, branch: "main", head: day(1).Add(-time.Hour), created: new(day(1)), started: day(1),
-				done: day(1).Add(3 * time.Hour), result: DeliveryJobConclusionSuccess,
+				done: day(1).Add(3 * time.Hour), result: deliverydata.DeliveryJobConclusionSuccess,
 				jobs: []waitingRunJob{
 					{name: renamedWaitingJob, done: day(1).Add(time.Hour), stoodDown: true},
 					{name: waitingJob, done: day(1).Add(2 * time.Hour)},
@@ -184,15 +186,15 @@ func checkWaitingOverAMergeQueueHistory(t *testing.T, ctx context.Context, pool 
 		run := waitingRun{
 			id: int64(500 + i), branch: "main", head: created.Add(-minutes(0, 60)),
 			created: new(created), started: created.Add(time.Duration(random.IntN(30)) * time.Second),
-			result: DeliveryJobConclusionSuccess,
+			result: deliverydata.DeliveryJobConclusionSuccess,
 		}
 		switch random.IntN(10) {
 		case 0:
 			run.branch = "feature/x"
 		case 1:
-			run.result = DeliveryJobConclusionFailure
+			run.result = deliverydata.DeliveryJobConclusionFailure
 		case 2:
-			run.result = DeliveryJobConclusionCancelled
+			run.result = deliverydata.DeliveryJobConclusionCancelled
 		case 3:
 			run.started = created.Add(minutes(14, 54))
 		case 4:
@@ -219,7 +221,7 @@ func checkWaitingOverAMergeQueueHistory(t *testing.T, ctx context.Context, pool 
 	}
 	at := base.Add(minutes(24*60, 14*24*60))
 	seedWaitingHistory(t, ctx, pool, runs, prs)
-	sqlSet, goSet := waitingSets(t, ctx, pool, at, Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)})
+	sqlSet, goSet := waitingSets(t, ctx, pool, at, deliverydata.Production{JobNames: []string{waitingJob}, ApplyStep: new(waitingStep)})
 	if !maps.Equal(sqlSet, goSet) {
 		t.Errorf("seed %d, waiting at %s:\n  SQL (ListPullRequestsWaitingAt): %s\n  Go (the stored deploys):        %s",
 			seed, at.Format(time.RFC3339), describeWaiting(sqlSet), describeWaiting(goSet))
@@ -235,8 +237,8 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 	}
 	for _, run := range runs {
 		started, done := run.started, run.done
-		if err := UpsertRun(ctx, pool, DeliveryRun{
-			Repo: waitingRepo, RunID: run.id, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", run.id),
+		if err := UpsertRun(ctx, pool, deliverydata.DeliveryRun{
+			Repo: waitingRepo, RunID: run.id, Kind: deliverydata.DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", run.id),
 			HeadCommitAt: run.head, StartedAt: started, CreatedAt: run.created, CompletedAt: &done,
 			URL:        fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", run.id),
 			HeadBranch: new(run.branch), Event: new("push"),
@@ -249,7 +251,7 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 				name: run.jobName, done: run.done, stoodDown: run.stoodDown, withoutStepData: run.withoutStepData,
 			}}
 		}
-		rows := make([]DeliveryRunJob, 0, len(jobs))
+		rows := make([]deliverydata.DeliveryRunJob, 0, len(jobs))
 		for _, job := range jobs {
 			name := job.name
 			if name == "" {
@@ -259,15 +261,15 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 			if done.IsZero() {
 				done = run.done
 			}
-			conclusion := new(DeliveryJobConclusionSuccess)
+			conclusion := new(deliverydata.DeliveryJobConclusionSuccess)
 			if job.stoodDown {
-				conclusion = new(DeliveryJobConclusionSkipped)
+				conclusion = new(deliverydata.DeliveryJobConclusionSkipped)
 			}
 			applyStep, applyStepConclusion := new(waitingStep), conclusion
 			if job.withoutStepData {
 				applyStep, applyStepConclusion = nil, nil
 			}
-			rows = append(rows, DeliveryRunJob{
+			rows = append(rows, deliverydata.DeliveryRunJob{
 				Repo: waitingRepo, RunID: run.id, Name: name, StartedAt: &started, CompletedAt: &done,
 				Conclusion: new(run.result), ApplyStep: applyStep, ApplyStepConclusion: applyStepConclusion,
 			})
@@ -279,7 +281,7 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 	for _, pr := range prs {
 		merged := pr.merged
 		created := merged.Add(-time.Hour)
-		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		if err := UpsertPullRequest(ctx, pool, deliverydata.DeliveryPullRequest{
 			Repo: pr.repo, Number: pr.number, Title: "feat: a widget", URL: fmt.Sprintf("https://github.com/%s/pull/%d", pr.repo, pr.number),
 			Author: "octocat", CreatedAt: &created, MergedAt: &merged,
 		}); err != nil {
@@ -288,10 +290,10 @@ func seedWaitingHistory(t *testing.T, ctx context.Context, pool *store.Pool, run
 	}
 }
 
-func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Time, production Production) (sqlSet, goSet map[int]string) {
+func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Time, production deliverydata.Production) (sqlSet, goSet map[int]string) {
 	t.Helper()
 	attributeLinearHistory(t, ctx, pool, waitingRepo, production)
-	waiting, err := ListPullRequestsWaitingAt(ctx, pool, waitingRepo, at)
+	waiting, err := deliverystore.ListPullRequestsWaitingAt(ctx, pool, waitingRepo, at)
 	if err != nil {
 		t.Fatalf("ListPullRequestsWaitingAt: %v", err)
 	}
@@ -301,34 +303,34 @@ func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Ti
 	}
 
 	epoch := time.Unix(0, 0)
-	stored, err := ListPullRequestsInWindow(ctx, pool, epoch, at)
+	stored, err := deliverystore.ListPullRequestsInWindow(ctx, pool, epoch, at)
 	if err != nil {
 		t.Fatalf("ListPullRequestsInWindow: %v", err)
 	}
-	deployRuns, err := listRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch)
+	deployRuns, err := deliverystore.ListRuns(ctx, pool, waitingRepo, deliverydata.DeliveryRunKindDeploy, "main", epoch)
 	if err != nil {
 		t.Fatalf("listRuns: %v", err)
 	}
 	ids := runIDsOf(deployRuns)
-	every, err := listEveryRunJobForRuns(ctx, pool, waitingRepo, ids)
+	every, err := deliverystore.ListEveryRunJobForRuns(ctx, pool, waitingRepo, ids)
 	if err != nil {
 		t.Fatalf("listEveryRunJobForRuns: %v", err)
 	}
-	judged, err := ListRunJobsForRuns(ctx, pool, waitingRepo, ids, production.JudgedJobNames())
+	judged, err := deliverystore.ListRunJobsForRuns(ctx, pool, waitingRepo, ids, production.JudgedJobNames())
 	if err != nil {
 		t.Fatalf("ListRunJobsForRuns: %v", err)
 	}
-	applies := ProductionApplies(deployRuns, every, production).Applies
-	if fromJudged := ProductionApplies(deployRuns, judged, production).Applies; !slices.Equal(fromJudged, applies) {
+	applies := deliverydata.ProductionApplies(deployRuns, every, production).Applies
+	if fromJudged := deliverydata.ProductionApplies(deployRuns, judged, production).Applies; !slices.Equal(fromJudged, applies) {
 		t.Fatalf("the deploys judged from the production jobs alone = %+v, want those judged from every job, %+v", fromJudged, applies)
 	}
-	deployedRepos, err := ReadDeployedRepositories(ctx, pool)
+	deployedRepos, err := deliverystore.ReadDeployedRepositories(ctx, pool)
 	if err != nil {
 		t.Fatalf("ReadDeployedRepositories: %v", err)
 	}
 	goSet = map[int]string{}
 	for _, pr := range stored {
-		if ComputeDeployedStatus(pr, waitingRepo, deployedRepos) == DeployedStatusNotTracked {
+		if deliverydata.ComputeDeployedStatus(pr, waitingRepo, deployedRepos) == deliverydata.DeployedStatusNotTracked {
 			continue
 		}
 		deploy := pr.Deploy
@@ -347,7 +349,7 @@ func shipment(run *int64, at *time.Time) string {
 	return fmt.Sprintf("run %d at %s", *run, at.UTC().Format(time.RFC3339))
 }
 
-func shipmentOf(deploy *PullRequestDeploy) string {
+func shipmentOf(deploy *deliverydata.PullRequestDeploy) string {
 	if deploy == nil {
 		return shipment(nil, nil)
 	}

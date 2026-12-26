@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverydata"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -54,7 +55,7 @@ func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 }
 
 type pipelinePopulation struct {
-	checks, deploys delivery.RunsWithJobs
+	checks, deploys deliverydata.RunsWithJobs
 	leadTimes       deliveryPopulation
 }
 
@@ -114,7 +115,7 @@ func optionalDeployJobTiming(timings map[measures.DeployJobCardID]measures.Deplo
 
 func (p pipelinePopulation) narrowedTo(settings delivery.DeliverySettings, at time.Time) pipelinePopulation {
 	start := measures.WindowStart(at)
-	startedInShownDays := func(run delivery.DeliveryRun) bool { return !run.StartedAt.Before(start) }
+	startedInShownDays := func(run deliverydata.DeliveryRun) bool { return !run.StartedAt.Before(start) }
 	narrowed := pipelinePopulation{leadTimes: p.leadTimes.narrowedTo(settings, start)}
 	narrowed.checks.Runs, narrowed.checks.Jobs = runsWhere(p.checks.Runs, p.checks.Jobs, startedInShownDays)
 	narrowed.deploys.Runs, narrowed.deploys.Jobs = runsWhere(p.deploys.Runs, p.deploys.Jobs, startedInShownDays)

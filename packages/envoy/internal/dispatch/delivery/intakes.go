@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -54,6 +55,9 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 }
 
 func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
+	if (github != nil || connect != nil && pool != nil) && tuning.checkDebt == nil {
+		return nil, deliverystore.ErrCheckDebtNotConfigured
+	}
 	if github == nil {
 		if connect == nil || pool == nil {
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
@@ -93,7 +97,7 @@ func startRecordWatchOnly(ctx context.Context, tuning *intakeTuning, connect fun
 	}
 	tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle; the CI record watch runs alone")
 	watch := &watchOnlyRecords{
-		watch:  &recordWatch{nats: client, pool: pool, markAll: true, tuning: tuning},
+		watch:  &recordWatch{nats: client, pool: pool, debt: tuning.checkDebt, markAll: true, tuning: tuning},
 		leases: leases.events, holder: uuid.New(), throttle: &bindThrottle{},
 	}
 	var running sync.WaitGroup

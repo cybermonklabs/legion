@@ -10,9 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverystore"
 )
 
 type intakeTuning struct {
+	checkDebt               deliverystore.CheckDebt
 	messageTimeout          time.Duration
 	maxAckPending           int
 	ackLanding              time.Duration
@@ -67,6 +69,11 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // IntakeOption sets a part of an intake's tuning a caller outside this package may set:
 // StartIntakes and NewHeldDurable take them.
 type IntakeOption func(*intakeTuning)
+
+// WithCheckDebt supplies the checks-owned writer required by active delivery intakes.
+func WithCheckDebt(debt deliverystore.CheckDebt) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.checkDebt = debt }
+}
 
 // WithTakeDeadline ends each try to take the durable, the hold's read and take and the step
 // before a take-over, at deadline in place of production's bounds from the try's start
