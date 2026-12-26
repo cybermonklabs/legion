@@ -241,12 +241,13 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	want := api.WaveReleaseResponse{
 		Released: []string{child}, Started: []string{},
-		Held: []api.HeldChild{{Issue: child, BlockedBy: []string{blocked}}},
+		Held: []api.HeldChild{{Issue: child, BlockedBy: []string{}}},
 	}
 	if !reflect.DeepEqual(released, want) {
 		state, body = settled(t, d, "answer its own state", func(api.State) bool { return true })
-		t.Fatalf("release_children answered %s; want %s held on %s and nothing started. The daemon's own state names that "+
-			"same wait at the same moment, admission.blocked = %v\nstate %s", answer, child, blocked, state.Admission.Blocked, body)
+		t.Fatalf("release_children answered %s; want %s held with no blocker named and nothing started: the daemon keeps Dispatch's eligible "+
+			"answer, not a copy of the blocker keys (R68). Its own state names the same wait at the same moment, admission.blocked = %v\nstate %s",
+			answer, child, state.Admission.Blocked, body)
 	}
 
 	stalled := createBlockersIssue(t, baseURL, cfg.Project, "Parked schema cleanup", free, []string{blocked})
