@@ -1259,8 +1259,17 @@ With `--requests`, the tool joins each fresh row to its worker's request log. Th
 Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json --driver <historical checkout>/packages/dispatch/e2e/tools/browser-job.sh` replays recorded changes against the old browser lane.
 Keep the historical driver in a separate checkout so the replay cannot change that driver.
-BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.
-From the historical checkout, `bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` collects JavaScript and Go coverage of each row, one build Job per shard. `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
+To measure JavaScript and Go coverage of the historical browser suite, run the current launcher with the commit to measure.
+`bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` submits one build Job per shard, and `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
+Both use the operator's kubeconfig and the same environment:
+
+- `BS_MANAGER_CONTEXT` is the context that can submit Jobs in `BS_NAMESPACE`.
+- `BS_WORKER_CONTEXTS` is a JSON object keyed by the names MultiKueue reports in `.status.clusterName`, such as `{"example-worker":"example-worker-context"}`. Those contexts read worker pods and logs in the same namespace.
+- `BS_STORAGE_CLASS` is the work volume's storage class, `BS_RUNTIME_CLASS` is the sandbox runtime class, and `BS_NODE_SELECTOR` is a JSON object of node labels. Pass `{}` to select no node labels.
+- `BS_JOB_OWNER`, `BS_JOB_PROJECT`, and `BS_LABEL_DOMAIN` supply the build farm's accounting labels and label domain.
+- Set `BS_DRY_RUN=1` to check admission without creating Jobs. The manager must set `spec.managedBy` to `kueue.x-k8s.io/multikueue`.
+- If worker logs also go to Google Cloud Logging, set `BS_LOG_PROJECT` to enable that fallback with the operator's existing logging access.
+
 `python3 e2e/tools/browser-cover/replay.py <coverage dir> e2e/tools/replay/rows.tsv e2e/tools/replay/changes.json <out dir> e2e/tools/replay/defects.json` then finds, for each recorded change, the spec files its paths reach, and the rows and row-seconds those specs hold.
 
 ## Module-loading timing evidence
