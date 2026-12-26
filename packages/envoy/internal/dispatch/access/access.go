@@ -28,10 +28,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ErrUnresolvedActor is Resolve's refusal of an actor that carries no credential: one a write
@@ -494,12 +496,10 @@ func sessionContentFunctionBody() string {
 		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
 }
 
-// roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
-// key a Legion role's name, legion-<token>-…, gives, its token of lower-case letters and digits
-// upper-cased when that is a project key, and null for every other name. translate upper-cases the
-// token the same in every locale, as strings.ToUpper does the ASCII a token holds.
+var roleProjectPattern = `^legion-(` + strings.ToLower(text.ProjectKeyShape) + `)-.`
+
 func roleProjectSQL(roleExpr string) string {
-	return `translate(substring((` + roleExpr + `) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
+	return `translate(substring((` + roleExpr + `) from '` + roleProjectPattern + `'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }
 
 // RoleProjectClause passes the project key keyExpr gives - the project a Legion role's name works

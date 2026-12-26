@@ -4,6 +4,7 @@ body: |-
   carries an info string no longer closes a block, and a heading inside the block is not read as a
   section. The load test's `cluster.sh` takes an issue key and a project key only as Dispatch writes
   them, so it refuses `CORE-0`, `INFRA-007` and a project key longer than ten characters.
+  Role visibility SQL derives its lowercase project segment from the shared project-key rule.
   Issue-tree reads, including `view=plan`, include each node's display tree and known prose attribute
   trees only with `Dispatch-Trees: 1`, using one indexed document revision for block text and
   rendering context.
@@ -14,6 +15,8 @@ body: |-
   Current reference reads retain their container context while a rebuild is pending.
   Document-owned reasoning branches resume their emitted cursors through the same visible-owner
   rules as the forward tree walk, without exposing descendants of hidden or removed owners.
+  Document creation and upload preserve task-run start metadata without reparsing the written
+  Markdown after the write returns its tree, including legacy predecessors and queued versions.
 time: 2026-12-25T14:00:00Z
 custom:
   Issue: INFRA-7366

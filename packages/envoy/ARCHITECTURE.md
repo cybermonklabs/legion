@@ -64,6 +64,10 @@ The three share one module, which pins their dependency versions, and one image;
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   A timer stays only to check liveness at constant cost, never to rescan or rebuild what a change source can name.
 
+- A document write hands its parsed tree and prepared task-run metadata to version recording in the same document-serialized transaction.
+  Legacy predecessor discovery finishes before that handoff; recording parses neither the new text nor its history.
+  A known-empty pending task map breaks continuity, while absent metadata may require the bounded stored-history lookup.
+
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
   A deferred index is retryable; an address the graph cannot project is not pending work, so it cannot keep the whole issue read waiting for an index that will never place it.
   Current reference reads keep serving their retained indexed blocks during a rebuild, so their container reads do not require the issue-tree read's non-null revision marker.
