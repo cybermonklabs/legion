@@ -56,6 +56,7 @@ import {
   seedSessionGroupsFixture,
   TIMELINE_FIXTURE_QUERY,
 } from "./delivery-seed";
+import { CONTROL_HEIGHT } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -4160,17 +4161,37 @@ test("Enter on a value of the shared multi-select keeps the option the list mark
       await page.keyboard.press("Enter");
       const listbox = page.getByRole("listbox", { name: list.listbox });
       await expect(listbox.getByRole("option")).toHaveCount(list.options);
-      for (let step = 0; step < 6; step += 1) {
+      const rowHeight = await page.evaluate(
+        ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+        CONTROL_HEIGHT
+      );
+      expect(
+        await listbox
+          .getByRole("option")
+          .evaluateAll((options) => [
+            ...new Set(options.map((option) => Math.round(option.getBoundingClientRect().height))),
+          ]),
+        `${where}: its options are not each one row of the control height`
+      ).toEqual([rowHeight]);
+      let presses = 0;
+      const atTheBottom = () =>
+        activeOptionSight().then(
+          (sight) => sight.name !== "no option" && Math.abs(sight.shownBottom - sight.bottom) <= 1
+        );
+      while (presses < list.options && !(await atTheBottom())) {
         await page.keyboard.press("ArrowDown");
         await nextFrames(page);
+        presses += 1;
       }
-      await expect
-        .poll(
-          () =>
-            activeOptionSight().then((sight) => Math.abs(sight.shownBottom - sight.bottom) <= 1),
-          { message: `${where}: six ArrowDown left the active option off the bottom of its box` }
-        )
-        .toBe(true);
+      expect(
+        await atTheBottom(),
+        `${where}: ${presses} ArrowDown left the active option off the bottom of its box`
+      ).toBe(true);
+      expect(
+        presses,
+        `${where}: the active option stood at the box's bottom before any ArrowDown`
+      ).toBeGreaterThan(0);
+      expect(presses, `${where}: the box showed every option`).toBeLessThan(list.options);
       const marked = await activeOptionSight();
       const option = page.locator(`[id="${marked.id}"]`);
       const foot = listbox.locator("xpath=..").getByRole("button", { name: list.clear });

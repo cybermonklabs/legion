@@ -1,6 +1,6 @@
 import type { Locator, Page } from "@playwright/test";
 
-import { type DispatchWorkspace, expect, seedDispatchWorkspace } from "./harness";
+import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
 import type { Shot, ShotSet } from "./shot-runner";
 
 const NARROWER = [
@@ -139,6 +139,152 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
 }
 
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;
+
+const FOUNDATION_WIDTHS = [{ suffix: "", viewport: "desktop" }, ...NARROWER] as const;
+
+const referenceComment = (seeded: DispatchWorkspace) =>
+  `Waiting on dispatch://${seeded.issues.child}, dispatch://${seeded.issues.folds} and dispatch://${seeded.issues.rotate}.`;
+
+async function seedReferenceComment(seeded: DispatchWorkspace): Promise<void> {
+  const { createComment } = await dispatchApi();
+  await createComment(seeded.issues.workflow, { body: referenceComment(seeded) });
+}
+
+async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
+  const { answerAsk, createAsk } = await dispatchApi();
+  const ask = await createAsk(seeded.issues.child, {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    question: "Ship the child's fix before the freeze?",
+    urgency: "blocking",
+  });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+}
+
+function statusFilter(page: Page): Locator {
+  return page.getByRole("button", { name: /^Filter Status(?:: \d+ picked)?$/ });
+}
+
+async function issuesTableReady(page: Page): Promise<void> {
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+}
+
+const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) => {
+  const desktop = at.suffix === "";
+  const where = desktop
+    ? "at 1440 px"
+    : at.viewport === "phone"
+      ? "on a phone"
+      : "in a 1024 px window";
+  const id = (name: string) => (desktop ? name : `${name}-${at.suffix}`);
+  const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
+    {
+      alt: `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
+      id: id("issues-list"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+    },
+    {
+      alt: `The Issues list's Status filter open as the compact popover ${where}.`,
+      id: id("status-filter"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+      steps: async (page) => {
+        await statusFilter(page).click();
+        await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
+      },
+    },
+    {
+      alt: `An issue's page ${where}, with Details open: the status pill's rings icon and the priority line.`,
+      id: id("issue-details"),
+      ready: async (page) => {
+        await expect(page.getByRole("button", { exact: true, name: "Details" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}`,
+      steps: async (page) => {
+        const opener = page.getByRole("button", { exact: true, name: "Details" });
+        if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
+        await expect(page.getByTestId("issue-details")).toBeVisible();
+      },
+    },
+    {
+      alt: `A comment ${where} that names three issues, each reference drawn with its status's rings icon.`,
+      id: id("references"),
+      ...(desktop ? { prepare: seedReferenceComment } : {}),
+      ready: async (page) => {
+        const reference = page
+          .getByRole("list", { name: "Conversation turns" })
+          .locator("a[data-dispatch-ref]")
+          .last();
+        await expect(reference).toBeVisible();
+        await reference.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}/conversation`,
+    },
+    {
+      alt: `An answered Blocking question ${where}: the record's urgency notch says "Blocking" in sentence case.`,
+      allowEmpty: ["Margin review empty state"],
+      id: id("urgency-notch"),
+      ...(desktop ? { prepare: seedBlockingRecord } : {}),
+      ready: async (page) => {
+        const notch = page.locator("[data-ask-record] [data-ask-urgency-notch]").first();
+        await expect(notch).toBeVisible();
+        await notch.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+    },
+    {
+      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its add row.`,
+      id: id("add-priority"),
+      ready: async (page) => {
+        await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+      steps: async (page, seeded) => {
+        const { withIssuePage } = await import("@legion/dispatch-e2e/issue-page-option");
+        await withIssuePage(page.context(), "alice");
+        await page.reload();
+        await expect(page.getByTestId("issue-column")).toBeVisible();
+        await page.keyboard.press("Shift+M");
+        const add = page
+          .getByTestId("desktop-margin-shell")
+          .getByRole("button", { name: `Add a priority to ${seeded.issues.child}` });
+        await expect(add).toBeVisible();
+        await add.scrollIntoViewIfNeeded();
+      },
+    },
+  ];
+  if (!desktop) {
+    shots.push(
+      {
+        alt: `A project's Board ${where}: each column heading's status pill and the folded rails.`,
+        id: id("board"),
+        ready: async (page) => {
+          await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
+        },
+        route: "/projects/CORE/issues",
+        steps: async (page) => {
+          await page.getByRole("button", { name: "Board" }).click();
+          await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+          await expect(page.getByRole("region", { name: "Done (collapsed)" })).toBeVisible();
+        },
+      },
+      {
+        alt: `The Inbox ${where}: each row's priority and urgency.`,
+        id: id("inbox"),
+        ready: async (page) => {
+          await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+        },
+        route: "/",
+      }
+    );
+  }
+  return shots.map((shot) => ({
+    ...shot,
+    theme: "light" as const,
+    viewport: at.viewport,
+    ...("size" in at ? { size: at.size } : {}),
+  }));
+});
 
 const dispatch: ShotSet<DispatchWorkspace> = {
   set: "dispatch",
@@ -347,6 +493,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         await expect(page.getByText("worker-7.example.com", { exact: true })).toBeVisible();
       },
     },
+    ...foundationShots,
     ...narrowerShots,
     ...deliverySetupShots,
   ],

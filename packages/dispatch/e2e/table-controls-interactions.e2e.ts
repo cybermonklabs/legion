@@ -99,6 +99,7 @@ import {
   WHEEL_STILL_FRAMES,
 } from "./table-controls-real";
 import { expect, type Page, test } from "./test";
+import { asUser } from "./users";
 
 async function seedLongInbox(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
@@ -1701,6 +1702,7 @@ interface PickList {
   readonly picked: RegExp;
   readonly focusAfterPick?: Locator | null;
   readonly focusAfterEscape?: Locator;
+  readonly leave?: () => Promise<void>;
 }
 
 interface PickListSeed {
@@ -2020,6 +2022,9 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       left: ["Next week"],
       picked: laterAfter(2),
       focusAfterPick: inboxRow(page, snoozed.after),
+      leave: async () => {
+        await inboxRow(page, snoozed.bulk).getByRole("checkbox").first().uncheck();
+      },
     },
     {
       group: "Issues and Inbox",
@@ -2217,6 +2222,7 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
   // SLOW(>=2s): a seeded group of lists, each opened repeatedly at 1440x900 and 390x664.
   // If this test fails because it is brittle, delete it.
   test(`every list of options a reader picks from holds a text box that narrows it, at 1440 and 390: ${group} @webkit`, async ({
+    browser,
     page,
   }) => {
     test.setTimeout(360_000);
@@ -2224,6 +2230,10 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
     const missing: string[] = [];
     const keyed: string[] = [];
     const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(
+      await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+      "the row's own context, read with a mouse, reports a finger"
+    ).toBe(false);
     const open = async (
       list: Pick<PickList, "trigger">,
       at: string
@@ -2250,8 +2260,8 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
           if ((page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 1280) {
             expect(
               await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
-              `${at}: the list's text box is not an input of 16 px`
-            ).toBe("INPUT 16px");
+              `${at}: the list's text box under a mouse is not an input of 14 px, its own size`
+            ).toBe("INPUT 14px");
           }
           return panel.getByRole("option").filter({ hasNotText: /^\+/ });
         }
@@ -2263,10 +2273,71 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
       return undefined;
     };
 
+    const fingerPass = async (): Promise<void> => {
+      const fingerContext = await asUser(browser, "alice", {
+        hasTouch: true,
+        isMobile: true,
+        viewport: { height: 664, width: 390 },
+      });
+      try {
+        const finger = await fingerContext.newPage();
+        await finger.goto("/");
+        expect(
+          await finger.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+          "the context with a finger reports no coarse pointer"
+        ).toBe(true);
+        const fingerBox = async (trigger: Locator, at: string): Promise<void> => {
+          await trigger.click();
+          const panel = listOf(trigger);
+          await expect(panel, `${at} with a finger: the list is not drawn`).toBeVisible();
+          const box = panel.locator(TEXT_BOXES);
+          await expect(box, `${at} with a finger: the list holds no one text box`).toHaveCount(1);
+          expect(
+            await box.evaluate((node) => `${node.tagName} ${getComputedStyle(node).fontSize}`),
+            `${at} with a finger: the list's text box is not an input of 16 px`
+          ).toBe("INPUT 16px");
+          await box.focus();
+          await finger.keyboard.press("Escape");
+          await expect(trigger, `${at} with a finger: Escape left the list open`).toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+        };
+        const fingerLists = pickLists(finger, seed, 1).filter(
+          (candidate) => candidate.group === group
+        );
+        for (const list of fingerLists) {
+          const at = `${list.name} at 390x664`;
+          await list.reach?.();
+          await expect(
+            list.trigger,
+            `${at} with a finger: no control opens the list`
+          ).toBeVisible();
+          await expect
+            .poll(() => list.value(), { message: `${at} with a finger: the options never loaded` })
+            .not.toMatch(/^Loading/);
+          await fingerBox(list.trigger, at);
+          await list.leave?.();
+        }
+        if (multiPick) {
+          await navigateInApp(finger, `/issues/${seed.header}`);
+          await openIssueDetails(finger);
+          const editPriorities = finger
+            .getByTestId("issue-header")
+            .getByRole("button", { exact: true, name: "Edit priorities" });
+          await expect(editPriorities).toBeVisible();
+          await fingerBox(editPriorities, "the issue header's Edit priorities at 390x664");
+        }
+      } finally {
+        await fingerContext.close();
+      }
+    };
+
     for (const [step, size] of [
       { height: 900, width: 1440 },
       { height: 664, width: 390 },
     ].entries()) {
+      if (step === 1) await fingerPass();
       await page.setViewportSize(size);
       await page.goto("/");
       const lists = pickLists(page, seed, step).filter((candidate) => candidate.group === group);
@@ -3973,7 +4044,8 @@ test("the shared list keeps the option it marks active wholly inside its box whe
       name: "the issue header's Status",
       listbox: "Status options",
       options: 8,
-      downs: 5,
+      downs: 7,
+      fitsUnderMouse: true,
       word: "e",
       narrowed: 6,
       reach: async () => {
@@ -3986,6 +4058,7 @@ test("the shared list keeps the option it marks active wholly inside its box whe
       listbox: "Labels options",
       options: 20,
       downs: 19,
+      fitsUnderMouse: false,
       word: "1",
       narrowed: 11,
       reach: async () => {
@@ -4013,11 +4086,23 @@ test("the shared list keeps the option it marks active wholly inside its box whe
         await page.keyboard.press("ArrowDown");
         await nextFrames(page);
       }
-      await expect
-        .poll(() => listbox.evaluate((node) => node.parentElement?.scrollTop ?? 0), {
-          message: `${where}: ${list.downs} ArrowDown scrolled the list's box nothing`,
-        })
-        .toBeGreaterThan(0);
+      const box = await listbox.evaluate((node) => ({
+        client: node.parentElement?.clientHeight ?? 0,
+        content: node.parentElement?.scrollHeight ?? 0,
+        finger: matchMedia("(any-pointer: coarse)").matches,
+      }));
+      if (box.content > box.client) {
+        await expect
+          .poll(() => listbox.evaluate((node) => node.parentElement?.scrollTop ?? 0), {
+            message: `${where}: ${list.downs} ArrowDown scrolled the list's box nothing`,
+          })
+          .toBeGreaterThan(0);
+      } else {
+        expect(
+          list.fitsUnderMouse && !box.finger,
+          `${where}: the list's box shows all ${box.content} px of its content in its ${box.client} px, so ${list.downs} ArrowDown cannot take it off its top`
+        ).toBe(true);
+      }
       for (const { change, key, count } of [
         { change: `typing "${list.word}"`, key: list.word, count: list.narrowed },
         { change: "clearing the word", key: "Backspace", count: list.options },

@@ -191,10 +191,11 @@ const renderings = (
       issueStatuses.indexOf(a.original.issue.status as IssueStatus) -
       issueStatuses.indexOf(b.original.issue.status as IssueStatus),
     cell: ({ getValue }) => {
-      const label = statusLabel(getValue<IssueStatus>());
+      const status = getValue<IssueStatus>();
+      const label = statusLabel(status);
       return (
         <span className="flex min-w-0 [&>span]:min-w-0 [&>span]:max-w-full">
-          <StatusPill>
+          <StatusPill status={status}>
             <TruncatedText className="min-w-0" title={label}>
               {label}
             </TruncatedText>
