@@ -1282,6 +1282,8 @@ export function AuthGate(): ReactNode {
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   const [identityInDoubt, setIdentityInDoubt] = useState(false);
+  const shellForNow = useRef<string | undefined>(undefined);
+  shellForNow.current = shellFor;
   const whoAmIFetching = whoAmI.isFetching;
   const wasFetching = useRef(whoAmIFetching);
   useEffect(() => {
@@ -1300,10 +1302,14 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => {
-        setIdentityInDoubt(true);
-        setGitHubSnippetReader("");
-        queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+      changed: (announced) => {
+        // A tab announcing the reader already here changes nothing drawn: the shell and its words
+        // stay, and Dispatch still asks who is signed in.
+        if (announced === undefined || announced !== shellForNow.current) {
+          setIdentityInDoubt(true);
+          setGitHubSnippetReader("");
+          queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+        }
         void askSignInAgain(queryClient);
       },
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
