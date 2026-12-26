@@ -111,25 +111,28 @@ def main() -> int:
     arm("later-commit", 1, ["DIFFERS source rows.go: present and not recorded", "DIFFERS source entities.go: recorded",
                             "DIFFERS source schema.cedarschema: recorded", "DIFFERS source schema.go: recorded"], module=later)
 
-    # A copy of the resolved module, one byte longer. The cache it sits in is the one the check
-    # reads, so this is the directory the build would compile, not a lookalike beside it.
+    # A copy of the resolved module. The cache it sits in is the one the check reads, so these two
+    # arms move the directory the build would compile, not a lookalike beside it.
     where = args.gomodcache / cedar_go["module"].replace("/", os.sep)
     copied = args.work / "cedargo-changed"
-    cache = copied / "cache"
-    shutil.copytree(args.gomodcache / "cache/download", cache / "download", dirs_exist_ok=True)
+    shutil.copytree(args.gomodcache / "cache/download", copied / "cache/download", dirs_exist_ok=True)
     unpacked = copied / f"{cedar_go['module']}@{cedar_go['version']}"
     shutil.copytree(Path(f"{where}@{cedar_go['version']}"), unpacked)
-    (unpacked / "types/entity_uid.go").chmod(0o644)
-    with (unpacked / "types/entity_uid.go").open("a") as f:
-        f.write("// changed\n")
-    arm("cedar-go-changed", 1, ["DIFFERS cedar-go directory: recorded"], gomodcache=copied)
 
+    # A replacement first, while that copy still holds the recorded bytes: a directory replacement
+    # carries no checksum, and the directory it names is this one, so those are its two lines.
     replaced = args.work / "replaced-module"
     shutil.copytree(args.module, replaced)
     mod = replaced / "go.mod"
     mod.write_text(mod.read_text() + f"\nreplace {cedar_go['module']} => {unpacked}\n")
     arm("cedar-go-replaced", 1, [f"DIFFERS cedar-go: replaced by {unpacked}",
-                                 "DIFFERS cedar-go directory: recorded"], module=replaced)
+                                 "DIFFERS cedar-go checksum: recorded"], module=replaced)
+
+    # The same copy, one byte longer, resolved with no replacement: the directory alone differs.
+    (unpacked / "types/entity_uid.go").chmod(0o644)
+    with (unpacked / "types/entity_uid.go").open("a") as f:
+        f.write("// changed\n")
+    arm("cedar-go-changed", 1, ["DIFFERS cedar-go directory: recorded"], gomodcache=copied)
 
     root = args.project / ".lake/packages/perennial"
     target, original = root / generated, (root / generated).read_text()
