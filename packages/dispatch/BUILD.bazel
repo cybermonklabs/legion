@@ -767,7 +767,7 @@ _BROWSER_BUILT_RUNFILES = {
         overlay = ":e2e_spec_%s_closure" % spec_id(target["spec"]),
         tags = [
             "browser",
-            "cpu:%d" % target["workers"],
+            "cpu:%d" % (target["workers"] + (1 if target["mode"] == "real" else 0)),
             "e2e-lane:full",
             "e2e-shard:%d" % target["number"],
             "x86_64",
