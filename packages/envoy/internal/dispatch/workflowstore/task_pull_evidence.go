@@ -212,26 +212,13 @@ const taskPullEvidenceQuery = `
 		from unnest($4::text[], $5::integer[]) r(repo, number)
 		where not exists (select from known_subjects s where s.repo = r.repo and s.number = r.number)
 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
-		union all
-		select distinct lower(p.repo), p.number, null::text, null::text, false, true
-		from workflow_task_imports i
-		join workflow_task_attempts a on a.issue_key = i.issue_key and a.plan_id = i.plan_id::text
-		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
-		join pull_request_heads p on p.issue_key = i.issue_key
-		  and lower(p.repo) = lower(l.placement->>'repository') and p.head_ref = l.placement->>'place_key'
-		where i.issue_key = $1 and not l.retired and l.agent_key <> ''
-		  and p.state = 'merged' and p.attribution_complete
-		  and not exists (select from known_subjects s where s.repo = lower(p.repo) and s.number = p.number)
-		  and not exists (select from unnest($4::text[], $5::integer[]) r(repo, number)
-		                  where r.repo = lower(p.repo) and r.number = p.number)
-		  and not exists (select from workflow_task_pull_requests b where b.repo = lower(p.repo) and b.number = p.number)
 	)
 	select h.repo, h.number, case when s.bound and not proof.own then '' else h.head_sha end,
 	       coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
 	       proof.own and coalesce(r.default_branch = h.base_ref, false)
 	         and h.state = 'merged' and coalesce(h.merge_commit_sha, '') <> '',
 	       case when proof.own then h.repo else '' end,
-	       coalesce(s.original_author, ''), coalesce(s.original_branch, case when h.issue_key = $1 and h.state = 'merged' then h.head_ref end, ''),
+	       coalesce(s.original_author, ''), coalesce(s.original_branch, ''),
 	       array(select c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and proof.own and c.base_ref = h.base_ref and c.head_sha = h.head_sha
@@ -247,23 +234,72 @@ const taskPullEvidenceQuery = `
 
 func (w *TaskWorkflow) readLegacyTaskPulls(ctx context.Context, q store.Queryer) error {
 	return readTaskRows(ctx, q, w.Issue, `
-		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
-		       coalesce(r.default_branch = h.base_ref, false) and h.state = 'merged' and h.merge_commit_sha <> '',
-		       case when (`+taskPullRepositoryProof+`) is true and h.state = 'merged' then h.repo else '' end,
-		       case when h.state = 'merged' then h.head_ref else '' end,
+		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
+		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> '',
 		       array(select c.receipt_id::text from workflow_task_carried_heads c
-		             where c.issue_key = h.issue_key and c.repository = lower(h.repo) and c.pull_request = h.number
-		               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
-		               and (h.state = 'merged' or h.state = 'open' and r.default_branch = h.base_ref and c.base_sha = r.base_sha))
-		from pull_request_heads h`+taskPullRepositoryJoins+`
-		left join merge_window_repositories r on r.repo = lower(h.repo)
-		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
+		             where c.issue_key = p.issue_key and c.repository = lower(p.repo) and c.pull_request = p.number
+		               and c.base_ref = p.base_ref and c.head_sha = p.head_sha
+		               and (p.state = 'merged' or p.state = 'open' and r.default_branch = p.base_ref and c.base_sha = r.base_sha))
+		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
+		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
 		var p TaskPull
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base,
-			&p.Protected, &p.HeadRepository, &p.OriginalBranch, &p.carriedReceipts); err != nil {
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.carriedReceipts); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
 		return nil
 	})
+}
+
+// LegacyMergedPull is a recorded merge for the session and launch that held the pull before import.
+type LegacyMergedPull struct {
+	Claim      string `json:"claim"`
+	Launch     int64  `json:"launch"`
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Branch     string `json:"branch"`
+	Head       string `json:"head"`
+}
+
+// ReadLegacyMergedPulls reads the assigned pulls of the session's still-current imported implementer launches.
+func (w *TaskWorkflow) ReadLegacyMergedPulls(ctx context.Context, q store.Queryer, session string) ([]LegacyMergedPull, error) {
+	var pulls []LegacyMergedPull
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		launch := a.LatestLaunch()
+		if !a.Current || a.Definition.Role != "implementer" || launch == nil || launch.Retired ||
+			launch.Session != session || launch.Agent == "" || launch.Placement == nil {
+			continue
+		}
+		p := launch.Placement
+		if p.PullRequest <= 0 || p.Repository == "" || p.PlaceKey == "" {
+			continue
+		}
+		var imported bool
+		err := q.QueryRow(ctx, `select exists (
+			select from workflow_task_imports i where i.issue_key = $1 and i.plan_id::text = $2
+			and i.contents->'attempts' @> jsonb_build_array(jsonb_build_object(
+				'id', $3::text, 'launches', jsonb_build_array(jsonb_build_object(
+					'number', $4::bigint, 'session', $5::text, 'agent_key', $6::text, 'placement', $7::jsonb))))
+		)`,
+			w.Issue, a.PlanID, a.ID, launch.Number, session, launch.Agent, p).Scan(&imported)
+		if err != nil {
+			return nil, err
+		}
+		if !imported {
+			continue
+		}
+		pull, err := ReadTaskPullHead(ctx, q, p.Repository, p.PullRequest)
+		if err != nil {
+			return nil, err
+		}
+		if pull.Issue != w.Issue || pull.Branch != p.PlaceKey || pull.State != "merged" ||
+			!pull.AttributionComplete || pull.Ambiguous || pull.InRepository == nil || !*pull.InRepository ||
+			!commitid.Valid(pull.Head) {
+			continue
+		}
+		pulls = append(pulls, LegacyMergedPull{Claim: launch.Agent, Launch: launch.Number, Repository: pull.Repository,
+			Number: p.PullRequest, Branch: pull.Branch, Head: pull.Head})
+	}
+	return pulls, nil
 }

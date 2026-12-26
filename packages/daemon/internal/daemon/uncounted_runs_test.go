@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -70,19 +71,36 @@ func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForIts
 func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	t.Parallel()
 	pool, at := seedPredecessorRunImport(t, 1)
-	var writes atomic.Int32
+	var mu sync.Mutex
+	var held dispatch.WorkflowSnapshot
+	var writes, readbacks atomic.Int32
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+predecessorRunIssue+"/workflow" {
+			readbacks.Add(1)
+			if held.Plan == nil {
+				t.Error("workflow readback preceded the import")
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(held)
+			return
+		}
 		if req.Method != http.MethodPut || req.URL.Path != "/api/v2/issues/"+predecessorRunIssue+"/workflow/import" {
 			t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		writes.Add(1)
 		var input dispatch.TaskWorkflowImport
 		if err := json.NewDecoder(req.Body).Decode(&input); err != nil || input.Plan == nil {
 			t.Errorf("import did not carry the prior plan: %+v, %v", input, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if writes.Add(1) == 1 {
+			held = importedWorkflowReadback(predecessorRunIssue, "LEGION", input)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
@@ -102,6 +120,9 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 		return stage
 	}
 	first := prepare()
+	if readbacks.Load() != 1 {
+		t.Fatalf("the first boot read the imported workflow %d times, want one read", readbacks.Load())
+	}
 	var input dispatch.TaskWorkflowImport
 	if err := json.Unmarshal(first.Payload, &input); err != nil || len(input.Attempts) != 1 {
 		t.Fatalf("the imported planner's attempts are %+v, %v, want one original run", input.Attempts, err)
@@ -113,6 +134,9 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	}
 	if again := prepare(); writes.Load() != 1 || !bytes.Equal(again.Payload, first.Payload) {
 		t.Fatalf("recovery wrote %d imports or changed the stored payload: first %s, second %s", writes.Load(), first.Payload, again.Payload)
+	}
+	if readbacks.Load() != 1 {
+		t.Fatalf("the repeated boot read the imported workflow again: %d total reads", readbacks.Load())
 	}
 }
 

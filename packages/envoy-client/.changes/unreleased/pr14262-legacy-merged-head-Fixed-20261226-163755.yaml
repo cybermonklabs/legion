@@ -1,5 +1,5 @@
 kind: Fixed
 body: |-
-  Read Dispatch's recorded merge for a legacy implementer's exact branch and head so the work can complete after the remote branch is deleted.
+  An earlier implementer can complete after the remote branch is deleted by reading Dispatch's recorded merge for the pull request assigned to its imported launch.
 custom:
   Issue: "14262"

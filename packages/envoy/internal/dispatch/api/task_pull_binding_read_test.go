@@ -215,40 +215,85 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 
 func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
-	const repository, branch = "acme/widgets", "legion/work"
+	const repository, branch, claim = "acme/widgets", "legion/work", "legion-example-implementer"
+	const unassignedBranch = "legion/unassigned"
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), repository)
 	team := activateTaskTeam(t, rig)
 	other := rig.routeTour.issue(t)
-	recordMerge(t, rig.database, repository, 73, rig.issue.Key, "main")
-	recordMerge(t, rig.database, repository, 74, other.Key, "main")
+	writeHead(t, rig.database, repository, 73, headCommit, "open", rig.issue.Key)
+	recordMerge(t, rig.database, repository, 74, rig.issue.Key, "integration")
+	recordMerge(t, rig.database, repository, 75, other.Key, "main")
 	verifyFixturePullRepository(t, rig.database, repository, 73)
 	verifyFixturePullRepository(t, rig.database, repository, 74)
 	reads := serveOriginalPull(t, rig, http.StatusInternalServerError, "")
-	check := func(stage string) {
-		t.Helper()
-		got := readOriginalPullWorkflow(t, rig)
-		if len(got.PullRequests) != 1 {
-			t.Fatalf("%s import: got pull requests %+v, want only this issue's merge", stage, got.PullRequests)
-		}
-		pull := got.PullRequests[0]
-		if pull.Repository != repository || pull.Number != 73 || pull.Head != headCommit ||
-			pull.Merge != baseMergeCommit || pull.HeadRepository != repository || pull.OriginalBranch != branch {
-			t.Fatalf("%s import: no exact recorded merge for this issue's branch: %+v", stage, pull)
-		}
-	}
-	check("before")
-	importID, planID := uuid.NewString(), uuid.NewString()
 	worker := rig.worker(t, "session-legacy-implementer")
+	unassigned := rig.worker(t, "session-legacy-no-pull")
+	type snapshot struct {
+		PullRequests []originalPullSnapshot `json:"pull_requests"`
+		Legacy       []struct {
+			Claim      string `json:"claim"`
+			Launch     int64  `json:"launch"`
+			Repository string `json:"repository"`
+			Number     int    `json:"number"`
+			Branch     string `json:"branch"`
+			Head       string `json:"head"`
+		} `json:"legacy_merged_pulls"`
+	}
+	read := func(actor tourCaller) snapshot {
+		t.Helper()
+		return decodeBody[snapshot](t, wantStatus(t, "read the current workflow",
+			rig.call(t, http.MethodGet, "/workflow", actor, nil), http.StatusOK))
+	}
+	if got := read(worker); len(got.Legacy) != 0 {
+		t.Fatalf("read legacy merge evidence without the imported launch: %+v", got.Legacy)
+	}
+	importID, planID := uuid.NewString(), uuid.NewString()
 	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, map[string]any{
 		"import_id": importID,
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
-			"tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}}},
-		"attempts": []map[string]any{{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
-			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
-				"agent_key": "legion-example-implementer",
-				"placement": map[string]any{"workspace": "issue", "place_key": branch, "repository": repository}}}}},
+			"tasks": []map[string]any{
+				{"id": "build", "role": "implementer", "merges": false},
+				{"id": "unassigned", "role": "implementer", "merges": false},
+			}},
+		"attempts": []map[string]any{
+			{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
+				"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
+					"agent_key": claim,
+					"placement": map[string]any{"workspace": "issue", "place_key": branch,
+						"repository": repository, "pull_request": 73}}}},
+			{"id": uuid.NewString(), "task": "unassigned", "team_run": team, "current": true,
+				"launches": []map[string]any{{"number": 2, "session": unassigned.Token, "binding_id": uuid.NewString(),
+					"agent_key": "legion-unassigned-implementer",
+					"placement": map[string]any{"workspace": "worktree", "place_key": unassignedBranch,
+						"repository": repository}}}},
+		},
 	}), importID, planID, 1)
-	check("after")
+	before := read(worker)
+	if len(before.Legacy) != 0 || len(before.PullRequests) != 1 || before.PullRequests[0].Number != 73 {
+		t.Fatalf("same-issue sibling merge on the same branch and head polluted the native workflow or replaced the assigned pull: %+v", before)
+	}
+	recordMerge(t, rig.database, repository, 73, rig.issue.Key, "main")
+	verifyFixturePullRepository(t, rig.database, repository, 73)
+	after := read(worker)
+	if len(after.Legacy) != 1 || len(after.PullRequests) != 1 || after.PullRequests[0].Number != 73 {
+		t.Fatalf("readback of the exact launch added unrelated delivery or omitted the merge: %+v", after)
+	}
+	legacy := after.Legacy[0]
+	if legacy.Claim != claim || legacy.Launch != 1 || legacy.Repository != repository ||
+		legacy.Number != 73 || legacy.Branch != branch || legacy.Head != headCommit {
+		t.Fatalf("the launch got a different merge: %+v", legacy)
+	}
+	if unrelated := read(rig.worker(t, "session-another-implementer")); len(unrelated.Legacy) != 0 {
+		t.Fatalf("another session got the original launch's merge: %+v", unrelated.Legacy)
+	}
+	recordMerge(t, rig.database, repository, 76, rig.issue.Key, "main")
+	seedExec(t, rig.database, "record a single exact branch match without a launch assignment",
+		`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		repository, 76, unassignedBranch)
+	verifyFixturePullRepository(t, rig.database, repository, 76)
+	if got := read(unassigned); len(got.Legacy) != 0 || len(got.PullRequests) != 1 || got.PullRequests[0].Number != 73 {
+		t.Fatalf("an unnumbered launch inherited a merge or changed native delivery: %+v", got)
+	}
 	if reads.Load() != 0 {
 		t.Fatalf("reading the stored merge used the provider %d times", reads.Load())
 	}

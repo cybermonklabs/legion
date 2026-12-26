@@ -1226,21 +1226,29 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
   });
   const pull = {
     repository: "acme/widgets",
-    head_repository: "acme/widgets",
-    original_branch: "legion/LEGION-208",
+    branch: "legion/LEGION-208",
+    claim: implementer.claimToken,
+    launch: implementer.generation,
     number: 1247,
     head,
-    state: "merged",
   };
-  let pulls = [
-    { ...pull, original_branch: "legion/LEGION-209" },
-    { ...pull, head_repository: "fork/widgets" },
+  const pulls = [
+    { ...pull, branch: "legion/LEGION-209" },
+    { ...pull, claim: "another-implementer" },
+    { ...pull, launch: implementer.generation - 1 },
   ];
   const reads: string[] = [];
   const fetchWorkflow = (async (url, init) => {
     expect(init?.method).toBe("GET");
     reads.push(new URL(url.toString()).pathname);
-    return Response.json({ issue: implementer.issue, pull_requests: pulls });
+    return Response.json({
+      issue: implementer.issue,
+      pull_requests: [{
+        repository: pull.repository, number: pull.number + 1, state: "merged", head,
+        head_repository: pull.repository, original_branch: pull.branch,
+      }],
+      legacy_merged_pulls: pulls,
+    });
   }) as typeof fetch;
   const jj: JjRunner = async (args) => (args[2] === "@-" ? head : "");
   const report = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head });
@@ -1263,7 +1271,9 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
       }),
   };
   const input = { op: "handoff_complete", summary: "Done.", report };
-  await expect(executePhaseOp(legacy, input)).rejects.toThrow("is not on legion/LEGION-208@origin");
+  await expect(executePhaseOp(legacy, input)).rejects.toThrow(
+    "Dispatch has no verified merge for this launch on legion/LEGION-208"
+  );
   expect(posted).toEqual([]);
   pulls.push(pull);
   await expect(executePhaseOp(legacy, input)).resolves.toEqual(

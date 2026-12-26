@@ -163,6 +163,11 @@ test("a completion carries its handoff report as the text of one JSON object wit
   ).toBeFalse();
 });
 
+test("a review submission answer names the review and its head", () => {
+  const historicalAnswer = { reviewId: 3021984, head: "b".repeat(40) };
+  expect(LegionReviewSubmitResponse.parse(historicalAnswer)).toEqual(historicalAnswer);
+});
+
 const fixtureDir = path.join(import.meta.dir, "..", "fixtures", "daemon-api");
 
 const stateEventsGolden = z.strictObject({

@@ -188,18 +188,20 @@ import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
-const workflowPullHeads = z.object({
+const legacyWorkflowMerges = z.object({
   issue: z.string(),
-  pull_requests: z.array(
-    z.object({
-      repository: z.string(),
-      number: z.number().int().positive(),
-      state: z.string(),
-      head: z.string(),
-      head_repository: z.string().optional(),
-      original_branch: z.string().optional(),
-    })
-  ),
+  legacy_merged_pulls: z
+    .array(
+      z.object({
+        claim: z.string(),
+        launch: z.number().int().positive(),
+        repository: z.string(),
+        number: z.number().int().positive(),
+        branch: z.string(),
+        head: z.string(),
+      })
+    )
+    .optional(),
 });
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
@@ -2591,28 +2593,26 @@ export class DispatchClient {
     );
   }
 
-  /** Read the issue's recorded merge of an exact earlier branch and head. */
+  /** Read the recorded merge bound to this session's imported claim and launch. */
   async mergedWorkflowPull(
     issue: string,
-    repository: string,
-    branch: string,
-    head: string
+    subject: { claim: string; launch: number; repository: string; branch: string; head: string }
   ): Promise<{ repo: string; number: number; state: "merged"; head: string } | undefined> {
     const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
-    const records = workflowPullHeads.parse(answer);
+    const records = legacyWorkflowMerges.parse(answer);
     if (records.issue !== issue) return undefined;
-    const matches = records.pull_requests.filter(
+    const matches = records.legacy_merged_pulls?.filter(
       (pull) =>
-        pull.state === "merged" &&
-        pull.original_branch === branch &&
-        pull.head === head &&
-        pull.repository.toLowerCase() === repository.toLowerCase() &&
-        pull.head_repository?.toLowerCase() === repository.toLowerCase()
-    );
+        pull.claim === subject.claim &&
+        pull.launch === subject.launch &&
+        pull.branch === subject.branch &&
+        pull.head === subject.head &&
+        pull.repository.toLowerCase() === subject.repository.toLowerCase()
+    ) ?? [];
     const pull = matches.length === 1 ? matches[0] : undefined;
     return pull === undefined
       ? undefined
-      : { repo: pull.repository, number: pull.number, state: "merged", head };
+      : { repo: pull.repository, number: pull.number, state: "merged", head: pull.head };
   }
 
   async reportWorkflowRun(

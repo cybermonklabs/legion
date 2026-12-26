@@ -336,6 +336,11 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
       }
       return { commit: mergedHead, report };
     }
+    if (origin === "" && input.mergedPullForBranch !== undefined) {
+      throw new Error(
+        `Dispatch has no verified merge for this launch on ${bookmark}. Nothing was recorded. Retry when Dispatch can verify its assigned pull request. If this launch has no saved pull number, ask the architect to assign the remaining work with the exact pull request.`
+      );
+    }
     if (origin !== "" || !input.deferMissingBookmark) {
       throw new Error(
         `the commit this workspace stands on, ${stands}, is not on ${bookmark}@origin: push it with \`jj${copyArg} bookmark set ${bookmark} -r @- && jj${copyArg} git push --bookmark ${bookmark}\`; the report's \`head\` must name that pushed commit, and your ${handoff.word} report names ${head}, so when that is another commit, set its \`head\` to ${stands}; then complete again`

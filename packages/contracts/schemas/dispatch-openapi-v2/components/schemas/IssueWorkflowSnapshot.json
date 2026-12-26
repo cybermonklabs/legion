@@ -55,6 +55,12 @@
     "labeled": {
       "type": "boolean"
     },
+    "legacy_merged_pulls": {
+      "items": {
+        "$ref": "#/components/schemas/LegacyMergedPull"
+      },
+      "type": "array"
+    },
     "open": {
       "type": "boolean"
     },

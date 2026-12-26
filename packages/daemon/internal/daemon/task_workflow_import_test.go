@@ -245,6 +245,8 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var imports, reports [][]byte
+	var held dispatch.WorkflowSnapshot
+	var readbacks int
 	var problem error
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
@@ -271,10 +273,19 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 			}
 			imports = append(imports, body)
 			if len(imports) == 1 {
+				held = importedWorkflowReadback(issue, project, batch)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: importID, Plan: batch.Plan.ID})
+		case "GET /api/v2/issues/" + issue + "/workflow":
+			readbacks++
+			if held.Plan == nil {
+				problem = errors.New("workflow readback preceded the import")
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(held)
 		case "PUT /api/v2/issues/" + issue + "/runs/" + attempt + "/report":
 			var submitted report.Submission
 			if err := json.Unmarshal(body, &submitted); err != nil || submitted.Launch != 3 || submitted.Session != session || !submitted.Facts.SameAs(facts) {
@@ -306,14 +317,28 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 			t.Fatalf("recovery issues = %v with %v, want %v", got, err, want)
 		}
 	}
+	requests := func(wantImports, wantReadbacks, wantReports int) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		if len(imports) != wantImports || readbacks != wantReadbacks || len(reports) != wantReports {
+			t.Fatalf("got %d import writes, %d workflow reads and %d report writes, want %d, %d and %d",
+				len(imports), readbacks, len(reports), wantImports, wantReadbacks, wantReports)
+		}
+	}
 	pending(issue)
 	if err := boot(t.Context()); err == nil {
 		t.Fatal("a lost import reply allowed reconciliation")
 	}
+	requests(1, 0, 0)
 	pending(issue)
 	if err := boot(t.Context()); err == nil {
 		t.Fatal("a lost report reply allowed reconciliation")
 	}
+	requests(2, 1, 1)
 	pending(issue)
 	if err := boot(t.Context()); err != nil {
 		t.Fatalf("reconcile after recovering both replies: %v", err)
@@ -331,9 +356,41 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	if problem != nil {
 		t.Fatal(problem)
 	}
+	if readbacks != 1 {
+		t.Fatalf("recovery read the imported workflow %d times, want one read", readbacks)
+	}
 	if len(imports) != 2 || !bytes.Equal(imports[0], imports[1]) || len(reports) != 2 || !bytes.Equal(reports[0], reports[1]) {
 		t.Fatalf("recovery resubmitted different evidence or repeated settled work: %d imports and %d reports", len(imports), len(reports))
 	}
+}
+
+func importedWorkflowReadback(issue, project string, input dispatch.TaskWorkflowImport) dispatch.WorkflowSnapshot {
+	plan := input.Plan.WorkflowPlan
+	if input.Plan.ProductionCheckRole != nil {
+		plan.ProductionCheckRole = *input.Plan.ProductionCheckRole
+	}
+	plan.Tasks = make([]dispatch.WorkflowTask, 0, len(input.Plan.Tasks))
+	definitions := make(map[string]dispatch.WorkflowTask, len(input.Plan.Tasks))
+	for _, task := range input.Plan.Tasks {
+		definition := task.WorkflowTask
+		definition.Text = task.Text
+		definitions[task.ID] = definition
+		plan.Tasks = append(plan.Tasks, definition)
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: 1, Plan: &plan}
+	for _, saved := range input.Attempts {
+		attempt := dispatch.WorkflowAttempt{
+			ID: saved.ID, Task: saved.Task, TeamRun: saved.TeamRun, PlanID: plan.ID,
+			Definition: definitions[saved.Task], Current: saved.Current, Previous: saved.Previous, Inputs: saved.Inputs,
+			PreparedPlacement: saved.PreparedPlacement, LegacyReviewID: saved.LegacyReviewID,
+			Report: saved.Report, Decision: saved.Decision, CheckSerial: saved.CheckSerial,
+		}
+		for _, launch := range saved.Launches {
+			attempt.Launches = append(attempt.Launches, launch.WorkflowLaunch)
+		}
+		snapshot.Attempts = append(snapshot.Attempts, attempt)
+	}
+	return snapshot
 }
 
 func TestTaskWorkflowImportReturnsTheExactUsedAttempt(t *testing.T) {

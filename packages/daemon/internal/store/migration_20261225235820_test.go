@@ -246,6 +246,8 @@ func assertGitHubReviewWrites(t *testing.T, store *Store, fenced, wideHeads bool
 			}{
 				{"insert_held_tree", "", held, "", false, 1},
 				{"insert_held_tree_64_digit_head", "", fmt.Sprintf(table.insert, "LEGION-2", 64), headCode, false, 1},
+				{"update_held_tree", held, "update " + table.name + " set issue = 'LEGION-1' where issue = 'LEGION-2'", "", false, 1},
+				{"delete_held_tree", held, "delete from " + table.name + " where issue = 'LEGION-2'", "", false, 1},
 				{"insert_foreign_tree_under_exclusive_barrier", "", foreign, "", true, 1},
 				{"truncate_under_exclusive_barrier", foreign, truncate, "", true, 0},
 				{"insert_foreign_tree", "", foreign, fenceCode, false, 1},
