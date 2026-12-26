@@ -26,16 +26,22 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			child := rig.issue(t, nil, previous, "testing")
 			carrier := rig.issue(t, nil, "", "in_progress")
 			const formerArchitect = "ses-former-parent-architect"
+			const childArchitect = "ses-owns-the-child-not-its-parent"
 			rig.publishRoles(t, previous, architectOf(formerArchitect))
 			rig.publishRoles(t, parent, architectOf(childStatusArchitect))
 			path := "/api/" + version + "/issues/" + child
 			requireTaken(t, "a person moves the child from its former parent",
 				rig.asPerson(t, http.MethodPatch, path, map[string]any{"parent": parent}), http.StatusOK)
+			rig.publishRoles(t, child, architectOf(childArchitect))
 			proof := closeRig{routeTour: &routeTour{handler: rig.handler, database: rig.database}, issue: child}
-			proof.approveVerification(t, checkStatesBlock("remaining-check", ciCheckOrdinary, "The command exits successfully."))
+			checks := []string{"remaining-check", "independent-check"}
+			proof.approveVerification(t, checkStatesBlock(checks[0], ciCheckOrdinary, "The first command exits successfully.")+
+				"\n"+checkStatesBlock(checks[1], ciCheckOrdinary, "The independent command exits successfully."))
 			proof.protectedMerge(t, 71)
-			proof.passStands(t, "remaining-check", model.PassStandsNo)
-			const reason = "The receiving issue now carries the unfinished check."
+			for _, check := range checks {
+				proof.passStands(t, check, model.PassStandsNo)
+			}
+			const reason = "The receiving issue now carries the unfinished checks."
 			originalSeq := issueLastSeq(t, rig.database, child)
 			fold := map[string]any{"status": "done", "folded_into": carrier, "fold_reason": reason, "expected_sequence": originalSeq}
 			owner := rig.provenSession(t, childStatusArchitect)
@@ -44,6 +50,8 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			keys := []string{previous, parent, child, carrier}
 			before := childStatusSnapshotOf(t, rig, keys...)
 			requireChildStatusRefusal(t, former.send(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
+			requireChildStatusRefusal(t, rig.provenSession(t, childArchitect).send(t, http.MethodPatch, path, fold),
+				"STATUS_WRITE_NOT_PERMITTED", "")
 			requireChildStatusRefusal(t, lookalike(t, http.MethodPatch, path, fold), "STATUS_WRITE_NOT_PERMITTED", "")
 			requireChildStatusRefusal(t, owner.send(t, http.MethodPatch, path, map[string]any{"status": "done"}),
 				"STATUS_WRITE_NOT_PERMITTED", "")
@@ -75,6 +83,11 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 			if !ok || mark["disposition"] != "cancelled" || mark["folded_into"] != carrier || mark["reason"] != reason {
 				t.Fatalf("close event at %d has mark %v, want cancelled into %s with %q", closeSeq, mark, carrier, reason)
 			}
+			requestID, present := mark["request_id"]
+			actor, ok := mark["actor"].(map[string]any)
+			if !present || requestID != nil || !ok || actor["kind"] != "session" || actor["id"] != childStatusArchitect || actor["proven"] != true {
+				t.Fatalf("close event at %d has mark %v, want an explicit null request_id and the proven current parent's session", closeSeq, mark)
+			}
 
 			requireTaken(t, "a later board move leaves the cancellation record current",
 				rig.asPerson(t, http.MethodPatch, path, map[string]any{"rank": map[string]any{"before": previous}}), http.StatusOK)
@@ -103,7 +116,9 @@ func TestTheCurrentParentCanCancelAVerifyingChildByFoldingIt(t *testing.T) {
 				t.Fatalf("the delayed retry after reopening answered %d %s, want 409 ISSUE_CHANGED", retry.Code, retry.Body)
 			}
 			requireChildStatusUnchanged(t, rig, reopened, keys...)
-			proof.passStands(t, "remaining-check", model.PassStandsNo)
+			for _, check := range checks {
+				proof.passStands(t, check, model.PassStandsNo)
+			}
 		})
 	}
 }

@@ -4,7 +4,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +38,7 @@ type heldMergeCloseLive struct {
 	liveIssueProof
 	architect                                             *liveSession
 	entry, closes, waits, echoes, refused, alone, running *heldMergeChild
+	folded                                                *heldMergeChild
 	at                                                    string
 }
 
@@ -63,6 +66,12 @@ func TestHeldMergeCloseLive(t *testing.T) {
 	r.run("f-the-done-on-a-merged-running-child-is-set-back", r.doneOnARunningChildIsSetBack)
 }
 
+//nolint:paralleltest // The live proof owns the fixture's NATS stream and daemon log.
+func TestCommittedFoldLeavesTheChecksAndTheParentLive(t *testing.T) {
+	r := newHeldMergeCloseLive(t)
+	r.run("g-the-committed-fold-leaves-the-checks-and-the-parents-session-in-place", r.foldLeavesTheChecksAndParent)
+}
+
 func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	t.Helper()
 	r := &heldMergeCloseLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/held-merge-close.sh", heldMergeCloseBase,
@@ -73,6 +82,7 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	}
 	r.entry, r.closes, r.waits, r.echoes = child(2, "a", "c-entry"), child(3, "b", "c-passes"), child(4, "c", "c-no-pass"), child(5, "e", "c-echoes")
 	r.alone, r.running, r.refused = child(6, "d", ""), child(7, "f", ""), child(8, "g", "c-refused")
+	r.folded = child(9, "fold", "")
 	project := r.cfg.Projects[r.cfg.Project]
 	project.ProductionCheck = ""
 	r.cfg.Projects[r.cfg.Project] = project
@@ -92,7 +102,7 @@ func (r *heldMergeCloseLive) seed() {
 	t.Helper()
 	ctx := context.Background()
 	r.seedGatedRoot(heldMergeCloseHead)
-	for _, c := range []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone} {
+	for _, c := range []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone, r.folded} {
 		r.board.place(c.key, "todo", r.key, true)
 		r.write("the held child "+c.key+" and its plan", func(tx pgx.Tx) error {
 			child := r.child(c, phase.Held, "todo")
@@ -147,7 +157,7 @@ func (r *heldMergeCloseLive) seed() {
 }
 
 func (r *heldMergeCloseLive) children() []*heldMergeChild {
-	return []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone, r.running}
+	return []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone, r.running, r.folded}
 }
 
 func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status string) record.Issue {
@@ -428,6 +438,94 @@ func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
 	r.note("read back over %s after the echoes: %s", liveSettle, describeChild(c, r.issue(c.key)))
 }
 
+func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
+	c := r.folded
+	r.opensAndMerges(c)
+	r.stillHeld("g-held-before-fold", c)
+	ctx := r.t.Context()
+	checks := []record.WaitCheck{
+		{ID: "ci-build", When: "after_merge", Answer: "no", Reason: "no_result"},
+		{ID: "check-production", When: "after_merge", Answer: "no", Reason: "no_result"},
+	}
+	var defect int64
+	r.write("the child's independent unfinished checks and open defect", func(tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, c.key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read the child before folding: %v", err)
+		}
+		issue.CloseWait, err = json.Marshal(record.StoredWait{Entered: time.Now(), Checks: checks})
+		if err != nil {
+			return err
+		}
+		if err := recordtest.WriteIssue(ctx, tx, r.records, *issue); err != nil {
+			return err
+		}
+		defect, err = r.records.PutDefect(ctx, tx, record.Defect{
+			Issue: c.key, Generation: issue.Generation, Kind: record.DefectKindCheck,
+			Check: checks[0].ID, Result: "the-earlier-failed-build", Text: "An earlier build did not pass.", ReportedAt: time.Now(),
+		})
+		return err
+	})
+	architect := &liveClaimant{liveSession: r.architect}
+	architect.startTurn("")
+	beforeSlot := r.issue(r.key).Slot
+	beforeClaim, found, err := r.st.ClaimOfProject(ctx, r.project, architect.token)
+	if err != nil || !found || beforeClaim.Session != architect.session || beforeClaim.State != supervise.StateWorking ||
+		beforeClaim.LastTurnStart.IsZero() || beforeSlot == nil {
+		r.fails("g-working-parent-before-fold", "parent slot %+v, claim found %t, state %s, session %q, turn started %t, error %v",
+			beforeSlot, found, beforeClaim.State, beforeClaim.Session, !beforeClaim.LastTurnStart.IsZero(), err)
+	}
+	actor := map[string]any{"kind": "session", "id": architect.session, "proven": true}
+	r.board.place(c.key, record.DoneStatus, r.key, true)
+	r.publishIssue(c, record.DoneStatus, actor, map[string]any{
+		"disposition": "cancelled", "folded_into": r.key, "reason": "The parent carries the remaining checks.",
+		"actor": actor, "request_id": nil,
+	})
+	if got := r.issue(c.key); got.Phase != phase.Done || got.Status != record.DoneStatus || got.Slot != nil || got.Generation != 1 {
+		r.fails("g-committed-fold-leaves-child", "%s with slot %v, want done without a slot in generation 1", describeChild(c, got), got.Slot)
+	}
+	r.statusRowsRan(c)
+	if written := r.board.statusWritesOf(c.key); len(written) != 0 {
+		r.fails("g-no-corrective-status", "the board took writes %v, want none", written)
+	}
+	r.write("the recorded cancellation, retained defects and task", func(tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, c.key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read the child after folding: %v", err)
+		}
+		var wait record.StoredWait
+		if err := json.Unmarshal(issue.CloseWait, &wait); err != nil {
+			return err
+		}
+		if wait.Closed == nil || wait.ClosedAtSeq != c.seq || !slices.Equal(wait.Checks, checks) || issue.ClosedOnChecksAt != nil {
+			return fmt.Errorf("close wait is %+v, want the two unfinished checks unchanged at fold sequence %d", wait, c.seq)
+		}
+		open, err := r.records.OpenDefects(ctx, tx, c.key)
+		if err != nil || len(open) != 1 || open[0].ID != defect {
+			return fmt.Errorf("open defects %+v, %v, want the earlier unfinished defect %d", open, err, defect)
+		}
+		plan, err := r.records.Plan(ctx, tx, c.key, issue.Generation)
+		if err != nil || plan == nil {
+			return fmt.Errorf("read folded child's plan: %v", err)
+		}
+		task, ok := plan.TaskOf("a")
+		if !ok || task.State != record.TaskLeft {
+			return fmt.Errorf("the folded task is %+v, want left", task)
+		}
+		return nil
+	})
+	afterSlot := r.issue(r.key).Slot
+	retained, found, err := r.st.ClaimOfProject(ctx, r.project, architect.token)
+	if err != nil || !found || retained.Session != beforeClaim.Session || retained.Generation != beforeClaim.Generation ||
+		retained.State != supervise.StateWorking || !retained.LastTurnStart.Equal(beforeClaim.LastTurnStart) {
+		r.fails("g-parent-keeps-its-turn", "claim found %t, state %s, session %q, generation %d, turn start %s, error %v",
+			found, retained.State, retained.Session, retained.Generation, retained.LastTurnStart, err)
+	}
+	if afterSlot == nil || afterSlot.Index != beforeSlot.Index || !afterSlot.AdmittedAt.Equal(beforeSlot.AdmittedAt) {
+		r.fails("g-parent-keeps-its-slot", "parent slot %+v, want the original slot %+v", afterSlot, beforeSlot)
+	}
+}
+
 func (r *heldMergeCloseLive) opensAndMerges(c *heldMergeChild) {
 	r.t.Helper()
 	r.publishPull(c, "opened")
@@ -472,7 +570,7 @@ func (r *heldMergeCloseLive) stillHeld(assertion string, c *heldMergeChild) {
 func (r *heldMergeCloseLive) architectsDone(c *heldMergeChild) {
 	r.t.Helper()
 	r.board.place(c.key, record.DoneStatus, r.key, true)
-	r.publishIssue(c, record.DoneStatus, map[string]string{"kind": "session", "id": r.architect.session})
+	r.publishIssue(c, record.DoneStatus, map[string]any{"kind": "session", "id": r.architect.session}, nil)
 }
 
 func (r *heldMergeCloseLive) echo(c *heldMergeChild) []string {
@@ -486,7 +584,7 @@ func (r *heldMergeCloseLive) echo(c *heldMergeChild) []string {
 			return echoed
 		}
 		for _, status := range written[len(echoed):] {
-			r.publishIssue(c, status, map[string]string{"kind": "session", "id": dispatch.DaemonSession(c.key)})
+			r.publishIssue(c, status, map[string]any{"kind": "session", "id": dispatch.DaemonSession(c.key)}, nil)
 			echoed = append(echoed, status)
 		}
 	}
@@ -494,21 +592,24 @@ func (r *heldMergeCloseLive) echo(c *heldMergeChild) []string {
 	return echoed
 }
 
-func (r *heldMergeCloseLive) publishIssue(c *heldMergeChild, status string, actor map[string]string) {
+func (r *heldMergeCloseLive) publishIssue(c *heldMergeChild, status string, actor, closeMark map[string]any) {
 	r.t.Helper()
 	c.seq++
 	kind := "issue.updated"
 	if status == record.DoneStatus {
 		kind = "issue.closed"
 	}
+	payload := map[string]any{
+		"key": c.key, "status": status, "title": c.key, "parent": r.key, "rank": heldMergeCloseRank,
+		"labels": liveDispatchLabels(true), "last_seq": c.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"changed": []string{"status"},
+	}
+	if closeMark != nil {
+		payload["close"] = closeMark
+	}
 	eventID := r.publishDispatch("notifications.dispatch.issue."+c.key+"."+kind, map[string]any{
 		"issue_key": c.key, "project": r.cfg.Project, "seq": c.seq, "type": kind,
-		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{
-			"key": c.key, "status": status, "title": c.key, "parent": r.key, "rank": heldMergeCloseRank,
-			"labels": liveDispatchLabels(true), "last_seq": c.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
-			"changed": []string{"status"},
-		},
+		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": payload,
 	})
 	r.processed("dispatch", eventID, fmt.Sprintf("Dispatch's %s event of %s at %s", kind, c.key, status))
 	r.note("drove Dispatch's %s envelope of %s: %s under %s, actor %s %s, sequence %d", kind, c.key, status, r.key, actor["kind"], actor["id"], c.seq)
