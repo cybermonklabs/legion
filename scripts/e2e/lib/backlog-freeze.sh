@@ -5,6 +5,15 @@ freeze_fail() {
   [[ ${freeze_control:-0} == 0 ]] || freeze_unknown "$* (the control arm shows nothing without its own late write)"
   fail "$*"
 }
+freeze_wait_timeout() { freeze_unknown "$freeze_wait_reason"; }
+freeze_wait() {
+  local limit=$1 what=$2 kept=${timeout_hook:-}
+  freeze_wait_reason=$3
+  shift 3
+  timeout_hook=freeze_wait_timeout
+  until_true "$limit" "$what" "$@"
+  timeout_hook=$kept
+}
 freeze_github() { timeout 15 gh api "$@"; }
 
 freeze_queue() {
@@ -98,6 +107,12 @@ freeze_watch_queue() {
       jq -c --argjson at "$(date -u +%s%3N)" '{at: $at, pulls: .data.repository.pullRequests.totalCount,
         entries: .data.repository.mergeQueue.entries}' "$run_dir/queue-sample.json" >>"$run_dir/queue-window.jsonl"
   done
+}
+
+freeze_window_want() {
+  local want=$(($1 / 12000))
+  (( want > 0 )) || want=1
+  printf '%s\n' "$want"
 }
 
 freeze_removal_events() {
@@ -286,7 +301,8 @@ EOF
     architect_a2_approve "$id"
   done
   runner start >/dev/null
-  until_true 600 'the two real agents to prepare the task pull request and bind it' freeze_binding
+  freeze_wait 600 'the two real agents to prepare the task pull request and bind it' \
+    'the two real agents did not prepare and bind the task pull request while the driver waited' freeze_binding
   freeze_pr=$(<"$work/freeze-pr")
   [[ $freeze_pr =~ ^[1-9][0-9]*$ ]] || freeze_unknown 'the implementer did not name a pull request number'
   runner track-pr --number "$freeze_pr" >"$run_dir/track-pr.json"
@@ -299,7 +315,8 @@ EOF
   jq -er '.[] | select(.role == "architect") | .locator.incarnation | split(":")[0] | select(test("^[1-9][0-9]+$"))' \
     "$run_dir/claims-ready.json" >"$work/freeze-foreground-owner" || freeze_unknown 'the architect has no pane process'
   touch "$work/freeze-start-foreground"
-  until_true 120 'both writers to write repeatedly to the same issue working copy' freeze_writers_live
+  freeze_wait 120 'both writers to write repeatedly to the same issue working copy' \
+    'the two writers did not both write repeatedly to the issue working copy while the driver waited' freeze_writers_live
   freeze_claims >"$run_dir/claims-before.json"
   jq -e 'length == 2 and (map(.role) | sort) == ["architect","implementer"] and
     all(.[]; .session != "" and .locator.tmux.pane != null) and
@@ -332,8 +349,8 @@ EOF
     architect_a2_operator issue-update --issue "$issue" --status backlog >"$run_dir/backlog-cli.log" 2>&1 ||
       freeze_unknown 'the driver CLI did not move the issue (backlog-cli.log)'
   fi
-  until_true 600 "a person to move $issue to backlog through the real client" freeze_person_move_seen ||
-    freeze_unknown 'no committed person stop event arrived while the driver waited (person-move-command.txt)'
+  freeze_wait 600 "a person to move $issue to backlog through the real client" \
+    'no committed person stop event arrived while the driver waited (person-move-command.txt)' freeze_person_move_seen
   stop=$(freeze_stop_event) || freeze_unknown 'there is no unique committed person stop event'
   freeze_stop_ms=$(date -u -d "$stop" +%s%3N)
   (( freeze_stop_ms >= begin_ms )) || freeze_unknown 'the stop event precedes the CLI invocation'
@@ -341,7 +358,7 @@ EOF
     freeze_unknown 'the move came so late that the group wait could release the entry before the reading'
   remaining_ms=$((freeze_stop_ms + 30000 - $(date -u +%s%3N)))
   (( remaining_ms >= 0 )) || freeze_unknown 'the event arrived too late for the 30-second read'
-  freeze_window_samples=$((remaining_ms / 12000))
+  freeze_window_samples=$(freeze_window_want "$remaining_ms")
   freeze_watch_queue $((freeze_stop_ms + 30000))
   date -u +%FT%T.%NZ >"$run_dir/observed-at"
   for name in foreground detached; do
