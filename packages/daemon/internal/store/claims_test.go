@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"reflect"
@@ -387,6 +388,73 @@ func TestADeliverysAnsweredFailuresRoundTripAndItsNoticeIsMarkedOnce(t *testing.
 		t.Fatalf("the delivery that replaces the task reads %d answered failures, told %t; want it to start at none", failures, marked)
 	}
 	wantSends(nil)
+}
+
+func TestUnresolvedSendsSurviveDeliveryStorage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	if _, err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	sends := make([]supervise.IssuedSend, 0, 50)
+	for i := range 36 {
+		sends = append(sends, supervise.IssuedSend{Request: fmt.Sprintf("delivery-1.unresolved-%02d", i), Generation: 4})
+	}
+	for i := range 14 {
+		sends = append(sends, supervise.IssuedSend{Request: fmt.Sprintf("delivery-1.answered-%02d", i), Generation: 4, Answered: true})
+	}
+	d := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1),
+		AnsweredFailures: 14, IssuedSends: sends}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.AnsweredFailures != 14 || got.AnsweredTold || !reflect.DeepEqual(got.IssuedSends, sends) {
+		t.Fatalf("after PutDelivery: got %+v, want count 14, not told, sends %+v", got, sends)
+	}
+
+	c.Budgets.PromptFailures = 0
+	updated := append(slices.Clone(sends), supervise.IssuedSend{Request: "delivery-1.unresolved-36", Generation: 4})
+	updated[0].Answered = true
+	d.AnsweredFailures, d.IssuedSends = 15, updated
+	if _, err := store.PutClaimAndDelivery(ctx, c, d); err != nil {
+		t.Fatalf("put claim and delivery: %v", err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.AnsweredFailures != 15 || got.AnsweredTold || !reflect.DeepEqual(got.IssuedSends, updated) {
+		t.Fatalf("after PutClaimAndDelivery: got %+v, want count 15, not told, sends %+v", got, updated)
+	}
+	if got := onlyClaim(t, store).Budgets.PromptFailures; got != 0 {
+		t.Errorf("combined settlement stored silent failures %d, want 0", got)
+	}
+
+	told := 0
+	tell := func(context.Context) error { told++; return nil }
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || !marked || told != 1 {
+		t.Fatalf("first tell = %t, %v with %d notices; want marked and one notice", marked, err, told)
+	}
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || marked || told != 1 {
+		t.Fatalf("second tell = %t, %v with %d notices; want unmarked and one notice", marked, err, told)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || !got.AnsweredTold || !reflect.DeepEqual(got.IssuedSends, updated) {
+		t.Fatalf("after TellAnsweredFailures: got %+v, want told and sends %+v", got, updated)
+	}
+
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries set answered_failures = jsonb_build_object('delivery', 'delivery-1', 'failures', 2) where claim_token = $1`, string(c.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.AnsweredFailures != 2 || got.AnsweredTold || len(got.IssuedSends) != 0 {
+		t.Fatalf("legacy omitted-list row decoded as %+v, want count 2, not told, no sends", got)
+	}
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries set delivery_id = 'delivery-other' where claim_token = $1`, string(c.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.AnsweredFailures != 0 || got.AnsweredTold || len(got.IssuedSends) != 0 {
+		t.Fatalf("different delivery ID read old accounting %+v, want none", got)
+	}
+	if _, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); !errors.Is(err, supervise.ErrOtherDelivery) || told != 1 {
+		t.Fatalf("tell on different delivery = %v with %d notices, want ErrOtherDelivery and one notice", err, told)
+	}
 }
 
 func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {

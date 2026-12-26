@@ -438,17 +438,17 @@ type taskAnswer struct {
 }
 
 func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
+	i := -1
+	if a.issued {
+		i = m.issuedAt(a.delivery, a.request)
+		if i >= 0 && m.issued[i].Answered {
+			return nil
+		}
+	}
 	if a.failed && m.answersOutstanding(a) {
 		m.disarm(TimerTurn)
 	}
 	ended := m.endSilentRun()
-	i := -1
-	if a.issued {
-		i = m.issuedAt(a.delivery, a.request)
-	}
-	if i >= 0 {
-		m.issued[i].Answered = true
-	}
 	p := m.claim.Pending
 	if i < 0 || p == nil || p.ID != a.delivery {
 		if ended {
@@ -457,6 +457,12 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 		return nil
 	}
 	kept := *p
+	live := m.issued
+	candidate := slices.Clone(live)
+	consumed := candidate[i]
+	consumed.Answered = true
+	candidate = slices.Delete(candidate, i, i+1)
+	m.issued = capIssued(append(candidate, consumed))
 	if a.failed {
 		if a.why != "" {
 			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
@@ -464,12 +470,13 @@ func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
 		p.AnsweredFailures++
 	}
 	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
-		if j := m.issuedAt(a.delivery, a.request); j >= 0 {
-			m.issued[j].Answered = false
-		}
+		m.issued = live
 		p.AnsweredFailures, p.SendFailures = kept.AnsweredFailures, kept.SendFailures
 		p.LastSendFailureAt, p.LastSendError = kept.LastSendFailureAt, kept.LastSendError
 		return err
+	}
+	if outstanding := m.outstanding; outstanding != nil && outstanding.id == a.delivery && outstanding.send == a.request {
+		m.forgetOutstanding()
 	}
 	if a.failed {
 		m.tellAnsweredFailures(ctx)
@@ -495,20 +502,39 @@ func (s issuedSend) same(other issuedSend) bool {
 }
 
 func (m *Machine) issuedWith(delivery, request string, generation uint64) []issuedSend {
-	return capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
+	sends := make([]issuedSend, 0, len(m.issued)+1)
+	for _, send := range m.issued {
+		if send.delivery == delivery && send.Generation == generation {
+			sends = append(sends, send)
+		}
+	}
+	return capIssued(append(sends, issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
 }
 
 func capIssued(sends []issuedSend) []issuedSend {
-	if extra := len(sends) - maxIssuedSends; extra > 0 {
-		return slices.Delete(sends, 0, extra)
+	answered := 0
+	for _, send := range sends {
+		if send.Answered {
+			answered++
+		}
 	}
-	return sends
+	extra := answered - maxIssuedSends
+	if extra <= 0 {
+		return sends
+	}
+	return slices.DeleteFunc(sends, func(send issuedSend) bool {
+		if extra > 0 && send.Answered {
+			extra--
+			return true
+		}
+		return false
+	})
 }
 
 func (m *Machine) issuedOf(delivery string) []IssuedSend {
 	var sends []IssuedSend
 	for _, s := range m.issued {
-		if s.delivery == delivery {
+		if s.delivery == delivery && s.Generation == m.claim.Generation {
 			sends = append(sends, s.IssuedSend)
 		}
 	}
@@ -517,27 +543,36 @@ func (m *Machine) issuedOf(delivery string) []IssuedSend {
 
 func (m *Machine) restoreIssued(row *Delivery) {
 	if row == nil {
+		m.issued = nil
 		return
 	}
-	merged := make([]issuedSend, 0, len(m.issued)+len(row.IssuedSends))
-	for _, s := range m.issued {
-		if s.delivery != row.ID {
-			merged = append(merged, s)
+	merged := make([]issuedSend, 0, len(row.IssuedSends)+1)
+	for _, send := range row.IssuedSends {
+		if send.Generation == m.claim.Generation {
+			merged = append(merged, issuedSend{delivery: row.ID, IssuedSend: send})
 		}
 	}
-	for _, s := range row.IssuedSends {
-		merged = append(merged, issuedSend{delivery: row.ID, IssuedSend: s})
-	}
-	for _, s := range m.issued {
-		if s.delivery == row.ID && !slices.ContainsFunc(merged, s.same) {
-			merged = append(merged, s)
+	if inFlight := m.lastSend; inFlight != nil && inFlight.id == row.ID && inFlight.generation == m.claim.Generation && !inFlight.resulted {
+		for _, send := range m.issued {
+			if send.delivery == row.ID && send.Generation == m.claim.Generation && send.Request == inFlight.request &&
+				!send.Answered && !slices.ContainsFunc(merged, send.same) {
+				merged = append(merged, send)
+				break
+			}
 		}
 	}
 	m.issued = capIssued(merged)
 }
 
+func (m *Machine) retainCurrentIssued() {
+	delivery, generation := pendingID(m.claim.Pending), m.claim.Generation
+	m.issued = slices.DeleteFunc(m.issued, func(send issuedSend) bool {
+		return delivery == "" || send.delivery != delivery || send.Generation != generation
+	})
+}
+
 func (m *Machine) issuedAt(delivery, request string) int {
-	if request == "" {
+	if request == "" || pendingID(m.claim.Pending) != delivery {
 		return -1
 	}
 	key := issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: m.claim.Generation}}
@@ -562,6 +597,28 @@ func (m *Machine) answerOf(delivery, request string) (a taskAnswer, repeat bool)
 	}
 	a.issued = true
 	return a, false
+}
+
+func (m *Machine) answerAccountingOnly(a taskAnswer) bool {
+	if !a.issued {
+		return false
+	}
+	if send := m.send; send != nil && send.id == a.delivery && send.generation == m.claim.Generation {
+		return send.request != a.request
+	}
+	if send := m.lastSend; send != nil && send.id == a.delivery && send.generation == m.claim.Generation && send.request == a.request {
+		return false
+	}
+	if unanswered := m.unansweredPrompt; unanswered.delivery == a.delivery && unanswered.request == a.request {
+		return false
+	}
+	if held := m.outstanding; held != nil && held.held && held.id == a.delivery && held.send == a.request {
+		return false
+	}
+	if outstanding := m.outstanding; outstanding != nil && outstanding.id == a.delivery && outstanding.send != "" && outstanding.send != a.request {
+		return true
+	}
+	return m.prompts.delivery == a.delivery && m.prompts.acked != "" && m.prompts.acked != a.request
 }
 
 func (m *Machine) noteSendAnswered(a taskAnswer, earlier bool) {

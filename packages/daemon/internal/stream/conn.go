@@ -118,7 +118,7 @@ type Conn struct {
 	mu                sync.Mutex
 	pending           map[string]pendingRequest
 	acked             *ackedPrompt
-	sent              map[string]struct{}
+	sent              map[string]bool
 	unanswered        map[string]string
 	closed            bool
 	done              chan struct{}
@@ -151,7 +151,7 @@ func newConn(nc net.Conn, token claim.Token, rpcTimeout time.Duration, log *slog
 		log:             log,
 		events:          events,
 		pending:         map[string]pendingRequest{},
-		sent:            map[string]struct{}{},
+		sent:            map[string]bool{},
 		unanswered:      map[string]string{},
 		done:            make(chan struct{}),
 		workspaceAsking: make(chan struct{}, 1),
@@ -455,7 +455,7 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 	}
 	c.pending[id] = pendingRequest{answer: answer, deliveryID: deliveryID}
 	if deliveryID != "" {
-		c.sent[id] = struct{}{}
+		c.sent[id] = false
 		c.acked = nil
 	}
 	c.mu.Unlock()
@@ -688,7 +688,7 @@ func (c *Conn) answerShim(id string, frame shimwire.Frame) {
 func (c *Conn) answer(response shimwire.Response) {
 	c.mu.Lock()
 	request, waiting := c.pending[response.ID]
-	_, sentHere := c.sent[response.ID]
+	refused, sentHere := c.sent[response.ID]
 	waitedOut, ranOut := c.unanswered[response.ID]
 	var late *ackedPrompt
 	var earlier, unanswered string
@@ -699,13 +699,20 @@ func (c *Conn) answer(response shimwire.Response) {
 		if request.deliveryID != "" && response.Command == shimwire.TypePrompt && response.Success {
 			c.acked = &ackedPrompt{requestID: response.ID, deliveryID: request.deliveryID}
 		}
-	case refusal && c.acked != nil && c.acked.requestID == response.ID:
+	case refusal && !refused && c.acked != nil && c.acked.requestID == response.ID:
 		late, c.acked = c.acked, nil
-	case refusal && ranOut:
+	case refusal && !refused && ranOut:
 		delete(c.unanswered, response.ID)
 		unanswered = waitedOut
 	case refusal && !sentHere:
 		earlier = runtime.SendDelivery(response.ID)
+	case refusal && !refused:
+		if delivery := runtime.SendDelivery(response.ID); delivery != "" {
+			late = &ackedPrompt{requestID: response.ID, deliveryID: delivery}
+		}
+	}
+	if refusal && sentHere && (waiting || late != nil || unanswered != "") {
+		c.sent[response.ID] = true
 	}
 	c.mu.Unlock()
 

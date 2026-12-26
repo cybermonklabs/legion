@@ -129,12 +129,11 @@ type Delivery struct {
 	StartAt                 StartAt
 }
 
-// IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
-// started after it counts the send's first answer and no repeat of it. The machine sets a
-// delivery's IssuedSends, at most maxIssuedSends of them, each time it writes the delivery, and
-// reads them back when it is built from the row. A send is written before its prompt goes out,
-// and its Answered mark only in the write that carries its answer's count and the end of the
-// silent run.
+// IssuedSend identifies a send within its delivery and claim generation. Every unresolved send
+// remains eligible for its first terminal reply. The delivery also keeps the newest 32 answered
+// marks in consumption order, so a retained reply cannot be counted twice after a daemon restart.
+// A send is stored before its prompt goes out; its Answered mark shares the claim-and-delivery
+// write that records the answer's count and silent-run reset.
 type IssuedSend struct {
 	Request    string
 	Generation uint64
@@ -416,6 +415,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return err
 	}
 	m.claim.Pending, m.unsaved = &d, false
+	m.issued = nil
 	return nil
 }
 
@@ -1085,6 +1085,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 }
 
 func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
+	m.retainCurrentIssued()
 	m.rowState = state
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
@@ -1611,11 +1612,14 @@ func (d *Delivery) credit(news []byte) {
 	d.Carried, d.Ran = news, false
 }
 
-func (m *Machine) awaitResult(id string) {
+func (m *Machine) awaitResult(id, request string) {
 	if m.outstandingPrompt(id) {
+		if !m.outstanding.held {
+			m.outstanding.send = request
+		}
 		return
 	}
-	m.outstanding = &awaitedPrompt{id: id}
+	m.outstanding = &awaitedPrompt{id: id, send: request}
 }
 
 type shimCopy struct {

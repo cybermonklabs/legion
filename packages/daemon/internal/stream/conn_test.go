@@ -579,14 +579,6 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 	if rest := h.stop(); len(rest) != 0 {
 		t.Fatalf("further events = %#v, want none", rest)
 	}
-	logs := h.logs.Lines()
-	if len(logs) != 3 ||
-		!strings.HasPrefix(logs[0], "worker-stream: prompt refused after its acknowledgement") ||
-		!strings.Contains(logs[0], "deliveryId=delivery-1") ||
-		!strings.HasPrefix(logs[1], "worker-stream: the agent refused a prompt with no machine-readable code") ||
-		!strings.HasPrefix(logs[2], "worker-stream: refusal for a prompt request this connection is not waiting on") {
-		t.Fatalf("logs = %q, want the late refusal, that it carried no code, and then the unattributable repeat", logs)
-	}
 }
 
 func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
@@ -629,18 +621,22 @@ func TestARefusalOfAPromptWhoseWaitRanOutIsOneUnansweredEvent(t *testing.T) {
 	}
 }
 
-func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
+func TestARefusalWithoutAnAwaitingRPCPreservesItsRouting(t *testing.T) {
 	refusal := func(id string) shimwire.Response {
 		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "Agent is busy"}
 	}
 	for _, test := range []struct {
-		name  string
-		drive func(h *harness, p *peer) (*peer, string)
+		name    string
+		forward bool
+		drive   func(h *harness, p *peer) (*peer, string)
 	}{
-		{"an unknown request id", func(h *harness, p *peer) (*peer, string) {
+		{"no request id", false, func(h *harness, p *peer) (*peer, string) {
+			return p, ""
+		}},
+		{"an unknown request id", false, func(h *harness, p *peer) (*peer, string) {
 			return p, "never-sent"
 		}},
-		{"after the turn ended", func(h *harness, p *peer) (*peer, string) {
+		{"after the turn ended", true, func(h *harness, p *peer) (*peer, string) {
 			frame, result := h.prompt(p, "delivery-1", "verify #41")
 			p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
 			if err := awaitResult(h.t, result); err != nil {
@@ -652,7 +648,7 @@ func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 			h.next()
 			return p, frame.ID
 		}},
-		{"after a later prompt superseded it", func(h *harness, p *peer) (*peer, string) {
+		{"after a later prompt superseded it", true, func(h *harness, p *peer) (*peer, string) {
 			first, result := h.prompt(p, "delivery-1", "verify #41")
 			p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
 			if err := awaitResult(h.t, result); err != nil {
@@ -663,7 +659,7 @@ func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 			p.expect(shimwire.TypePrompt)
 			return p, first.ID
 		}},
-		{"after its caller gave up its wait", func(h *harness, p *peer) (*peer, string) {
+		{"after its caller gave up its wait", true, func(h *harness, p *peer) (*peer, string) {
 			conn := h.conn()
 			ctx, cancel := context.WithCancel(context.Background())
 			result := async(func() error { return conn.Prompt(ctx, runtime.NewSend("delivery-1"), "verify #41") })
@@ -675,7 +671,7 @@ func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 			}
 			return p, frame.ID
 		}},
-		{"after a refusal answered its request", func(h *harness, p *peer) (*peer, string) {
+		{"after a refusal answered its request", false, func(h *harness, p *peer) (*peer, string) {
 			frame, result := h.prompt(p, "delivery-1", "verify #41")
 			p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: false, Error: "busy", Code: shimwire.CodeSessionBusy})
 			if err := awaitResult(h.t, result); !errors.Is(err, runtime.ErrPromptRefused) {
@@ -687,14 +683,21 @@ func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			h := startListener(t, harnessOptions{})
 			p, id := test.drive(h, h.connect(testToken))
+			seq := h.conn().Sequence()
 			p.send(refusal(id))
+			if test.forward {
+				p.send(refusal(id))
+			}
 			p.conn.Close()
+			if test.forward {
+				want := LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: id, Error: "Agent is busy",
+					Outcome: runtime.OutcomeUnrecognised, ConnSequence: seq}
+				if event := h.next(); event != want {
+					t.Fatalf("event = %#v, want %#v", event, want)
+				}
+			}
 			if event := h.next(); event != (Closed{Claim: testClaim}) {
 				t.Fatalf("event = %#v, want only Closed", event)
-			}
-			logs := h.logs.Lines()
-			if len(logs) != 1 || !strings.HasPrefix(logs[0], "worker-stream: refusal for a prompt request this connection is not waiting on") {
-				t.Fatalf("logs = %q, want one line for the unattributable refusal", logs)
 			}
 		})
 	}
@@ -843,7 +846,7 @@ func TestAnAnswerTheReaderTookAsTheWaitEndedIsTheAnswer(t *testing.T) {
 			frame := shimwire.Prompt{ID: send.ID, DeliveryID: "delivery-1", Message: "verify #41"}
 			answer := make(chan shimwire.Frame, 1)
 			conn.mu.Lock()
-			conn.sent[send.ID] = struct{}{}
+			conn.sent[send.ID] = false
 			if tc.taken == nil {
 				conn.pending[send.ID] = pendingRequest{answer: answer, deliveryID: "delivery-1"}
 			} else {
@@ -2342,5 +2345,136 @@ func TestPromptClosedBeforeItsFrameIsNotWritten(t *testing.T) {
 	err := conn.Prompt(context.Background(), runtime.NewSend("delivery-2"), "test")
 	if !errors.Is(err, ErrClosed) || errors.Is(err, runtime.ErrPromptWritten) {
 		t.Fatalf("prompt after close: %v; want ErrClosed without ErrPromptWritten", err)
+	}
+}
+
+func TestAKnownOlderPromptRefusalSurvivesANewerSend(t *testing.T) {
+	refusal := func(id string) shimwire.Response {
+		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: false, Error: "provider refused", Code: "provider_refused"}
+	}
+	t.Run("a newer write fails before reaching the shim and the reader stays open", func(t *testing.T) {
+		conn, shim := pipeConn(t, 2*time.Second)
+		conn.negotiated, conn.seq = true, 7
+		go conn.read(conn.nc)
+		writer, reader := shimwire.NewWriter(shim), shimwire.NewReader(shim)
+		first := runtime.NewSend("delivery-1")
+		acked := async(func() error { return conn.Prompt(context.Background(), first, "verify #41") })
+		if err := awaitResult(t, async(func() error { _, err := reader.ReadLine(); return err })); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteFrame(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := awaitResult(t, acked); err != nil {
+			t.Fatal(err)
+		}
+		compacted := async(func() error { return conn.Compact(context.Background(), "Write the summary as text.", time.Hour) })
+		firstByte := make([]byte, 1)
+		if err := awaitResult(t, async(func() error { _, err := io.ReadFull(shim, firstByte); return err })); err != nil {
+			t.Fatalf("read the held writer's first byte: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		newer := runtime.NewSend("delivery-1")
+		if err := awaitResult(t, async(func() error { return conn.Prompt(ctx, newer, "verify #41 retry") })); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, runtime.ErrPromptUnanswered) {
+			t.Fatalf("newer prompt blocked before its write = %v, want deadline and not ErrPromptUnanswered", err)
+		}
+		var handoff shimwire.Handoff
+		if err := awaitResult(t, async(func() error {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return err
+			}
+			frame, err := shimwire.Decode(append(firstByte, line...))
+			if err != nil {
+				return err
+			}
+			var ok bool
+			handoff, ok = frame.(shimwire.Handoff)
+			if !ok {
+				return fmt.Errorf("held writer sent %T, want Handoff", frame)
+			}
+			return nil
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WriteFrame(shimwire.Response{ID: handoff.ID, Command: shimwire.TypeHandoff, Success: true, Data: json.RawMessage(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := awaitResult(t, compacted); err != nil {
+			t.Fatal(err)
+		}
+		for _, frame := range []shimwire.Frame{refusal(first.ID), refusal(first.ID), shimwire.ToolExecutionStart{ToolName: "barrier", ToolCallID: "barrier"}} {
+			if err := writer.WriteFrame(frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var got []Event
+		for {
+			select {
+			case event := <-conn.events.out:
+				if tool, ok := event.(ToolStep); ok && tool.CallID == "barrier" {
+					want := []Event{LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, Error: "provider refused",
+						Outcome: runtime.OutcomePromptRefused, ConnSequence: conn.Sequence()}}
+					if !slices.Equal(got, want) {
+						t.Fatalf("first refusal after the newer write failed = %#v, want %#v", got, want)
+					}
+					return
+				}
+				got = append(got, event)
+			case <-time.After(wait):
+				t.Fatal("the still-readable connection did not reach the refusal barrier")
+			}
+		}
+	})
+	for _, mode := range []string{"a newer acknowledgement", "a turn end"} {
+		t.Run(mode, func(t *testing.T) {
+			h := startListener(t, harnessOptions{})
+			p := h.connect(testToken)
+			first, result := h.prompt(p, "delivery-1", "verify #41")
+			p.send(shimwire.Response{ID: first.ID, Command: shimwire.TypePrompt, Success: true})
+			if err := awaitResult(t, result); err != nil {
+				t.Fatal(err)
+			}
+			conn := h.conn()
+			var want []Event
+			var second shimwire.Prompt
+			if mode == "a newer acknowledgement" {
+				later := async(func() error {
+					return conn.Prompt(context.Background(), runtime.NewSend("delivery-1"), "verify #41 retry")
+				})
+				second = p.expect(shimwire.TypePrompt).(shimwire.Prompt)
+				p.send(shimwire.Response{ID: second.ID, Command: shimwire.TypePrompt, Success: true})
+				if err := awaitResult(t, later); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				p.send(shimwire.AgentStart{})
+				p.send(shimwire.AgentEnd{})
+				want = append(want, TurnStart{Claim: testClaim}, TurnEnd{Claim: testClaim})
+			}
+			p.send(refusal(first.ID))
+			p.send(refusal(first.ID))
+			want = append(want, LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: first.ID, Error: "provider refused",
+				Outcome: runtime.OutcomePromptRefused, ConnSequence: conn.Sequence()})
+			if second.ID != "" {
+				p.send(refusal(second.ID))
+				want = append(want, LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", SendID: second.ID, Error: "provider refused",
+					Outcome: runtime.OutcomePromptRefused, ConnSequence: conn.Sequence()})
+			}
+			p.conn.Close()
+			want = append(want, Closed{Claim: testClaim})
+			var got []Event
+			for {
+				event := h.next()
+				got = append(got, event)
+				if _, closed := event.(Closed); closed {
+					break
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("events = %#v, want %#v", got, want)
+			}
+		})
 	}
 }

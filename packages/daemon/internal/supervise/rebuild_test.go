@@ -406,7 +406,7 @@ var rebuildFields = map[string]string{
 	"answeredBusy":          built,
 	"waitedOut":             built,
 	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
-	"issued":                "kept and merged with the row (restoreIssued): the live sends of other deliveries, the row's sends of its pending delivery with the marks the row holds, then the live sends the row lacks, at most maxIssuedSends",
+	"issued":                "restored from the current delivery and claim generation with the row's marks authoritative; merge only a missing unresolved in-flight identity, retain every unresolved ID and the newest maxIssuedSends answered marks in consumption order",
 	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
 	"owedEvents":            "kept: worker events the store did not take, which the row does not hold; the next decision writes them again (writeOwedWorkerEvents)",
 	"ranTask":               built,

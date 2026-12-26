@@ -1635,7 +1635,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		named := pending != nil && pending.MarkedBy != "" && pending.ID == ev.DeliveryID
 		pendingNamed := pending != nil && pending.ID == ev.DeliveryID && (!ev.unawaited() || ev.Unanswered || m.refusesHeldSend(ev))
 		issued := pending != nil && pending.ID == ev.DeliveryID && m.issuedUnanswered(ev.DeliveryID, ev.SendID)
-		if pending == nil || superseded || !(named || pendingNamed || issued || m.takesBackConfirmed(ev)) {
+		if pending == nil || (superseded && !issued) || !(named || pendingNamed || issued || m.takesBackConfirmed(ev)) {
 			m.dropStale("StreamLateRefusal", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
@@ -3386,6 +3386,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
+		m.retainCurrentIssued()
 		m.confirmWork(c.WorkAdvance)
 		m.rowState = c.State
 		m.settleOwedWrite(ctx, "PutClaim")
@@ -3460,6 +3461,7 @@ func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	err := m.putClaimAndDelivery(ctx, c, pending)
 	m.publishAnswered(err)
 	if err == nil {
+		m.retainCurrentIssued()
 		m.wroteCarried()
 		m.settleOwedWrite(ctx, "PutClaimAndDelivery")
 	}

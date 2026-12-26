@@ -4,7 +4,7 @@
 -- AnsweredTold and IssuedSends under the delivery ID they belong to: how many sends of the pending
 -- task the agent answered with a failure other than a busy answer, whether the issue's architect was
 -- told when that count reached prompt_failure_limit, and the sends of the task the daemon issued
--- (at most 32, each with its generation and whether its answer was read), so a daemon started after
+-- (each with its generation and whether its answer was read), so a daemon started after
 -- a send counts that send's first answer and no repeat of it. The transaction that queues the notice
 -- sets the mark, and only where it is not set yet, so a delivery is told once; a write of the
 -- delivery never clears the mark of its own delivery. An older daemon can replace the delivery in

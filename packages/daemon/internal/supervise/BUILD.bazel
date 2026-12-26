@@ -124,6 +124,7 @@ go_test(
         "judged_death_test.go",
         "kept_decision_test.go",
         "kept_pod_refusal_test.go",
+        "late_reply_accounting_test.go",
         "laterefusal_test.go",
         "launch_caller_test.go",
         "launch_failure_window_test.go",
