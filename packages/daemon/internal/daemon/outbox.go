@@ -2956,7 +2956,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	switch payload.Op {
 	case "start":
-		stop, err := store.ClaimStartStop(ctx, r.pool, token, row.ID)
+		stop, err := store.ReadOnly(ctx, r.pool, "read the start's stop fence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+			return store.ClaimStartStop(ctx, tx, token, row.ID)
+		})
 		if err != nil {
 			return err
 		}

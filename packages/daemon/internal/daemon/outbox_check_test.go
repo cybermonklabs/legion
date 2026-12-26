@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -193,7 +194,7 @@ func TestAHeldStartDoesNotResumePastItsSavedStop(t *testing.T) {
 		{"newer than the stop", startID - 1, true},
 		{"no stop", 0, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		run := func(t *testing.T, epochGated bool) {
 			t.Parallel()
 			ctx := t.Context()
 			pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -215,7 +216,19 @@ func TestAHeldStartDoesNotResumePastItsSavedStop(t *testing.T) {
 			if tag, err := pool.Exec(ctx, `update claims set stopped_start_row = $2 where token = $1`, token, tc.stopRow); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("seed stop row %d on %s: %v (updated %d rows)", tc.stopRow, token, err, tag.RowsAffected())
 			}
-			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees,
+			runnerPool := pool
+			if epochGated {
+				gated, err := store.OpenGated(ctx, pool.Config().ConnString(), pg.Gate{Project: "LEGION"}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(gated.Close)
+				if _, err := gated.PG().TakeEpoch(ctx); err != nil {
+					t.Fatal(err)
+				}
+				runnerPool = gated.Pool()
+			}
+			runner := &outbox{pool: runnerPool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: trees,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -240,7 +253,9 @@ func TestAHeldStartDoesNotResumePastItsSavedStop(t *testing.T) {
 				t.Fatalf("start row %d crossed saved stop row %d: recorded row %d, task accepted %t, resumes %d; want no start, task or resume",
 					startID, tc.stopRow, got.LastStartRow, got.Pending != nil, resumes)
 			}
-		})
+		}
+		t.Run(tc.name+" on ungated pool", func(t *testing.T) { run(t, false) })
+		t.Run(tc.name+" on gated pool", func(t *testing.T) { run(t, true) })
 	}
 }
 

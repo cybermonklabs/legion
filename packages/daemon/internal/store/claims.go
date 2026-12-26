@@ -1023,9 +1023,9 @@ func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, sto
 	return nil
 }
 
-func ClaimStartStop(ctx context.Context, db pg.Querier, token claim.Token, start int64) (int64, error) {
+func ClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, start int64) (int64, error) {
 	var stop int64
-	err := db.QueryRow(ctx, `select stopped_start_row from claims
+	err := tx.QueryRow(ctx, `select stopped_start_row from claims
 		where token = $1 and stopped_start_row > 0 and stopped_start_row >= $2`, string(token), start).Scan(&stop)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, nil
