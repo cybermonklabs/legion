@@ -105,8 +105,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		if version := match.check.approvalCandidate; version != 0 {
 			approved, held, err := approvedCheckResolution(ctx, q, match.check.checkBlockRef, version)
 			if err != nil {
-				// An unreadable snapshot is not evidence of a second match. Do not
-				// let it stop a write naming a check in a different document.
 				var unreadable *unreadableCheckVersion
 				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
 					continue
@@ -258,7 +256,6 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 	}, true, nil
 }
 
-// Every nonempty stored list gates a step, including the legacy list [decisions].
 const projectRequiresDesignApproval = `cardinality(p.gated_steps) > 0`
 
 const verificationApprovalApplies = "(not " + inboxsql.IssueGateRoot + " or " + projectRequiresDesignApproval + ")"
@@ -267,8 +264,6 @@ var latestVerificationApprovalSQL = docs.StandingDesignVersionSQL(
 	"(case when " + verificationApprovalApplies + " then a.id end)",
 )
 
-// An indexed version can rule out a block without reading its Markdown. An
-// unindexed version still needs a read: its block history can be incomplete.
 var approvedCheckCandidateSQL = `
 	select approved.version from (` + latestVerificationApprovalSQL + `) approved
 	where not exists (
@@ -280,22 +275,26 @@ var approvedCheckCandidateSQL = `
 	), false)`
 
 func approvedVerificationVersion(ctx context.Context, q queryer, artifactID string) (int, error) {
-	var version int
-	err := q.QueryRow(ctx, `
-		select approved.version
+	version, _, err := readVerificationApproval(ctx, q, artifactID)
+	return version, err
+}
+
+func readVerificationApproval(ctx context.Context, q queryer, artifactID string) (version int, required bool, err error) {
+	err = q.QueryRow(ctx, `
+		select coalesce(approved.version, 0), `+verificationApprovalApplies+`
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
-		cross join lateral (`+latestVerificationApprovalSQL+`) approved
+		left join lateral (`+latestVerificationApprovalSQL+`) approved on true
 		where a.id = $1
-	`, artifactID).Scan(&version)
+	`, artifactID).Scan(&version, &required)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read the approved Verification version of %s: %w", artifactID, err)
+		return 0, false, fmt.Errorf("read the Verification approval of %s: %w", artifactID, err)
 	}
-	return version, nil
+	return version, required, nil
 }
 
 const approvedCheckHistorySQL = `
@@ -371,8 +370,6 @@ func approvedCheckBlocks(ctx context.Context, q queryer, artifactID string, vers
 		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
 			return nil, &unreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
 		}
-		// A later pass may have dated a text back to an older version; use that
-		// version only when the text agrees with the approved snapshot.
 	}
 	ids := make([]string, len(checks))
 	for i := range checks {
@@ -410,9 +407,16 @@ func stampChecksFromStoredVersion(tree *pmdoc.Node, checks []displaymodel.CheckB
 }
 
 func checkBlocksOf(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
-	version, err := approvedVerificationVersion(ctx, q, artifact.ID)
+	return readVerificationChecks(ctx, q, documents, artifact, trees, false)
+}
+
+func readVerificationChecks(ctx context.Context, q queryer, documents docs.API, artifact model.Artifact, trees *displayTreeReader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
+	version, required, err := readVerificationApproval(ctx, q, artifact.ID)
 	if err != nil {
 		return nil, err
+	}
+	if requireApproval && required && version == 0 {
+		return nil, nil
 	}
 	var checks []displaymodel.CheckBlock
 	if version == 0 {

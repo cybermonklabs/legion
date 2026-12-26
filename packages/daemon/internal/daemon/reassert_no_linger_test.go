@@ -16,62 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAReassertLeavesItsRecordedIssueInTheWorkflow(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	ctx := context.Background()
-
-	for _, tc := range []struct {
-		name  string
-		key   string
-		wrote string
-	}{
-		{name: "a session closed its own issue", key: "LEGION-771", wrote: "done"},
-		{name: "a session parked its own issue to backlog", key: "LEGION-772", wrote: "backlog"},
-		{name: "a session parked its own issue to icebox", key: "LEGION-773", wrote: "icebox"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			putOutboxIssue(t, pool, records, record.Issue{
-				Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: phase.Implementing,
-				Generation: 1, Status: "in_progress",
-			})
-
-			shown := dispatch.Issue{Key: tc.key, Status: tc.wrote, Title: tc.key, Rank: "A",
-				Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}
-			reread := shown
-			reread.LastSeq = shown.LastSeq + 1
-			client := &refusedOnceDispatch{outboxDispatch: outboxDispatch{issue: shown}, reread: reread}
-			runner := &outbox{pool: pool, records: records, dispatch: client,
-				handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", tc.wrote, shown.LastSeq), time.Now()))
-
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("execute the re-assert: %v", err)
-			}
-			if _, err := pool.Exec(ctx, "delete from outbox where id = $1", row.ID); err != nil {
-				t.Fatalf("finish the re-assert row %d: %v", row.ID, err)
-			}
-
-			stored := storedIssueOf(t, ctx, pool, records, tc.key)
-			if !workflow.InWorkflow(*stored) {
-				t.Fatalf("the recorded issue is out of the workflow at phase %q status %q, want it still in: "+
-					"the retry's read reached the engine and the session's own %s was taken for a person's",
-					stored.Phase, stored.Status, tc.wrote)
-			}
-			if stored.Phase != phase.Implementing {
-				t.Errorf("recorded phase = %q, want %q unchanged", stored.Phase, phase.Implementing)
-			}
-			if rows := outboxRowsOf(t, pool, tc.key); rows != 0 {
-				t.Errorf("%d rows left for %s, want none: a linger would have queued its own", rows, tc.key)
-			}
-		})
-	}
-}
-
 func TestTheCloseEventTakesTheIssueOutAfterItsWriteWasRefused(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

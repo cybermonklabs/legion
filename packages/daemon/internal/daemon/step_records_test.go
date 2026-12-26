@@ -111,7 +111,7 @@ func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
 	return nil
 }
 
-func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
+func TestOnlyTheMergeWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
 	r.plan()
@@ -119,18 +119,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	r.test()
 	r.dispatch.stop()
 	r.review("APPROVED", phase.Accepting)
-	architect := r.worker(claim.RoleArchitect)
-	architect.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": r.key}, false)
-	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
-		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", r.key, status, body)
-	}
-	if got := recordOf(t, r.st.Pool(), record.NewStore(), r.key).Phase; got != phase.Accepting {
-		t.Fatalf("%s after the refused sign-off stands at %s, want accepting: nothing is recorded", r.key, got)
-	}
-	r.dispatch.start()
 	r.accept()
-	r.dispatch.stop()
 	r.retro()
 
 	t.Run("control", func(t *testing.T) {

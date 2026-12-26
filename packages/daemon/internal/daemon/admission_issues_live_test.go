@@ -385,14 +385,12 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 	if !slices.Equal(holders(state), []string{r.childOne, r.childTwo}) {
 		t.Fatalf("admission.active = %v, want the two children still holding the cap", holders(state))
 	}
-	testwait.Eventually(t, fmt.Sprintf("the Dispatch stand-in's in_progress write for %s, which the transition must apply whatever the cap says", r.accepting),
-		func() bool { return r.board.wrote(r.accepting, "in_progress") })
 	for _, stranded := range state.StrandedClaims {
 		if stranded.Issue == r.accepting {
 			t.Fatalf("%s's %s is reported as a claim nothing will wake: a worker whose start waits for a slot is not stranded", r.accepting, stranded.Role)
 		}
 	}
-	r.note("read back: %s is in %s, in admission.waiting %v, holding no slot, and the Dispatch stand-in took its in_progress write",
+	r.note("read back: %s is in %s, in admission.waiting %v, holding no slot",
 		r.accepting, got.Phase, state.Admission.Waiting)
 }
 

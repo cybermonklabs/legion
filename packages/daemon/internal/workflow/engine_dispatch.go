@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -14,9 +13,6 @@ import (
 func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
-		return intake.Result{}, err
-	}
-	if err := e.retireSupersededSetBacks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
 	if !signOffWriteAhead(issue, fact) {
@@ -52,9 +48,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
-		return intake.Result{}, err
-	}
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
@@ -64,6 +57,19 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if !fact.DaemonActor && !fact.ResolvedOnly {
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 			return intake.Result{}, err
+		}
+		// Only a status move takes a child closed on its checks back into its work. A title or a
+		// rank edit of a person is a fact of a person too, and it moves nothing: stamping it would
+		// put the parent back into awaiting_children, give up its slot and stop the phase it runs,
+		// until Dispatch's close arrives, and without bound where Dispatch refuses the close. The
+		// event's own changed list says it, and only it: the status a person's round trip applies
+		// and the status the child ended in are the same word, and the status Dispatch shows lags
+		// behind the status the child ended in while the daemon's own write waits for its echo,
+		// so neither comparison can stand in for the list.
+		if fact.StatusChanged {
+			if err := e.markPersonMovePastClose(ctx, tx, issue, fact); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, *issue, fact); err != nil {
@@ -89,16 +95,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
-		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
-	}
 	if staleOwnEcho(fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
-		return intake.Result{}, err
-	}
-	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
+	if kept, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || kept {
 		return intake.Result{}, err
 	}
 	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
@@ -110,17 +110,22 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, err
 			}
 		}
-		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
+		drop := e.store.DropStatusWrites
+		if ownClose {
+			drop = e.store.DropStatusWritesBesideClose
+		}
+		if err := drop(ctx, tx, issue.Key); err != nil {
 			return intake.Result{}, err
 		}
-		if fact.Status == record.DoneStatus {
+		if fact.Status == record.DoneStatus && !ownClose {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+				if err := e.personClosedPast(ctx, tx, issue, fact); err != nil {
 					return intake.Result{}, err
 				}
 			case issue.Phase == phase.Done:
-				if err := e.doneOnClosed(ctx, tx, *issue, fact.DispatchUser()); err != nil {
+				if err := e.doneOnClosed(ctx, tx, *issue, fact); err != nil {
 					return intake.Result{}, err
 				}
 			}
@@ -128,7 +133,27 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 				return intake.Result{}, nil
 			}
 		}
-		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		if !ownClose {
+			return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
+		}
+		left := *issue
+		left.Status = fact.Status
+		lingered, err := closedInLinger(left)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if lingered {
+			e.logOnCommit(ctx, "workflow: Dispatch closed a lingering tree's member that closed on its checks; it already ended there",
+				"issue", issue.Key, "tree", issue.Tree, "sequence", fact.Seq)
+			return intake.Result{}, e.keepStatus(ctx, tx, left, fact)
+		}
+		if err := e.closeStoredWait(ctx, tx, &left); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.WriteIssue(ctx, tx, left); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.leave(ctx, tx, left, fact.Status, movedBy(fact))
 	}
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
@@ -148,55 +173,86 @@ func runsNextChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && record.InWorkflow(issue) && issue.Phase != phase.Held && issue.Phase != phase.Verifying
 }
 
-func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
-	e.logOnCommit(ctx, "workflow: a todo on a child whose next change runs keeps that change; the daemon re-asserts its status", "issue", issue.Key,
-		"generation", issue.Generation, "phase", issue.Phase, "status", issue.Status, "sequence", fact.Seq)
-	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq))
-}
-
-func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
-	if !fact.StatusChanged || fact.DaemonActor {
-		return nil
-	}
-	superseded, err := record.SupersededSetBacks(ctx, e.store, tx, fact.Key, fact.Seq)
-	if err != nil || len(superseded) == 0 {
-		return err
-	}
-	if err := e.store.DropOutboxRows(ctx, tx, superseded); err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: a status change retired the set-backs of writes before it, which it supersedes",
-		"issue", fact.Key, "seq", fact.Seq, "status", fact.Status, "rows", superseded)
-	return nil
-}
-
-func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	controller := controllerStatusWrite(fact)
-	if !record.OutOfWorkflow(fact.Status) || fact.ActorSession == "" && (!controller || fact.Status != record.DoneStatus) {
+func closedInLinger(issue record.Issue) (bool, error) {
+	if issue.Phase != phase.Done || issue.ClosedOnChecksAt == nil {
 		return false, nil
 	}
-	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
-	if !waits && fact.Status == record.DoneStatus {
-		var err error
-		if controller {
-			waits, err = e.mergedThisGeneration(ctx, tx, issue)
-		} else {
-			waits, err = e.closesByChecks(ctx, tx, issue)
-		}
-		if err != nil {
-			return false, err
-		}
-	}
-	if !waits {
-		return false, nil
-	}
-	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+	stored, err := storedWaitOf(issue)
+	if err != nil {
 		return false, err
 	}
-	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
+	return stored.ClosedInLinger != nil, nil
+}
+
+// MarkPersonMovePastClose records, in the stored wait of a child the daemon closed on its checks,
+// the sequence of a status move that is not the daemon's and that the close did not know about.
+// record.ChildOpen reads it: such a child is back in its work, and its parent waits for it again.
+// It changes the issue in memory and returns the sequence the close closed at and whether it
+// stamped, so that the caller's own write carries the mark: the admission has already changed the
+// record it is about to write, and two writes of one record in one pass would drop one of them.
+//
+// The caller proves the actor, and the actor is known there and nowhere later. A recorded status
+// cannot carry it, because the status a person's move applies and the status the child ended in
+// are the same word; and Issue.MovedAt cannot, because an admission pass stamps that mark for the
+// daemon's own listed echo as well, which a drive of the listing path measures. Both routes reach
+// a caller of this with the actor still true: a live event decodes it, and the listed fact carries
+// the actor of the newest status change of the issue's event log.
+//
+// The status the move carries is not read, and must not be: a person's round trip away from the
+// status the child ended in and back to it leaves the applied status where it was, and only the
+// newest change of the event log reaches this point, so an equality test would drop exactly the
+// move this mark exists for. Any move past the close that is not the daemon's counts, which is
+// the conservative direction: it holds the parent for one admission pass more, never fewer.
+func MarkPersonMovePastClose(issue *record.Issue, seq int64) (int64, bool, error) {
+	if issue.ClosedOnChecksAt == nil {
+		return 0, false, nil
+	}
+	stored, err := storedWaitOf(*issue)
+	if err != nil {
+		return 0, false, err
+	}
+	if stored.ClosedAtSeq == 0 || seq <= stored.ClosedAtSeq || stored.PersonMovedAtSeq >= seq {
+		return stored.ClosedAtSeq, false, nil
+	}
+	stored.PersonMovedAtSeq = seq
+	if err := putStoredWait(issue, stored); err != nil {
+		return stored.ClosedAtSeq, false, err
+	}
+	return stored.ClosedAtSeq, true, nil
+}
+
+// markPersonMovePastClose is the Dispatch-event path's own write of that mark: the event decoded
+// its actor, and this path holds no other change of the record to write beside it.
+func (e *Engine) markPersonMovePastClose(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) error {
+	closedAtSeq, stamped, err := MarkPersonMovePastClose(issue, fact.Seq)
+	if err != nil || !stamped {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: a move that is not the daemon's reached a child closed on its checks; its parent waits for it again",
+		"issue", issue.Key, "sequence", fact.Seq, "closedAtSequence", closedAtSeq, "status", fact.Status, "applied", issue.DispatchStatus)
+	return e.WriteIssue(ctx, tx, *issue)
+}
+
+func (e *Engine) closeStoredWait(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
+	stored, err := storedWaitOf(*issue)
+	if err != nil {
+		return err
+	}
+	if stored.Closed != nil {
+		return nil
+	}
+	closed := e.now()
+	stored.Closed = &closed
+	if err := putStoredWait(issue, stored); err != nil {
+		return err
+	}
+	return e.publishWait(ctx, tx, *issue)
+}
+
+func (e *Engine) keepNextChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	e.logOnCommit(ctx, "workflow: a todo on a child whose next change runs keeps that change", "issue", issue.Key,
+		"generation", issue.Generation, "phase", issue.Phase, "status", issue.Status, "sequence", fact.Seq)
+	return e.keepStatus(ctx, tx, issue, fact)
 }
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
@@ -225,27 +281,20 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.store.OpenFlowRun(ctx, tx, issue, e.now(), "resume", false); err != nil {
 			return false, err
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
-			return false, err
-		}
 		return true, e.askCloseRead(ctx, tx, issue)
 	}
 	return false, nil
 }
 
 func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if fact.ActorSession == "" {
+	if fact.ActorSession == "" || record.OutOfWorkflow(fact.Status) {
 		return false, nil
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, fact.ActorSession)
 	if err != nil {
 		return false, err
 	}
-	if agent {
-		if stands, err := e.owningArchitectsMove(ctx, tx, issue, fact); err != nil || stands {
-			return false, err
-		}
-	} else {
+	if !agent {
 		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
 		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
 			return false, err
@@ -254,44 +303,9 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
-	e.logOnCommit(ctx, "workflow: a session wrote a lifecycle status; the daemon re-asserts its own", "issue", issue.Key,
-		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "status", issue.Status)
-	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
-		return false, err
-	}
-	if agent {
-		return true, nil
-	}
-	return true, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "status-reasserted", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
-}
-
-func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return false, nil
-	}
-	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession)
-	if err != nil || !held {
-		return false, err
-	}
-	owns, err := e.architectOwns(ctx, tx, issue, architect)
-	if err != nil || !owns {
-		return false, err
-	}
-	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
-		"session", fact.ActorSession, "architect", architect, "status", fact.Status)
+	e.logOnCommit(ctx, "workflow: a session wrote a status on a running issue; Dispatch's status stands and the run goes on", "issue", issue.Key,
+		"session", fact.ActorSession, "claims_tree", agent, "wrote", fact.Status, "phase", issue.Phase)
 	return true, nil
-}
-
-func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string) (bool, error) {
-	if claim.IsTreeRoot(architect, issue.Tree) {
-		return true, nil
-	}
-	members, err := e.treeMembers(ctx, tx, issue)
-	if err != nil {
-		return false, err
-	}
-	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
 }
 
 func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (record.Issue, error) {
@@ -359,11 +373,6 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-			return false, err
-		}
-	}
-	if issue.Status != fact.Status {
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 			return false, err
 		}
 	}

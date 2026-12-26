@@ -49,32 +49,53 @@ func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	}
 }
 
+// A done nobody but the daemon is waiting for closes the issue, says what its close waited for
+// and ends what it may end. The close names its own actor now, and the reason it withdraws under
+// follows that actor: a person's done withdraws as closed_by_person, and a done Dispatch names
+// nobody for withdraws as closed_out_of_workflow, since the daemon cannot call it a person's.
+// Everything else the close does is the same for both.
 func TestAPersonsDoneClosesAndSaysWhatWaited(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, "")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	defect := rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
+	for _, tc := range []struct {
+		name, person, opening, reason string
+	}{
+		{name: "a person's done", person: "a-person", opening: "A person closed " + waitRoot,
+			reason: record.DefectClosedByPerson},
+		{name: "a done Dispatch names nobody for", opening: "An actor Dispatch did not name closed " + waitRoot,
+			reason: record.DefectClosedOutOfWorkflow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, claim.RoleTester)
+			rig.seedRoot(phase.Merging, "retro")
+			rig.mergeRoot()
+			rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, "")
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			defect := rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 
-	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-	if got := issueAt(t, rig.pool, waitRoot); got != phase.Done {
-		t.Fatalf("%s stands at %s after a person's done, want done", waitRoot, got)
-	}
-	messages := messageBodies(t, rig.pool)
-	if len(messages) != 1 || !strings.Contains(messages[0], "c-after") || !strings.Contains(messages[0], "production check") {
-		t.Fatalf("messages = %q, want one naming the check and the production check the close waited for", messages)
-	}
-	var reason string
-	if err := rig.pool.QueryRow(t.Context(), "select withdraw_reason from defects where id = $1", defect).Scan(&reason); err != nil || reason != "closed_by_person" {
-		t.Fatalf("the defect's withdrawal = %q, %v; want closed_by_person", reason, err)
-	}
-	if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
-		t.Fatalf("the production check = %+v, want it open still", check)
-	}
-	if rig.issue(waitRoot).ClosedOnChecksAt != nil {
-		t.Fatalf("a person's close is marked as a close on the checks")
+			rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done",
+				Title: "root", Rank: "U", PersonActor: tc.person})
+			if got := issueAt(t, rig.pool, waitRoot); got != phase.Done {
+				t.Fatalf("%s stands at %s after %s, want done", waitRoot, got, tc.name)
+			}
+			messages := messageBodies(t, rig.pool)
+			if len(messages) != 1 || !strings.HasPrefix(messages[0], tc.opening) || !strings.Contains(messages[0], "c-after") ||
+				!strings.Contains(messages[0], "production check") {
+				t.Fatalf("messages = %q, want one opening %q and naming the check and the production check the close waited for",
+					messages, tc.opening)
+			}
+			var reason string
+			if err := rig.pool.QueryRow(t.Context(), "select withdraw_reason from defects where id = $1", defect).Scan(&reason); err != nil ||
+				reason != tc.reason {
+				t.Fatalf("the defect's withdrawal after %s = %q, %v; want %s", tc.name, reason, err, tc.reason)
+			}
+			if check := productionCheck(t, rig.pool, waitRoot); check == nil || !check.Open() {
+				t.Fatalf("the production check = %+v, want it open still", check)
+			}
+			if rig.issue(waitRoot).ClosedOnChecksAt != nil {
+				t.Fatalf("%s is marked as a close on the checks", tc.name)
+			}
+		})
 	}
 }
 
@@ -118,36 +139,6 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 			t.Fatalf("suspensions after the check's close = %+v, want one", got)
 		}
 	})
-}
-
-func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Merging, "retro")
-	seedArchitectClaim(t, rig.pool, waitRoot)
-	childArchitect, err := claim.NewToken("legion", waitChild, claim.RoleArchitect)
-	if err != nil {
-		t.Fatalf("the architect token of %s: %v", waitChild, err)
-	}
-	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, 'LEGION', $2, $3, 'architect', 1, 'session-child-architect', '', 'working', 0, 0, 0, 0)`,
-		string(childArchitect), waitRoot, waitChild); err != nil {
-		t.Fatalf("seed the architect claim of %s: %v", waitChild, err)
-	}
-	rig.mergeChild()
-	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
-	rig.stands(waitChild, phase.Verifying, "testing")
-	if got := rig.statusWrites(waitChild, "testing"); got != 2 {
-		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
-	}
-	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
-	if len(onChild) != 0 || len(onRoot) != 1 {
-		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on the writer's issue",
-			waitChild, onChild, waitRoot, onRoot)
-	}
 }
 
 func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
@@ -199,38 +190,4 @@ func TestTheCurrentPullRequestsMergeReplacesAnEarlierSnapshotWithNoMergedAt(t *t
 			merge, waitRootNumber, waitRootMerge)
 	}
 	rig.stands(waitRoot, phase.Verifying, "testing")
-}
-
-func TestCloseRootRefusesARootWhosePullRequestMerged(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Admitted, "todo")
-	if _, err := rig.pool.Exec(t.Context(), `update issues set next_change = generation, next_changes = 1 where key = $1`, waitRoot); err != nil {
-		t.Fatalf("open %s's next change: %v", waitRoot, err)
-	}
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, waitRoot, record.Merge{Number: waitRootNumber, Head: headOne, SHA: waitRootMerge,
-			Base: "main", Repo: waitRepo, MergedAt: waitMergedAt})
-		return err
-	})
-	result := rig.fact(intake.CloseRoot{Issue: waitRoot, Reason: "moot", Generation: waitGeneration})
-	if code := refusalCode(result); code != "CLOSE_AFTER_MERGE" {
-		t.Fatalf("close_root's answer = %q, want CLOSE_AFTER_MERGE", code)
-	}
-	rig.stands(waitRoot, phase.Admitted, "todo")
-}
-
-func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "retro")
-	rig.mergeRoot()
-	rig.ranOut(waitRoot, "dispatch_status")
-	rig.fact(intake.ControllerTick{})
-	if got := rig.statusWrites(waitRoot, "testing"); got != 1 || rig.firstID(waitRoot, "dispatch_status", "observedStatus", "retro") == 0 {
-		t.Fatalf("the repair's testing writes = %d, want one over retro", got)
-	}
-	if got := rig.statusWrites(waitRoot, "done"); got != 0 {
-		t.Fatalf("the repair's done writes = %d, want none", got)
-	}
 }

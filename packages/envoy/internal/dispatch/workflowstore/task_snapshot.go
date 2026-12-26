@@ -23,6 +23,7 @@ type TaskSlot struct {
 	ReleaseID         string       `json:"release_id,omitempty"`
 	ClosedAt          *time.Time   `json:"closed_at,omitempty"`
 	Cancelled         bool         `json:"cancelled"`
+	CancelReason      *string      `json:"cancel_reason"`
 	Ready             bool         `json:"ready"`
 	LaunchReady       bool         `json:"launch_ready"`
 	Role              string       `json:"role"`
@@ -31,6 +32,7 @@ type TaskSlot struct {
 	Child             *TaskChild   `json:"child"`
 	Archive           *TaskArchive `json:"archive,omitempty"`
 	failedWhileClosed bool
+	fixesDefect       string
 }
 
 type TaskChild struct {
@@ -38,6 +40,8 @@ type TaskChild struct {
 	Status string `json:"status"`
 	Open   bool   `json:"open"`
 }
+
+func (slot TaskSlot) FixesDefect() string { return slot.fixesDefect }
 
 type TaskArchive struct {
 	Task       string `json:"task" required:"true"`
@@ -125,14 +129,28 @@ type TaskCheckSet struct {
 }
 
 type TaskPull struct {
-	Repository      string `json:"repository"`
-	Number          int    `json:"number"`
-	Head            string `json:"head"`
-	Merge           string `json:"merge,omitempty"`
-	State           string `json:"state"`
-	Base            string `json:"base"`
-	Protected       bool   `json:"protected"`
+	Repository string `json:"repository"`
+	Number     int    `json:"number"`
+	Head       string `json:"head"`
+	Merge      string `json:"merge,omitempty"`
+	State      string `json:"state"`
+	Base       string `json:"base"`
+	Protected  bool   `json:"protected"`
+
 	carriedReceipts []string
+	joinedMerge     string
+	pendingJoiner   string
+}
+
+func (p TaskPull) DeliveryMerge() string {
+	if p.Protected {
+		return p.Merge
+	}
+	return p.joinedMerge
+}
+
+func (p TaskPull) PendingJoiner() string {
+	return p.pendingJoiner
 }
 
 type TaskDefect struct {
@@ -241,6 +259,13 @@ func (w *TaskWorkflow) Attempt(id string) *TaskAttempt {
 	return nil
 }
 
+func (w *TaskWorkflow) TaskResultAttempt(slot *TaskSlot) *TaskAttempt {
+	if slot == nil {
+		return nil
+	}
+	return w.Attempt(slot.Attempt)
+}
+
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if i, ok := w.byTaskKey[key]; ok {
 		return &w.Tasks[i]
@@ -271,7 +296,8 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		w.bySlug[w.Plan.Tasks[i].ID] = i
 	}
 	if err := readTaskRows(ctx, q, issue, `
-		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''), s.closed_at, s.cancelled, s.archive,
+		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.release_id::text, ''),
+		       s.closed_at, s.cancelled, s.cancel_reason, coalesce(s.fixes_defect::text, ''), s.archive,
 		       case when s.closed_at is not null and not s.cancelled then exists (
 		           select 1 from workflow_task_failure_rounds r
 		           where r.issue_key = s.issue_key and r.merged_into is null and s.attempt = any(r.failed)
@@ -279,7 +305,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		from workflow_task_slots s where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
 		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &slot.ReleaseID,
-			&slot.ClosedAt, &slot.Cancelled, &slot.Archive, &slot.failedWhileClosed); err != nil {
+			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &slot.fixesDefect, &slot.Archive, &slot.failedWhileClosed); err != nil {
 			return err
 		}
 		w.byTaskKey[slot.Key] = len(w.Tasks)
@@ -405,15 +431,21 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		return err
 	}
 	return readTaskRows(ctx, q, issue, `
-		select p.repo, p.number, p.head_sha, coalesce(p.merge_commit_sha, ''), p.state, p.base_ref,
-		       coalesce(r.default_branch = p.base_ref, false) and p.state = 'merged' and p.merge_commit_sha <> '',
+		select h.repo, h.number, h.head_sha, coalesce(h.merge_commit_sha, ''), h.state, h.base_ref,
+		       `+store.ProtectedPullRequestMerge+`,
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.issue_key is distinct from h.issue_key
+		                     then j.delivered_merge end, ''),
+		       coalesce(case when `+store.RepositoryDefaultBranch+` = h.base_ref and j.state <> 'closed' and j.delivered_merge = ''
+		                          and j.issue_key is distinct from h.issue_key then j.repo || '#' || j.number end, ''),
 		       array(select c.receipt_id::text from workflow_task_carried_heads c
-		             where c.issue_key = p.issue_key and c.repository = lower(p.repo) and c.pull_request = p.number
-		               and c.base_ref = p.base_ref and c.head_sha = p.head_sha)
-		from pull_request_heads p left join merge_window_repositories r on r.repo = lower(p.repo)
-		where p.issue_key = $1 and p.attribution_complete order by p.repo, p.number`, func(row pgx.Rows) error {
+		             where c.issue_key = h.issue_key and c.repository = lower(h.repo) and c.pull_request = h.number
+		               and c.base_ref = h.base_ref and c.head_sha = h.head_sha)
+		from pull_request_heads h `+store.PullRequestDefaultBranchJoins+`
+		`+store.PullRequestMergeTargetJoin+`
+		where h.issue_key = $1 and h.attribution_complete order by h.repo, h.number`, func(row pgx.Rows) error {
 		var p TaskPull
-		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected, &p.carriedReceipts); err != nil {
+		if err := row.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.Protected,
+			&p.joinedMerge, &p.pendingJoiner, &p.carriedReceipts); err != nil {
 			return err
 		}
 		w.PullRequests = append(w.PullRequests, p)
@@ -552,7 +584,7 @@ func (w *TaskWorkflow) derive() {
 		slot := w.Slot(a.TaskKey)
 		a.Current = slot.selects(a) && slot.ClosedAt == nil
 		pull := w.ReportedPull(a)
-		a.Delivered = pull != nil && pull.Protected && (pull.Head == a.Report.Commit || slices.Contains(pull.carriedReceipts, a.Report.ID))
+		a.Delivered = pull != nil && pull.DeliveryMerge() != "" && (pull.Head == a.Report.Commit || slices.Contains(pull.carriedReceipts, a.Report.ID))
 		if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil {
 			if a.Report != nil && a.Definition.Testing() && a.Decision != "fail" {
 				placement := latest.Placement

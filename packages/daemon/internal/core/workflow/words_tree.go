@@ -29,8 +29,7 @@ const (
 		"A restart is backlog, then rerun_child. " +
 		"Say why in a dispatch comment. " +
 		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-		"After each move, read the child back (dispatch read --issue <KEY>). " +
-		"When the daemon set the move back, write it again."
+		"After each move, read the child back (dispatch read --issue <KEY>)."
 	endChildWords     = statusNotTakenYet + " " + endChildRule
 	otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."

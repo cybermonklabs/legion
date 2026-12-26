@@ -388,32 +388,6 @@ func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 	}
 }
 
-func TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := awaitingRig(t, pool, 1)
-	engine := admission.engine
-	tick(t, pool, admission, "tick-1")
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
-		t.Fatalf("phase = %s, want the root waiting", got)
-	}
-	apply(t, pool, admission, "session-write", intake.DispatchIssue{Key: "LEGION-208", Seq: 30, Type: "issue.updated", Status: "done",
-		Title: "root", Rank: "U", HandedOver: handed, ActorSession: "ses_elsewhere", ResolvedRepo: "acme/widgets"}, engine)
-	root := issue(t, pool, "LEGION-208")
-	if root.Phase != phase.AwaitingPerson || root.Status != "in_progress" {
-		t.Fatalf("root = %+v, want the session's write set back and the wait kept", root)
-	}
-	var reasserted int
-	for _, e := range effects(t, pool) {
-		if write, ok := e.payload.(record.StatusWrite); ok && e.issue == "LEGION-208" && write.Status == "in_progress" {
-			reasserted++
-		}
-	}
-	if reasserted != 1 {
-		t.Fatalf("status writes setting the root back = %d, want one", reasserted)
-	}
-}
-
 func answerWait(t *testing.T, pool *pgxpool.Pool, key string, by record.Answer, detail string) {
 	t.Helper()
 	root := issue(t, pool, key)

@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -45,14 +44,17 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		return nil, nil
 	}
 	if !record.InWorkflow(recorded) && !decides {
-		if listed.Status == recorded.Status {
+		// A child the daemon closed on its checks keeps the status it ended in until Dispatch's
+		// close arrives, so a person's round trip away from that status and back lists at the
+		// status the record already holds, with only its endpoint in the listing and its away leg
+		// in Dispatch's history alone. Comparing the two statuses cannot see that move, so such a
+		// child reads its event log anyway: the actor of the newest change there is the only thing
+		// that separates a person's round trip from the daemon's own echo of the ending status.
+		if listed.Status == recorded.Status && recorded.ClosedOnChecksAt == nil {
 			return nil, nil
 		}
-		if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
-			open, err := w.outOfWorkflowSource(ctx, recorded)
-			if err != nil || !open {
-				return nil, err
-			}
+		if !record.ClosedByItsRecord(recorded) {
+			return nil, nil
 		}
 	}
 	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
@@ -61,18 +63,6 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 			recorded.Key, recorded.LastDispatchSeq, err)
 	}
 	return intake.NewestStatusChange(events, listed.Seq)
-}
-
-func (w *workflowRuntime) outOfWorkflowSource(ctx context.Context, recorded record.Issue) (bool, error) {
-	var open bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
-	}
-	return open, nil
 }
 
 func (w *workflowRuntime) personsMoveDecide(ctx context.Context, records map[string]*record.Issue, scope []dispatch.IssueSummary) (map[string]bool, error) {
@@ -129,9 +119,7 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	if err == nil {
 		_, leftOut, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			left, in := owed[summary.Key]
-			recorded := records[summary.Key]
-			return in && recorded != nil && recorded.Behind(left.seq) &&
-				(!left.inWorkflow || record.InWorkflow(*recorded) || recorded.Phase == phase.Done && recorded.Status == record.DoneStatus)
+			return in && retryTakesLeftOut(left, records[summary.Key])
 		}, false, nil)
 	}
 	if err != nil {
@@ -142,4 +130,15 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 	w.oweListedWrites(leftOut)
 	w.log.Info("workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read, but for each it left out again",
 		"issues", keys, "leftOut", slices.Sorted(maps.Keys(leftOut)))
+}
+
+// retryTakesLeftOut states the issue the retry after the boot takes through admission again: the
+// record is behind the sequence the listing showed, and either the listing owed it no reading of
+// the workflow, or the record is in the workflow, or the record has finished with the issue.
+// record.ClosedByItsRecord carries that last reading, the one record.ChildOpen reads, because a
+// recorded status of done no longer says on its own that the daemon finished: a close on the
+// issue's checks leaves the status the issue ended in until Dispatch's close arrives.
+func retryTakesLeftOut(owed listedWriteOwed, recorded *record.Issue) bool {
+	return recorded != nil && recorded.Behind(owed.seq) &&
+		(!owed.inWorkflow || record.InWorkflow(*recorded) || record.ClosedByItsRecord(*recorded))
 }

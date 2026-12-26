@@ -206,10 +206,22 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
-	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 and payload->>'observedStatus' = $4",
-		string(OutboxKindDispatchStatus), issue, string(ReassertStatusRow), status); err != nil {
-		return fmt.Errorf("drop the set-backs over %s of %s: %w", status, issue, err)
+func (s *Postgres) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' is distinct from $3",
+		string(OutboxKindDispatchStatus), issue, string(CloseStatusRow)); err != nil {
+		return fmt.Errorf("drop the queued status writes of %s beside its close request: %w", issue, err)
+	}
+	return nil
+}
+
+func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...StatusRowKind) error {
+	named := make([]string, 0, len(kinds))
+	for _, kind := range kinds {
+		named = append(named, string(kind))
+	}
+	if _, err := tx.Exec(ctx, "delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = any($3)",
+		string(OutboxKindDispatchStatus), issue, named); err != nil {
+		return fmt.Errorf("drop the queued %v status writes of %s: %w", named, issue, err)
 	}
 	return nil
 }

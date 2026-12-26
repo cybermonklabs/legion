@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,68 +27,50 @@ import (
 const liveRepo = "acme/widgets"
 
 type liveDispatch struct {
-	t                 *testing.T
-	project           string
-	url               string
-	lists             bool
-	mu                sync.Mutex
-	issues            map[string]liveDispatchIssue
-	posted            []liveDispatchWrite
-	handoffs          map[string]map[string]any
-	steps             map[string]map[string]any
-	stepOrder         []string
-	plans             map[string]map[string]any
-	logs              map[string][]json.RawMessage
-	reads             []string
-	approvals         shownApprovals
-	unreadChecks      map[string]bool
-	events            map[string]map[int64]json.RawMessage
-	idReads           []liveDispatchIDRead
-	numbered          int64
-	logHorizon        *int64
-	logReads          []liveDispatchLogRead
-	rankInputs        dispatch.RankReadSet
-	rankRequests      int
-	heldRank          chan struct{}
-	held              map[string]chan struct{}
-	heldWrites        chan struct{}
-	heldArrivals      map[string]chan struct{}
-	readPaths         map[string]int
-	heldListing       chan struct{}
-	listingArrived    chan struct{}
-	parkedListing     bool
-	fed               map[string]int64
-	reviewLists       map[string]string
-	blocks            []dispatch.DocumentBlock
-	documentBlocks    map[string][]dispatch.DocumentBlock
-	documents         string
-	verifications     map[string]liveVerification
-	closeWaits        map[string][]string
-	refusing, refused map[string]bool
-	retained          map[string][]liveDispatchEvent
-	retainedWrites    map[string]bool
-	results           map[string]dispatch.IssueResults
-	replyHolds        map[string]*liveStatusReplyHold
-}
-
-func (b *liveDispatch) refuseNextStatusWrite(key string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.refusing == nil {
-		b.refusing, b.refused = map[string]bool{}, map[string]bool{}
-	}
-	b.refusing[key] = true
-}
-
-func (b *liveDispatch) statusWriteRefused(key string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.refused[key]
-}
-
-type liveVerification struct {
-	document string
-	checks   []dispatch.CheckBlock
+	t              *testing.T
+	project        string
+	url            string
+	lists          bool
+	mu             sync.Mutex
+	issues         map[string]liveDispatchIssue
+	posted         []liveDispatchWrite
+	handoffs       map[string]map[string]any
+	steps          map[string]map[string]any
+	stepOrder      []string
+	plans          map[string]map[string]any
+	logs           map[string][]json.RawMessage
+	reads          []string
+	approvals      shownApprovals
+	unreadChecks   map[string]bool
+	events         map[string]map[int64]json.RawMessage
+	idReads        []liveDispatchIDRead
+	numbered       int64
+	logHorizon     *int64
+	logReads       []liveDispatchLogRead
+	rankInputs     dispatch.RankReadSet
+	rankRequests   int
+	heldRank       chan struct{}
+	held           map[string]chan struct{}
+	heldWrites     chan struct{}
+	heldArrivals   map[string]chan struct{}
+	readPaths      map[string]int
+	heldListing    chan struct{}
+	listingArrived chan struct{}
+	parkedListing  bool
+	fed            map[string]int64
+	reviewLists    map[string]string
+	blocks         []dispatch.DocumentBlock
+	documentBlocks map[string][]dispatch.DocumentBlock
+	documents      string
+	closeWaits     map[string][]string
+	retained       map[string][]liveDispatchEvent
+	retainedWrites map[string]bool
+	results        map[string]dispatch.IssueResults
+	replyHolds     map[string]*liveStatusReplyHold
+	closeAsks      map[string][]dispatch.CloseRequest
+	closeRecords   map[string]dispatch.CloseRecord
+	closeRefusals  map[string][]liveCloseRefusal
+	runReports     map[string]report.Receipt
 }
 
 type liveDispatchEvent struct {
@@ -171,7 +154,9 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
-		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
+		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{},
+		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
+		closeRefusals: map[string][]liveCloseRefusal{}}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
 	t.Cleanup(server.Close)
 	b.url = server.URL
@@ -428,27 +413,10 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		b.record(liveDispatchWrite{Issue: key, Body: b.decode(req, w)}, w)
-	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/status-writes":
-		b.takeStatusWrite(key, true, req, w)
 	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
-		b.mu.Lock()
-		refusing := b.refusing[key]
-		if refusing {
-			delete(b.refusing, key)
-			b.refused[key] = true
-		}
-		b.mu.Unlock()
-		if refusing {
-			answerRefusal(w, http.StatusConflict, "ISSUE_CHANGED", "issue "+key+" changed since the sequence the write names")
-			return
-		}
-		b.takeStatusWrite(key, false, req, w)
+		b.takeStatusWrite(key, req, w)
 	case req.Method == http.MethodPost && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/handoffs/"):
 		b.writeHandoff(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/handoffs/"), req, w)
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") &&
-		b.verifies(documentOfArtifactPath(path)):
-		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
-		b.showVerificationVersion(documentOfArtifactPath(path), number, req, w)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.blocks != nil:
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
 		document := documentOfArtifactPath(path)
@@ -478,6 +446,20 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
+	case (req.Method == http.MethodPut || req.Method == http.MethodDelete) && key != "" &&
+		strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.Contains(path, "/launches/"):
+		_, _ = io.WriteString(w, `{}`)
+	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
+		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
+		b.takeRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") &&
+		strings.Contains(path, "/report-applications/"):
+		_, _ = io.WriteString(w, `{}`)
+	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/close":
+		b.takeCloseRequest(key, req, w)
+	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/close":
+		b.showCloseState(key, req, w)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -602,29 +584,11 @@ func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.Respo
 	}
 }
 
-func (b *liveDispatch) closeWaitsOf(key string) []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.closeWaits[key])
-}
-
-func (b *liveDispatch) verify(key, document string, checks ...dispatch.CheckBlock) {
-	b.showReviews(document, "[]")
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.verifications == nil {
-		b.verifications = map[string]liveVerification{}
-	}
-	b.verifications[key] = liveVerification{document: document, checks: append([]dispatch.CheckBlock{}, checks...)}
-}
-
 func (b *liveDispatch) serveResults(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	unread := b.unreadChecks[key]
 	answer, shown := b.results[key]
-	if verification, verified := b.verifications[key]; verified {
-		answer = dispatch.IssueResults{Issue: key, VerificationArtifactID: verification.document, Checks: verification.checks}
-	} else if !shown {
+	if !shown {
 		answer = dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}
 	}
 	b.mu.Unlock()
@@ -637,41 +601,9 @@ func (b *liveDispatch) serveResults(key string, req *http.Request, w http.Respon
 	}
 }
 
-func (b *liveDispatch) verifies(document string) bool {
-	_, verified := b.checksOf(document)
-	return verified
-}
-
-func (b *liveDispatch) checksOf(document string) ([]dispatch.CheckBlock, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for _, verification := range b.verifications {
-		if verification.document == document {
-			return verification.checks, true
-		}
-	}
-	return nil, false
-}
-
 func documentOfArtifactPath(path string) string {
 	document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/")
 	return document
-}
-
-func (b *liveDispatch) showVerificationVersion(document string, number int, req *http.Request, w http.ResponseWriter) {
-	var markdown strings.Builder
-	blocks := []map[string]any{}
-	checks, _ := b.checksOf(document)
-	for _, check := range checks {
-		from := markdown.Len()
-		fmt.Fprintf(&markdown, "```check id=%s when=%s\n%s holds.\n```", check.BlockID, check.When, check.BlockID)
-		blocks = append(blocks, map[string]any{"id": check.BlockID, "type": "check", "from": from, "to": markdown.Len(),
-			"attributes": []map[string]string{{"name": "when", "value": check.When}}})
-		markdown.WriteString("\n\n")
-	}
-	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": blocks}); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the version %d of %s: %v", number, document, err)
-	}
 }
 
 func (b *liveDispatch) showBlocks(document string, number int, blocks []dispatch.DocumentBlock, req *http.Request, w http.ResponseWriter) {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -261,19 +260,18 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	return e.notice(ctx, tx, s.issue.Key, told)
 }
 
-func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
+func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {
 		return err
 	}
-	kept := s.issue.Status
 	s.walk.State, s.walk.StoppedReason = record.TaskStopped, why
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return err
 	}
-	e.logOnCommit(ctx, "workflow: a todo starts no task whose step no role may start; the task stays stopped",
+	e.logOnCommit(ctx, "workflow: a todo starts no task whose step no role may start; the task stays stopped and Dispatch's status stands",
 		"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "step", lost.Position, "reason", why)
-	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(kept, fact.Status, told.Reason)); err != nil {
+	if err := e.enqueue(ctx, tx, s.issue.Key, record.MessagePost{Body: told.Reason}); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, s.issue.Key, told)

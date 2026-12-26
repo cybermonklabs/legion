@@ -308,12 +308,10 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 	for _, tc := range []struct {
 		name, mergedHead                          string
 		request, prove, stale, personClose, close bool
-		agentDone                                 bool
 	}{
 		{name: "missing passed head remains a reason", mergedHead: missing},
 		{name: "merge containing the passed head allows close", mergedHead: included, close: true},
 		{name: "a request before the read takes the unproved head", mergedHead: missing, request: true},
-		{name: "agent and controller done do not retire the head", mergedHead: missing, request: true, agentDone: true},
 		{name: "a proved head is not checked again over a squashed base", mergedHead: included, request: true, prove: true, close: true},
 		{name: "a read before entry does not prove the head", mergedHead: included, request: true, prove: true, stale: true},
 		{name: "a person's close retires the unproved head", mergedHead: missing, request: true, personClose: true, close: true},
@@ -391,20 +389,6 @@ func TestTheCloseChecksTheCarriedHeadAgainstTheNextChangeMerge(t *testing.T) {
 					}
 				}
 				seq := int64(1)
-				if tc.agentDone {
-					for _, done := range []intake.DispatchIssue{
-						{Key: issue.Key, Type: "issue.closed", Status: "done", Seq: seq, ActorSession: "worker-session"},
-						{Key: issue.Key, Type: "issue.closed", Status: "done", Seq: seq + 1, DaemonActor: true,
-							Requester: claim.RoleController, StatusMoveSeq: seq + 1},
-					} {
-						done.ResolvedRepo, done.HandedOver = issue.Repo, true
-						applyFact(t, pool, "dispatch", done.ActorSession+"-closed", done, handlers...)
-						if got := storedIssueOf(t, ctx, pool, records, issue.Key); got.Phase != phase.Verifying || got.ClosedOnChecksAt != nil {
-							t.Fatalf("an agent or controller's done left phase %s and close-on-checks marker %v", got.Phase, got.ClosedOnChecksAt)
-						}
-					}
-					seq += 2
-				}
 				if tc.personClose {
 					applyFact(t, pool, "dispatch", "person-closed", intake.DispatchIssue{Key: issue.Key,
 						Type: "issue.closed", Status: "done", Seq: seq, PersonActor: "person", ResolvedRepo: issue.Repo, HandedOver: true,

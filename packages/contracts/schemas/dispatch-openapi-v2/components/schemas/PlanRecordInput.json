@@ -22,6 +22,12 @@
         "string"
       ]
     },
+    "cancellations": {
+      "items": {
+        "$ref": "#/components/schemas/PlanTaskCancellation"
+      },
+      "type": "array"
+    },
     "generation": {
       "type": [
         "null",

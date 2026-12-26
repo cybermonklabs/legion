@@ -250,9 +250,9 @@ func TestStallProducerOwnerSignsOffBeforePullRequest(t *testing.T) {
 	engine := readsAfter(time.Minute)
 	fact := rootsSignOff(t, pool, engine, stallGapIssue)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		refusal, accepts, err := engine.SignOffRefusal(t.Context(), tx, fact)
-		if err != nil || refusal != nil || !accepts {
-			t.Fatalf("sign-off gate = %t, refusal %+v, error %v; want acceptance without a pull request", accepts, refusal, err)
+		refusal, err := engine.SignOffRefusal(t.Context(), tx, fact)
+		if err != nil || refusal != nil {
+			t.Fatalf("sign-off gate refusal %+v, error %v; want none without a pull request", refusal, err)
 		}
 		return nil
 	})

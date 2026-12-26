@@ -29,13 +29,13 @@ const retryCommittedLine = "workflow: the retry after the boot took the issues a
 func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
 	r, before, mark, _ := closeWithVerifyingListingHeld(t, false, false)
 	child, mirror := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 ||
+	if child == nil || child.Phase != phase.Done || child.Status == record.DoneStatus || child.Generation != 1 ||
 		child.ClosedOnChecksAt == nil || child.DispatchStatus != "testing" || child.LastDispatchSeq != 2 || mirror.Status != "testing" || mirror.Seq != 2 {
 		t.Errorf("the original held boot listing prepared before the checks close replaced that close: child %+v, mirror %+v", child, mirror)
 	}
 	r.parentKeeps(before, mark, "the held boot listing interrupted the parent's confirmed work")
 	r.releaseClose()
-	testwait.Eventually(t, "the child's done write after the held boot listing", func() bool { return r.board.wrote(r.child, "done") })
+	testwait.Eventually(t, "the child's close after the held boot listing", func() bool { return r.board.askedClose(r.child) })
 	r.publishIssue(r.child, "done", r.key, true)
 	testwait.Eventually(t, "the done echo after the held boot listing", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -48,7 +48,7 @@ func TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testi
 func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.T) {
 	r, before, mark, historyReads := closeWithVerifyingListingHeld(t, true, false)
 	child, mirror := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 ||
+	if child == nil || child.Phase != phase.Done || child.Status == record.DoneStatus || child.Generation != 1 ||
 		child.ClosedOnChecksAt == nil || child.DispatchStatus != "testing" || child.LastDispatchSeq != 2 || mirror.Status != "testing" || mirror.Seq != 2 {
 		t.Errorf("the original retry listing prepared before the checks close replaced that close: child %+v, mirror %+v", child, mirror)
 	}
@@ -57,7 +57,7 @@ func TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive(t *testing.
 		t.Fatalf("the held snapshot did not come from the actual retry after HTTP 503: %d history reads", historyReads)
 	}
 	r.releaseClose()
-	testwait.Eventually(t, "the child's done write after the held retry listing", func() bool { return r.board.wrote(r.child, "done") })
+	testwait.Eventually(t, "the child's close after the held retry listing", func() bool { return r.board.askedClose(r.child) })
 	r.publishIssue(r.child, "done", r.key, true)
 	testwait.Eventually(t, "the done echo after the held retry listing", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -93,7 +93,7 @@ func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testi
 func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive(t *testing.T) {
 	r, before, mark := closeBeforeTheFirstRetry(t, false)
 	child, mirror := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
+	if child == nil || child.Phase != phase.Done || child.Status == record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
 		child.DispatchStatus != "testing" || child.LastDispatchSeq != 2 {
 		t.Errorf("the retry after the checks close did not keep the close over the daemon's testing the boot left out: child %+v, mirror %+v", child, mirror)
 	}
@@ -170,9 +170,10 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	r.holdReads.Store(false)
 	testwait.Receive(t, "the real checks close to commit while the original listing remains held", r.closeBlocked)
 	child, _ := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
-		child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 || r.board.wrote(r.child, "done") {
-		t.Fatalf("the real close did not outlive the original held listing before its done write: child %+v, writes %+v", child, r.board.writes())
+	if child == nil || child.Phase != phase.Done || child.Status == record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
+		child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 || r.board.askedClose(r.child) {
+		t.Fatalf("the real close did not outlive the original held listing before its close request: child %+v, close requests %+v",
+			child, r.board.closeRequestsOf(r.child))
 	}
 	consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", consumerName)
 	if err != nil {
@@ -263,10 +264,10 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 		t.Fatalf("the first retry pass committed before the real checks close: %s", line)
 	}
 	child, _ := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
-		child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 || r.board.wrote(r.child, "done") {
-		t.Fatalf("the real checks close did not commit before its done write while the boot left the child out: child %+v, writes %+v",
-			child, r.board.writes())
+	if child == nil || child.Phase != phase.Done || child.Status == record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
+		child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 || r.board.askedClose(r.child) {
+		t.Fatalf("the real checks close did not commit before its close request while the boot left the child out: child %+v, close requests %+v",
+			child, r.board.closeRequestsOf(r.child))
 	}
 	r.note("the boot left %s out on HTTP 503, and its real checks close committed before the first retry pass: done, generation %d, retro at 1",
 		r.child, child.Generation)

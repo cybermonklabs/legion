@@ -100,12 +100,13 @@ func validateTaskPlan(tasks []PlanTask) error {
 	return nil
 }
 
-func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan) error {
+func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil
 	}
 	keys := make([]string, 0, len(selected.Tasks))
 	slugs := make([]string, 0, len(selected.Tasks))
+	defects := make([]string, 0, len(selected.Tasks))
 	changed := make([]string, 0, len(selected.Tasks))
 	old := make(map[string]string)
 	if previous.TaskForm() {
@@ -119,7 +120,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	}
 	for _, task := range selected.Tasks {
 		key := task.TaskKey()
-		keys, slugs = append(keys, key), append(slugs, task.ID)
+		keys, slugs, defects = append(keys, key), append(slugs, task.ID), append(defects, task.FixesDefect)
 		body, err := json.Marshal(task)
 		if err != nil {
 			return err
@@ -130,19 +131,26 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		delete(old, key)
 	}
 	_, err := tx.Exec(ctx, `
-		insert into workflow_task_slots (issue_key, task_key, task_id)
-		select $1, t.key, t.slug from unnest($2::text[], $3::text[]) t(key, slug)
-		on conflict (issue_key, task_key) do update set task_id = excluded.task_id
-		where workflow_task_slots.task_id <> excluded.task_id
-	`, issue, keys, slugs)
+		insert into workflow_task_slots (issue_key, task_key, task_id, fixes_defect)
+		select $1, t.key, t.slug, nullif(t.defect, '')::uuid from unnest($2::text[], $3::text[], $4::text[]) t(key, slug, defect)
+		on conflict (issue_key, task_key) do update set task_id = excluded.task_id, fixes_defect = excluded.fixes_defect,
+			cancelled = false, cancel_reason = null
+		where workflow_task_slots.task_id <> excluded.task_id or workflow_task_slots.fixes_defect is distinct from excluded.fixes_defect
+			or workflow_task_slots.cancelled or workflow_task_slots.cancel_reason is not null
+	`, issue, keys, slugs, defects)
 	if err != nil {
 		return err
 	}
 	if len(old) > 0 {
+		given, err := json.Marshal(reasons)
+		if err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `
-			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1
+			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
+				cancel_reason = $3::jsonb->>task_id
 			where issue_key = $1 and not cancelled and not (task_key = any($2::text[]))
-		`, issue, keys)
+		`, issue, keys, given)
 		if err != nil {
 			return err
 		}

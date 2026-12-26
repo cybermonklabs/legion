@@ -8,7 +8,7 @@
 -- holds it empty on every other row. It is empty too on a request whose door names no person,
 -- such as the boot listing's todo and the operator's grant. A person's done ends a request of a
 -- person with no pull request only where that done's person is the one the row names, or where
--- the row names nobody (record's CloseDefectsByPerson). Every row the upgrade finds names nobody,
+-- the row names nobody (record's CloseDefectsAtClose). Every row the upgrade finds names nobody,
 -- so each request it finds ends on any person's done, as before.
 --
 -- A merge_read row (record's MergeRead) names the same person in its payload's person, and the

@@ -19,6 +19,9 @@
     "block_id": {
       "type": "string"
     },
+    "fixes_defect": {
+      "type": "string"
+    },
     "id": {
       "type": "string"
     },
