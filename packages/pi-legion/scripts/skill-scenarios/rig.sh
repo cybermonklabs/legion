@@ -628,7 +628,7 @@ fi
 case ${1:-} in
   run | batch | batch-scored | live-read)
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/subreaper.sh
-    . "$root/scripts/e2e/lib/subreaper.sh"
+    . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/subreaper.sh
     ;;
 esac
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
@@ -703,17 +703,17 @@ evidence=$work
 # shellcheck disable=SC2034 # lib/rig.sh's until_true reads it
 timeout_hook=
 # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/rig.sh disable=SC1091 # followed under shellcheck -x
-. "$root/scripts/e2e/lib/rig.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/rig.sh
 # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/docker-call.sh disable=SC1091 # followed under shellcheck -x
-. "$root/scripts/e2e/lib/docker-call.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/docker-call.sh
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/pg-url.sh disable=SC1091 # followed under shellcheck -x
-. "$root/packages/envoy/scripts/lib/pg-url.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/packages/envoy/scripts/lib/pg-url.sh
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
-. "$here/rpc.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rpc.sh
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/nats-host.sh disable=SC1091 # followed under shellcheck -x
-. "$root/packages/envoy/scripts/lib/nats-host.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/packages/envoy/scripts/lib/nats-host.sh
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
-. "$here/owner-cases.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/owner-cases.sh
 
 bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
 
@@ -765,6 +765,7 @@ install_model_route() {
   esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
   gateway)
+    # rigdocker: external label-gateway-installer - The selected label's checkout provides its gateway installer.
     bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$dir/cache"
     ;;
   key-file)
@@ -774,6 +775,7 @@ install_model_route() {
     fi
     local base=()
     [ -z "${LEGION_E2E_MODEL_BASE_URL:-}" ] || base=(--base-url "$LEGION_E2E_MODEL_BASE_URL")
+    # rigdocker: external label-key-file-installer - The selected label's checkout provides its file-backed model route installer.
     bash "$co/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" \
       --key-dir "$dir/model-key" --key-file "$LEGION_E2E_ANTHROPIC_KEY_FILE" "${base[@]}" || {
       rm -rf "$dir/model-key"
@@ -944,14 +946,17 @@ cmd_profile() {
   } >"$P/built-from"
   (
     # shellcheck source=/dev/null
+    # rigdocker: external label-omp-home - Profile setup reads the selected label's home layout helper.
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
+  # rigdocker: external label-envoy-installer - The selected label's checkout provides the installer for its Envoy plugin.
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
+  # rigdocker: external label-legion-installer - The selected label's checkout provides the installer for its Legion plugin.
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
   if [ -n "$envoy_json" ]; then
@@ -1224,10 +1229,12 @@ key_command_file() {
 
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
+  # rigdocker: external profile-key-read - This profile's installer writes its own gateway key command outside the checkout.
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
   [ ! -s "$cache" ] || read -r kept_until _ <"$cache"
   [ "${kept_until:-0}" -lt "$deadline" ] || return 0
   rm -f -- "$cache"
+  # rigdocker: external profile-key-refresh - Refresh uses the same profile's installed gateway key command after clearing its cache.
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
   kept_until=''
   [ ! -s "$cache" ] || read -r kept_until _ <"$cache"
@@ -1356,15 +1363,15 @@ memory_cap_remove() {
 }
 
 launch() {
-  local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local cap=() cap_args
-  local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
+  local omp mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
+  local cap=() run=()
+  local commands=$work/commands/${R##*/}
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
-  run=$(printf %q "$omp")
+  run=("$omp")
   if [ -z "${SKILL_SCENARIOS_OMP:-}" ]; then
     mise=$(command -v mise) || fail "mise is not on PATH: a run's agent runs its pin through \`mise x\`"
     mise=$(realpath -e -- "$mise") || fail "mise on PATH, $mise, is no file"
-    run="$(printf %q "$mise") x $(printf %q "$pin") -- $run"
+    run=("$mise" x "$pin" -- "$omp")
   fi
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
@@ -1376,24 +1383,10 @@ launch() {
   view+=(--chdir "$R/cwd")
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
-  cap_args=$(printf ' %q' "${cap[@]}")
-  [ $# = 0 ] || extra=" $(printf '%q ' "$@")" extra=${extra% }
-  [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
-  cat >"$R/launch.sh" <<EOF
-#!/usr/bin/env bash
-if [ "\${1:-}" != pane ]; then
-  "\$BASH" "\$0" pane "\$@" 2>&1 | cat >>$(printf %q "$R/out.txt")
-  exit "\${PIPESTATUS[0]}"
-fi
-shift
-cd $(printf %q "$R/cwd") || exit
-mapfile -t vars <$(printf %q "$R/pane.env") || exit
-prompt=\$(cat $(printf %q "$R/prompt.txt")) || exit
-exec "\$@" env -i $(printf %q "$bwrap") --args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
-EOF
-  chmod +x "$R/launch.sh"
   : >"$R/out.txt"
-  if ! tmux new-session -d -s "$session" -x 200 -y 50 "bash $(printf %q "$R/launch.sh")$cap_args; echo exit=\$? >>$(printf %q "$R/out.txt")"; then
+  if ! tmux new-session -d -s "$session" -x 200 -y 50 \
+    bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/launch-pane.sh \
+      outer "$R" "$work/views/${R##*/}" "$bwrap" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
     fail "cannot start the agent's tmux session $session"
   fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -1496,7 +1489,7 @@ current_prebuilt() {
     return 1
   fi
   [ "$(cd "$1" && pwd -P)" = "$root" ] || return 1
-  key=$(bash "$root/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" key "$1") || {
+  key=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/label-texts.sh key "$1") || {
     [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" != 1 ] || exit 1
     return 1
   }
@@ -1571,6 +1564,7 @@ start_dispatch() {
     export RIG_DISPATCH_NATS_URL="$nats"
   fi
   start_broker
+  # rigdocker: external scenario-dispatch - The forward scenario can select another checkout's Dispatch server wrapper.
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
     start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
@@ -1776,7 +1770,7 @@ services_up() {
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
-    . "$root/scripts/e2e/lib/nats-image.sh"
+    . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/scripts/e2e/lib/nats-image.sh
     claim_rig_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
     # shellcheck disable=SC2154 # nats-image.sh assigns it
     services_docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
@@ -2123,7 +2117,10 @@ judge_keys() {
   else
     host_command=$P/key/hawk-token
     [ -x "$host_command" ] || fail "judge-omp: the gateway profile $P has no key command $host_command"
-    token=$("$host_command" 2>/dev/null) && [ -n "$token" ] ||
+    token=$(
+      # rigdocker: external judge-key-read - The judge uses the selected profile's installed host gateway key command.
+      "$host_command" 2>/dev/null
+    ) && [ -n "$token" ] ||
       fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
     deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
     payload=${token#*.}
@@ -2133,7 +2130,10 @@ judge_keys() {
     exp=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.exp // empty | numbers | floor' 2>/dev/null) || exp=
     if [ -n "$exp" ] && [ "$exp" -lt "$deadline" ]; then
       rm -f -- "$P/cache/hawk-token.key"
-      token=$("$host_command" 2>/dev/null) && [ -n "$token" ] ||
+      token=$(
+        # rigdocker: external judge-key-refresh - The judge refreshes through the selected profile's installed host gateway key command.
+        "$host_command" 2>/dev/null
+      ) && [ -n "$token" ] ||
         fail "judge-omp: the gateway's key command gave no key; see $P/key/hawk-token.log"
     fi
     (umask 077 && printf '%s\n' "$token" >"$keys/token")
@@ -2589,6 +2589,7 @@ label_texts() {
   local log=${R:+$R/texts/label-texts.log} why
   [ -n "$log" ] || log=$P/label-texts.log
   mkdir -p "$(dirname -- "$log")"
+  # rigdocker: external label-text-collector - The selected label provides its own text collector for the comparison.
   LEGION_TEST_PG_DSN=$pg_url bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" "$@" >>"$log" 2>&1 && return 0
   why=$(label_failure_reason "$log")
   fail "label-texts.sh $1 of the label at $co failed: $why; see $log"
@@ -3263,6 +3264,7 @@ run_forward() {
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
   daemon_request "$dir" >"$R/daemon-request.json"
+  # rigdocker: external label-daemon-entry - The selected label provides its own live daemon entry point.
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
@@ -3468,7 +3470,11 @@ cmd_plans_capture() {
   mkdir -p "$out"
   commit=$(git -C "$co" rev-parse HEAD) || fail "cannot read the commit of $co"
   note "the plans capture at $co ($commit)"
-  (cd "$co" && PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash scripts/e2e/plan-ratings.sh) >"$out/plans-capture.log" 2>&1 || status=$?
+  (
+    cd "$co" &&
+      # rigdocker: external input-plans-reader - The plans capture measures the plans reader in the input checkout.
+      PLAN_RATINGS_PLANS_ANSWER="$out/plans-answer.driver.json" bash scripts/e2e/plan-ratings.sh
+  ) >"$out/plans-capture.log" 2>&1 || status=$?
   [ "$status" = 0 ] || fail "scripts/e2e/plan-ratings.sh at $co exited $status; see $out/plans-capture.log"
   decode_plans_answer "$out/plans-capture.log" "$out/plans-answer.json"
   cmp -s "$out/plans-answer.json" "$out/plans-answer.driver.json" ||
@@ -3589,7 +3595,7 @@ scored_attempt() {
   mkdir -p "$work/scored-logs"
   err=$work/scored-logs/$name.err
   scored_index=$((scored_index + 1))
-  env "$case_var=$3" bash "$here/rig.sh" run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
+  env "$case_var=$3" bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig.sh run "$1" "$2" "$4" "$scored_index" "$start" 2>"$err" || status=$?
   cat "$err" >&2
   if [ "$status" != 0 ]; then
     scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)" "$1"
@@ -4393,7 +4399,7 @@ cmd_batch() {
       index=$((index + 1))
       printf '%s %s %s %s %s\n' "$batch_scenario" "$label" "$n" "$index" "$start"
     done
-  done | xargs -r -P "$parallel" -L 1 bash "$here/rig.sh" run &
+  done | xargs -r -P "$parallel" -L 1 bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig.sh run &
   runs_pid=$!
   wait "$runs_pid"
 }

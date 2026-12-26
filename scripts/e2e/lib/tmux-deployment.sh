@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables named below are the caller's to set or read
 
 # shellcheck source-path=SCRIPTDIR source=rig-services.sh
-. "$(dirname "${BASH_SOURCE[0]}")/rig-services.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig-services.sh
 
 drop_role_environment() {
   local name role=${LEGION_ROLE+set}
@@ -47,7 +47,7 @@ start_nats() {
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
   if rig_on_docker; then
     # shellcheck source-path=SCRIPTDIR source=nats-image.sh
-    . "$root/scripts/e2e/lib/nats-image.sh"
+    . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/nats-image.sh
     rig_docker --within "$rig_service_wait" run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null ||
       fail "docker could not start $nats_container within $rig_service_wait s"
     local rig_docker_complete=no rig_docker_reason=

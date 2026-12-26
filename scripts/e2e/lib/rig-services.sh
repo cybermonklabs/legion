@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the run's names (work, pg_container, the ports …) are the caller's; what it sets is the caller's to read
 
 # shellcheck source-path=SCRIPTDIR source=docker-call.sh
-. "${BASH_SOURCE[0]%/*}/docker-call.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/docker-call.sh
 
 rig_service_wait=300
 rig_docker_wait=30

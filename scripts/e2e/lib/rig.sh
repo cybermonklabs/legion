@@ -125,11 +125,11 @@ until_true() {
 }
 
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
-. "$root/scripts/e2e/lib/loopback-dsn.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/loopback-dsn.sh
 
 
 # shellcheck source-path=SCRIPTDIR source=port-file.sh
-. "$root/scripts/e2e/lib/port-file.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/port-file.sh
 
 exec_env_read=
 read_exec_env() {
@@ -137,7 +137,7 @@ read_exec_env() {
   [ -r "$root/packages/envoy/scripts/lib/exec-env.sh" ] ||
     fail "a start with settings needs $root/packages/envoy/scripts/lib/exec-env.sh, which this tree does not hold"
   # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/exec-env.sh
-  . "$root/packages/envoy/scripts/lib/exec-env.sh"
+  . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"/packages/envoy/scripts/lib/exec-env.sh
   exec_env_read=yes
 }
 
@@ -218,7 +218,7 @@ start_kept() {
 }
 
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
-. "$root/scripts/e2e/lib/report-port.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/report-port.sh
 
 report_address() {
   local _match
@@ -333,4 +333,4 @@ provision_fixture_buckets() {
 }
 
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh
-. "$root/scripts/e2e/lib/process-tree.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/process-tree.sh

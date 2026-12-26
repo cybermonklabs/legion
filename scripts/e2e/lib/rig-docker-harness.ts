@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
@@ -25,14 +25,7 @@ if (process.env.TEST_SRCDIR && (!testPython || !existsSync(testPython))) {
   throw new Error("the test target must declare its Python interpreter");
 }
 export const dockerTestPath = (client: string) =>
-  [
-    client,
-    testPython && path.dirname(testPython),
-    "/usr/bin",
-    "/bin",
-  ]
-    .filter(Boolean)
-    .join(":");
+  [client, testPython && path.dirname(testPython), "/usr/bin", "/bin"].filter(Boolean).join(":");
 export const rigFunctions = scriptFunctions(
   rigServices,
   path.join(import.meta.dir, "tmux-deployment.sh"),
@@ -119,6 +112,27 @@ esac`;
 // A rig script that starts and stops the run's services with the fakes on PATH; WAIT is
 // rig_docker_wait.
 export function rigScript(dir: string, body: string, wait = "2"): string {
+  // Give the functions the same sibling layout as their source files.
+  const functions = path.join(dir, "rig-functions.sh");
+  copyFileSync(path.join(import.meta.dir, "nats-image.sh"), path.join(dir, "nats-image.sh"));
+  writeFileSync(
+    functions,
+    [
+      "docker_daemon",
+      "choose_rig_backend",
+      "rig_on_docker",
+      "rig_docker",
+      "rig_psql",
+      "start_docker_postgres",
+      "start_postgres",
+      "rig_nats_ready",
+      "start_nats",
+      "stop_rig_services",
+      "db_value",
+    ]
+      .map(rigFunctions)
+      .join("\n")
+  );
   return `${rigAssignment("rig_service_wait")}
 ${rigAssignment("rig_docker_wait")}
 ${rigAssignment("rig_backend")}
@@ -136,21 +150,7 @@ start_process() { printf 'start_process %s\\n' "$1" >>"$LOG"; nats_pid=4242; }
 await_start() { :; }
 report_port() { echo 4222; }
 stop_tree() { [ -z "$1" ] || printf 'stop_tree %s\\n' "$1" >>"$LOG"; }
-${[
-  "docker_daemon",
-  "choose_rig_backend",
-  "rig_on_docker",
-  "rig_docker",
-  "rig_psql",
-  "start_docker_postgres",
-  "start_postgres",
-  "rig_nats_ready",
-  "start_nats",
-  "stop_rig_services",
-  "db_value",
-]
-  .map(rigFunctions)
-  .join("\n")}
+. ${shellQuote(functions)}
 ${body}
 echo end >>"$LOG"`;
 }

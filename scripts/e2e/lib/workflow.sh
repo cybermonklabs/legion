@@ -100,9 +100,8 @@ notice_deliveries() {
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
 
 
-workflow_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib/github-apps.sh
-. "$workflow_lib/github-apps.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/github-apps.sh
 implement_app_login=
 review_app_login=
 read_app_logins() {

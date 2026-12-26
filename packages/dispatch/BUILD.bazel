@@ -1543,7 +1543,10 @@ filegroup(
 
 filegroup(
     name = "reads_tools_rigdocker",
-    srcs = ["e2e/run-server.sh"],
+    srcs = [
+        "e2e/migrate-database.sh",
+        "e2e/run-server.sh",
+    ],
     visibility = ["//tools/rigdocker:__pkg__"],
 )
 

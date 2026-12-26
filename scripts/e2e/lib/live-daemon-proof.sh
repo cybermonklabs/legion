@@ -1,17 +1,17 @@
 # shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
 
 # shellcheck source-path=SCRIPTDIR source=transcript.sh
-. "$root/scripts/e2e/lib/transcript.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/transcript.sh
 # shellcheck source-path=SCRIPTDIR source=run-verdict.sh
-. "$root/scripts/e2e/lib/run-verdict.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/run-verdict.sh
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
-. "$root/scripts/e2e/lib/loopback-dsn.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/loopback-dsn.sh
 # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh
-. "$root/scripts/e2e/lib/go-tests-passed.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/go-tests-passed.sh
 # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/nats-host.sh
-. "$root/packages/envoy/scripts/lib/nats-host.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"/packages/envoy/scripts/lib/nats-host.sh
 # shellcheck source-path=SCRIPTDIR source=nats-server.sh
-. "$root/scripts/e2e/lib/nats-server.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/nats-server.sh
 
 require_dispatch_cli() {
   command -v bun >/dev/null || {

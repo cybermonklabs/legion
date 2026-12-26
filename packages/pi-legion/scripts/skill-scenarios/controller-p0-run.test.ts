@@ -638,6 +638,15 @@ test.skipIf(skip)(
     try {
       const fn = scriptFunctions(rig);
       const assignment = scriptAssignments(rig);
+      const captureRoot = path.join(workRoot, "capture-sources");
+      const captureRig = path.join(captureRoot, "packages/pi-legion/scripts/skill-scenarios");
+      const natsImage = "scripts/e2e/lib/nats-image.sh";
+      mkdirSync(captureRig, { recursive: true });
+      mkdirSync(path.dirname(path.join(captureRoot, natsImage)), { recursive: true });
+      copyFileSync(path.join(root, natsImage), path.join(captureRoot, natsImage));
+      copyFileSync(path.join(here, "label-texts.sh"), path.join(captureRig, "label-texts.sh"));
+      const anchored = path.join(captureRig, "capture-functions.sh");
+      writeFileSync(anchored, ["current_prebuilt", "services_up"].map(fn).join("\n"));
       const prelude = [
         "set -euo pipefail",
         `for name in $(compgen -e); do
@@ -665,6 +674,7 @@ done`,
         '. "$root/scripts/e2e/lib/rig.sh"',
         '. "$root/packages/envoy/scripts/lib/pg-url.sh"',
         '. "$root/packages/envoy/scripts/lib/nats-host.sh"',
+        `. ${JSON.stringify(anchored)}`,
         ...[
           "fail",
           "note",
@@ -676,7 +686,6 @@ done`,
           "stop_run",
           "memory_cap_remove",
           "on_exit",
-          "current_prebuilt",
           "rig_program",
           "claim_rig_nats_host",
           "start_listener",
@@ -692,7 +701,6 @@ done`,
           "nats_ready",
           "nats_endpoint",
           "connections_needed",
-          "services_up",
           "services_down",
           "batch_pg_url",
           "own_dispatch",

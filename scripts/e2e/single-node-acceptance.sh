@@ -10,7 +10,7 @@
 
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/subreaper.sh
 
 usage() {
   printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
@@ -45,7 +45,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
 evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/runs"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
-. "$root/scripts/e2e/lib/transcript.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/transcript.sh
 transcript_to "$evidence/transcript.log"
 export LEGION_E2E_RUN=$work
 ok=
@@ -101,23 +101,23 @@ note() { printf '   %s\n' "$*"; }
 pass() { printf 'ok %s\n' "$check"; }
 fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
-. "$root/scripts/e2e/lib/rig.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/rig.sh
 # shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
-. "$root/scripts/e2e/lib/rig-services.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/rig-services.sh
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-. "$root/scripts/e2e/lib/dispatch-identity.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/dispatch-identity.sh
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
-. "$root/scripts/e2e/lib/dispatch-broker.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/dispatch-broker.sh
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
-. "$root/scripts/e2e/lib/omp-home.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/omp-home.sh
 # shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
-. "$root/scripts/e2e/lib/workflow.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/workflow.sh
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
-. "$root/scripts/e2e/lib/leftovers.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/leftovers.sh
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
-. "$root/scripts/e2e/lib/model-endpoint.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/model-endpoint.sh
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
-. "$root/packages/envoy/scripts/lib/nats-host.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../..")"/packages/envoy/scripts/lib/nats-host.sh
 unset DISPATCH_TOKEN
 
 
@@ -841,7 +841,7 @@ kit_binaries+=(envoy-dispatch)
 for binary in "${kit_binaries[@]}"; do
   [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
 done
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
+built=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/built-from.sh "$source_root" "${kit_binaries[@]/#/$kit/}") ||
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 printf '%s\n' "$built" >"$evidence/build-info.txt"
@@ -850,11 +850,11 @@ chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
   gateway)
-    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/install-model-gateway.sh --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
       fail "the agents' model route through the Hawk model gateway could not be installed (above)"
     ;;
   key-file)
-    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
+    key_command=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/install-key-file-model-route.sh --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
       --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
       fail "the agents' model route through the key file could not be installed (above)"
     ;;
@@ -890,8 +890,12 @@ dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "
 pin=$(<"$source_root/.omp-pin")
 mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 for package in pi-envoy pi-legion; do
-  (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
-    --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
+  (
+    cd "$source_root" &&
+      # rigdocker: external source-checkout-installer - The --source checkout supplies the installer for its own plugins and pin.
+      bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
+        --dest "$work/$package" --omp "$pin"
+  ) >"$work/$package.manifest"
 done
 case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
 start_daemon

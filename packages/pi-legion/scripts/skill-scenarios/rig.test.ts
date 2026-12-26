@@ -188,7 +188,12 @@ describe("a setup that fails after install_model_route", () => {
       path.join(co, "packages/daemon/docker/worker.Dockerfile"),
       `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
     );
-    for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
+    for (const file of [
+      "anthropic-key.sh",
+      "install-key-file-model-route.sh",
+      "model-endpoint.sh",
+      "omp-home.sh",
+    ]) {
       cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
     }
     appendFileSync(
@@ -416,6 +421,8 @@ function checkRigPrograms() {
   const entry = path.join(current, "packages/pi-legion/scripts/skill-scenarios");
   mkdirSync(entry, { recursive: true });
   writeFileSync(path.join(entry, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  const programs = path.join(entry, "rig.sh");
+  writeFileSync(programs, defs("current_prebuilt", "rig_program"));
   const supplied = path.join(dir, "supplied");
   writeFileSync(supplied, "#!/bin/sh\necho prebuilt\n", { mode: 0o755 });
   writeFileSync(
@@ -424,7 +431,7 @@ function checkRigPrograms() {
     { mode: 0o755 }
   );
   const result = bash(
-    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+    `set -euo pipefail\n. ${shellQuote(programs)}\nroot=$1\n` +
       `current=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$3/current-bin" ./cmd/listener)\n` +
       `old=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$2" "$3/old-bin" ./cmd/listener)\n` +
       `SKILL_SCENARIOS_PREBUILT_KEY=tree-two SKILL_SCENARIOS_REQUIRE_PREBUILT=0\n` +
@@ -440,7 +447,7 @@ function checkRigPrograms() {
   );
   expect(result).toEqual({ code: 0, stdout: "prebuilt\nhistorical\nhistorical\n", stderr: "" });
   const refused = bash(
-    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+    `set -euo pipefail\n. ${shellQuote(programs)}\nroot=$1\n` +
       `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "unexpected-bin")],
     {
@@ -453,7 +460,7 @@ function checkRigPrograms() {
   expect(refused.stderr).toContain("SKILL_SCENARIOS_PREBUILT_LISTENER");
   expect(existsSync(path.join(dir, "unexpected-bin"))).toBe(false);
   const mismatched = bash(
-    `set -euo pipefail\n${fn("current_prebuilt")}\n${fn("rig_program")}\nroot=$1\n` +
+    `set -euo pipefail\n. ${shellQuote(programs)}\nroot=$1\n` +
       `rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$1" "$2" ./cmd/listener`,
     [current, path.join(dir, "mismatched-bin")],
     {
@@ -498,6 +505,8 @@ function checkPrebuiltLoopback() {
   const calls = path.join(dir, "calls");
   mkdirSync(scripts, { recursive: true });
   writeFileSync(path.join(scripts, "label-texts.sh"), "#!/bin/sh\necho tree-one\n");
+  const programs = path.join(scripts, "rig.sh");
+  writeFileSync(programs, defs("current_prebuilt", "claim_rig_nats_host"));
   writeFileSync(
     binary,
     `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\n` +
@@ -505,7 +514,7 @@ function checkPrebuiltLoopback() {
     { mode: 0o755 }
   );
   const result = bash(
-    `set -euo pipefail\n. "$1"\n${fn("current_prebuilt")}\n${fn("claim_rig_nats_host")}\n` +
+    `set -euo pipefail\n. "$1"\n. ${shellQuote(programs)}\n` +
       `claim_nats_host() { echo fallback; }\nroot=$2\n` +
       `claim_rig_nats_host "$3"\nprintf 'claimed %s\\n' "$nats_host"\n` +
       `release_nats_host\nSKILL_SCENARIOS_PREBUILT_KEY=tree-two\nclaim_rig_nats_host "$3"`,
@@ -575,12 +584,18 @@ test("services_down frees the NATS address lease after services_up returns", () 
       `esac\n`,
     { mode: 0o755 }
   );
+  const fixtureRig = path.join(dir, "packages/pi-legion/scripts/skill-scenarios/rig.sh");
+  const natsImage = "scripts/e2e/lib/nats-image.sh";
+  mkdirSync(path.dirname(fixtureRig), { recursive: true });
+  mkdirSync(path.dirname(path.join(dir, natsImage)), { recursive: true });
+  cpSync(path.join(root, natsImage), path.join(dir, natsImage));
+  writeFileSync(fixtureRig, fn("services_up"));
   const result = bash(
     `set -euo pipefail\n. "$1"\n` +
       `${dockerCallSource}\n` +
       `${fn("fail")}\n${fn("given_services")}\n${fn("owner_only")}\n` +
       `${fn("docker_daemon")}\n${fn("services_docker")}\n${fn("container_nats_ready")}\n` +
-      `${fn("claim_rig_nats_host")}\n${fn("services_up")}\n${fn("services_down")}\n` +
+      `${fn("claim_rig_nats_host")}\n. ${shellQuote(fixtureRig)}\n${fn("services_down")}\n` +
       `connections_needed() { per_run=1; needs=32; }\n` +
       `until_true() { shift 2; "$@"; }\n` +
       `listener_up() { envoy_port=$$; }\n` +
@@ -1500,7 +1515,7 @@ describe("launch", () => {
     before?.({ run, profile, bin, tools });
     const standIns = `
 command_service() { mkdir -p "$commands"; touch "$commands/gh" "$commands/bun"; }
-tmux() { case $1 in new-session) printf '%s\\n' "$4" >"$R/session"; (read -r _ <"$R/pane-gate" && bash -c "\${@: -1}") & ;; esac; }
+tmux() { case $1 in new-session) printf '%s\\n' "$4" >"$R/session"; (read -r _ <"$R/pane-gate" && "\${@:9}") & ;; esac; }
 open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f "$R/pane-gate"; fi; }
 sleep() { open_gate; command sleep 0.05; }`;
     const functions = [
@@ -1523,8 +1538,12 @@ sleep() { open_gate; command sleep 0.05; }`;
       "memory_cap_remove",
       "launch",
     ];
+    const launcher = freshDir("launch-functions");
+    const extracted = path.join(launcher, "rig.sh");
+    writeFileSync(extracted, defs(...functions));
+    cpSync(path.join(import.meta.dir, "launch-pane.sh"), path.join(launcher, "launch-pane.sh"));
     const result = bash(
-      `${defs(...functions)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      `. ${JSON.stringify(extracted)}\n${standIns}\n${bunBinLine(path.join(bin, "bun-real"))}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, "omp@pin", "5".repeat(64)],
       { PATH: `${bin}:${callerPath}`, ...env }
     );
@@ -2921,12 +2940,31 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       symlinkSync(path.join(scenarios, file), path.join(here, file));
     return here;
   }
-  const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
-    bash(
-      `${defs("fail", "note", "next_run", "map_run", "run_rows", "scored_count", "run_scenario", "scored_scenario", "scored_rig_error", "score_scored_run", "scored_attempt", "batch_scored_cell")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+  const cell = (work: string, here: string, count: number, env: Record<string, string>) => {
+    const driver = path.join(here, "batch-functions.sh");
+    writeFileSync(
+      driver,
+      defs(
+        "fail",
+        "note",
+        "next_run",
+        "map_run",
+        "run_rows",
+        "scored_count",
+        "run_scenario",
+        "scored_scenario",
+        "scored_rig_error",
+        "score_scored_run",
+        "scored_attempt",
+        "batch_scored_cell"
+      )
+    );
+    return bash(
+      `. "$2/batch-functions.sh"\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
+  };
   const run = (n: number) => `owner-walk-root-B-claude-head-${n}`;
   const at = (dir: string, n: number, kind: "tar.gz" | "row.json") =>
     path.join(dir, "runs", `${run(n)}.${kind}`);
@@ -2950,12 +2988,30 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const store = plantStore();
     const work = freshDir("smoke-launch-failure");
     const name = "forward-only-retro-defect-head-1";
+    const launcher = freshDir("smoke-launcher");
+    const driver = path.join(launcher, "attempt.sh");
+    writeFileSync(
+      driver,
+      defs(
+        "fail",
+        "note",
+        "map_run",
+        "scored_rig_error",
+        "score_scored_run",
+        "scored_scenario",
+        "scored_attempt"
+      )
+    );
+    writeFileSync(
+      path.join(launcher, "rig.sh"),
+      "echo 'skill-scenarios: fixture launch refused before world' >&2\nexit 1\n"
+    );
     const result = bash(
-      `${defs("fail", "note", "map_run", "scored_rig_error", "score_scored_run", "scored_scenario", "scored_attempt")}
+      `. "$3/attempt.sh"
 ${storeRunDefs()}
 work=$1 maps=$1/maps here=$2 start=0 scored_index=0
 scored_attempt forward-only head retro-defect 1`,
-      [work, scenarios],
+      [work, scenarios, launcher],
       {
         SKILL_SCENARIOS_WORK: work,
         SKILL_SCENARIOS_MODEL: "standin",
@@ -2965,6 +3021,7 @@ scored_attempt forward-only head retro-defect 1`,
     );
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(`unscored smoke ${name} failed`);
+    expect(result.stderr).toContain("fixture launch refused before world");
     const dir = path.join(work, "maps", "runs", name);
     expect(JSON.parse(readFileSync(path.join(dir, "smoke.json"), "utf8"))).toMatchObject({
       outcome: "unscored-smoke",
@@ -3521,6 +3578,8 @@ controller_session "$3" "$R/fixed"
 `,
       ].join("\n")
     );
+    const driver = path.join(launcher, "attempt.sh");
+    writeFileSync(driver, defs("map_run", "scored_rig_error", "scored_attempt"));
     const failures = [
       ["pane", "the settings file under the pane's HOME names a broker"],
       ["passwd", "could not determine the password-database home for the current user"],
@@ -3534,7 +3593,7 @@ controller_session "$3" "$R/fixed"
       const attempt = bash(
         [
           "set -euo pipefail",
-          defs("map_run", "scored_rig_error", "scored_attempt"),
+          '. "$2/attempt.sh"',
           "work=$1 maps=$1/maps here=$2 start=0 scored_index=0",
           "score_scored_run() { :; }; store_scored_run() { :; }",
           "scored_scenario() { case_var=SKILL_SCENARIOS_FAMILY gateway_429=no; }",

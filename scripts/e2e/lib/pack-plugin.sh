@@ -85,7 +85,7 @@ esac
 filter='.omp.extensions = [$bundle]'
 contract=null
 if [ "$package" = pi-legion ]; then
-  contract=${declared:-$(bash "$root/scripts/daemon-contract.sh")}
+  contract=${declared:-$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../..")"/scripts/daemon-contract.sh)}
   filter="$filter | .legion.daemonApiVersion = \$contract"
 fi
 jq --arg bundle "dist/$entry.js" --argjson contract "$contract" "$filter" "$manifest" >"$staged/package.json"

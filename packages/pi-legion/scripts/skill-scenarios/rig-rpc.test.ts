@@ -262,6 +262,11 @@ describe("launch_rpc", () => {
       bin,
       lines: [`ENVOY_NATS_URL=${url}`, "NOTE=two words"],
     });
+    if (run.code !== 0) {
+      const log = path.join(run.evidence, "logs/omp.log");
+      const detail = existsSync(log) ? readFileSync(log, "utf8") : "the launcher wrote no log";
+      throw new Error(`${run.stderr}\n${detail}`.replaceAll(token, "<token>"));
+    }
     const argvLines = existsSync(argvLog)
       ? readFileSync(argvLog, "utf8").trimEnd().split("\n")
       : [];

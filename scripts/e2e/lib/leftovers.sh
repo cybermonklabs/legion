@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
-declare -F proc_walk_complaint >/dev/null || . "${BASH_SOURCE[0]%/*}/process-tree.sh"
+declare -F proc_walk_complaint >/dev/null || . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/process-tree.sh
 
 leftover_started() {
   local stat=

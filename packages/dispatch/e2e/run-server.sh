@@ -349,21 +349,27 @@ done
 
 app_pem="$(openssl genrsa 2048 2>/dev/null)"
 
-migrate_database="$(cd "$(dirname "$0")" && pwd)/migrate-database.sh"
-cd "$(dirname "$0")/../../envoy"
+envoy_dir="$(cd "$(dirname "$0")/../../envoy" && pwd -P)"
 if [ -z "$server_bin" ]; then
-  flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
+  (cd "$envoy_dir" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch)
   server_bin=./dispatch-e2e
 fi
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
-  if ! env -i "$server_bin" migrate --help >/dev/null; then
+  if ! (
+    cd "$envoy_dir" &&
+      # rigdocker: external dispatch-migrate-help - The caller selects the server; its help probe clears the environment.
+      env -i "$server_bin" migrate --help >/dev/null
+  ); then
     echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
     exit 1
   fi
-  bash "$migrate_database" "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
+  DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
+    bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/migrate-database.sh \
+      "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}"
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
+cd "$envoy_dir"
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"
 [ "${#signin_secret_env[@]}" -eq 0 ] || export "${signin_secret_env[@]}"
@@ -379,6 +385,7 @@ fi
 if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
+# rigdocker: external dispatch-serve - The caller selects the server, including an extensionless shell command on the comments path.
 exec "${listen[@]}" env \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \

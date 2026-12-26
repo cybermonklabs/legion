@@ -46,27 +46,27 @@ set -Eeuo pipefail
 
 
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/subreaper.sh
 
 
 
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
-. "$(dirname "$0")/lib/tmux-deployment.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/tmux-deployment.sh
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 release=${MULTI_TASK_RELEASE_TREE:-$root}
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt.$$.XXXXXXXX")
 evidence=${MULTI_TASK_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt-evidence.XXXXXXXX")}
-if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
+if ! reason=$(bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/model-gateway-unserved.sh --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
   rmdir "$work"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/checks"
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
-. "$root/scripts/e2e/lib/transcript.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/transcript.sh
 transcript_to "$evidence/transcript.log"
 
 
@@ -94,7 +94,7 @@ issue_c1=
 issue_c2=
 
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-proof.sh
-. "$root/scripts/e2e/lib/tmux-proof.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/tmux-proof.sh
 
 
 

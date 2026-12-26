@@ -146,7 +146,7 @@ if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_du
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
-. "$root/scripts/e2e/lib/loopback-dsn.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/loopback-dsn.sh
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN 'this run creates and drops its own databases' ||
@@ -417,7 +417,7 @@ if [[ -n "$holds_case" ]]; then
   read -r holds_driver_sha _ <"$evidence/obsolete-holds-driver.sha256"
   proof_evidence=$evidence
   # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
-  . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+  . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/live-daemon-proof.sh
   evidence=$proof_evidence
   set +e
   (
@@ -518,6 +518,7 @@ if [[ -n "$control" ]]; then
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
   LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse HEAD)
   status=0
+  # rigdocker: external scratch-control - The control changes its scratch checkout before it runs that checkout's rig.
   bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
@@ -549,7 +550,7 @@ elif [[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" && -z "$writer" ]]; then
   ln -s "$build/previous-plan-reader.test" "$scratch/previous-plan-reader.test"
 else
   # shellcheck source-path=SCRIPTDIR source=lib/composed-archive.sh
-  GIT_NO_REPLACE_OBJECTS=1 . "$root/scripts/e2e/lib/composed-archive.sh"
+  GIT_NO_REPLACE_OBJECTS=1 . "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/composed-archive.sh
 fi
 capture_test=TestComposedWorkflowsCaptureWriter
 if [[ -n "$holds_capture" ]]; then
@@ -577,7 +578,7 @@ fi
 proof_evidence=$evidence
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
-. "$root/scripts/e2e/lib/live-daemon-proof.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/live-daemon-proof.sh
 evidence=$proof_evidence
 composed_label='composed workflows'
 if [[ -n "$writer" ]]; then composed_label='composed workflow writer capture'; fi

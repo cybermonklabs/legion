@@ -6,7 +6,7 @@ set -euo pipefail
 usage="usage: scripts/e2e/step-models-check.sh --issue <KEY> [--issue <KEY> …] --daemon-log <file> --agents <file> [--lower-one]"
 case ${BASH_SOURCE[0]} in */*) here=${BASH_SOURCE[0]%/*} ;; *) here=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-read.sh
-. "$here/lib/dispatch-read.sh"
+. "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/lib/dispatch-read.sh
 
 read_unknown() {
   echo "UNKNOWN: $*"

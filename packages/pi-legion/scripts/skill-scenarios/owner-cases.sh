@@ -57,7 +57,7 @@ run_owner_cases() {
   bundle=$(mktemp "$work/.bundle.XXXXXX")
   cp -- "$SKILL_SCENARIOS_OWNER_CASES_BUNDLES/$kase.json" "$bundle"
   SKILL_SCENARIOS_LABEL_CHECKOUT=$co SKILL_SCENARIOS_SOURCE_FEATURES=$source SKILL_SCENARIOS_LABEL_FEATURES=$P/features.json SKILL_SCENARIOS_PARSERS=$work/parsers "$bun_bin" "$here/owner-cases-run.ts" run "$bundle" "$R" "$entry" "$arm" "$family" -- \
-    bash "$here/rig.sh" owner-cases-session "$name" "$3" "$run_case" || status=$?
+    bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/rig.sh owner-cases-session "$name" "$3" "$run_case" || status=$?
   rm -f -- "$bundle"
   [ "$status" = 0 ] || exit 1
 }

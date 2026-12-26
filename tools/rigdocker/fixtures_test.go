@@ -3,7 +3,9 @@ package rigdocker
 import (
 	"fmt"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,9 +20,9 @@ svc_docker=docker
 `
 
 const fixtureRig = `# shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
-. "$(dirname "$0")/lib/rig-services.sh"
+. ./scripts/e2e/lib/rig-services.sh
 # shellcheck source-path=SCRIPTDIR source=lib/extra.sh
-. "$(dirname "$0")/lib/extra.sh"
+. ./scripts/e2e/lib/extra.sh
 rig_docker ps
 command -v docker >/dev/null
 [ "$rig_backend" = docker ]
@@ -110,8 +112,8 @@ func TestTheCheckerReadsDockerWordsInAnAdapterPythonCall(t *testing.T) {
 	const adapter = "scripts/e2e/lib/docker-call.sh"
 	v := judgeRigs(map[string]string{
 		rigServices: fixtureServices,
-		"scripts/e2e/fixture-rig.sh": `. "$(dirname "$0")/lib/rig-services.sh"
-. "$(dirname "$0")/lib/docker-call.sh"
+		"scripts/e2e/fixture-rig.sh": `. ./scripts/e2e/lib/rig-services.sh
+. ./scripts/e2e/lib/docker-call.sh
 rig_docker ps
 `,
 		adapter: `docker_call() { python3 "$docker_call_program" 1 /tmp '' docker; }` + "\n",
@@ -124,7 +126,7 @@ rig_docker ps
 
 // fixturePrelude is the rig each row below continues: the rigs' own launchers, with the shapes of
 // their bodies, and a docker variable.
-const fixturePrelude = `. "$(dirname "$0")/lib/rig-services.sh"
+const fixturePrelude = `. ./scripts/e2e/lib/rig-services.sh
 start_process() { local name=$1; shift; "$@" & }
 start_with_settings() { local _name=$1; shift; start_process "$_name" exec_with_env "$@"; }
 _held_exec() { local name=$2; shift 5; start_process "$name" python3 held-port.py -- "$@"; }
@@ -195,10 +197,10 @@ func TestTheCheckerTakesEveryOtherCommandToRunItsArguments(t *testing.T) {
 		{name: "bash_lc", rig: "bash -lc 'cd /tmp && docker ps'\n", want: []string{"rig:1"}},
 		{name: "command_line_for_tmux", rig: "tmux new-session -d \"cd /tmp; docker ps\"\n", want: []string{"rig:1"}},
 		{name: "alias", rig: "shopt -s expand_aliases\nalias dk='docker -H unix:///run/x.sock'\ndk ps\n", want: []string{"rig:2"}},
-		{name: "script_the_rig_runs", rig: "bash \"$(dirname \"$0\")/lib/child.sh\"\n", files: map[string]string{"scripts/e2e/lib/child.sh": "docker ps\n"},
+		{name: "script_the_rig_runs", rig: "bash ./scripts/e2e/lib/child.sh\n", files: map[string]string{"scripts/e2e/lib/child.sh": "docker ps\n"},
 			want: []string{"scripts/e2e/lib/child.sh:1"}},
-		{name: "script_run_from_outside_the_trees", rig: "bash \"$root/packages/other/run.sh\"\n", want: []string{"packages/other/run.sh:0"}},
-		{name: "exported_variable_reaches_another_rig", rig: "export DK=docker\n", files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\n\"$DK\" ps\n"},
+		{name: "script_run_from_outside_the_trees", rig: "bash ./packages/other/run.sh\n", want: []string{"packages/other/run.sh:0"}},
+		{name: "exported_variable_reaches_another_rig", rig: "export DK=docker\n", files: map[string]string{"scripts/e2e/other-rig.sh": ". ./scripts/e2e/lib/rig-services.sh\n\"$DK\" ps\n"},
 			want: []string{"scripts/e2e/other-rig.sh:2"}},
 		{name: "note_defined_to_run_its_arguments", rig: "note() { \"$@\"; }\nnote \"$d\" ps\n", want: []string{"rig:1"}},
 		{name: "fail_defined_to_eval_its_arguments", rig: "fail() { printf 'FAIL: %s\\n' \"$*\" >&2; eval \"$*\"; exit 1; }\nfail \"$d ps\"\n",
@@ -218,20 +220,20 @@ func TestTheCheckerKeepsTextQuiet(t *testing.T) {
 		{name: "messages_defined_as_printing", rig: "note() { printf '   %s\\n' \"$*\"; }\nfail() { note \"FAIL: $*\" >&2; exit 1; }\nnote \"$d\" ps\nfail \"$d did not answer\"\n"},
 		{name: "lookups", rig: "command -v docker >/dev/null\ncommand -V docker\ntype -P docker\nwhich docker\nhash docker\n"},
 		{name: "variable_of_another_rig", rig: "for tool in jq docker; do command -v \"$tool\" >/dev/null; done\n",
-			files: map[string]string{"scripts/e2e/other-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nview_tool \"$tool\"\n"}},
+			files: map[string]string{"scripts/e2e/other-rig.sh": ". ./scripts/e2e/lib/rig-services.sh\nview_tool \"$tool\"\n"}},
 	})
 }
 
 func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
 	v := judgeRigs(map[string]string{
 		rigServices: fixtureServices,
-		"scripts/e2e/fixture-rig.sh": `. "$(dirname "$0")/lib/rig-services.sh"
-. "$(dirname "$0")/lib/missing.sh"
+		"scripts/e2e/fixture-rig.sh": `. ./scripts/e2e/lib/rig-services.sh
+. ./scripts/e2e/lib/missing.sh
 . "$somewhere"
-. "$root/packages/other/lib.sh"
+. ./packages/other/lib.sh
 `,
-		"scripts/e2e/broken.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nif then\n",
-	})
+		"scripts/e2e/broken.sh": ". ./scripts/e2e/lib/rig-services.sh\nif then\n",
+	}, "scripts/e2e/broken.sh")
 	want := []string{
 		"packages/other/lib.sh:0",
 		"scripts/e2e/broken.sh:0",
@@ -245,9 +247,10 @@ func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
 
 func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 	const child = "packages/pi-legion/scripts/skill-scenarios/review-fixture/child.sh"
-	const invocation = `bash "$root/` + child + `"` + "\n"
-	const afterDash = `bash - "$root/` + child + `"`
-	const fromReadme = `bash "$(dirname -- README.md)/` + child + `"`
+	const invocation = `bash ./` + child
+	const afterDash = `bash - ./` + child
+	const rootChild = `bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../..")"/` + child
+	const fromScript = `"$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/`
 	const hereChild = "scripts/e2e/lib/rig.sh"
 	scriptDir := path.Dir(skillRig)
 	for _, tc := range []struct {
@@ -258,8 +261,8 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 		want      []string
 	}{
 		{name: "missing", rig: invocation, want: []string{child + ":0"}},
-		{name: "missing sh with flags", rig: `sh -e -- "$here/review-fixture/child.sh"`, want: []string{child + ":0"}},
-		{name: "missing after bash plus option", rig: `bash +e "$root/` + child + `"`, want: []string{child + ":0"}},
+		{name: "missing sh with flags", rig: `sh -e -- ` + fromScript + `review-fixture/child.sh`, want: []string{child + ":0"}},
+		{name: "missing after bash plus option", rig: `bash +e ./` + child, want: []string{child + ":0"}},
 		{name: "missing after bash single dash", rig: afterDash, want: []string{child + ":0"}},
 		{
 			name: "missing after bash single dash with readable alternate", rig: afterDash,
@@ -271,43 +274,43 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 			alternate: path.Join(scriptDir, child), want: []string{child + ":0"},
 		},
 		{
-			name: "missing script-directory child with readable alternate", rig: `bash "$here/` + hereChild + `"`,
+			name: "missing script-directory child with readable alternate", rig: `bash ` + fromScript + hereChild,
 			alternate: hereChild, want: []string{path.Join(scriptDir, hereChild) + ":0"},
 		},
 		{
-			name:      "missing dirname script child with readable alternate",
+			name:      "missing computed dirname child with readable alternate",
 			rig:       `bash "$(dirname -- "${BASH_SOURCE[0]}")/` + hereChild + `"`,
-			alternate: hereChild, want: []string{path.Join(scriptDir, hereChild) + ":0"},
+			alternate: hereChild, want: []string{skillRig + ":1"},
 		},
 		{
 			name:      "unquoted dirname script child with readable alternate",
 			rig:       `bash "$(dirname ${BASH_SOURCE[0]})/` + hereChild + `"`,
 			alternate: hereChild, want: []string{skillRig + ":1"},
 		},
-		{name: "missing checkout child through literal dirname", rig: fromReadme, want: []string{child + ":0"}},
+		{name: "missing absolute checkout child", rig: rootChild, want: []string{child + ":0"}},
 		{
-			name: "missing checkout child through literal dirname with readable alternate", rig: fromReadme,
+			name: "missing absolute checkout child with readable alternate", rig: rootChild,
 			alternate: path.Join(scriptDir, child), want: []string{child + ":0"},
 		},
-		{name: "harmless checkout child through literal dirname", rig: fromReadme, body: "exit 0\n"},
-		{name: "raw Docker in checkout child through literal dirname", rig: fromReadme, body: "docker ps\n", want: []string{child + ":1"}},
+		{name: "harmless absolute checkout child", rig: rootChild, body: "exit 0\n"},
+		{name: "raw Docker in absolute checkout child", rig: rootChild, body: "docker ps\n", want: []string{child + ":1"}},
 		{
-			name: "raw Docker in checkout child through literal dirname with readable alternate", rig: fromReadme,
+			name: "raw Docker in absolute checkout child with readable alternate", rig: rootChild,
 			body: "docker ps\n", alternate: path.Join(scriptDir, child), want: []string{child + ":1"},
 		},
 		{
-			name: "harmless checkout child through literal dirname with readable alternate", rig: fromReadme,
+			name: "harmless absolute checkout child with readable alternate", rig: rootChild,
 			body: "exit 0\n", alternate: path.Join(scriptDir, child),
 		},
 		{
-			name: "raw Docker in subdirectory through literal dirname",
-			rig:  `bash "$(dirname -- 'packages/pi-legion/scripts/skill-scenarios/review-fixture/README.md')/child.sh"`,
+			name: "raw Docker in a literal script subdirectory",
+			rig:  `bash ` + fromScript + `review-fixture/child.sh`,
 			body: "docker ps\n", want: []string{child + ":1"},
 		},
 		{name: "raw Docker", rig: invocation, body: "docker ps\n", want: []string{child + ":1"}},
 		{name: "harmless", rig: invocation, body: "exit 0\n"},
 		{name: "shell string argument", rig: `bash -c ':' "$root/` + child + `"`},
-		{name: "runtime path", rig: `bash "$scratch/review-fixture/child.sh"`},
+		{name: "unmarked runtime path", rig: `bash "$scratch/review-fixture/child.sh"`, want: []string{skillRig + ":1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{skillRig: tc.rig}
@@ -328,10 +331,55 @@ func TestTheCheckerRequiresTheNamedChildScript(t *testing.T) {
 	}
 }
 
+func TestTheCheckerRefusesUnanchoredChildSites(t *testing.T) {
+	const child = "scripts/e2e/lib/review-child.sh"
+	const sibling = "packages/pi-legion/scripts/skill-scenarios/review-child.sh"
+	for _, tc := range []struct {
+		name, script string
+		line         uint
+	}{
+		{"bash_plus_option", `bash +e "$root/` + child + `"`, 1},
+		{"hiding_script_directory_copy", `bash "$root/` + child + `"`, 1},
+		{"hiding_checkout_copy", `bash "$here/` + child + `"`, 1},
+		{"bash_single_dash", `bash - "$root/` + child + `"`, 1},
+		{"dirname_of_current_script", `bash "$(dirname -- "$0")/review-child.sh"`, 1},
+		{"dirname_of_readme", `bash "$(dirname -- README.md)/` + child + `"`, 1},
+		{"unquoted_current_script_expansion", `bash "$(dirname ${BASH_SOURCE[0]})/review-child.sh"`, 1},
+		{"parent_through_symlink", `bash "$(dirname -- hop/../README.md)/` + child + `"`, 1},
+		{"preceding_cd", "cd -- packages/pi-legion/scripts/skill-scenarios || exit\nbash ./" + child, 2},
+		{"quote_moved_outside_suffix", `bash "$(dirname -- "$0")"/review-child.sh`, 1},
+		{"environment_operand_without_suffix", `bash "$CHILD"`, 1},
+		{"unanchored_source", `source "$here/review-child.sh"`, 1},
+		{"unanchored_dot", `. "$here/review-child.sh"`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{
+				skillRig: tc.script + "\n",
+				child:    "exit 0\n", sibling: "exit 0\n",
+				path.Join(path.Dir(skillRig), child): "exit 0\n",
+			}
+			switch tc.name {
+			case "hiding_script_directory_copy":
+				delete(files, child)
+			case "hiding_checkout_copy":
+				delete(files, path.Join(path.Dir(skillRig), child))
+			}
+			v := judgeRigs(files, skillRig)
+			if len(v.violations) != 1 || v.violations[0].file != skillRig || v.violations[0].line != tc.line ||
+				!strings.Contains(v.violations[0].why, "literal") || !strings.Contains(v.violations[0].why, "rigdocker: external") {
+				t.Errorf("findings %v; want a literal-path refusal with marker guidance at %s:%d", v.violations, skillRig, tc.line)
+			}
+			if !slices.Equal(v.judged, []string{skillRig}) {
+				t.Errorf("judged %v; want only the caller", v.judged)
+			}
+		})
+	}
+}
+
 func TestTheCheckerFailsOnARootItCannotRead(t *testing.T) {
 	v := judgeRigs(map[string]string{
 		rigServices:                  fixtureServices,
-		"scripts/e2e/fixture-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\n",
+		"scripts/e2e/fixture-rig.sh": ". ./scripts/e2e/lib/rig-services.sh\n",
 	}, skillRig)
 	want := []string{skillRig + ":0"}
 	if got := sortedLocations(v.violations); !slices.Equal(got, want) || slices.Contains(v.judged, skillRig) {
@@ -342,10 +390,10 @@ func TestTheCheckerFailsOnARootItCannotRead(t *testing.T) {
 // An entry rig that moved out of the judged trees, or no longer sources rig-services.sh, is UNKNOWN
 // even though the lib file that still sources it keeps the count of rigs up.
 func TestTheCheckerNamesAnEntryRigItDidNotJudge(t *testing.T) {
-	const sourcesServices = ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nrig_docker ps\n"
+	const sourcesServices = ". ./scripts/e2e/lib/rig-services.sh\nrig_docker ps\n"
 	files := map[string]string{
 		rigServices:                          fixtureServices,
-		"scripts/e2e/lib/tmux-deployment.sh": ". \"$(dirname \"${BASH_SOURCE[0]}\")/rig-services.sh\"\n",
+		"scripts/e2e/lib/tmux-deployment.sh": ". ./scripts/e2e/lib/rig-services.sh\n",
 	}
 	for _, e := range entryRigs {
 		files[e] = sourcesServices
@@ -365,5 +413,55 @@ func TestTheCheckerFindsNoRigWhereNothingSourcesRigServices(t *testing.T) {
 	v := judgeRigs(map[string]string{"scripts/e2e/lonely.sh": "docker ps\n"})
 	if len(v.rigs) != 0 || v.dockerWords != 0 {
 		t.Errorf("rigs %v, docker words %d; want none", v.rigs, v.dockerWords)
+	}
+}
+
+func TestExternalSitesAreCountedAndNamed(t *testing.T) {
+	const mark = "# rigdocker: external chosen-child - The caller selects the label's helper.\n"
+	const call = `bash "$label/helper.sh"` + "\n"
+	scan := func(script string) verdict {
+		return judgeRigs(map[string]string{skillRig: script}, skillRig)
+	}
+	added := scan(mark + call + "# rigdocker: external extra-child - The second label supplies its own helper.\n" + call)
+	if diff := externalChanges(added.external, "chosen-child"); len(diff) != 2 || !strings.Contains(diff[1], skillRig+":4") {
+		t.Errorf("new site not named: %v", diff)
+	}
+	removed := scan(call)
+	if diff := externalChanges(removed.external, "chosen-child"); len(diff) != 2 || !strings.Contains(diff[1], "chosen-child") || len(removed.violations) != 1 {
+		t.Errorf("removed site not named and refused: %v, %v", diff, removed.violations)
+	}
+	valid := scan(mark + call)
+	if diff := externalChanges(valid.external, "chosen-child"); len(diff) != 0 || len(valid.violations) != 0 {
+		t.Errorf("valid external call refused: %v, %v", diff, valid.violations)
+	}
+	for _, script := range []string{
+		"# rigdocker: external chosen-child - unresolvable\n" + call,
+		mark + "bash ./scripts/e2e/child.sh\n",
+		mark + "\n" + call,
+	} {
+		got := scan(script)
+		if len(got.external) != 0 || len(got.violations) == 0 {
+			t.Errorf("accepted invalid marker in %q: %+v", script, got)
+		}
+	}
+}
+
+func TestTheCheckerRejectsSymlinkedDirectoriesInLiteralPaths(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "scripts/e2e/real"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(root, "scripts/e2e/alias")); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		skillRig:                     "bash ./scripts/e2e/alias/child.sh\nbash ./scripts/e2e/real/child.sh\n",
+		"scripts/e2e/alias/child.sh": "docker ps\n",
+		"scripts/e2e/real/child.sh":  "docker ps\n",
+	}
+	got := judgeRigsAt(root, files, skillRig)
+	want := []string{skillRig + ":1", "scripts/e2e/real/child.sh:1"}
+	if !slices.Equal(sortedLocations(got.violations), want) || slices.Contains(got.judged, "scripts/e2e/alias/child.sh") {
+		t.Errorf("findings %v, judged %v; want refusal at the caller and a Docker finding in the real file", got.violations, got.judged)
 	}
 }

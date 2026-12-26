@@ -33,8 +33,9 @@ import (
 )
 
 const (
-	rigServices = "scripts/e2e/lib/rig-services.sh"
-	skillRig    = "packages/pi-legion/scripts/skill-scenarios/rig.sh"
+	rigServices    = "scripts/e2e/lib/rig-services.sh"
+	skillRig       = "packages/pi-legion/scripts/skill-scenarios/rig.sh"
+	externalMarker = " rigdocker: external"
 )
 
 // The entry scripts that source rig-services.sh: each must be among the rigs judged, so a rig that
@@ -52,6 +53,7 @@ var judged = []string{
 	"scripts/e2e/",
 	"packages/pi-legion/scripts/skill-scenarios/",
 	"packages/dispatch/e2e/run-server.sh",
+	"packages/dispatch/e2e/migrate-database.sh",
 	"packages/envoy/scripts/lib/exec-env.sh",
 	"packages/envoy/scripts/lib/nats-host.sh",
 	"packages/envoy/scripts/lib/pg-url.sh",
@@ -64,15 +66,14 @@ var chokePoints = map[string][]string{
 }
 
 var (
-	dockerWord          = regexp.MustCompile(`^(/\S*/)?docker(-compose)?$`)
-	dockerTail          = regexp.MustCompile(`/docker(-compose)?$`)
-	shellWord           = regexp.MustCompile(`^(/\S*/)?(ba)?sh$`)
-	identifier          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	commandFlag         = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
-	hashPathFlag        = regexp.MustCompile(`^-[A-Za-z]*p[A-Za-z]*$`)
-	variableReference   = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
-	sourceDirective     = regexp.MustCompile(`\bsource=(\S+)`)
-	sourcePathDirective = regexp.MustCompile(`\bsource-path=(\S+)`)
+	dockerWord        = regexp.MustCompile(`^(/\S*/)?docker(-compose)?$`)
+	dockerTail        = regexp.MustCompile(`/docker(-compose)?$`)
+	shellWord         = regexp.MustCompile(`^(/\S*/)?(ba)?sh$`)
+	identifier        = regexp.MustCompile(`^[A-Za-z_][A-Za-z_0-9]*$`)
+	commandFlag       = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+	hashPathFlag      = regexp.MustCompile(`^-[A-Za-z]*p[A-Za-z]*$`)
+	variableReference = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z_0-9]*)`)
+	pathSegment       = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
 )
 
 // neverRuns are the commands that never run their arguments, so a docker program among them is
@@ -100,26 +101,24 @@ type verdict struct {
 	judged          []string
 	dockerWords     int
 	chokePointCalls int
+	external        []finding
 	violations      []finding
-}
-
-type source struct {
-	target string
-	line   uint
 }
 
 type checker struct {
 	files      map[string]string
 	trees      map[string]*syntax.File
-	sources    map[string][]source
-	runs       map[string][]source
+	sources    map[string][]string
+	runs       map[string][]string
 	unresolved map[string][]finding
+	external   map[string][]finding
+	root       string
 	vars       map[string]map[string]bool // per judged file: the docker variables its shells can hold
 	verdict    verdict
 }
 
 func parse(name, text string) (*syntax.File, error) {
-	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), name)
+	return syntax.NewParser(syntax.Variant(syntax.LangBash), syntax.KeepComments(true)).Parse(strings.NewReader(text), name)
 }
 
 // literal is a word's value when every part of it is literal or quoted literal.
@@ -270,27 +269,22 @@ func dockerExpansion(part syntax.WordPart, vars map[string]bool) bool {
 	return false
 }
 
-// rendered is a word's text with each expansion written as mark, to read the literal tail of a
-// path or to name a command.
-func rendered(w *syntax.Word, mark string) string {
-	var b strings.Builder
-	var parts func([]syntax.WordPart)
-	parts = func(ps []syntax.WordPart) {
-		for _, part := range ps {
-			switch p := part.(type) {
-			case *syntax.Lit:
-				b.WriteString(p.Value)
-			case *syntax.SglQuoted:
-				b.WriteString(p.Value)
-			case *syntax.DblQuoted:
-				parts(p.Parts)
-			default:
-				b.WriteString(mark)
-			}
+// lastLiteralPart finds a direct command's suffix without resolving an expansion.
+func lastLiteralPart(w *syntax.Word) string {
+	parts := w.Parts
+	for len(parts) != 0 {
+		switch p := parts[len(parts)-1].(type) {
+		case *syntax.DblQuoted:
+			parts = p.Parts
+		case *syntax.Lit:
+			return p.Value
+		case *syntax.SglQuoted:
+			return p.Value
+		default:
+			return ""
 		}
 	}
-	parts(w.Parts)
-	return b.String()
+	return ""
 }
 
 func commandName(call *syntax.CallExpr) string {
@@ -435,233 +429,176 @@ func (c *checker) tree(file string) *syntax.File {
 	return t
 }
 
-// sourcedPath names the file a `.` or `source` call reads: from the shellcheck directive on the
-// comment lines above it, or else from its argument's path.
-func (c *checker) sourcedPath(file string, call *syntax.CallExpr) (string, bool) {
-	dir := path.Dir(file)
-	var candidates []string
-	lines := strings.Split(c.files[file], "\n")
-	for row := int(call.Args[0].Pos().Line()) - 2; row >= 0 && strings.HasPrefix(strings.TrimSpace(lines[row]), "#"); row-- {
-		directive := sourceDirective.FindStringSubmatch(lines[row])
-		if directive == nil || directive[1] == "/dev/null" {
-			continue
+// literalChild accepts one path, never candidate paths. A ./ path uses the
+// checkout working directory. The one shell spelling of an absolute anchor
+// asks for the invoking file's directory, or exactly its number of ancestors.
+// The part after either anchor is a sequence of literal file-name components.
+func literalChild(file, word string) (string, bool) {
+	const start = `"$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")`
+	dir := "."
+	var name string
+	switch {
+	case strings.HasPrefix(word, "./"):
+		name = word[2:]
+	case strings.HasPrefix(word, start+`")"/`):
+		dir, name = path.Dir(file), word[len(start)+4:]
+	default:
+		prefix := start + strings.Repeat("/..", strings.Count(file, "/")) + `")"/`
+		if !strings.HasPrefix(word, prefix) {
+			return "", false
 		}
-		if base := sourcePathDirective.FindStringSubmatch(lines[row]); base != nil {
-			candidates = append(candidates, path.Join(strings.Replace(base[1], "SCRIPTDIR", dir, 1), directive[1]))
-		}
-		candidates = append(candidates, path.Join(dir, directive[1]), path.Clean(directive[1]))
-		break
+		name = word[len(prefix):]
 	}
-	if len(call.Args) > 1 {
-		paths, _ := wordPaths(file, call.Args[1], false)
-		candidates = append(candidates, paths...)
-	}
-	for _, p := range candidates {
-		if _, ok := c.files[p]; ok {
-			return p, true
+	for part := range strings.SplitSeq(name, "/") {
+		if part == "." || part == ".." || !pathSegment.MatchString(part) {
+			return "", false
 		}
 	}
-	if len(candidates) > 0 {
-		return candidates[0], true
-	}
-	return "", false
+	return path.Join(dir, name), true
 }
 
-// wordPaths returns candidate checkout paths of a .sh word, likeliest first.
-// The second result marks a named path or a shell operand we must report as unresolved.
-// Only the paths used as shell operands get the stricter resolution.
-func wordPaths(file string, word *syntax.Word, scriptOperand bool) ([]string, bool) {
-	dir := path.Dir(file)
-	text := rendered(word, "\x00")
-	if !strings.HasSuffix(text, ".sh") || strings.HasPrefix(text, "/") {
-		return nil, false
+// childOperand finds explicit shell files, not data arguments to another
+// program. The Docker-word check independently still inspects wrapper arguments.
+func childOperand(args []*syntax.Word) *syntax.Word {
+	first := excerpt(args[0])
+	if strings.HasSuffix(lastLiteralPart(args[0]), ".sh") {
+		return args[0]
 	}
-	if !strings.Contains(text, "\x00") {
-		return []string{path.Clean(text), path.Join(dir, text)}, true
+	switch path.Base(first) {
+	case "command", "env", "exec", "start_process", "start_with_settings", "timeout", "tmux", "xargs", `"$bun_bin"`:
+		for i, a := range args[1:] {
+			w, _ := literal(a)
+			if shellWord.MatchString(w) || excerpt(a) == `"$BASH"` {
+				// exec hands Python and other interpreters their arguments, not commands.
+				return shellScriptOperand(args[i+2:])
+			}
+			if first == "exec" && (w == "python3" || w == "bun") {
+				break
+			}
+		}
+	default:
+		w, _ := literal(args[0])
+		if shellWord.MatchString(w) || first == `"$BASH"` {
+			return shellScriptOperand(args[1:])
+		}
 	}
-	parts := word.Parts
-	quoted, inQuotes := parts[0].(*syntax.DblQuoted)
-	if inQuotes && len(quoted.Parts) > 0 {
-		parts = quoted.Parts
+	return nil
+}
+
+func (c *checker) childEdges(file string) {
+	if _, done := c.sources[file]; done {
+		return
 	}
-	if subst, ok := parts[0].(*syntax.CmdSubst); scriptOperand && ok {
-		if base, isDirname := dirnameBase(subst, dir); isDirname {
-			if base != "" && inQuotes && len(word.Parts) == 1 && len(parts) == 2 {
-				if suffix, ok := parts[1].(*syntax.Lit); ok && strings.HasPrefix(suffix.Value, "/") && !strings.Contains(suffix.Value, `\`) {
-					return []string{path.Join(base, suffix.Value)}, true
+	c.sources[file] = nil
+	t := c.tree(file)
+	if t == nil {
+		return
+	}
+	text := c.files[file]
+	markers := map[uint]string{}
+	syntax.Walk(t, func(n syntax.Node) bool {
+		if comment, ok := n.(*syntax.Comment); ok && (comment.Text == externalMarker || strings.HasPrefix(comment.Text, externalMarker+" ")) {
+			markers[comment.Pos().Line()] = strings.TrimSpace(strings.TrimPrefix(comment.Text, externalMarker))
+		}
+		return true
+	})
+	// A directory change taints the rest of its shell scope, not its parent.
+	var walk func(syntax.Node, bool)
+	walk = func(root syntax.Node, changed bool) {
+		syntax.Walk(root, func(n syntax.Node) bool {
+			if n != root {
+				switch n.(type) {
+				case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.FuncDecl:
+					walk(n, changed)
+					return false
 				}
 			}
-			return nil, true
-		}
-	}
-	tail := text[strings.LastIndex(text, "\x00")+1:]
-	if !strings.HasPrefix(tail, "/") {
-		return nil, false
-	}
-	fromDir, fromRoot := path.Join(dir, tail), path.Clean(tail[1:])
-	primary, alternate := fromDir, fromRoot
-	named := strings.HasPrefix(text, "\x00") && strings.Count(text, "\x00") == 1
-	switch first := parts[0].(type) {
-	case *syntax.ParamExp:
-		if first.Param != nil {
-			name := first.Param.Value
-			if strings.HasSuffix(name, "root") || name == "co" || name == "checkout" {
-				primary, alternate = fromRoot, fromDir
-			} else {
-				named = named && (name == "here" || name == "BASH_SOURCE")
-			}
-		} else {
-			named = false
-		}
-	default:
-		named = false
-	}
-	if scriptOperand && named {
-		return []string{primary}, true
-	}
-	return []string{primary, alternate}, named
-}
-
-// dirnameBase recognizes a leading dirname command substitution. It returns an empty base
-// if the guard cannot name its result. Literal relative paths use the checkout working directory;
-// quoted $0 and BASH_SOURCE refer to the script instead.
-func dirnameBase(subst *syntax.CmdSubst, dir string) (base string, isDirname bool) {
-	if len(subst.Stmts) == 0 {
-		return "", false
-	}
-	stmt := subst.Stmts[0]
-	call, ok := stmt.Cmd.(*syntax.CallExpr)
-	if !ok || commandName(call) != "dirname" {
-		return "", false
-	}
-	if len(subst.Stmts) != 1 || subst.ReplyVar || stmt.Background || stmt.Negated || len(stmt.Redirs) != 0 || len(call.Assigns) != 0 {
-		return "", true
-	}
-	args := call.Args[1:]
-	endOptions := false
-	if len(args) > 0 {
-		option, _ := literal(args[0])
-		if option == "--" {
-			endOptions = true
-			args = args[1:]
-		}
-	}
-	if len(args) != 1 || len(args[0].Parts) != 1 {
-		return "", true
-	}
-	part := args[0].Parts[0]
-	if q, ok := part.(*syntax.DblQuoted); ok && len(q.Parts) == 1 {
-		part = q.Parts[0]
-		if p, ok := part.(*syntax.ParamExp); ok && isScriptReference(p) {
-			return dir, true
-		}
-	}
-	var name string
-	switch p := part.(type) {
-	case *syntax.Lit:
-		_, quoted := args[0].Parts[0].(*syntax.DblQuoted)
-		if strings.Contains(p.Value, `\`) || (!quoted && strings.ContainsAny(p.Value, "~*?[{")) {
-			return "", true
-		}
-		name = p.Value
-	case *syntax.SglQuoted:
-		if p.Dollar {
-			return "", true
-		}
-		name = p.Value
-	default:
-		return "", true
-	}
-	if strings.Contains(name, "\n") || path.IsAbs(name) || (!endOptions && strings.HasPrefix(name, "-") && name != "-") {
-		return "", true
-	}
-	return path.Dir(strings.TrimRight(name, "/")), true
-}
-
-func isScriptReference(p *syntax.ParamExp) bool {
-	if p.Param == nil || p.Excl || p.Length || p.Slice != nil || p.Repl != nil || p.Names != 0 || p.Exp != nil {
-		return false
-	}
-	if p.Index == nil {
-		return p.Param.Value == "0" || p.Param.Value == "BASH_SOURCE"
-	}
-	index, ok := p.Index.(*syntax.Word)
-	if !ok || p.Param.Value != "BASH_SOURCE" {
-		return false
-	}
-	value, _ := literal(index)
-	return value == "0"
-}
-
-func (c *checker) sourcesOf(file string) []source {
-	if found, ok := c.sources[file]; ok {
-		return found
-	}
-	found := []source{}
-	if t := c.tree(file); t != nil {
-		syntax.Walk(t, func(n syntax.Node) bool {
 			call, ok := n.(*syntax.CallExpr)
-			if !ok {
-				return true
-			}
-			if name := commandName(call); name != "." && name != "source" {
-				return true
-			}
-			if target, ok := c.sourcedPath(file, call); ok {
-				found = append(found, source{target, call.Pos().Line()})
-			} else {
-				c.unresolved[file] = append(c.unresolved[file], finding{file, call.Pos().Line(), "sources a file this test cannot name", ""})
-			}
-			return true
-		})
-	}
-	c.sources[file] = found
-	return found
-}
-
-// runsOf are the shell files a file's commands run as scripts of their own (bash "$root/x.sh",
-// start_process name "$here/x.sh"). Keep a named shell script operand even if the inputs
-// omit it. Other words inside a judged tree must name a known file; they may be data paths.
-func (c *checker) runsOf(file string) []source {
-	if found, ok := c.runs[file]; ok {
-		return found
-	}
-	found := []source{}
-	if t := c.tree(file); t != nil {
-		syntax.Walk(t, func(n syntax.Node) bool {
-			call, ok := n.(*syntax.CallExpr)
-			if !ok {
+			if !ok || len(call.Args) == 0 {
 				return true
 			}
 			name := commandName(call)
-			if name == "." || name == "source" || neverRuns[name] {
+			cwdCommand := name
+			if (name == "builtin" || name == "command") && len(call.Args) > 1 {
+				cwdCommand, _ = literal(call.Args[1])
+			}
+			if cwdCommand == "cd" || cwdCommand == "pushd" || cwdCommand == "popd" {
+				changed = true
 				return true
 			}
-			var operand *syntax.Word
-			if shellWord.MatchString(name) {
-				operand = shellScriptOperand(call.Args[1:])
+			if neverRuns[name] {
+				return true
 			}
-			for _, a := range call.Args {
-				candidates, required := wordPaths(file, a, a == operand)
-				if required && len(candidates) == 0 {
-					c.unresolved[file] = append(c.unresolved[file], finding{file, call.Pos().Line(), "runs a file this test cannot name", excerpt(a)})
-				} else if i := slices.IndexFunc(candidates, func(p string) bool { _, ok := c.files[p]; return ok }); i >= 0 {
-					found = append(found, source{candidates[i], call.Pos().Line()})
-				} else if len(candidates) > 0 && ((a == operand && required) || !isJudged(candidates[0])) {
-					found = append(found, source{candidates[0], call.Pos().Line()})
+			line := call.Pos().Line()
+			imports := name == "." || name == "source"
+			var operand *syntax.Word
+			if imports {
+				if len(call.Args) > 1 {
+					operand = call.Args[1]
 				}
+			} else {
+				operand = childOperand(call.Args)
+			}
+			target, anchored := "", false
+			if operand != nil {
+				target, anchored = literalChild(file, text[operand.Pos().Offset():operand.End().Offset()])
+			}
+			literalPath := anchored
+			anchored = anchored && !changed
+			if anchored && c.symlinkDirectory(target) {
+				c.unresolved[file] = append(c.unresolved[file], finding{file, line, "use a literal path without a symlinked directory: " + target, excerpt(call)})
+				return true
+			}
+			if reason, marked := markers[line-1]; marked {
+				delete(markers, line-1)
+				id, detail, ok := strings.Cut(reason, " - ")
+				if !ok || !pathSegment.MatchString(id) || detail == "" || strings.EqualFold(strings.TrimSuffix(detail, "."), "unresolvable") || literalPath {
+					c.unresolved[file] = append(c.unresolved[file], finding{file, line, "external marker requires a reason for a script outside the checked checkout; review this site", excerpt(call)})
+				} else {
+					c.external[file] = append(c.external[file], finding{file, line, reason, excerpt(call)})
+				}
+			} else if anchored {
+				if imports {
+					c.sources[file] = append(c.sources[file], target)
+				} else {
+					c.runs[file] = append(c.runs[file], target)
+				}
+			} else if operand != nil || imports {
+				c.unresolved[file] = append(c.unresolved[file], finding{file, line,
+					"use a literal ./checkout/path.sh from the checkout root or the documented script-directory anchor without a preceding cd; only for a runtime script outside this checkout, add # rigdocker: external <site> - <reason> above the call",
+					excerpt(call)})
 			}
 			return true
 		})
 	}
-	c.runs[file] = found
-	return found
+	walk(t, false)
+	for line := range markers {
+		c.unresolved[file] = append(c.unresolved[file], finding{file, line, "external marker must immediately precede the command it describes; review this site", ""})
+	}
+}
+
+func (c *checker) symlinkDirectory(file string) bool {
+	if c.root == "" {
+		return false
+	}
+	for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
+		entry, err := os.Lstat(filepath.Join(c.root, filepath.FromSlash(dir)))
+		if err == nil && entry.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // shellScriptOperand selects the file a direct sh or bash invocation reads, not the
 // arguments to that script or to a shell reading from -c or stdin.
 func shellScriptOperand(args []*syntax.Word) *syntax.Word {
 	for i := 0; i < len(args); i++ {
+		if len(args[i].Parts) == 1 {
+			if _, isInput := args[i].Parts[0].(*syntax.ProcSubst); isInput {
+				return nil // already judged as shell text
+			}
+		}
 		word, _ := literal(args[i])
 		switch {
 		case word == "--" || word == "-":
@@ -696,7 +633,8 @@ func (c *checker) reaches(file, goal string, seen map[string]bool) bool {
 		return false
 	}
 	seen[file] = true
-	return slices.ContainsFunc(c.sourcesOf(file), func(s source) bool { return c.reaches(s.target, goal, seen) })
+	c.childEdges(file)
+	return slices.ContainsFunc(c.sources[file], func(target string) bool { return c.reaches(target, goal, seen) })
 }
 
 // judge reads every call of one tree. offset is the number of lines before the tree's first line
@@ -915,7 +853,7 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	case within != "":
 		why = "docker inside a " + within + " string"
 	case !asCommand:
-		why = "docker is an argument of " + cmp.Or(name, rendered(args[0], "$…"))
+		why = "docker is an argument of " + cmp.Or(name, excerpt(args[0]))
 	}
 	c.verdict.violations = append(c.verdict.violations, finding{file, offset + call.Pos().Line(), why, excerpt(call)})
 }
@@ -939,7 +877,7 @@ func beyondPrinting(body syntax.Node) string {
 	syntax.Walk(body, func(n syntax.Node) bool {
 		if call, ok := n.(*syntax.CallExpr); ok && ran == "" && len(call.Args) > 0 {
 			if name := commandName(call); !neverRuns[name] && name != "exit" && name != "return" {
-				ran = cmp.Or(name, rendered(call.Args[0], "$…"))
+				ran = cmp.Or(name, excerpt(call.Args[0]))
 			}
 		}
 		return ran == ""
@@ -972,7 +910,12 @@ func namesDocker(text string, vars map[string]bool) bool {
 }
 
 func judgeRigs(files map[string]string, roots ...string) verdict {
-	c := &checker{files: files, trees: map[string]*syntax.File{}, sources: map[string][]source{}, runs: map[string][]source{}, unresolved: map[string][]finding{}}
+	return judgeRigsAt("", files, roots...)
+}
+
+func judgeRigsAt(root string, files map[string]string, roots ...string) verdict {
+	c := &checker{root: root, files: files, trees: map[string]*syntax.File{}, sources: map[string][]string{},
+		runs: map[string][]string{}, unresolved: map[string][]finding{}, external: map[string][]finding{}}
 	for file := range files {
 		if file != rigServices && c.reaches(file, rigServices, map[string]bool{}) {
 			c.verdict.rigs = append(c.verdict.rigs, file)
@@ -1008,13 +951,11 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 		}
 		closure[file] = true
 		c.verdict.judged = append(c.verdict.judged, file)
-		for _, s := range c.sourcesOf(file) {
-			pending = append(pending, s.target)
-		}
-		for _, s := range c.runsOf(file) {
-			pending = append(pending, s.target)
-			scopes = append(scopes, s.target)
-		}
+		c.childEdges(file)
+		pending = append(pending, c.sources[file]...)
+		pending = append(pending, c.runs[file]...)
+		scopes = append(scopes, c.runs[file]...)
+		c.verdict.external = append(c.verdict.external, c.external[file]...)
 	}
 	slices.Sort(c.verdict.judged)
 	c.vars = c.scopedVariables(scopes)
@@ -1084,8 +1025,8 @@ func (c *checker) closureOf(root string, judged, files map[string]bool) {
 		return
 	}
 	files[root] = true
-	for _, s := range c.sourcesOf(root) {
-		c.closureOf(s.target, judged, files)
+	for _, target := range c.sources[root] {
+		c.closureOf(target, judged, files)
 	}
 }
 
@@ -1145,10 +1086,54 @@ func unknown(v verdict, entries []string) []string {
 	return out
 }
 
+// These names identify sites without keeping line numbers in two places.
+// 20 in the original census, 2 Dispatch migration calls, 4 exposed by
+// moving the generated launchers into checked-in files.
+const reviewedExternal = `
+bazel-go-wrapper dispatch-migrate dispatch-migrate-help dispatch-serve
+hawk-bounded-mint hawk-preflight input-plans-reader judge-key-read judge-key-refresh
+label-daemon-entry label-envoy-installer label-gateway-installer label-key-file-installer
+label-legion-installer label-omp-home label-text-collector pane-bubblewrap profile-key-read
+profile-key-refresh release-composed-control release-envoy-installer release-legion-installer
+rpc-oh-my-pi scenario-dispatch scratch-control source-checkout-installer`
+
+func externalChanges(found []finding, expected string) []string {
+	ids := strings.Fields(expected)
+	remaining := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		remaining[id] = true
+	}
+	var changes []string
+	if len(found) != len(ids) {
+		changes = append(changes, fmt.Sprintf("%d marked sites, want %d; review each added or removed site", len(found), len(ids)))
+	}
+	for _, site := range found {
+		id, _, _ := strings.Cut(site.why, " - ")
+		if !remaining[id] {
+			changes = append(changes, fmt.Sprintf("%s: review this new or duplicate site (%s)", site, site.text))
+		}
+		delete(remaining, id)
+	}
+	for _, id := range ids {
+		if remaining[id] {
+			changes = append(changes, "review the missing marked site "+id)
+		}
+	}
+	return changes
+}
+
 func TestEveryRigDockerCallGoesThroughTheChokePoint(t *testing.T) {
-	v := judgeRigs(shellFiles(t), skillRig)
+	// A call into a selected checkout is marked instead of being silently
+	// resolved to our own copy. Keep judging the first-party copies too.
+	roots := append(slices.Clone(entryRigs), skillRig, "packages/dispatch/e2e/run-server.sh",
+		"scripts/e2e/composed-workflows.sh", "scripts/e2e/plan-ratings.sh")
+	v := judgeRigsAt(repoRoot(t), shellFiles(t), roots...)
 	t.Logf("judged %d files (%s); rigs %s; %d docker words, %d rig_docker calls",
 		len(v.judged), strings.Join(v.judged, ", "), strings.Join(v.rigs, ", "), v.dockerWords, v.chokePointCalls)
+	t.Logf("marked %d outside-checkout sites", len(v.external))
+	for _, change := range externalChanges(v.external, reviewedExternal) {
+		t.Error(change)
+	}
 	for _, u := range unknown(v, entryRigs) {
 		t.Errorf("UNKNOWN: %s", u)
 	}

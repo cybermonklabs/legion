@@ -244,7 +244,7 @@ rpc_end() {
 }
 
 launch_rpc() {
-  local bound=$1 starts=() thens=() omp file since launched session=''
+  local bound=$1 starts=() thens=() omp file since launched session=()
   local -x TZ=UTC
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -254,7 +254,7 @@ launch_rpc() {
   [ $# = 0 ] || shift
   thens=("$@")
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
-  [ -z "${rpc_session:-}" ] || session=" --session-id $(printf %q "$rpc_session")"
+  [ -z "${rpc_session:-}" ] || session=(--session-id "$rpc_session")
   : >"$R/rpc-events.jsonl"
   : >"$R/rpc-sent.jsonl"
   : >"$R/out.txt"
@@ -263,35 +263,14 @@ launch_rpc() {
   exec {rpc_fd}<>"$R/rpc.in"
   mkfifo -m 0600 "$R/rpc.wake"
   exec {rpc_wake}<>"$R/rpc.wake"
-  cat >"$R/launch-rpc.sh" <<EOF
-#!/usr/bin/env bash
-[ "\${1:-}" = clean ] || exec env -i "\$BASH" "\$0" clean
-exec $rpc_fd>&- $rpc_wake>&-
-cd $(printf %q "${rpc_cwd:-$R/cwd}") || exit 1
-export -n PWD OLDPWD
-mapfile -t vars <$(printf %q "$R/pane.env")
-for var in "\${vars[@]}"; do export "\$var"; done
-{ exec env -u SHLVL $(printf %q "$omp") --model @default --mode rpc --append-system-prompt $(printf %q "$R/system-prompt.md") \
-  --session-dir $(printf %q "${rpc_sessions:-$R/sessions}")$session; } <$(printf %q "$R/rpc.in") 2>>$(printf %q "$R/omp-stderr.txt") |
-  {
-    export TZ=UTC
-    while IFS= read -r frame || [ -n "\$frame" ]; do
-      [ -n "\$frame" ] || continue
-      t=\$EPOCHREALTIME s=\${t%.*} u=\${t#*.}
-      case \$frame in '{'*) ;; *) frame=\$(jq -Rn --arg f "\$frame" '\$f') ;; esac
-      printf '{"at":"%(%Y-%m-%dT%H:%M:%S)T.%sZ","ms":%s,"got":%s}\n' "\$s" "\$u" "\$s\${u:0:3}" "\$frame"
-      # A turn's end, once its line is in the file, wakes the rig's look at it (rpc_rest).
-      case \$frame in *'"type":"agent_end"'*) printf . >&3 ;; esac
-    done
-  } >>$(printf %q "$R/rpc-events.jsonl") 3>$(printf %q "$R/rpc.wake")
-EOF
   launched=$(rpc_now)
   launched=${launched#* }
   if [ "$rpc_reports_activity" = 0 ]; then
     # shellcheck disable=SC2034
     rpc_controller_started_ms=$launched
   fi
-  start_process omp bash "$R/launch-rpc.sh"
+  start_process omp bash "$(realpath -e -- "$(dirname -- "${BASH_SOURCE[0]}")")"/launch-rpc.sh \
+    "$rpc_fd" "$rpc_wake" "$R" "${rpc_cwd:-$R/cwd}" "${rpc_sessions:-$R/sessions}" "$omp" "${session[@]}"
   rpc_ready
   if [ "${#rpc_notice_publish[@]}" -gt 0 ]; then
     start_process notice "${rpc_notice_publish[@]}"

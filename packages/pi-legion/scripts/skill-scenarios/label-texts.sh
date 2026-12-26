@@ -128,6 +128,7 @@ run_go_case() {
   fi
   # The enclosing Bun action owns XML. The Go wrapper reads its own declared runfiles;
   # the test process still sees the label checkout, not the enclosing Bazel action.
+  # rigdocker: external bazel-go-wrapper - The enclosing Bazel action supplies its wrapper in its runfiles.
   env -u XML_OUTPUT_FILE "${test_env[@]}" \
     LEGION_GO_CASE_RUNFILES="$rig_runfiles" \
     LEGION_CASE_CAP_TARGET="$LEGION_GO_RIG_CASE_CAP_TARGET" \
