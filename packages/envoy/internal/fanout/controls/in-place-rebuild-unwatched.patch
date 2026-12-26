@@ -1,0 +1,16 @@
+Control in-place-rebuild-unwatched of the boundary reader's lifetime: a recovery in place starts
+its rebuild without handing it to Close, so Close of a partition whose rebuild in place waits for
+its boundary leaves that read running and its boundary wait reported.
+It must fail TestAPartitionCloseStopsTheBoundaryReadOfARebuildInPlace:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 120s -run '^TestAPartitionCloseStopsTheBoundaryReadOfARebuildInPlace$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -943,7 +943,6 @@
+ 	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
+ 		return err
+ 	}
+-	p.watchBoundary(p.rebuild)
+ 	return nil
+ }
+ 

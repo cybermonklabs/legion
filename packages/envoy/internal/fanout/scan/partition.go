@@ -78,6 +78,11 @@ type Partition struct {
 	runs     sync.WaitGroup
 	halted   chan struct{}
 	haltOnce sync.Once
+	boundary struct {
+		sync.Mutex
+		rebuild *store.Rebuilding
+		closed  bool
+	}
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the core has not decided yet; seen is the last sequence
@@ -570,6 +575,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
 		return nil, err
 	}
+	p.watchBoundary(p.rebuild)
 	return p, nil
 }
 
@@ -762,6 +768,7 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 	}
 	rec := p.rec
 	p.rebuild, p.rec, p.rebuilding, p.kept = nil, nil, false, nil
+	p.watchBoundary(nil)
 	p.seen, p.settled = max(p.seen, rec.Through), max(p.settled, rec.Through)
 	if n := len(p.incoming); n > 0 {
 		p.seen = max(p.seen, p.incoming[n-1].Seq)
@@ -933,8 +940,11 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 			return err
 		}
 	}
-	p.rebuild, err = p.cw.StartRebuild(ctx, rec, p)
-	return err
+	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
+		return err
+	}
+	p.watchBoundary(p.rebuild)
+	return nil
 }
 
 // readHeads makes the owner's head-record adapter of the epoch of the bucket's source now, and
@@ -1717,11 +1727,13 @@ func (p *Partition) deleteLiveness(ctx context.Context) error {
 	return nil
 }
 
-// Close stops the owner's intervals and the readers, and drains its retire route, answering no
-// retire it holds. The owner then renews nothing, and its liveness key ages out.
+// Close stops the owner's intervals, the readers and any open rebuild's boundary read, joining the
+// boundary read before it returns, and drains its retire route, answering no retire it holds. The
+// owner then renews nothing, and its liveness key ages out.
 func (p *Partition) Close() {
 	p.haltOnce.Do(func() {
 		p.halt()
+		p.stopBoundary()
 		if p.retireSub != nil {
 			_ = p.retireSub.Drain()
 		}
@@ -1732,6 +1744,29 @@ func (p *Partition) Close() {
 			p.positions.Stop()
 		}
 	})
+}
+
+func (p *Partition) watchBoundary(rebuild *store.Rebuilding) {
+	p.boundary.Lock()
+	closed := p.boundary.closed
+	if !closed {
+		p.boundary.rebuild = rebuild
+	}
+	p.boundary.Unlock()
+	if closed && rebuild != nil {
+		rebuild.Stop()
+	}
+}
+
+func (p *Partition) stopBoundary() {
+	p.boundary.Lock()
+	p.boundary.closed = true
+	rebuild := p.boundary.rebuild
+	p.boundary.rebuild = nil
+	p.boundary.Unlock()
+	if rebuild != nil {
+		rebuild.Stop()
+	}
 }
 
 // stopped is the owner's stop, or ctx's error once ctx ended. At the owner's stop it hands back

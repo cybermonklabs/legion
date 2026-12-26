@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -1105,6 +1107,295 @@ func TestAnOwnerWithoutARebuildRefusesABoundaryWait(t *testing.T) {
 	if err := owner.AwaitRebuildBoundary(ctx); err == nil {
 		t.Error("a routed owner whose rebuild ended accepted a boundary wait")
 	}
+}
+
+type gatedBoundaryArm struct {
+	*partitionArm
+	stopping atomic.Bool
+	once     sync.Once
+	ended    chan struct{}
+	release  chan struct{}
+}
+
+func (a *gatedBoundaryArm) BoundaryWait(wait time.Duration) {
+	if wait == 0 && a.stopping.Load() {
+		a.once.Do(func() { close(a.ended) })
+		<-a.release
+	}
+}
+
+func TestARebuildStopReturnsOnlyOnceItsBoundaryReadHasEnded(t *testing.T) {
+	r := startRestoreRig(t)
+	fanouttest.ContextHeads(t, r.ops)
+	a, aw := r.owner(t, 0, holderA)
+	aArm := r.arm(t, aw, listenerwire.RecoveryChain{}, protocol.State{})
+	r.register(t, aArm, ctxN(1), restoreTopic)
+	source := r.processNew(t, aArm, restoreTopic)
+	r.commit(t, a, aw, source)
+	r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", "restore-mailboxes")
+	b, _, proxy := r.acquire(t, 1, config(0, holderB))
+	bw := writerOf(t, b, 0)
+	ctx := testnats.Context(t)
+	rec, err := bw.Recover(ctx)
+	if err != nil {
+		t.Fatalf("B's recovery: %v", err)
+	}
+	state := aArm.State().Clone()
+	state.Applied = rec.After
+	bArm := &gatedBoundaryArm{partitionArm: r.arm(t, bw, rec.Chain, state), ended: make(chan struct{}), release: make(chan struct{})}
+	rebuilding, err := bw.StartRebuild(ctx, rec, bArm)
+	if err != nil {
+		t.Fatalf("B's rebuild start: %v", err)
+	}
+	held := proxy.Withhold(fanouttest.StreamInfo(bus.Stream), "")
+	defer held.Release()
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { first <- rebuilding.AwaitBoundary(cancelled) }()
+	testwait.Receive(t, "the boundary read to reach the proxy", held.Held())
+	cancel()
+	if err := testwait.Receive(t, "the cancelled boundary wait", first); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled boundary wait returned %v, want context cancellation", err)
+	}
+
+	bArm.stopping.Store(true)
+	stopping, stopped := make(chan uint64, 1), make(chan struct{})
+	go func() {
+		stopping <- goroutinetest.ID()
+		rebuilding.Stop()
+		close(stopped)
+	}()
+	id := testwait.Receive(t, "Stop to start", stopping)
+	testwait.Receive(t, "the boundary read to report its wait as 0 as it ends", bArm.ended)
+	testwait.Until(t, "Stop to wait for its boundary read", func() (string, bool) {
+		select {
+		case <-stopped:
+			t.Fatal("Stop returned while its boundary read had not returned")
+		default:
+		}
+		trace, _ := goroutinetest.Trace(id)
+		return trace, strings.Contains(trace, "store.(*Rebuilding).Stop(") && strings.Contains(trace, "sync.(*WaitGroup).Wait(")
+	})
+	close(bArm.release)
+	testwait.Receive(t, "Stop once its boundary read has returned", stopped)
+	if done, err := rebuilding.Step(ctx); done || err == nil {
+		t.Fatalf("a step of the stopped rebuild answered done %t, %v; want an error", done, err)
+	}
+	if err := b.Err(); err != nil {
+		t.Fatalf("stopping the rebuild stopped its owner: %v", err)
+	}
+}
+
+func TestAPartitionCloseStopsTheBoundaryReadOfARebuildInPlace(t *testing.T) {
+	r := startRestoreRig(t)
+	registry := metrics.New()
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.LandingWait = registry.NewFixedGauge("envoy_fanout_landing_wait_seconds", "The rig's landing waits.",
+			metrics.Label{Name: "partition", Values: []string{"0", "1"}},
+			metrics.Label{Name: "wait", Values: []string{scan.LandingWaitStart, scan.LandingWaitBoundary}})
+		return cfg
+	}, reconnecting()...)
+	ctx := testnats.Context(t)
+	o.decideThrough(t, o.c.Register(restoreTopic))
+	s1 := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, s1)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("commit through s1: %v", err)
+	}
+	r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", "restore-mailboxes-1")
+	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
+	if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
+		t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
+	}
+	held := o.proxy.Withhold(fanouttest.StreamInfo(bus.Stream), "")
+	defer held.Release()
+	cancelled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { first <- o.owner.AwaitRebuildBoundary(cancelled) }()
+	testwait.Receive(t, "the rebuild in place's boundary read to reach the proxy", held.Held())
+	cancel()
+	if err := testwait.Receive(t, "the cancelled boundary wait", first); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the cancelled boundary wait returned %v, want context cancellation", err)
+	}
+	testwait.Until(t, "the rebuild in place's boundary wait to be reported", func() (float64, bool) {
+		wait := landingWait(t, registry, scan.LandingWaitBoundary)
+		return wait, wait > 0
+	})
+	o.owner.Close()
+	if wait := landingWait(t, registry, scan.LandingWaitBoundary); wait != 0 {
+		t.Fatalf("after Partition.Close of a rebuild in place, boundary wait reads %g s; want 0", wait)
+	}
+}
+
+type unfinishedBoundaryWait struct {
+	r     *restoreRig
+	fake  *clocktest.Fake
+	s2    uint64
+	p     *scan.Partition
+	waits *metrics.Registry
+	held  *testnats.Withheld
+	close func()
+}
+
+func startUnfinishedBoundaryWait(t *testing.T) unfinishedBoundaryWait {
+	t.Helper()
+	r := startRestoreRig(t)
+	initialClock := fixturePointClock(t)
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.Clock = initialClock
+		return cfg
+	})
+	ctx := testnats.Context(t)
+	o.decideThrough(t, o.c.Register(restoreTopic))
+	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
+	s1 := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, s1)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("commit through s1: %v", err)
+	}
+	notifications := r.streamID(t, bus.Stream)
+	point := awaitFixturePoint(t, r, initialClock, s1, r.copyIn(t, mailbox, notifications, s1).Sequence)
+	o.owner.Close()
+	o.heads.DetachEpoch()
+	key, err := native.ContextHeadKey(o.c.SID, o.c.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := listenerwire.EncodeCatchup(o.c.Head())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ops.Leader(store.ContextRecordsStream).PutKey(ctx, native.ContextRecordsBucket, key, value); err != nil {
+		t.Fatalf("write c1's head key again: %v", err)
+	}
+	o.heads.AttachNextEpochAfterBucket()
+	link := r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", "restore-mailboxes-1")
+
+	fake := clocktest.New(time.Now())
+	var logs logtest.Recorder
+	a, aWait, aHeld, stopA := activateRefusingSync(t, r, fake, holderA, 0, slog.New(&logs))
+	point.requireSelected(t, &logs, protocol.Position{StreamID: notifications, Seq: s1}, link.RestoredThrough)
+	s2 := r.publish(t, restoreTopic, bus.Stream)
+	testwait.Until(t, "A to copy s2 while its puts of h.sync are refused", func() ([]string, bool) {
+		if done, err := stepWithin(t, a); done || err != nil && !errors.Is(err, store.ErrUndecided) {
+			t.Fatalf("a step of A's rebuild while its puts of h.sync are refused: done %t, %v", done, err)
+		}
+		log := r.mailboxLog(t, mailbox)
+		return log, slices.Contains(log, copyAt(notifications, s2))
+	})
+	fake.Advance(301 * time.Second)
+	testwait.Until(t, "A's boundary wait to pass 300 s", func() (float64, bool) {
+		fake.Advance(100 * time.Millisecond)
+		wait := landingWait(t, aWait, scan.LandingWaitBoundary)
+		return wait, wait >= 300
+	})
+	return unfinishedBoundaryWait{r: r, fake: fake, s2: s2, p: a, waits: aWait, held: aHeld, close: stopA}
+}
+
+func TestAPartitionCloseAndDrainStopTheBoundaryRead(t *testing.T) {
+	t.Run("close_stops_the_read", func(t *testing.T) {
+		w := startUnfinishedBoundaryWait(t)
+		w.close()
+		if wait := landingWait(t, w.waits, scan.LandingWaitBoundary); wait != 0 {
+			t.Fatalf("after Partition.Close, boundary wait reads %g s; want 0", wait)
+		}
+		w.held.Drop()
+		testwait.Until(t, "no armed fake-clock timers to remain after Partition.Close", func() ([]time.Time, bool) {
+			armed := w.fake.Armed()
+			return armed, len(armed) == 0
+		})
+		w.fake.Advance(time.Minute)
+		if wait := landingWait(t, w.waits, scan.LandingWaitBoundary); wait != 0 {
+			t.Fatalf("after advancing the clock past Close, boundary wait reads %g s; want 0", wait)
+		}
+	})
+
+	t.Run("drain_commits_and_stops_the_read", func(t *testing.T) {
+		w := startUnfinishedBoundaryWait(t)
+		if cp, ok := w.r.checkpoint(t, 1); ok && cp.SourceSeq >= w.s2 {
+			t.Fatalf("checkpoint %+v already reached s2=%d before Drain", cp, w.s2)
+		}
+		if err := w.p.Drain(testnats.Context(t)); err != nil {
+			t.Fatalf("Drain while boundary waits: %v", err)
+		}
+		if err := w.p.Err(); err != nil {
+			t.Fatalf("Drain stopped owner: %v", err)
+		}
+		if wait := landingWait(t, w.waits, scan.LandingWaitBoundary); wait != 0 {
+			t.Fatalf("after Partition.Drain, boundary wait reads %g s; want 0", wait)
+		}
+		if cp, ok := w.r.checkpoint(t, 1); !ok || cp.SourceSeq < w.s2 || cp.OpenRebuild == nil || cp.OpenRebuild.Through != nil {
+			t.Fatalf("checkpoint after Drain is %+v (present %t); want SourceSeq >= %d with open rebuild and no boundary", cp, ok, w.s2)
+		}
+		w.held.Drop()
+		w.fake.Advance(time.Minute)
+		if wait := landingWait(t, w.waits, scan.LandingWaitBoundary); wait != 0 {
+			t.Fatalf("after advancing the clock past Drain, boundary wait reads %g s; want 0", wait)
+		}
+	})
+
+	t.Run("caller_cancel_leaves_the_read_to_the_next_caller", func(t *testing.T) {
+		r := startRestoreRig(t)
+		initialClock := fixturePointClock(t)
+		o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+			cfg.Clock = initialClock
+			return cfg
+		})
+		ctx := testnats.Context(t)
+		o.decideThrough(t, o.c.Register(restoreTopic))
+		mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
+		s1 := r.publish(t, restoreTopic, bus.Stream)
+		o.decide(t, s1)
+		if err := o.owner.CommitStep(ctx); err != nil {
+			t.Fatalf("commit through s1: %v", err)
+		}
+		notifications := r.streamID(t, bus.Stream)
+		awaitFixturePoint(t, r, initialClock, s1, r.copyIn(t, mailbox, notifications, s1).Sequence)
+		o.owner.Close()
+		r.restore(t, native.MailboxStream, r.snapshot(t, native.MailboxStream), "mailboxes-restored", "restore-mailboxes-1")
+
+		conn, proxy := r.rig.ConnectFanout(t, 0)
+		registry := metrics.New()
+		cfg := routedConfig(holderA, r.rig.KeepPinned(t, proxy.URL()))
+		cfg.Clock = clocktest.New(time.Now())
+		cfg.LandingWait = registry.NewFixedGauge("envoy_fanout_landing_wait_seconds", "The rig's landing waits.",
+			metrics.Label{Name: "partition", Values: []string{"0", "1"}},
+			metrics.Label{Name: "wait", Values: []string{scan.LandingWaitStart, scan.LandingWaitBoundary}})
+		a, _ := activateWith(t, conn, cfg, holderA)
+
+		reads := proxy.RecordAnswers(fanouttest.StreamInfo(bus.Stream), "")
+		held := proxy.Withhold(fanouttest.StreamInfo(bus.Stream), "")
+		defer held.Release()
+
+		cancelled, cancel := context.WithCancel(ctx)
+		defer cancel()
+		first := make(chan error, 1)
+		go func() { first <- a.AwaitRebuildBoundary(cancelled) }()
+		testwait.Receive(t, "the partition boundary read to reach the proxy", held.Held())
+
+		cancel()
+		if err := testwait.Receive(t, "the cancelled partition boundary wait", first); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled AwaitRebuildBoundary returned %v, want context.Canceled", err)
+		}
+		if err := a.Err(); err != nil {
+			t.Fatalf("cancelling AwaitRebuildBoundary stopped partition owner: %v", err)
+		}
+
+		next := make(chan error, 1)
+		go func() { next <- a.AwaitRebuildBoundary(ctx) }()
+		held.Release()
+		if err := testwait.Receive(t, "the next caller to receive the surviving partition boundary", next); err != nil {
+			t.Fatalf("next AwaitRebuildBoundary after caller cancel: %v", err)
+		}
+		if count := len(reads.Answers()); count != 2 {
+			t.Fatalf("partition boundary used %d notification stream reads, want 2 (landing proof and tail read): the cancelled caller's read did not survive", count)
+		}
+		if wait := landingWait(t, registry, scan.LandingWaitBoundary); wait != 0 {
+			t.Fatalf("after boundary completed, boundary wait reads %g s; want 0", wait)
+		}
+	})
 }
 
 // A second restore of ENVOY_NOTIFICATIONS during the first one's rebuild stores a second

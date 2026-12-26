@@ -686,7 +686,7 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 			err = w.owner.clock.Sleep(ctx, headLandingPoll)
 		}
 		if err != nil {
-			r.end()
+			r.Stop()
 			w.setHeld(nil, 0)
 			w.setRebuilt(nil)
 			w.oweReplaced(nil, nil)
@@ -713,6 +713,9 @@ type Rebuilding struct {
 	// and ended once the rebuild ends (end).
 	ctx context.Context
 	end context.CancelFunc
+
+	stopping sync.Mutex
+	readers  sync.WaitGroup
 }
 
 // StartRebuild starts the rebuild of the partition's copies from rec through arm: it stores rec's
@@ -793,7 +796,8 @@ func (w *CopyWriter) headMailboxes(ctx context.Context, arm RebuildArm, register
 
 // AwaitBoundary fixes the native rebuild boundary before later sources can arrive, without
 // processing a source. It runs on the rebuild's owning goroutine, never beside Step. Cancelling
-// the caller leaves the owner-lifetime landing proof and its result available to a later call.
+// the caller leaves the owner-lifetime landing proof and its result available to a later call,
+// until the rebuild stops (Stop).
 func (r *Rebuilding) AwaitBoundary(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -830,9 +834,25 @@ func (r *Rebuilding) AwaitBoundary(ctx context.Context) error {
 }
 
 func (r *Rebuilding) startBoundary() {
-	if r.reading.CompareAndSwap(false, true) {
-		go r.awaitBoundary(r.ctx)
+	r.stopping.Lock()
+	defer r.stopping.Unlock()
+	if r.ctx.Err() != nil {
+		return
 	}
+	if r.reading.CompareAndSwap(false, true) {
+		r.readers.Go(func() { r.awaitBoundary(r.ctx) })
+	}
+}
+
+// Stop ends the boundary read beside the steps and returns once it has returned, with the wait
+// reported as 0; no read starts after it. A rebuild stopped before it ended answers an error at
+// each later step. Stop leaves the owner running, so a partition that closes while its rebuild
+// waits for its boundary can still commit its last checkpoint.
+func (r *Rebuilding) Stop() {
+	r.stopping.Lock()
+	r.end()
+	r.stopping.Unlock()
+	r.readers.Wait()
 }
 
 func (r *Rebuilding) takeBoundary(through uint64) {
@@ -854,16 +874,16 @@ func (r *Rebuilding) takeBoundary(through uint64) {
 // boundary gets no end-phase marker: its marker stands at that pair's own place. A held session's
 // mailboxes, and those of a session with a registered context whose state names no marker, take
 // the end phase at the session's release instead (RebuildArm.OweEndPhase). An error leaves the step
-// to be taken again.
+// to be taken again, except once the rebuild was stopped before it ended (Stop).
 //
 // Where rec holds no boundary yet, the step takes the boundary the read beside the steps found, if
-// it has found one, and otherwise starts that read where none runs (awaitBoundary), under the
-// rebuild's own context, and goes on without waiting for it. That read checks whether every head
-// value envoy_context_records held when it began has landed in ENVOY_NOTIFICATIONS: the newest
-// record of notifications.envoy.context.> of a counted epoch names the newest head message's
-// revision or a later one, read at the stream's leader, or, where none does, a sync record the
-// check puts to h.sync has landed (HeadLanding). Once it has, it reads ENVOY_NOTIFICATIONS' last
-// sequence at its leader as rec.Through, which the open rebuild then names
+// it has found one, and otherwise starts that read where none runs and the rebuild has not stopped
+// (awaitBoundary), under the rebuild's own context, and goes on without waiting for it. That read
+// checks whether every head value envoy_context_records held when it began has landed in
+// ENVOY_NOTIFICATIONS: the newest record of notifications.envoy.context.> of a counted epoch names
+// the newest head message's revision or a later one, read at the stream's leader, or, where none
+// does, a sync record the check puts to h.sync has landed (HeadLanding). Once it has, it reads
+// ENVOY_NOTIFICATIONS' last sequence at its leader as rec.Through, which the open rebuild then names
 // (Recovery.OpenRebuild), so a registration committed before the restore, landed late or landed
 // again, is decided before rebuild_complete. A failed read, a refused or unanswered sync put and an
 // unlanded value hold the boundary and rebuild_complete alone: each step still hands the arm the
@@ -877,6 +897,9 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	}
 	if err := r.w.owner.Err(); err != nil {
 		return false, err
+	}
+	if err := r.ctx.Err(); err != nil {
+		return false, fmt.Errorf("store: the rebuild was stopped before its end: %w", context.Cause(r.ctx))
 	}
 	if !r.rec.bounded() {
 		select {
@@ -941,7 +964,7 @@ func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	}
 	r.w.setHeld(nil, 0)
 	r.w.setRebuilt(nil)
-	r.end()
+	r.Stop()
 	r.done = true
 	return true, nil
 }
@@ -997,7 +1020,7 @@ func (r *Rebuilding) awaitBoundary(ctx context.Context) {
 		}
 		r.arm.BoundaryWait(o.clock.Now().Sub(r.rec.waitSince))
 		through, found, err := r.readBoundary(ctx, &landing)
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			o.log.Warn("the owner could not read its restore boundary yet; it reads it again",
 				"partition", o.cfg.Partition, "error", err)
 		}

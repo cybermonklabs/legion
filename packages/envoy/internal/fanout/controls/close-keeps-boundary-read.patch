@@ -1,0 +1,16 @@
+Control close-keeps-boundary-read of the boundary reader's lifetime: Partition.Close stops the
+partition's intervals and readers but not an open rebuild's boundary read, so the read goes on and
+the boundary wait gauge keeps growing past Close and Drain.
+It must fail TestAPartitionCloseAndDrainStopTheBoundaryRead:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 120s -run '^TestAPartitionCloseAndDrainStopTheBoundaryRead$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1733,7 +1733,6 @@
+ func (p *Partition) Close() {
+ 	p.haltOnce.Do(func() {
+ 		p.halt()
+-		p.stopBoundary()
+ 		if p.retireSub != nil {
+ 			_ = p.retireSub.Drain()
+ 		}

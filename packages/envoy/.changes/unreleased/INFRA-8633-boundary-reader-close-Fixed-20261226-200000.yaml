@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A fan-out partition that closes or drains while its rebuild still waits for its restore boundary
+  now stops that boundary read and waits for it to end before Close returns, and reports the
+  boundary wait as 0. Before, the read ran on the owner's context, which Close does not end, so it
+  went on reading the stream and reporting a growing boundary wait after the partition closed, and
+  into Drain's last commit. Drain still commits its last checkpoint, with the open rebuild and no
+  boundary, since the owner keeps running; a caller that stops waiting for the boundary still
+  leaves the read running while the partition is open.
+time: 2026-12-26T20:00:00Z
+custom:
+  Issue: INFRA-8633

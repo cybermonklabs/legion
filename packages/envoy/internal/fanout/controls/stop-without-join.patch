@@ -1,0 +1,15 @@
+Control stop-without-join of the boundary reader's lifetime: Rebuilding.Stop cancels the boundary
+read but returns without waiting for it, so the read can still run, report its wait and read the
+streams after Stop, Close and Drain have returned.
+It must fail TestARebuildStopReturnsOnlyOnceItsBoundaryReadHasEnded:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 120s -run '^TestARebuildStopReturnsOnlyOnceItsBoundaryReadHasEnded$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -851,6 +851,5 @@
+ func (r *Rebuilding) Stop() {
+ 	r.stopping.Lock()
+ 	r.end()
+ 	r.stopping.Unlock()
+-	r.readers.Wait()
+ }

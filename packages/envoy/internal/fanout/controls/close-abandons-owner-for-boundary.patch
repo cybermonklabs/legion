@@ -1,0 +1,18 @@
+Control close-abandons-owner-for-boundary of the boundary reader's lifetime: Partition.Close also
+abandons store.Owner when it stops an open rebuild's boundary read, so Drain's final CommitStep
+fails while a rebuild's boundary waits.
+It must fail TestAPartitionCloseAndDrainStopTheBoundaryRead/drain_commits_and_stops_the_read:
+  go -C packages/envoy test -race -tags natslive -count=1 -timeout 120s -run '^TestAPartitionCloseAndDrainStopTheBoundaryRead$/^drain_commits_and_stops_the_read$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -1765,6 +1765,9 @@
+ 	p.boundary.rebuild = nil
+ 	p.boundary.Unlock()
+ 	if rebuild != nil {
++		if p.owner != nil {
++			_ = p.owner.Abandon(context.Canceled)
++		}
+ 		rebuild.Stop()
+ 	}
+ }
