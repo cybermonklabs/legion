@@ -8,6 +8,7 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  AskSchema,
   CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
@@ -15,6 +16,7 @@ import {
   SubscriptionRemoveLegacyDoneEventPayloadSchema,
   SubscriptionRemoveRefusedEventPayloadSchema,
   WrittenAskEditEventPayloadSchema,
+  WrittenAskEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
   WrittenSubscriptionRemovedEventPayloadSchema,
@@ -140,6 +142,33 @@ describe("an ask event reads the same with and without the document of its quest
       payload: follower,
     },
   ] as const;
+
+  test("an HTTP ask preserves its question document", () => {
+    const { thread_logins: _, ...http } = opened;
+    const unscoped: unknown = AskSchema.parse(http);
+    expect(unscoped).toEqual(http);
+    for (const question_document of [scope, null]) {
+      const payload = { ...http, question_document };
+      const parsed: unknown = AskSchema.parse(payload);
+      expect(parsed).toEqual(payload);
+    }
+    for (const question_document of [1, false, {}, []]) {
+      expect(AskSchema.safeParse({ ...http, question_document }).success).toBe(false);
+    }
+  });
+
+  for (const writer of [
+    { name: "ask.opened", schema: WrittenAskEventPayloadSchema, payload: opened },
+    { name: "ask.answered", schema: AskAnsweredEventPayloadSchema, payload: answered },
+    { name: "ask.edited", schema: WrittenAskEditEventPayloadSchema, payload: edited },
+  ]) {
+    test(`${writer.name} refuses a reader's question document`, () => {
+      expect(writer.schema.safeParse(writer.payload).success).toBe(true);
+      expect(writer.schema.safeParse({ ...writer.payload, question_document: scope }).success).toBe(
+        false
+      );
+    });
+  }
 
   for (const reader of readers) {
     test(`${reader.name} keeps scope_artifact_id and reads a payload without it as before`, () => {

@@ -10,6 +10,8 @@ body: |-
   `change` (32 lowercase hexadecimal characters), `seq`, `native_removal_protocol` (1),
   `no_legacy_follow`, and `none_removed`, true only where the removal removed nothing: no legacy
   follow matched, and catch-up removed the topics from no context or answered `not_native`.
+  HTTP `AskSchema` accepts a read's optional `question_document`, preserving its document id or
+  null while written ask events continue to refuse that reader-only field.
 time: 2026-12-21T11:42:03Z
 custom:
   Issue: pr11657
