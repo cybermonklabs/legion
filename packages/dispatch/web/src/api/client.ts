@@ -2103,10 +2103,14 @@ export class DispatchApiClient {
     return this.send(documentReadRequest(id, version), bounds);
   }
 
-  async getArtifactVersion(id: string, version: number): Promise<ArtifactVersionContent> {
+  async getArtifactVersion(
+    id: string,
+    version: number,
+    options: { cache?: "no-store" } = {}
+  ): Promise<ArtifactVersionContent> {
     const response = await this.response(
       routeUrl("/api/v1/artifacts/{id}/versions/{number}", { id, number: String(version) }),
-      {},
+      options,
       null
     );
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";

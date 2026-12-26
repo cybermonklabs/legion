@@ -1,10 +1,12 @@
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
+import { api } from "../../api/client";
 import type { Artifact, Version } from "../../api/types";
 import { FileLine } from "./FileLine";
 import { nameExtension, storedType } from "./file-kind";
 import { loading, unplayable } from "./file-words";
-import { readFailedLine, useFileBytes } from "./useFileBytes";
+import { type FileBytes, readFailedLine } from "./useFileBytes";
 
 const MEDIA_TYPE: Readonly<Record<string, string>> = {
   aac: "audio/aac",
@@ -34,8 +36,19 @@ export function MediaView({
   kind: "audio" | "video";
   version: Version;
 }): ReactNode {
-  const bytes = useFileBytes(artifact, version, { enabled: true });
-  const blob = bytes.data?.blob;
+  const bytes = useQuery({
+    gcTime: 0,
+    queryFn: async (): Promise<FileBytes> => {
+      const content = await api.getArtifactVersion(artifact.id, version.number, {
+        cache: "no-store",
+      });
+      if (!("blob" in content)) throw new Error("the version answered a document's text");
+      return content;
+    },
+    queryKey: ["artifact", artifact.id, "version", version.number, "media"],
+    structuralSharing: (previous, next) => previous ?? next,
+  });
+  const blob = bytes.isError ? undefined : bytes.data?.blob;
   const extension = nameExtension(artifact.name);
   const type =
     (Object.hasOwn(MEDIA_TYPE, extension) ? MEDIA_TYPE[extension] : undefined) ??
@@ -53,9 +66,8 @@ export function MediaView({
 
   const url =
     source !== undefined && source.blob === blob && source.type === type ? source.url : undefined;
+  if (bytes.isError) return <FileLine failed words={readFailedLine(bytes.error)} />;
   if (url === undefined) {
-    if (bytes.isError && blob === undefined)
-      return <FileLine failed words={readFailedLine(bytes.error)} />;
     return <FileLine words={loading(artifact.name)} />;
   }
   if (failed === url) return <FileLine words={unplayable} />;
