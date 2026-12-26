@@ -41,6 +41,14 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   });
   const implementer = identity("implementer", 2, "implementation");
   const reviewer = identity("reviewer", 4, "review");
+  const documentation = { ...identity("implementer", 1, "implementation"), task: "t1" };
+
+  await putStep(issue.key, crypto.randomUUID(), {
+    ...documentation,
+    ended_at: at("09:40"),
+    result: "passed",
+    started_at: at("09:00"),
+  });
 
   await putStep(issue.key, crypto.randomUUID(), {
     ...implementer,
@@ -104,6 +112,26 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
     fullPage: true,
     path: testInfo.outputPath("plan-task-runs.png"),
   });
+
+  await page.goto(`/issues/${issue.key}/steps`);
+  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expect(table).toBeVisible();
+  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+  await expect(page).toHaveURL(/\/steps$/);
+
+  await putStep(issue.key, crypto.randomUUID(), {
+    ...documentation,
+    ended_at: at("10:50"),
+    result: "passed",
+    started_at: at("10:45"),
+  });
+  await page.goto(`/issues/${issue.key}/steps`);
+  const docRuns = docs.getByRole("table", { name: "Steps of task t1" });
+  await expect(docRuns).toBeVisible();
+  await expect(docRuns.locator("tbody tr")).toHaveCount(2);
+  await expect(task.locator("details")).not.toHaveAttribute("open", "");
+  await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/steps$/);
 
   await page.goto(`/issues/${issue.key}/steps?task=t2`);
   await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
