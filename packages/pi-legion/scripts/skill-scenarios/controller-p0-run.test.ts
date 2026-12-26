@@ -520,7 +520,7 @@ capture_cleanup() {
 }
 on_exit capture_cleanup
 foreign_started
-own_dispatch project
+own_dispatch ""
 seed_ts controller-p0 "$R/fixture.json" W012345678
 x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
 plan=$(jq -er '.issues[] | select(.part == "plan") | .key' "$R/fixture.json")

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Controller process scenarios seed their own project directly without creating an unused generic project first. Each scenario keeps its fresh database and server; other scenarios retain their generic seed.
+time: 2026-12-26T18:15:00Z
+custom:
+  Issue: INFRA-8747
