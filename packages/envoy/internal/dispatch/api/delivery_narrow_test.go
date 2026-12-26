@@ -146,7 +146,7 @@ func assertSameTree(t *testing.T, what string, got, want map[string]any) {
 
 func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	_, database, deps := newTestServer(t, testServerOptions{})
 	settings := seedNarrowingFixture(t, database)
 	s := directServer(deps)
 	ctx := t.Context()
@@ -176,10 +176,10 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 			label := window
 
 			got := deliveryTimelineCompute(settings, timeline.narrowedTo(settings, narrowedFrom), narrowedFrom, narrowedTo, narrowedTo)
-			assertSameTree(t, "timeline "+label, asJSONTree(t, got), asJSONTree(t, getRaw(t, handler, "/api/v1/delivery/timeline?"+window)))
+			assertSameTree(t, "timeline "+label, asJSONTree(t, got), asJSONTree(t, readDeliveryBody(t, database, "timeline", window)))
 
 			gotMeasures := deliveryMeasuresCompute(settings, measured.narrowedTo(settings, narrowedFrom), narrowedFrom, narrowedTo, narrowedTo)
-			assertSameTree(t, "measures "+label, asJSONTree(t, gotMeasures), asJSONTree(t, getRaw(t, handler, "/api/v1/delivery/measures?"+window)))
+			assertSameTree(t, "measures "+label, asJSONTree(t, gotMeasures), asJSONTree(t, readDeliveryBody(t, database, "measures", window)))
 		}
 	}
 
@@ -219,7 +219,7 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 
 func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	_, database, deps := newTestServer(t, testServerOptions{})
 	settings := pipelineSettings()
 	seedPipelineFixture(t, database, settings)
 	settings, err := delivery.GetSettings(t.Context(), database.Pool)
@@ -252,7 +252,7 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 	failingEdge := pipelineFixtureTime(31, 13, 30).Add(measures.FailingWindow + time.Second)
 	for _, later := range []time.Time{failingEdge, time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)} {
 		got := deliveryPipelineCompute(settings, pop.narrowedTo(settings, later), later, later)
-		want := getRaw(t, handler, "/api/v1/delivery/pipeline?at="+later.Format(time.RFC3339))
+		want := readDeliveryBody(t, database, deliveryLivePipeline, "at="+later.Format(time.RFC3339))
 		assertSameTree(t, "pipeline at "+later.Format(time.RFC3339), asJSONTree(t, got), asJSONTree(t, want))
 	}
 }
