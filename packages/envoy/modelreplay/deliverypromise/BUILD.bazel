@@ -228,7 +228,10 @@ _AGAIN_PIECES = [
     for leaf in ([
         kept + "-publish-unspent",
         kept + "-publish-spent",
-    ] if tick == "unspent" and kept in ["k0", "k2"] else [kept])
+    ] if tick == "unspent" and kept in [
+        "k0",
+        "k2",
+    ] else [kept])
 ]
 
 # keep

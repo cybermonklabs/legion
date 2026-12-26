@@ -237,6 +237,9 @@ body: |-
   Catch-up live checks count exact writes on both connections of every serving
   replica, including refused or overwritten publications.
   Grouped wait diagnostics retain distinct monitor receivers and stream names.
+  The thousand-cycle collection check has a test target of its own, which the
+  sharded catch-up checks skip, and its replica connects to NATS with no proxy.
+  The Go test name lists refuse a tagged wrapper that also runs a part's test.
 time: 2026-12-12T05:38:08Z
 custom:
     Issue: native-go-library

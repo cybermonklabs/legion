@@ -30,24 +30,28 @@ two, and stay green. This program holds the targets' lists, read from Bazel, to 
    runs the package's tests with no -test.run (its `<dir>_test`, or a part that runs it whole),
    or a part of the package whose names match it. A tagged wrapper runs only its tag's tests, so
    it covers none of these.
-4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another Go test target of the package by its `-test.run` and not excluded by its
-   `-test.skip`, or by a model's Go test at the CI depth. Each model Go test's `run` must name
-   declared tests too. A name renamed or dropped from both routes would run nowhere.
+4. Each name of a target's `-test.skip` (an empty one skips nothing) is a test its package
+   declares, and each test it takes is run by another Go test target of the package by its
+   `-test.run` and not excluded by its `-test.skip`, or by a model's Go test at the CI depth. Each
+   model Go test's `run` must name declared tests too. A name renamed or dropped from both routes
+   would run nowhere.
 5. A test a part names by its `-test.run` runs in no other Go test target of the package in the
    same build (run_of: the race setting, the gotags, gc_goopts and x_defs, and the run's
    -test.count, -test.cpu and -test.fuzz): no other part of that build names it, and a target of
    that build that runs the package with no -test.run and hands tests to its parts by a
    `-test.skip` takes it in that skip, every part's names, not only those it hands over by name.
+   A tagged wrapper of that build (--tagged), each of its shards among them, runs its tag's tests
+   (tagged_tests), or those its own -test.run names, which Go reads in place of the tag's filter,
+   so its skip takes each of those a part names, and a wrapper with no -test.skip takes none.
    Rule 4 holds the skip to the parts' lists from the other side, so a list dropped from the skip,
    or a name two lists take, runs once, not twice. A part of another build runs a test again on
    purpose (pmdoc's tables without inlining, the stamped merge-order tests, a two-build scenario
    under its tag), and the race build compiles no test of a `//go:build !race` file.
-   What rule 5 does not check: a target with no -test.skip runs every test of its package, its
-   parts' too, so a skip deleted whole goes unseen; two targets that both run the package with no
-   -test.run are not compared; a tagged wrapper (--tagged) is no part; and a build is read from the
-   target's attributes and every _test.go file of its directory, not its srcs, env, services or
-   data.
+   What rule 5 does not check: an untagged target with no -test.skip runs every test of its
+   package, its parts' too, so a skip deleted whole goes unseen; two targets that both run the
+   package with no -test.run are not compared; a tagged wrapper is no part, so two of them are not
+   compared either; and a build is read from the target's attributes and every _test.go file of its
+   directory, not its srcs, env, services or data.
 6. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
@@ -95,7 +99,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import flag_value, manifest_of  # noqa: E402
-from go_build_tags import compiled, compiled_files  # noqa: E402
+from go_build_tags import compiled, compiled_files, constraint_lines  # noqa: E402
 
 
 
@@ -128,6 +132,17 @@ GO_NOT_CODE = re.compile(r"""//[^\n]*|/\*.*?(?:\*/|\Z)|"(?:[^"\\]|\\.?)*(?:"|\Z)
 NOT_NEWLINE = re.compile(r"[^\n]")
 
 problems: list[str] = []
+reported: set[tuple[str, str]] = set()
+SHARD = re.compile(r"_shard_[0-9]+$")
+
+
+def report_filter(label: str, problem: str) -> None:
+    """Add `problem` of a target's filters, once for all the shards of one target that have it: its
+    macro gives them the same filters, so one mistake in a BUILD file is one problem."""
+    found = (SHARD.sub("", label), problem)
+    if found not in reported:
+        reported.add(found)
+        problems.append(f"{label}: {problem}")
 
 
 RECORD = re.compile(rb"([0-9]{1,9}) ([0-9a-f]{8})\n")
@@ -521,6 +536,14 @@ def built_tests(builds: set) -> dict:
                 names.update(file_test_names(path)[0])
         tests[build] = frozenset(names)
     return tests
+
+
+@cache
+def tagged_tests(package: str, tag: str) -> frozenset:
+    """The tests a tagged wrapper of `package` runs, as tools/tagged-tests picks them: those of each
+    _test.go file whose build constraint is `tag` alone."""
+    return frozenset().union(*(file_test_names(path)[0] for path in sorted(Path(package).glob("*_test.go"))
+                               if constraint_lines(path) == [tag]))
 
 
 
@@ -1315,19 +1338,19 @@ def main() -> str | None:
 
     for label, (package, args, *_) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
-        if pattern is None:
+        if not pattern:
             continue
         elsewhere = set().union(model_names.get(package, set()), *(names for other, names in names_of.items()
                                   if other != label and rules[other].package == package))
         for alternative, hit in named(pattern, declared[package]):
             if not hit:
-                problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
-                                "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
-                                "the name out of the list")
+                report_filter(label, f"its -test.skip names {alternative}, which no _test.go file of {package} "
+                                     "that a linux/amd64 build compiles declares as a test: follow the rename, or "
+                                     "take the name out of the list")
             for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
-                                "runs by its -test.run without skipping it and no CI model test runs, so no target "
-                                "runs it: name it in the part that runs it, or take it out of the skip")
+                report_filter(label, f"its -test.skip takes {test}, which no other Go test target of {package} "
+                                     "runs by its -test.run without skipping it and no CI model test runs, so no "
+                                     "target runs it: name it in the part that runs it, or take it out of the skip")
 
     race = {label for label, test in rules.items() if test.race}
     if not race:
@@ -1371,17 +1394,21 @@ def main() -> str | None:
             for parts in parts_of.values() for label in parts}
     for package, parts in sorted(parts_of.items()):
         for label, test in sorted(rules.items()):
-            skip = flag_value(test.args, "-test.skip")
-            if test.package != package or test.tag is not None or label in names_of or skip is None:
+            run, skip = flag_value(test.args, "-test.run"), flag_value(test.args, "-test.skip")
+            if test.package != package or (test.tag is None and (run is not None or skip is None)):
                 continue
+            fault = ("its -test.run selects" if run is not None else "it gives no -test.skip to take" if skip is None
+                     else "its -test.skip does not take")
             for part in parts:
                 if run_of(rules[part]) != run_of(test):
                     continue
-                skipped = set().union(*(hit for _, hit in named(skip, runs[part])))
-                for name in sorted(runs[part] - skipped):
-                    problems.append(f"{label}: its -test.skip does not take {name}, which {part} runs by its -test.run "
-                                    "in the same build, so CI runs it in both: take it in the skip, or out of the "
-                                    "part's list")
+                both = runs[part]
+                if test.tag is not None:
+                    both = both & (tagged_tests(package, test.tag) if run is None else names_of.get(label, set()))
+                skipped = set().union(*(hit for _, hit in named(skip, both))) if skip else set()
+                for name in sorted(both - skipped):
+                    report_filter(label, f"{fault} {name}, which {part} runs by its -test.run in the same build, so "
+                                         "CI runs it in both: take it in the skip, or out of the part's list")
         for first, second in itertools.combinations(parts, 2):
             if run_of(rules[first]) == run_of(rules[second]):
                 for name in sorted(runs[first] & runs[second]):

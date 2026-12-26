@@ -1778,6 +1778,109 @@ check "exits 0 once the skip takes TestB too" "$(is "$status" 0)"
 check "says nothing" "$(is "$out" "")"
 extra=
 
+echo "case: rule 5 holds a tagged wrapper's skip to the parts that share its binary"
+defaults
+printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmokeLong(t *testing.T) {}\n\nfunc TestSmokeWide(t *testing.T) {}\n' \
+  > "$root/$dir/smoke_long_test.go"
+shared_part() {
+  local name=$1
+  shift
+  rule "$pkg:$name" sh_test - "deadline:60" "$pkg:daemon_shared_test_inner" 60 '$(rootpath :daemon_shared_test_inner)' "$@"
+}
+shared_shard() {
+  local name=$1 index=$2
+  shift 2
+  rule "$pkg:$name" sh_test - "deadline:60" "$pkg:daemon_shared_test_inner,//tools/tagged-tests:tagged-tests" \
+    60 --tagged '$(rootpath //tools/tagged-tests)' smoke "$dir" --shard "$index" 2 '$(rootpath :daemon_shared_test_inner)' "$@"
+}
+shared_wrapper() {
+  RULE_GOTAGS=smoke rule "$pkg:daemon_shared_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
+  shared_shard daemon_shared_test 0 "$@"
+  shared_shard daemon_shared_test_shard_2 1 "$@"
+}
+long_part=$(shared_part daemon_long_test -test.run '^(TestSmokeLong)$$')
+twice() {
+  contains "$out" "^$pkg:$1: $2 $3, which $pkg:$4 runs by its -test.run in the same build, so CI runs it in both"
+}
+extra="$(shared_wrapper -test.skip '^(TestSmokeLong)$$')"$'\n'"$long_part"$'\n'
+run_check shared_complementary
+check "exits 0 while every shard skips the one test the part runs" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(shared_wrapper)"$'\n'"$long_part"$'\n'
+run_check shared_no_skip
+check "exits 1 once the wrapper has no skip" "$(is "$status" 1)"
+check "names the wrapper, the test and the part" \
+  "$(twice daemon_shared_test "it gives no -test.skip to take" TestSmokeLong daemon_long_test)"
+check "names the mistake once, not once for each shard" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(RULE_GOTAGS=smoke rule "$pkg:daemon_shared_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files")"$'\n'"$(
+  shared_shard daemon_shared_test 0 -test.skip '^(TestSmokeLong)$$'
+  shared_shard daemon_shared_test_shard_2 1)"$'\n'"$long_part"$'\n'
+run_check shared_one_shard
+check "exits 1 while one shard alone has no skip" "$(is "$status" 1)"
+check "names that shard" \
+  "$(twice daemon_shared_test_shard_2 "it gives no -test.skip to take" TestSmokeLong daemon_long_test)"
+check "names no other shard" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(shared_wrapper -test.skip=)"$'\n'"$long_part"$'\n'
+run_check shared_empty_skip
+check "exits 1 while the skip is empty, which skips nothing" "$(is "$status" 1)"
+check "names the test as run twice" \
+  "$(twice daemon_shared_test "its -test.skip does not take" TestSmokeLong daemon_long_test)"
+check "names no test as run nowhere" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(shared_wrapper -test.skip '^(TestSmokeLong)$$')"$'\n'"$long_part"$'\n'"$(shared_part daemon_wide_test -test.run '^(TestSmokeWide)$$')"$'\n'
+run_check shared_name_dropped
+check "exits 1 while the skip takes one part's test and not the other's" "$(is "$status" 1)"
+check "names the test the skip lacks" \
+  "$(twice daemon_shared_test "its -test.skip does not take" TestSmokeWide daemon_wide_test)"
+check "names nothing of the test the skip takes" "$(is "$(grep -c TestSmokeLong <<<"$out")" 0)"
+extra="$(shared_wrapper -test.skip '^(TestSmokeLong)$$')"$'\n'
+run_check shared_no_part
+check "exits 1 while the skip takes a test no part runs" "$(is "$status" 1)"
+check "names that test as run nowhere" \
+  "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip takes TestSmokeLong, which no other Go test target")"
+check "names it once, not once for each shard" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(shared_wrapper -test.skip '^(TestSmokeLong)$$')"$'\n'"$(shared_part daemon_long_test -test.run '^(TestSmokeLong)$$' -test.skip '^(TestSmokeLong)$$')"$'\n'
+run_check shared_skip_leaks
+check "exits 1 while the part inherits the wrapper's skip" "$(is "$status" 1)"
+check "names that test as run nowhere" \
+  "$(contains "$out" "^$pkg:daemon_shared_test: its -test.skip takes TestSmokeLong, which no other Go test target")"
+extra="$(shared_wrapper)"$'\n'"$(shared_part daemon_other_tests -test.run '^(TestB)$$')"$'\n'"$(
+  shared_part daemon_long_ten_test -test.run '^(TestSmokeLong)$$' -test.count=10)"$'\n'
+run_check shared_not_twice
+check "exits 0 while the parts run a test outside the wrapper's tag, and its test in another run shape" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(shared_wrapper -test.run '^(TestSmokeWide)$$')"$'\n'"$long_part"$'\n'
+run_check shared_own_run
+check "exits 0 while the wrapper's own -test.run, which replaces its tag's filter, leaves the part's test out" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(shared_wrapper -test.run '^(TestSmokeLong|TestSmokeWide)$$')"$'\n'"$long_part"$'\n'
+run_check shared_own_run_twice
+check "exits 1 while the wrapper's own -test.run names the part's test" "$(is "$status" 1)"
+check "names the wrapper, the test and the part" \
+  "$(twice daemon_shared_test "its -test.run selects" TestSmokeLong daemon_long_test)"
+check "names no pair of shards" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(shared_wrapper -test.run '^(TestSmokeLong|TestSmokeWide)$$' -test.skip '^(TestSmokeLong)$$')"$'\n'"$long_part"$'\n'
+run_check shared_own_run_skipped
+check "exits 0 once its skip takes that test" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+extra="$(RULE_GOTAGS=smoke rule "$pkg:daemon_shared_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files")"$'\n'"$(
+  shared_shard daemon_shared_test 0 -test.run '^(TestSmokeWide)$$'
+  shared_shard daemon_shared_test_shard_2 1 -test.run '^(TestSmokeLong)$$')"$'\n'"$long_part"$'\n'
+run_check shared_own_runs_differ
+check "exits 1 while one shard's own -test.run names the part's test and the other's does not" "$(is "$status" 1)"
+check "names the shard that runs it" \
+  "$(twice daemon_shared_test_shard_2 "its -test.run selects" TestSmokeLong daemon_long_test)"
+check "names no other shard" "$(is "$(grep -c . <<<"$out")" 1)"
+extra="$(shared_wrapper -test.run '^(TestB)$$')"$'\n'"$(shared_part daemon_other_tests -test.run '^(TestB)$$')"$'\n'
+run_check shared_own_run_outside_the_tag
+check "exits 1 while its own -test.run names a part's test outside its tag" "$(is "$status" 1)"
+check "names that test" "$(twice daemon_shared_test "its -test.run selects" TestB daemon_other_tests)"
+extra="$(shared_wrapper -test.run '^$$' -test.bench '^(BenchmarkKeystroke)$$')"$'\n'"$long_part"$'\n'
+run_check shared_benchmarks
+check "exits 0 while the wrapper runs benchmarks and no test" "$(is "$status" 0)"
+check "says nothing" "$(is "$out" "")"
+rm "$root/$dir/smoke_long_test.go"
+extra=
+
 fi
 
 if [[ $group == all || $group == builds-and-resources ]]; then
