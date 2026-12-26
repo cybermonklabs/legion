@@ -61,11 +61,12 @@ Both help forms accept `-h` and exit successfully without reading an API.
   when it requires zero approving reviews. A missing `pull_request` rule or
   an explicit false fails. A record that lacks the policy, the merge methods,
   the review count or the code-owner review setting gives UNKNOWN. The
-  ruleset's `bypass_actors` must be empty, or hold only entries of `actor_type`
+  ruleset's `bypass_actors` must hold exactly one entry: `actor_type`
   `RepositoryRole`, `actor_id` 5 (the repository Admin role) and `bypass_mode`
-  `pull_request`. Any other actor type (`Integration`, `Team`, `DeployKey`,
-  `User`, `OrganizationAdmin` or another), id or mode (`always`, `exempt` or
-  another) fails, and missing or null `bypass_actors` gives UNKNOWN. It holds
+  `always`. An empty list fails, as do a second entry, any other actor type
+  (`Integration`, `Team`, `DeployKey`, `User`, `OrganizationAdmin` or
+  another), id or mode (`pull_request`, `exempt` or another), and missing or
+  null `bypass_actors` gives UNKNOWN. It holds
   the rules GitHub applies to `main` (`GET /repos/{repo}/rules/branches/main`,
   every active ruleset at any level) to the same set, and fails a required
   check there from any ruleset but 12331919, and a `merge_queue` or
