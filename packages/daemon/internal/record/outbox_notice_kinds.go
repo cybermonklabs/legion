@@ -111,7 +111,11 @@ func NoticePerClaim(kind NoticeKind) bool {
 // kind adds it here.
 func RetiredControllerNoticeKind(kind NoticeKind) bool {
 	return kind == ArchitectEscalationNotice || kind == StallStoppedNotice || kind == "parked-decision" ||
-		kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
+		RetiredBoardWakeKind(kind)
+}
+
+func RetiredBoardWakeKind(kind NoticeKind) bool {
+	return kind == TickNotice || kind == TriageNotice || kind == TodoNotice || kind == SlotFreeNotice ||
 		kind == TreeStalledNotice || kind == "worker-died" ||
 		kind == ProjectPausedNotice || kind == ProjectResumedNotice
 }
