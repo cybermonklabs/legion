@@ -126,6 +126,10 @@ exec %s %s
 	var command string
 	shellOutput := make(chan string, 1)
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		refuse := func(message string) {
+			t.Logf("scripted Responses endpoint refused the request: %s", message)
+			http.Error(w, message, http.StatusBadRequest)
+		}
 		if req.Method != http.MethodPost || req.URL.Path != "/v1/responses" {
 			http.NotFound(w, req)
 			return
@@ -136,6 +140,7 @@ exec %s %s
 			return
 		}
 		if req.Header.Get("Authorization") != "Bearer "+strings.TrimSpace(string(credential)) {
+			t.Log("scripted Responses endpoint refused the gateway credential")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = io.WriteString(w, `{"error":{"type":"authentication_error","message":"refresh fixture projection"}}`)
@@ -143,7 +148,7 @@ exec %s %s
 		}
 		var body fixtureModelRequest
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Model != "gpt-5.5" {
-			http.Error(w, "unexpected fixture model request", http.StatusBadRequest)
+			refuse("unexpected fixture model request")
 			return
 		}
 		var latest string
@@ -159,6 +164,7 @@ exec %s %s
 			return
 		case body.agentMessage("/root", "/root/fixture_child", "fixture-child-shell"):
 			if output := body.output("fixture_shell"); output != "" {
+				t.Logf("scripted Responses endpoint received the child shell result: %.2048s", output)
 				select {
 				case shellOutput <- output:
 				default:
@@ -176,13 +182,13 @@ exec %s %s
 			fixtureSSE(w, fixtureAssistant("parent received child shell result"))
 			return
 		case body.output(fixtureWaitCall) != "":
-			http.Error(w, "parent did not receive the child shell result", http.StatusBadRequest)
+			refuse("parent did not receive the child shell result")
 			return
 		case body.output(fixtureSpawnCall) != "":
 			item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 10000})
 		case body.output("fixture_role") != "":
 			if !strings.Contains(body.output("fixture_role"), "fixture-parent-role-ok") {
-				http.Error(w, "parent MCP tool did not read both synthetic role credentials", http.StatusBadRequest)
+				refuse(fmt.Sprintf("parent role tool response: %.1024s", body.output("fixture_role")))
 				return
 			}
 			item = body.delegationCall(fixtureSpawnCall, "spawn_agent", map[string]string{"message": "fixture-child-shell", "task_name": "fixture_child", "fork_turns": "none"})
@@ -190,7 +196,7 @@ exec %s %s
 			item = codexFixtureCall(body, "fixture_role", "fixture_role", "mcp__legion__fixture_role", map[string]string{})
 		}
 		if item == nil {
-			http.Error(w, "expected fixture tool among: "+body.toolNames(), http.StatusBadRequest)
+			refuse("expected fixture tool among: " + body.toolNames())
 			return
 		}
 		fixtureSSE(w, item)
@@ -297,7 +303,7 @@ func checkCodexShellResult(t *testing.T, path string, want []bool) {
 	}
 	var got []bool
 	if err := json.Unmarshal(data, &got); err != nil || !slices.Equal(got, want) {
-		t.Fatalf("shell observations (env, boot, claim, gateway, rotated backing file, socket, proc env, proc root, proc socket, network, workspace) = %s, want %v, parse error %v", data, want, err)
+		t.Fatalf("shell observations (env, boot, claim, gateway, rotated backing file, socket, proc env, proc root, proc socket, network, workspace, phase receipt) = %s, want %v, parse error %v", data, want, err)
 	}
 }
 
