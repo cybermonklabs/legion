@@ -126,6 +126,7 @@ jobs:
       notes: ${{ steps.version.outputs.notes }}
       pi_legion_version: ${{ steps.plugins.outputs.pi_legion }}
       pi_envoy_version: ${{ steps.plugins.outputs.pi_envoy }}
+      bazel_remote: ${{ steps.bazel_remote.outputs.build }}
     steps:
       # GitHub's expression equality ignores case.
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
@@ -135,6 +136,13 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - id: bazel_remote
+        name: Check the measured Bazel Remote release tag
+        run: |
+          source=$(git rev-parse --verify --quiet 'refs/tags/bazel-remote-v2.6.4-legion.1^{commit}') || source=''
+          if [[ -z $source || $source == "$GITHUB_SHA" ]]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: ./.github/actions/install-changie
       - &legion_version
         name: Plan the Legion release
@@ -942,6 +950,47 @@ jobs:
 
 
 
+  bazel_remote_build:
+    needs: legion_build
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.legion_build.result == 'success' && needs.legion_build.outputs.bazel_remote == 'true'
+    name: Build measured Bazel Remote (${{ matrix.arch }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    cache-mode: none
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.3'
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Build the Linux archive
+        run: .github/scripts/build-bazel-remote-evidence.sh "$RUNNER_TEMP/bazel-remote-assets"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-remote-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/bazel-remote-assets/bazel-remote-2.6.4-legion.1-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+      - *image_credential_tripwire
+
+
   envoy_publish:
     needs: [envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
     if: >-
@@ -981,7 +1030,7 @@ jobs:
 
 
   publish:
-    needs: [legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image]
+    needs: [legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image, bazel_remote_build]
     if: ${{ always() && !cancelled() && github.event_name == 'push' }}
     uses: ./.github/workflows/worker-image.yaml
     permissions:

@@ -54,3 +54,12 @@ The build has no prerequisites outside this repository.
 After the first push there is one human action:
 if the `legion-worker` GHCR package came out private, an anonymous `docker pull` fails until its visibility is set to public
 — a package-settings action on GitHub with no API.
+
+## The Bazel Remote cache evidence release
+
+A push to `main` builds `bazel-remote-v2.6.4-legion.1` on native Linux amd64 and arm64 runners if the release tag is absent or already points to that push's commit.
+The protected job verifies both archives and executables against the reviewed checksums, runs the release scan, and reserves the tag to the build commit before signing provenance.
+It publishes the archives with their license and notices.
+The GitHub Container Registry tool mirror keeps each archive and executable as separate blobs.
+The publisher reads the release assets and mirror blobs back and checks their bytes and provenance.
+Publication does not change the Bazel Remote version used by build or test jobs.
