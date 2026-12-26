@@ -277,7 +277,7 @@ func TestACheckpointHookKeepsConcurrentCallersOutsideTheObservationWindow(t *tes
 			if !errors.Is(selectedErr, store.ErrWriteUnavailable) || errors.Is(selectedErr, gateRefused) || a.Err() != nil {
 				t.Fatalf("the selected real commit returned %v with owner stop %v, want storage unavailability and no gate refusal or stop", selectedErr, a.Err())
 			}
-			fake.AwaitArmedAt(t, "the next tick after the queued ticker's refusal", start.Add(2*time.Second))
+			fake.AwaitArmedCountAt(t, "the queued ticker's next tick beside the renewal, armed once Run reported its refusal", start.Add(2*time.Second), 2)
 			frozen := requireLedger()
 			if frozen.state != closed || frozen.chosen != selectedIndex || len(frozen.calls) != selectedIndex+2 {
 				t.Fatalf("the queued ticker did not enter and leave admission closed: %+v", frozen)
@@ -398,7 +398,7 @@ func TestACheckpointHookKeepsConcurrentCallersOutsideTheObservationWindow(t *tes
 			}
 			hold(s3)
 			fake.Set(start.Add(3 * time.Second))
-			fake.AwaitArmedAt(t, "the next tick after the shutdown gate refusal", start.Add(4*time.Second))
+			fake.AwaitArmedCountAt(t, "the next tick beside the renewal, armed once Run reported the shutdown gate refusal", start.Add(4*time.Second), 2)
 			beforeJoin := requireLedger()
 			if beforeJoin.state != closed || len(beforeJoin.calls) != len(resumed.calls)+1 || !beforeJoin.calls[len(resumed.calls)].refused {
 				t.Fatalf("the shutdown gate did not refuse pending progress: %+v", beforeJoin)
