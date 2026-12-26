@@ -30,8 +30,11 @@ Reading time excludes linked records, document review and deciding.
 Use this order of priority:
 
 1. Keep the command's limits: at most 1,000 UTF-16 code units of raw Markdown (with line breaks) in a standalone question; one sentence for a reapproval summary.
-2. Keep every fact that changes the answer and every decision-support item, including conditions, risks and uncertainty.
+2. Keep every answer-changing fact, decision-support item and required warning, including conditions, risks and uncertainty.
 3. The writing aids below give way only when they would remove something in item 2.
+
+Part limits are ceilings, not allocations.
+Check the whole question and all its options even when each part meets its limit.
 
 Draft in this order:
 
@@ -51,16 +54,16 @@ Draft in this order:
    An ask without options states its current state in a sentence.
    Name a shared unit once in the question.
    State a limit as either a shared threshold or its consequence for an option, not both.
-   In an ask block, give each condition a short sentence in a paragraph of its own, linked on its value: Dispatch reserves its final list for options.
+   In an ask block, give each condition a short sentence in a paragraph of its own: Dispatch reserves its final list for options.
    For standalone conditions and steps, follow the list rules of `skill://asd-ste100`.
    Records hold background: locations, methods, history, how a number was found, and implementation schedules that do not change the answer.
 
 3. **Add the decision-support list.**
    Include every valid `skill://dispatch-decision-support` item as one short dated sentence, linking the words stating the earlier answer or principle.
    For an earlier answer to the same question, state what changed since, or that nothing changed.
-   State failed or unavailable reads as uncertainty; keep full quotes and context in the linked source.
-   An empty list adds nothing (no reply on an approval request).
-   For approval, omit items from the summary and post the list as one reply in the request's thread right after it.
+   State failed or unavailable reads as uncertainty warnings, and include any failed-validation warning from `skill://dispatch-decision-support` without copying invalid answers; keep full quotes and context in the linked source.
+   An empty list adds no item and proves neither complete reads nor absence of earlier answers.
+   For approval, omit items and required warnings from the summary, and post them as one immediate reply in the request's thread; send no reply only when both items and warnings are absent.
 
 4. **Link the supporting records.**
    Put each link on words the ask already needs that say what the record holds or name the fact it supports, as `skill://plain-words` says; add no word only for a link.
@@ -70,15 +73,19 @@ Draft in this order:
 
 5. **Count, cut and restore.**
    Count visible words in the question, options and link labels; hidden addresses add none, bare displayed addresses add one.
-   Above about 60 words, cut background, duplicates and inferable words. Recount after each cut.
+   Above about 60 words, cut background, duplicates and inferable words.
+   After each cut, verify every choice, cost, risk, condition, uncertainty, changed limit, new bound, new protection, list item and warning.
+   Restore required content and keep strict English.
+   Recount and repeat until no unnecessary word remains.
    Exceed about 80 words only for content priority 2 protects.
-   Verify every choice, cost, risk, condition, uncertainty, changed limit, new bound, new protection and list item; restore cut content.
 
 6. **Check English and count.**
    Use `skill://asd-ste100`'s strict mode, checklist and revision process on the final question, labels, descriptions, conditions and approval summaries.
    Each has a subject and a verb, except that a label may be a name or value without a verb.
+   Apply `skill://asd-ste100`'s "No ellipsis" and "Verb, not noun" checks to phrases as well as sentences.
    A needed technical term keeps its name and gets a short definition.
    Count the final ask, including English-pass changes.
+   Return to step 5 if unnecessary words remain.
 
 - **Check facts:** measure claims that need measurements. Call an approach unavailable only with evidence that its precondition fails.
 - **Request an act:** explain what only the person can do, its effect and how to do it. Offer no options, or `Done` and `Can't` as completion responses.
@@ -87,7 +94,7 @@ Draft in this order:
 **Approval summary:** apply these steps to `dispatch request-approval --summary`.
 Say only what the person approves, in one to three sentences; the command adds the question.
 After an earlier approval, use one sentence within `skill://asd-ste100`'s descriptive-sentence limit for answer-changing changes: old and new outcomes, each removed limit's new bound, and each new protection by result.
-Leave mechanics and other details in the approval card's diff.
+Keep every change that can affect the answer, and leave only details that do not affect it in the approval card's diff.
 
 Read `skill://asking-well/references/examples.md` for examples, block syntax and reading estimates.
 
