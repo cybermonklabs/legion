@@ -1045,6 +1045,43 @@ func TestNativeClockCompatibilityPatch(t *testing.T) {
 			diff: hunk("MODULE.bazel", "-go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\n+go_deps = use_extension(\"@example//:extensions.bzl\", \"go_deps\")\n") + "@@ -20,4 +20,4 @@\n go_deps.gazelle_override(\n-    build_file_generation = \"auto\",\n+    build_file_generation = \"on\",\n     path = \"example.com/outside\",\n )\n",
 		},
 		{
+			name:    "span_complete_bazel_dep_with_incomplete_tail",
+			diff:    hunk("MODULE.bazel", " bazel_dep(\n     name = \"gazelle\",\n-    version = \"0.54.0\",\n+    version = \"0.55.0\",\n )\n go_deps.module(\n"),
+			allowed: true,
+		},
+		{
+			name:    "span_complete_gazelle_override_with_incomplete_tail",
+			diff:    hunk("MODULE.bazel", " go_deps.gazelle_override(\n-    directives = [\"gazelle:exclude old.go\"],\n-    path = \"example.com/outside/old\",\n+    directives = [\"gazelle:exclude clock.go\"],\n+    path = \"example.com/outside/new\",\n )\n go_deps.module(\n"),
+			allowed: true,
+		},
+		{
+			name:       "span_unresolved_changed_tail_after_complete_call",
+			diff:       hunk("MODULE.bazel", " bazel_dep(\n     name = \"gazelle\",\n-    version = \"0.54.0\",\n+    version = \"0.55.0\",\n )\n go_deps.module(\n-    unresolved = \"old-cache\",\n+    unresolved = \"new-cache\",\n"),
+			diagnostic: []string{"MODULE.bazel", `unresolved = "new-cache"`},
+		},
+		{
+			name: "span_root_identity_with_incomplete_tail",
+			diff: hunk("MODULE.bazel", " module(\n-    name = \"legion\",\n+    name = \"renamed\",\n )\n go_deps.module(\n"),
+		},
+		{
+			name: "span_changed_extension_binding_with_incomplete_tail",
+			diff: hunk("MODULE.bazel", "-go_deps = use_extension(\"@gazelle//:extensions.bzl\", \"go_deps\")\n+go_deps = use_extension(\"@example//:extensions.bzl\", \"go_deps\")\n \n go_deps.gazelle_override(\n-    directives = [\"gazelle:exclude old.go\"],\n+    directives = [\"gazelle:exclude clock.go\"],\n     path = \"example.com/outside\",\n )\n go_deps.module(\n"),
+		},
+		{
+			name:    "span_blank_between_calls_with_incomplete_tail",
+			diff:    hunk("MODULE.bazel", " bazel_dep(\n     name = \"rules_go\",\n     version = \"0.65.0\",\n )\n \n-bazel_dep(name = \"gazelle\", version = \"0.54.0\")\n+bazel_dep(name = \"gazelle\", version = \"0.55.0\")\n go_deps.module(\n"),
+			allowed: true,
+		},
+		{
+			name:    "span_blank_before_multiline_bazel_dep_with_incomplete_tail",
+			diff:    hunk("MODULE.bazel", " \n bazel_dep(\n     name = \"gazelle\",\n-    version = \"0.54.0\",\n+    version = \"0.55.0\",\n )\n go_deps.module(\n"),
+			allowed: true,
+		},
+		{
+			name: "span_blank_before_root_closing_line_with_incomplete_tail",
+			diff: hunk("MODULE.bazel", " \n module(\n     name = \"legion\",\n-)\n+ )\n go_deps.module(\n"),
+		},
+		{
 			name:       "semantic named self repository addition",
 			diff:       hunk("consumer/BUILD.bazel", " go_library(\n     name = \"consumer\",\n     deps = [\n+        \"@legion//packages/envoy/internal/clock\",\n     ],\n )\n"),
 			diagnostic: []string{"consumer/BUILD.bazel changes a line naming a carried label: \"@legion//packages/envoy/internal/clock\","},
@@ -1519,10 +1556,10 @@ func nativeClockPatchContexts(file, source string) (map[int]nativeClockLabelCont
 		record(parsed, 0)
 		return contexts, protected
 	}
-	first := 0
+	first, parsedEnd := 0, 0
 	for line := range strings.SplitAfterSeq(source, "\n") {
-		begin := first + len(line) - len(strings.TrimLeft(line, " \t"))
-		if begin < first+len(line) {
+		begin := first + len(line) - len(strings.TrimLeft(line, " \t\r\n"))
+		if first >= parsedEnd && begin < first+len(line) {
 			end, complete := begin, false
 			for part := range strings.SplitAfterSeq(source[begin:], "\n") {
 				end += len(part)
@@ -1533,6 +1570,7 @@ func nativeClockPatchContexts(file, source string) (map[int]nativeClockLabelCont
 				if path.Base(file) == "MODULE.bazel" {
 					if parsed, err := build.Parse(file, []byte(body)); err == nil {
 						record(parsed, begin)
+						parsedEnd = end
 						complete = true
 						break
 					}
@@ -1550,6 +1588,7 @@ func nativeClockPatchContexts(file, source string) (map[int]nativeClockLabelCont
 				}
 				call.X = &build.Ident{}
 				record(parsed, begin-3)
+				parsedEnd = end
 				break
 			}
 			if path.Base(file) == "MODULE.bazel" && !complete && nativeClockModuleAuthority.MatchString(line) {
