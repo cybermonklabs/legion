@@ -563,8 +563,9 @@ On a shared listener, a role frame found unread after its holder changes is copi
 kept lane for the next holder or its dead letter.
 A frame already relayed to a session can still produce that session's receipt when it answers
 done, even if the role has since moved.
-An edge listener cannot move a message on, so it sends a former
-holder's session every message on its subject, at least once under one event id, and loses none.
+An edge listener cannot move a message on, so it relays admitted role frames to the former
+holder's session, at least once under one event id; its edge frame checks still withhold and
+acknowledge frames outside that session's admitted scope.
 No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender
 tells the two apart, and
 a daemon's dead letter and receipt each carry the key the daemon gave the message in
@@ -682,7 +683,9 @@ instead. The listener hands the message off on `notifications.legion.<project>.a
 when the Legion agent registry names the target session (for a role, the role's newest session),
 the answering record of its project last said it answers, and the session is `gone`
 ([Live, unresponsive, gone](#live-unresponsive-gone)). The listener never hands off a message
-whose source is `envoy`, or one whose request sets `handoff: false`.
+whose source is `envoy`.
+The send and role-publish routes honor `handoff: false` for the request, but a stored message
+does not retain that opt-out for a later delivery to a session whose record is gone.
 `handOffToLegion` in `packages/envoy/cmd/listener/legion_handoff.go` checks the source and the
 target's registry and session state.
 Its request callers also enforce `handoff: false`, `connected_only` and the compatibility default

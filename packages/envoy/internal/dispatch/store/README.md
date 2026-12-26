@@ -63,8 +63,9 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 **A rollback run by hand is one transaction.**
 Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
-For a rollback file with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
-With it, a failure rolls the whole file back.
+For a rollback file of several commands with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each command on its own, so a command that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
+With `--single-transaction`, a failure rolls the whole file back.
+A file whose work is one command, such as a single `do $$ … $$`, is one transaction however it is run.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.

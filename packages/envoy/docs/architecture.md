@@ -1535,13 +1535,13 @@ copy on the kept lane ended its hour with no holder taking it, a later retry tha
 as a duplicate is answered `200` while no session receives the message.
 When the publish named a sender session, the listener attempts the copy's dead letter (`judgeKeptRoleCopy`).
 The letter tells the sender to send the message again as a new message with a new key.
-The same attempt applies to a stale copy, one kept with no keep time asked that no walk claimed until more than `roleKeepStaleAfter` after its keep window ended; its drop line and count name it stale.
+The same attempt applies to a stale copy: no keep time was asked, no walk holds a claim on it, and its age from its own store time exceeds `keptCopyWindow(stored)` plus `roleKeepStaleAfter`; its drop line and count name it stale.
 An invalid sender or dead-letter envelope, or a permanent publish refusal, ends the copy without storing a dead letter (`endKeptCopyWithDeadLetter`, `endKeptCopyWithPublish`).
 The listener logs the refusal at ERROR and counts it with `result="refused"` on `envoy_role_dead_letters_total`.
 A copy of a publish that named no sender session ends with the drop line (`listener dropped a kept role message older than the keep window`) and no notice to anyone: the retry's `200` is the only answer that sender gets.
 Dispatch's own copies end with an expiry notice to Dispatch in place of a dead letter.
-A holder can be handed one message more than once under one event id, which its host shows once: a
-holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
+A holder can be handed one message more than once under one event id, which its host suppresses while it retains the event's dedupe record:
+a holder whose own consumer still holds a frame whose takeover copy stands, and a holder of a
 forward past a withdrawn frame, which keeps that frame's `issued_at`, so a later duplicate of it is
 judged late and its takeover copy stands too. Nothing is deleted: the forward stays on the
 holder's subject and the mark on

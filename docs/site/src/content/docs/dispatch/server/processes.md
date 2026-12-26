@@ -137,7 +137,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Request bodies.**
   A new member is additive and ignorable.
-  For a body that passes body-wide validation, a route that decodes it with `decodeJSON` (`api/server.go`), and the JSON upload, which decodes its own (`jsonArtifactUpload`), take the members they declare, ignore the others and log undeclared top-level names at debug with the route.
+  For a body that passes body-wide validation, a route that decodes it with `decodeJSON` (`api/server.go`), and the JSON upload, which decodes its own (`jsonArtifactUpload`), take the top-level members they declare, ignore other top-level members and log undeclared top-level names at debug with the route.
+  A nested value decoded separately can still refuse unknown members.
   Body-wide validation also checks undeclared data: a U+0000 in an extra member's name or string value rejects the request.
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.

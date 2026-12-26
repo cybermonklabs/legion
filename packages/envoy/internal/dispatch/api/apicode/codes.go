@@ -712,8 +712,9 @@ var (
 	// check state its results changed: nothing is recorded. This build never answers it: its test
 	// handoff waits for nothing (recordHandoff), as legion-envoy-v37.0.0's does, so no route of it
 	// declares the refusal, and the code stays defined for the release that waits again. The keyed
-	// layer stores it under the request's Idempotency-Key on every route, as it stores the other 5xx
-	// only of a run that keeps its failure (storedAnswer). While the key is retained, a repeat
+	// layer stores it under the request's Idempotency-Key on every route that keeps its answer
+	// (routes not in answerHoldsSecret), as it stores the other 5xx only of a run that keeps its
+	// failure (storedAnswer). While the key is retained, a repeat
 	// receives that refusal again and does not write the handoff after a later settle; reusing an
 	// expired key starts a new attempt.
 	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)

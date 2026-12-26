@@ -37,7 +37,7 @@ title: Legacy CI reconcile
   A retained request or one listed again can mark the issues again.
   A stop or a mark that fails leaves the request for the next pass.
   An episode no retirement may end, a request that names no claim among them, keeps its request with its listener; the loop marks the issues again no sooner than 30 minutes later while the request keeps the revision it read, and at once after the listener writes the request again.
-  A verify request not identified as former remains eligible for a whole GitHub read even when its pull request's row says closed, merged or moved on, subject to the backoff and give-up rules below.
+  A non-former verify request remains eligible for a whole GitHub read despite a closed, merged or moved-on pull request row, unless its episode is retired, backing off or given up.
   The listener can still hold the head's claim, and that row can lag GitHub; while a suite holds the answer, retirement instead requires a fresh read of the request's own pull request.
   It writes what GitHub answered and the answer only where the rows, read again under the head's lock, classify the head as they did before the read: whether it may still be the pull request's head (`current`), and whether it is a former head (`former`).
   A head that became a former head meanwhile is handled as one; any other change writes nothing, and the next pass reads the head again.
@@ -132,7 +132,9 @@ title: Legacy CI reconcile
 - The verify pass answers the verify requests in two groups, each oldest first:
   first every request of a head that is the current head of an open pull request by Dispatch's own row of it (`pull_request_heads`), then every request of a head that row says merged, closed or moved on to another head commit, since a listener that restarts asks about every head of every record it holds, most of them heads no one waits on (`cireconcile.Reconciler.answerVerify`).
   A head Dispatch holds no row of, or whose row it cannot read, counts as open.
-  A known former head takes the guarded retirement path without a GitHub read; other requests are eligible for a whole read unless their episode waits out backoff or has been given up.
+  A known former head takes the guarded retirement path without a GitHub read.
+  A request already marked retired retries retirement and deletion without a GitHub read too.
+  Other requests are eligible for a whole read unless their episode waits out backoff or has been given up.
   Before each read of the second group, where the pass has read GitHub since it last listed, the pass lists the requests again and answers first the requests of open heads written since, so a head asked about during a long pass waits for the read under way and not for the backlog.
   It writes what it read by the pass's own rules, the runs in one compare-and-swap.
   Once no suite holds the answer (`judgeSuites`), it writes the request's revision and the stream identity as the record's `verified_rev` and `verified_stream` (`cistore.Writer.MarkVerified`):
