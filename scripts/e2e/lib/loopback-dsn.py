@@ -255,7 +255,7 @@ def main(argv):
         options = options[:2]
         reject_sslpassword = True
     database = None
-    if len(options) == 2 and options[0] == "--dbname" and options[1] != "":
+    if len(options) == 2 and options[0] == "--dbname" and options[1] not in ("", "--reject-sslpassword"):
         database = options[1]
         options = []
     if len(argv) < 2 or options:

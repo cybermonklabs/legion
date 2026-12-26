@@ -79,6 +79,29 @@ class ConnectionBoundaryTest(unittest.TestCase):
                 else:
                     self.assertFalse(result.stdout)
 
+    def test_credential_flag_is_not_a_database_name_or_part_of_the_dsn(self):
+        script = Path(__file__).with_name("loopback-dsn.py")
+        dsn = "host=127.0.0.1 dbname=original application_name='--reject-sslpassword'"
+        for options, status in (
+            (["--reject-sslpassword", "--dbname", "scratch"], 0),
+            (["--dbname", "scratch", "--reject-sslpassword"], 0),
+            (["--dbname", "--reject-sslpassword"], 2),
+        ):
+            with self.subTest(options=options):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(script), "TEST_DSN", "test", *options],
+                    env=dict(os.environ, TEST_DSN=dsn),
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, status)
+                if status == 0:
+                    _, settings = loopback.host_and_keywords(result.stdout.decode().strip(), "test")
+                    self.assertEqual(settings["dbname"], "scratch")
+                    self.assertEqual(settings["application_name"], "--reject-sslpassword")
+                else:
+                    self.assertFalse(result.stdout)
+
     def test_non_loopback_is_refused_without_logging_the_host(self):
         dsn = "postgresql://localhost?sslmode=disable@private-host.invalid/db"
         with self.assertRaises(loopback.Refusal) as refused:

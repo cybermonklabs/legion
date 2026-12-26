@@ -298,7 +298,7 @@ bun_test(
         "go-case-cap",
         "x86_64",
     ],
-    tools = _GO_TOOLS,
+    tools = _GO_TOOLS + ["loopback_libpq"],
 )
 
 bun_test(
@@ -318,7 +318,7 @@ bun_test(
         "postgres_bun",
     ],
     tags = ["x86_64"],
-    tools = _GO_TOOLS + ["postgresql"],
+    tools = _GO_TOOLS + ["loopback_libpq", "postgresql"],
 )
 
 bun_test(
