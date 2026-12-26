@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -21,24 +22,33 @@ type epochStore struct {
 	epoch      uint64
 	reserved   bool
 	unanswered int
+	refusal    error
+	admissions int
 }
 
 var errUnanswered = errors.New("the store did not answer the launch check")
 
 func (s *epochStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
+	s.admissions++
 	if s.reserved {
 		return Claim{}, treelifecycle.ErrCleanupReserved
 	}
 	c.TreeEpoch = s.epoch
 	over, err := s.memStore.PutClaim(ctx, c)
-	c.Over = over
-	return c, err
+	if err != nil {
+		return Claim{}, err
+	}
+	c.Over, c.MessageMarkAt = over, s.memStore.load(c.Token).MessageMarkAt
+	return c, nil
 }
 
 func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
 	if s.unanswered > 0 {
 		s.unanswered--
 		return errUnanswered
+	}
+	if s.refusal != nil {
+		return s.refusal
 	}
 	if s.reserved {
 		return treelifecycle.ErrCleanupReserved
@@ -523,6 +533,209 @@ func TestARelaunchTheLaunchCheckRefusesWithTheReleasesWaitJoinedToAFaultIsLogged
 			t.Fatalf("the timer wrote its line at %s with error %q, want Error with the store's fault %q in the decision's answer",
 				r.level, answered, errUnanswered)
 		}
+	}
+}
+
+const reopenedRun, closedRun = 2, 1
+
+func TestAWaitingRelaunchTheTreesLifecycleRefusesEndsItsSession(t *testing.T) {
+	t.Parallel()
+	worked := RequestDeliver{ID: "outbox:41", Row: 41, Task: "implement before the close", Phase: phase.Implementing, Generation: closedRun}
+	retro := RequestDeliver{ID: "outbox:62", Row: 62, Task: "Continue Closed. Issue: LEGION-209. Phase: retro.", Generation: reopenedRun, RetroRun: 1}
+	rootsTask := RequestDeliver{ID: "outbox:65", Row: 65, Task: "the decisions of the re-admitted tree", Generation: reopenedRun}
+	rootsEarlierTask := rootsTask
+	rootsEarlierTask.ID, rootsEarlierTask.Row, rootsEarlierTask.Generation = "outbox:45", 45, closedRun
+	operators := RequestDeliver{ID: "outbox:43", Row: 43, Task: "look at the flaky test first"}
+	for _, tc := range []struct {
+		name       string
+		claim      func() Claim
+		task       *RequestDeliver
+		retired    bool
+		retroEnded bool
+		kept       bool
+		refusal    error
+	}{
+		{name: "the tree reopened at a later epoch; the claim holds no task", retired: true},
+		{name: "the tree reopened at a later epoch; the claim holds only a task of the closed run's work"},
+		{name: "the tree reopened at a later epoch; the claim holds a retro task whose retro has ended", task: &retro, retroEnded: true, kept: true},
+		{name: "the tree reopened at a later epoch; the root's architect holds its task of the run before", claim: rootClaim, task: &rootsEarlierTask, kept: true},
+		{name: "the tree reopened at a later epoch; the claim holds an operator's own task, of no run", task: &operators, kept: true},
+		{name: "the tree's lifecycle is closed", refusal: treelifecycle.ErrLifecycleClosed},
+		{name: "the tree's lifecycle is absent", refusal: treelifecycle.ErrLifecycleAbsent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			claimOf := queuedClaim
+			if tc.claim != nil {
+				claimOf = tc.claim
+			}
+			store := &epochStore{epoch: 1}
+			h := lifecycleHarness(t, store, claimOf())
+			reopened := false
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return !reopened || d.Phase == "" || d.Generation == reopenedRun, nil
+			}
+			h.m.deps.RetroAfterCloseHolds = func(context.Context, string, RetroRun) (bool, error) { return !tc.retroEnded, nil }
+			h.m.deps.RetroWakeHolds = func(context.Context, string) (bool, error) { return true, nil }
+			h.m.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) { return true, nil }
+			h.m.deps.RootHears = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: h.token, ID: worked.ID, Row: worked.Row, Task: worked.Task, Phase: worked.Phase, Generation: worked.Generation})
+			for range testLimits().PromptFailures - 1 {
+				h.advance(testRPC)
+				h.observe(runtime.Alive)
+			}
+			h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
+			h.advance(testRPC)
+			spent := Budgets{PromptRetires: 1}
+			if c := h.claim(); c.State != StateLaunching || c.Locator != nil || c.TreeEpoch != 1 || c.Budgets != spent {
+				t.Fatalf("the unchecked relaunch left the claim %s with locator %+v at epoch %d and budgets %+v; want launching with none at epoch 1 and %+v",
+					c.State, c.Locator, c.TreeEpoch, c.Budgets, spent)
+			}
+			if c := h.claim(); c.Pending == nil || c.Pending.ID != worked.ID {
+				t.Fatalf("the waiting claim holds %+v, want the task %s kept for its next launch", c.Pending, worked.ID)
+			}
+			if tc.retired {
+				if ok, err := h.m.RetireStoppedTask(h.ctx, worked.Phase, worked.Generation, 0); !ok || err != nil {
+					t.Fatalf("retiring the task while the launch waits = %t, %v; want it retired", ok, err)
+				}
+			}
+			marked := h.clock.Now()
+			h.markMessage(h.m, marked)
+			if c := h.claim(); !c.MessageMarked() || !h.store.load(h.token).MessageMarkAt.Equal(marked) {
+				t.Fatalf("the waiting claim is marked %s in memory and %s in the store, want the message's mark in both",
+					c.MessageMarkAt, h.store.load(h.token).MessageMarkAt)
+			}
+
+			store.epoch, store.refusal, reopened = 2, tc.refusal, true
+			if tc.task != nil {
+				task := *tc.task
+				task.Claim = h.token
+				h.must(task)
+			}
+			resumed, spawned, admissions := len(h.calls("Resume")), len(h.calls("Spawn")), store.admissions
+			h.advance(testProbe)
+
+			c, stored := h.claim(), h.store.load(h.token)
+			h.m.mu.Lock()
+			waiting := h.m.relaunch
+			_, armed := h.m.timers[TimerRelaunch]
+			h.m.mu.Unlock()
+			if c.MessageMarked() || stored.MessageMarked() {
+				t.Fatalf("the claim is marked %s in memory and %s in the store; want the mark ended in both", c.MessageMarkAt, stored.MessageMarkAt)
+			}
+			if n := len(h.calls("Resume")) + len(h.calls("Spawn")); n != resumed+spawned || c.State != StateQueued || c.Locator != nil ||
+				waiting != nil || armed || stored.State != StateQueued {
+				t.Fatalf("the refused relaunch made %d launches and left the claim %s (stored %s) with locator %+v, retry %+v, timer armed %t; want no launch and queued in both with no retry",
+					n-resumed-spawned, c.State, stored.State, c.Locator, waiting, armed)
+			}
+			if store.admissions != admissions {
+				t.Fatalf("the refused relaunch asked the store for %d admissions; want none", store.admissions-admissions)
+			}
+			if tc.kept && (c.Pending == nil || c.Pending.ID != tc.task.ID) {
+				t.Fatalf("the ended claim holds %+v, want the task %s of no phase kept for its next start", c.Pending, tc.task.ID)
+			}
+		})
+	}
+}
+
+type queuedAnswersLost struct{ *memStore }
+
+func (s *queuedAnswersLost) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	over, err := s.memStore.PutClaim(ctx, c)
+	if err != nil || c.State != StateQueued {
+		return over, err
+	}
+	return false, fmt.Errorf("put claim %s: %w", c.Token, context.DeadlineExceeded)
+}
+
+func (s *queuedAnswersLost) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
+	freed, over, err := s.memStore.ReleaseHolds(ctx, c, holds)
+	if err != nil || c.State != StateQueued {
+		return freed, over, err
+	}
+	return nil, false, fmt.Errorf("release the holds of claim %s: %w", c.Token, context.DeadlineExceeded)
+}
+
+func TestAnAdmissionAfterAnEndWhoseAnswerWasLostTakesTheMarkItsRowHolds(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.m.deps.Store = &queuedAnswersLost{memStore: h.store}
+	if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the end whose answer was lost answered %v, want the lost answer", err)
+	}
+	if c, stored := h.claim(), h.store.load(h.token); c.State != StateQueued || stored.State != StateQueued {
+		t.Fatalf("after the end the claim is %s and its row %s, want both queued", c.State, stored.State)
+	}
+	h.m.mu.Lock()
+	unsure := h.m.rowState != StateQueued
+	h.m.mu.Unlock()
+	if !unsure {
+		t.Fatal("control: the end's lost answer left memory sure the row is queued, so this test proves nothing of a lost answer")
+	}
+	woken := h.clock.Now()
+	h.markMessage(h.m, woken)
+	if c, stored := h.claim(), h.store.load(h.token); !c.MessageMarkAt.Equal(woken) || !stored.MessageMarkAt.Equal(woken) {
+		t.Fatalf("the wake's mark stands %s in memory and %s in the row, want %s in both", c.MessageMarkAt, stored.MessageMarkAt, woken)
+	}
+
+	launches := len(h.calls("Spawn")) + len(h.calls("Resume"))
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+
+	c, stored := h.claim(), h.store.load(h.token)
+	if n := len(h.calls("Spawn")) + len(h.calls("Resume")) - launches; n != 1 || c.State == StateQueued || stored.State == StateQueued {
+		t.Fatalf("the spawn made %d launches and left the claim %s and its row %s, want one launch and neither queued", n, c.State, stored.State)
+	}
+	if !stored.MessageMarkAt.Equal(woken) || !c.MessageMarkAt.Equal(stored.MessageMarkAt) {
+		t.Fatalf("after the admission the mark is %s in memory and %s in the row, want the wake's mark %s in both",
+			c.MessageMarkAt, stored.MessageMarkAt, woken)
+	}
+}
+
+type queuedWritesLost struct{ *memStore }
+
+func (s *queuedWritesLost) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	if c.State == StateQueued {
+		return false, fmt.Errorf("put claim %s: %w", c.Token, context.DeadlineExceeded)
+	}
+	return s.memStore.PutClaim(ctx, c)
+}
+
+func (s *queuedWritesLost) ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error) {
+	if c.State == StateQueued {
+		return nil, false, fmt.Errorf("release the holds of claim %s: %w", c.Token, context.DeadlineExceeded)
+	}
+	return s.memStore.ReleaseHolds(ctx, c, holds)
+}
+
+func TestAnAdmissionThatMovesItsRowIntoQueuedEndsTheMarkInMemoryAsInTheRow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.m.deps.Store = &queuedWritesLost{memStore: h.store}
+	if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the end whose write was lost answered %v, want the lost write", err)
+	}
+	if c, stored := h.claim(), h.store.load(h.token); c.State != StateQueued || stored.State == StateQueued {
+		t.Fatalf("after the end the claim is %s and its row %s, want the claim queued and its row not queued", c.State, stored.State)
+	}
+	woken := h.clock.Now()
+	h.markMessage(h.m, woken)
+	if c, stored := h.claim(), h.store.load(h.token); !c.MessageMarkAt.Equal(woken) || !stored.MessageMarkAt.Equal(woken) {
+		t.Fatalf("the wake's mark stands %s in memory and %s in the row, want %s in both", c.MessageMarkAt, stored.MessageMarkAt, woken)
+	}
+
+	launches := len(h.calls("Spawn")) + len(h.calls("Resume"))
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
+
+	c, stored := h.claim(), h.store.load(h.token)
+	if n := len(h.calls("Spawn")) + len(h.calls("Resume")) - launches; n != 1 || c.State == StateQueued || stored.State == StateQueued {
+		t.Fatalf("the spawn made %d launches and left the claim %s and its row %s, want one launch and neither queued", n, c.State, stored.State)
+	}
+	if !c.MessageMarkAt.IsZero() || !stored.MessageMarkAt.IsZero() {
+		t.Fatalf("after the admission moved the row into queued the mark is %s in memory and %s in the row, want it ended in both",
+			c.MessageMarkAt, stored.MessageMarkAt)
 	}
 }
 

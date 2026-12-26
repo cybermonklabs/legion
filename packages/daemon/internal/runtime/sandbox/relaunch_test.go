@@ -2353,8 +2353,11 @@ type supervisedSandboxStore struct {
 	supervisetest.AnsweredMarks
 }
 
-func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
-	s.claim = c
+func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if _, err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	c.MessageMarkAt = s.claim.MessageMarkAt
 	return c, nil
 }
 
@@ -2384,6 +2387,7 @@ func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) 
 	if held.Matches(c.Locator) {
 		c.PodReplacement = held
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(s.claim, s.claim.Token == c.Token, c)
 	s.claim = c
 	return c.Over, nil
 }

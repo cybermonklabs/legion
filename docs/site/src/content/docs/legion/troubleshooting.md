@@ -1866,6 +1866,13 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its task; the same relaunch is tried again every `probe_interval_seconds` until the store
   answers, and the agent is handed its task once it is ready. A daemon restart meanwhile launches
   the claim again as an unfinished launch. If the line keeps coming, look at the database.
+- **`supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go;
+  ending the claim's session`** means a relaunch waiting with no process met the tree's own
+  refusal: its cleanup is reserved, its lifecycle closed or absent, or it reopened at a later epoch
+  than the one the claim is bound to. Such a launch is refused at every try, so the daemon ends the
+  claim's session, keeps it, retires the task of its phase, and leaves the claim `queued`. Nothing
+  launches it until a start of its role reaches it: the workflow's next start of the role, or the
+  daemon's next boot, which starts the queued owners of their issues' phases.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,

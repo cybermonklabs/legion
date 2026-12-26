@@ -89,13 +89,16 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 }
 
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	write := func(ctx context.Context, tx pgx.Tx) error {
+		written, err := s.putClaim(ctx, tx, c)
+		c.Over, c.MessageMarkAt = written.over, written.mark
+		return err
+	}
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 			c.TreeEpoch = 0
-			var err error
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
+			return write(ctx, tx)
 		})
 	} else {
 		err = TransactScoped(ctx, s.pool, "admit claim", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -120,8 +123,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 				return err
 			}
 			c.TreeEpoch = epoch
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
+			return write(ctx, tx)
 		})
 	}
 	if err != nil {

@@ -2441,6 +2441,41 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	read(retro, true)
 }
 
+func TestAdmitClaimAnswersTheMessageMarkItsRowHolds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := migratedStore(t)
+	openHolderTree(t, s)
+	admit := func(what string, c supervise.Claim, want time.Time) {
+		t.Helper()
+		bound, err := s.AdmitClaim(ctx, c)
+		if err != nil {
+			t.Fatalf("%s: admit: %v", what, err)
+		}
+		if !bound.MessageMarkAt.Equal(want) {
+			t.Fatalf("%s: the admission answers the mark %s, want %s", what, bound.MessageMarkAt, want)
+		}
+	}
+	mark := func(at time.Time) {
+		t.Helper()
+		if _, err := MarkClaimMessage(ctx, s.Pool(), holderClaim(supervise.StateQueued, "").Token, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	admit("the first admission", holderClaim(supervise.StateLaunching, ""), time.Time{})
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")); err != nil {
+		t.Fatal(err)
+	}
+	mark(at)
+	ended := holderClaim(supervise.StateQueued, "ses-1")
+	ended.MessageMarkAt = at
+	admit("an admission that moves the registered row into queued", ended, time.Time{})
+	woken := at.Add(time.Minute)
+	mark(woken)
+	admit("an admission over the row already queued", holderClaim(supervise.StateQueued, "ses-1"), woken)
+}
+
 func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

@@ -3979,11 +3979,12 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) (bool,
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	held := s.claims[c.Token].PodReplacement
+	row, stored := s.claims[c.Token]
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if row.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = row.PodReplacement
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(row, stored, c)
 	s.claims[c.Token] = c
 	hook := s.onPut
 	s.mu.Unlock()
@@ -3998,8 +3999,13 @@ func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, 
 }
 
 func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	_, err := s.PutClaim(ctx, c)
-	return c, err
+	if _, err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.MessageMarkAt = s.claims[c.Token].MessageMarkAt
+	return c, nil
 }
 
 func (s *outboxClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }

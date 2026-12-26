@@ -460,9 +460,9 @@ func (h *harness) markMessage(m *Machine, at time.Time) {
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 	over, err := s.PutClaim(ctx, c)
 	if err != nil {
-		return c, err
+		return Claim{}, err
 	}
-	c.Over = over
+	c.Over, c.MessageMarkAt = over, s.load(c.Token).MessageMarkAt
 	return c, nil
 }
 
