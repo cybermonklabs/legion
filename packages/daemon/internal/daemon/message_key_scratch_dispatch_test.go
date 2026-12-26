@@ -44,7 +44,7 @@ type messageKeyTransport struct {
 }
 
 func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/artifacts") {
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/artifacts") {
 		p.mu.Lock()
 		refuse := p.refuseArtifact && len(p.keys) == 1
 		if refuse {
@@ -597,7 +597,7 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
 	if !transport.artifactRefused {
-		t.Fatal("the retry did not meet the artifact read refusal")
+		t.Fatal("the retry's upload was not refused")
 	}
 	if len(transport.keys) != 2 || transport.keys[0] != transport.keys[1] || transport.keys[0] != "legion-LEGION-outbox-42" || transport.bodies[0] == transport.bodies[1] {
 		t.Fatalf("posts: keys=%q bodies=%q; want two different bodies under the same key", transport.keys, transport.bodies)
