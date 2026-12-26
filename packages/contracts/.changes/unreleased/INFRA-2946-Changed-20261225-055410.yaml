@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Each `DispatchToolSpec` states its own `order`, and `dispatchToolSpecs` lists the tools by that
+  number, then by name. Every tool keeps today's place: its order is its position times 100. A new
+  tool takes a free number between the two tools it goes between, so it edits no other tool.
+time: 2026-12-25T05:54:10Z
+custom:
+    Issue: INFRA-2946

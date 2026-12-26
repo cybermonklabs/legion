@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The help for `dispatch plan-approve` explains that the approval record applies to one
+  plan version and points to `legion-plan-review` for when a reviewer reads again.
+time: 2026-12-23T18:02:02Z
+custom:
+    Issue: VLX-5003

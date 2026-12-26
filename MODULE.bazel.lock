@@ -212,7 +212,7 @@
   "moduleExtensions": {
     "//bazel/postgres:extensions.bzl%postgres": {
       "general": {
-        "bzlTransitiveDigest": "rf3VpWPsfi9rLaewiVI8/y63b1i2LQTH/0KUhPgRKAY=",
+        "bzlTransitiveDigest": "KWMBKlzzSv/HZodKsoxGsTVYNMADM1FnRrUF3YFwWD0=",
         "usagesDigest": "CpoC6sjywUv+9/Fjtw7uCmu39tDaiAk48ngcz/XJD9g=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -237,7 +237,10 @@
             "attributes": {
               "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/16.16.0/postgresql-16.16.0-aarch64-unknown-linux-gnu.tar.gz",
               "postgresql_sha256": "05f13472e1da9df11e801fc7b1ad92408ba02fb6af7f7cbaffd346934a5e5b0a",
-              "postgresql_strip_prefix": "postgresql-16.16.0-aarch64-unknown-linux-gnu"
+              "postgresql_strip_prefix": "postgresql-16.16.0-aarch64-unknown-linux-gnu",
+              "pgvector_major": 16,
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-16-pgvector_0.8.7-2.pgdg24.04%2B1_arm64.deb",
+              "pgvector_sha256": "a5197b43696c8e4473c669761b5aea8227011d3b5d555e906192d54f088a46bb"
             }
           },
           "pgbouncer_aarch64": {
@@ -273,7 +276,10 @@
             "attributes": {
               "postgresql_url": "https://github.com/theseus-rs/postgresql-binaries/releases/download/16.16.0/postgresql-16.16.0-x86_64-unknown-linux-gnu.tar.gz",
               "postgresql_sha256": "f668fbc685cdcb71d6a82f57035bed7d97b059e2d8a1d3adf317ec36c5e861d2",
-              "postgresql_strip_prefix": "postgresql-16.16.0-x86_64-unknown-linux-gnu"
+              "postgresql_strip_prefix": "postgresql-16.16.0-x86_64-unknown-linux-gnu",
+              "pgvector_major": 16,
+              "pgvector_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-16-pgvector_0.8.7-2.pgdg24.04%2B1_amd64.deb",
+              "pgvector_sha256": "8db618ce0d3505fbe81edcbcb6518be0e113bb9ce4f569f934b0101bcba4bfc2"
             }
           },
           "pgbouncer_x86_64": {

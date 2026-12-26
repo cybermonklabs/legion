@@ -14,8 +14,8 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -60,7 +60,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 	defer cancel()
 	storedThen := func(stored contracts.Envelope) storedPublish {
 		return func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			ack, err := client.PublishStoredAck(ctx, item.Topic, stored, bus.ForwardMsgID(item.DedupeKey, item.Topic))
+			ack, err := client.PublishStoredAck(ctx, item.Topic, stored, bus.KeyedMsgID(item, item.Topic))
 			if err != nil {
 				return bus.StoredAck{}, err
 			}

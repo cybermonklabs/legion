@@ -10,8 +10,11 @@ import {
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { questionsQuery } from "../features/refs/reference-target";
+import type { TextSource } from "../features/refs/text-references";
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
-import { ApiError } from "./client";
+import { ApiError, type ReferenceSourceKind } from "./client";
+import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
 import { replaceQueryData } from "./query-client";
 import {
@@ -20,6 +23,7 @@ import {
   refreshQueries,
   trackQueryFetches,
 } from "./query-refresh";
+import type { DispatchEvent } from "./types";
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -482,6 +486,111 @@ test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch ans
     expect(queries[2].starts.length).toBe(2);
   } finally {
     for (const query of queries) query.stop();
+    client.clear();
+  }
+});
+
+const QUESTION_READS: Record<ReferenceSourceKind, "document map" | "source binding"> = {
+  artifact: "document map",
+  ask: "source binding",
+  comment: "source binding",
+  message: "source binding",
+};
+
+const SOURCE_KINDS = Object.keys(QUESTION_READS) as ReferenceSourceKind[];
+
+function textOf(kind: ReferenceSourceKind, id = `${kind}-1`): TextSource {
+  return { document: undefined, id, issue: "CORE-1", kind };
+}
+
+const ACCESS_CHANGED = {
+  actor: { id: "alice", kind: "user" },
+  artifact_id: null,
+  created_at: "2026-12-05T00:00:00Z",
+  id: 1,
+  issue_key: null,
+  notify: false,
+  payload: { change: "visibility", project: "CORE" },
+  project: "CORE",
+  seq: 1,
+  type: "project.access_changed",
+} as unknown as DispatchEvent;
+
+test("the whole-cache refresh reads every document's map and no source's binding, which an access change still reads", async () => {
+  const client = newClient();
+  const served = SOURCE_KINDS.map((kind) => {
+    const options = questionsQuery(textOf(kind));
+    return { kind, query: servedQuery(client, options.queryKey, 10, undefined, options.meta) };
+  });
+  try {
+    await advance(100);
+    refreshQueries(client);
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    for (const { kind, query } of served) {
+      const { queryKey } = questionsQuery(textOf(kind));
+      const read = QUESTION_READS[kind];
+      expect(query.starts.length, `${kind}: ${read}`).toBe(read === "document map" ? 2 : 1);
+      expect(client.getQueryState(queryKey)?.isInvalidated, `${kind}: ${read}`).toBe(false);
+    }
+
+    refreshQueries(client, questionMapTargets(ACCESS_CHANGED));
+    await advance(MIN_REFETCH_INTERVAL_MS + 100);
+    for (const { kind, query } of served) {
+      expect(query.starts.length, `${kind}: ${QUESTION_READS[kind]}`).toBe(
+        QUESTION_READS[kind] === "document map" ? 3 : 2
+      );
+    }
+  } finally {
+    for (const { query } of served) query.stop();
+    client.clear();
+  }
+});
+
+test("the whole-cache refresh passes an inactive or failed binding by, and reads a document map that was in flight once more", async () => {
+  const client = newClient();
+  const inactive = questionsQuery(textOf("comment", "comment-inactive"));
+  const unmounted = new QueryObserver(client, {
+    meta: inactive.meta,
+    queryFn: async () => ({ document: "doc-1", questions: [] }),
+    queryKey: inactive.queryKey,
+  });
+  const failed = questionsQuery(textOf("message", "message-404"));
+  let failedFetches = 0;
+  const failing = new QueryObserver(client, {
+    meta: failed.meta,
+    queryFn: async () => {
+      failedFetches += 1;
+      throw new ApiError(404, { code: "NOT_FOUND", error: "the text belongs to no document" });
+    },
+    queryKey: failed.queryKey,
+    retry: false,
+  });
+  const document = questionsQuery(textOf("artifact", "doc-slow"));
+  try {
+    unmounted.subscribe(() => {})();
+    const stopFailing = failing.subscribe(() => {});
+    await advance(100);
+    expect(client.getQueryState(failed.queryKey)?.status).toBe("error");
+    const slow = servedQuery(client, document.queryKey, 500, undefined, document.meta);
+    try {
+      await advance(100);
+      refreshQueries(client);
+      await advance(2_000);
+      expect(slow.starts.length, "the document map is read again after its read settles").toBe(2);
+      expect(slow.starts[1]).toBeGreaterThanOrEqual(500);
+      expect(slow.mostInFlight()).toBe(1);
+      expect(client.getQueryState(inactive.queryKey)?.isInvalidated).toBe(false);
+      expect(failedFetches).toBe(1);
+
+      refreshQueries(client, questionMapTargets(ACCESS_CHANGED));
+      await advance(MIN_REFETCH_INTERVAL_MS + 100);
+      expect(client.getQueryState(inactive.queryKey)?.isInvalidated).toBe(true);
+      expect(failedFetches).toBe(2);
+    } finally {
+      slow.stop();
+      stopFailing();
+    }
+  } finally {
     client.clear();
   }
 });

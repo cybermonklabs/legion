@@ -14,8 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -438,7 +438,8 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict {
+	readiness := window && len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -469,6 +470,8 @@ func subjectKey(subject string, tokens []string) string {
 		return "push " + tokens[2] + "/" + tokens[3]
 	case "merge_group":
 		return "merge_group " + tokens[2] + "/" + tokens[3]
+	case contracts.GithubReadinessKind:
+		return "readiness " + tokens[2] + "/" + tokens[3]
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]

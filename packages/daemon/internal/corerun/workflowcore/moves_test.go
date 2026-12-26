@@ -64,9 +64,6 @@ func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	}
 }
 
-// A return from testing to the same place counts one pass and its pair, testing-testing, and fires
-// the deployment's work-back hook that counts it (phase.IsMovePair), through the engine's one
-// recordPass, as the core's return to an earlier step does.
 func TestAReturnToTheSamePlaceCountsItsPairAndFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -21,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
@@ -82,6 +82,7 @@ type workflowRuntime struct {
 	catchUpBound, catchUpEvery                                         time.Duration
 	outbox                                                             *outbox
 	outboxWake                                                         atomic.Pointer[outbox]
+	overSupervisor                                                     atomic.Pointer[supervisor]
 	gatewayClassLane                                                   atomic.Pointer[outbox]
 	stopGatewayClassLane                                               func()
 	stopLaunchMarks                                                    func()
@@ -104,12 +105,11 @@ type workflowRuntime struct {
 	controllerFirstWake                                                time.Duration
 	controllerTicks                                                    <-chan time.Time
 	workerTicks                                                        <-chan time.Time
+	owedWorkerEvents                                                   func(context.Context)
 	keptSweepTicks                                                     <-chan time.Time
-	idlePeriod                                                         time.Duration
 	idleStore                                                          *store.Store
 	idleRuntime                                                        issuePods
 	idleTick                                                           time.Duration
-	idleRepositoryDrifted                                              func(ctx context.Context, issue string) bool
 	releaseMark                                                        *projectRelease
 	releaseStopped                                                     *releaseStoppedClaims
 	now                                                                func() time.Time
@@ -174,6 +174,9 @@ type workflowRuntime struct {
 	permissionTTL                                                      time.Duration
 	limitedUntil                                                       time.Time
 	failed                                                             chan error
+	life                                                               context.Context
+	endLife                                                            context.CancelFunc
+	leftFacts                                                          unappliedFacts
 	readied                                                            *wakeSet[claim.Token]
 	handedOff                                                          *wakeSet[taskRead]
 	mergeStates                                                        *wakeSet[pullRead]
@@ -265,6 +268,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
 	}
+	w.life, w.endLife = context.WithCancel(context.Background())
 	w.defaultBranches.onHold = w.heldThroughLimit
 	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, clock, log)
 	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)
@@ -300,8 +304,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	} else {
 		w.recordStore = record.NewStore()
 	}
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		gateSteps: cfg.Gates.Steps(), publishGates: true}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, overMoved: w.overMoved,
+		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
@@ -326,10 +330,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
+	engineCfg.FinalWriteStarted = w.finalWriteStarted
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
@@ -337,13 +343,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
-	releaseToken, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		return nil, err
-	}
-	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
-		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
-	})
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()

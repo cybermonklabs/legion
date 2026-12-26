@@ -18,8 +18,6 @@ import (
 
 const pingKind engine.MessageKind = "ping"
 
-// messageEngine is an engine of project p over st whose ping handler writes the payload's key to
-// handled, or fails while fail answers an error.
 func messageEngine(t *testing.T, st *store.Store, fail func() error) *engine.Engine {
 	t.Helper()
 	return newEngine(t, engine.Config{Pool: st.PG(), Project: "p", Messages: []engine.MessageHandler{{
@@ -35,7 +33,6 @@ func messageEngine(t *testing.T, st *store.Store, fail func() error) *engine.Eng
 	}}})
 }
 
-// pump runs e's pump until the returned stop is called, which waits for the pump to return.
 func pump(t *testing.T, e *engine.Engine) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -56,7 +53,6 @@ func pump(t *testing.T, e *engine.Engine) (stop func()) {
 	return stop
 }
 
-// send commits a task on from whose body sends one ping to to, due at due (zero: at once).
 func send(t *testing.T, e *engine.Engine, st *store.Store, from, to engine.Key, payload string, due time.Time) {
 	t.Helper()
 	_, err := e.Submit(context.Background(), engine.Task{Name: "send", Keys: []engine.Key{from}, Root: engine.RootOf(from),
@@ -72,7 +68,9 @@ func send(t *testing.T, e *engine.Engine, st *store.Store, from, to engine.Key, 
 }
 
 // A message whose sender committed and whose wake was lost with its engine is delivered once by
-// the next engine's pump, and a third engine's pump finds nothing to deliver.
+// the next engine's pump. A third engine's pump then delivers a later message to the same key and
+// does not deliver the first again: a pump delivers a key's messages in order, so the later one
+// comes after any earlier one still there.
 func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
@@ -87,8 +85,12 @@ func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 		return count(t, st, `select count(*) from handled`) == 1
 	})
 	stop()
-	stop = pump(t, messageEngine(t, st, nil))
-	time.Sleep(300 * time.Millisecond)
+	third := messageEngine(t, st, nil)
+	stop = pump(t, third)
+	send(t, third, st, engine.Tree("A"), engine.Tree("B"), `{"n":2}`, time.Time{})
+	testwait.Eventually(t, "the third engine delivers a later message to the key", func() bool {
+		return count(t, st, `select count(*) from handled where v = 'tree/B {"n":2}'`) == 1
+	})
 	stop()
 	if got := count(t, st, `select count(*) from handled where v = 'tree/B {"n":1}'`); got != 1 {
 		t.Fatalf("the message was handled %d times across three engines, want once", got)
@@ -98,8 +100,6 @@ func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 	}
 }
 
-// A message is delivered while another transaction holds the outbox table locked: the messages
-// table is apart from the outbox.
 func TestAnOutboxOutageDelaysNoMessage(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
@@ -121,7 +121,9 @@ func TestAnOutboxOutageDelaysNoMessage(t *testing.T) {
 }
 
 // A timer whose engine stopped before it fell due is delivered once by the next engine, and not
-// before it is due.
+// before it is due. That engine then delivers a later message to the same key and does not deliver
+// the timer again: a pump delivers a key's messages in order, so the later one comes after the
+// timer if it were still there.
 func TestADueTimerIsDeliveredOnceAcrossACrash(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null, at timestamptz not null default clock_timestamp())`)
@@ -133,18 +135,21 @@ func TestADueTimerIsDeliveredOnceAcrossACrash(t *testing.T) {
 	if got := count(t, st, `select count(*) from messages`); got != 1 {
 		t.Fatalf("the stopped engine left %d timers, want its one timer kept", got)
 	}
-	pump(t, messageEngine(t, st, nil))
+	second := messageEngine(t, st, nil)
+	pump(t, second)
 	testwait.Eventually(t, "the timer is delivered", func() bool { return count(t, st, `select count(*) from handled`) == 1 })
 	if got := count(t, st, `select count(*) from handled where at < $1`, due); got != 0 {
 		t.Fatal("the timer was delivered before it was due")
 	}
-	time.Sleep(300 * time.Millisecond)
-	if got := count(t, st, `select count(*) from handled`); got != 1 {
+	send(t, second, st, engine.Tree("A"), engine.Tree("B"), `{"n":2}`, time.Time{})
+	testwait.Eventually(t, "a later message to the key is delivered", func() bool {
+		return count(t, st, `select count(*) from handled where v = 'tree/B {"n":2}'`) == 1
+	})
+	if got := count(t, st, `select count(*) from handled where v = 'tree/B {}'`); got != 1 {
 		t.Fatalf("the timer was delivered %d times, want once", got)
 	}
 }
 
-// A delivery that fails counts an attempt and waits its backoff before it is delivered again.
 func TestAFailingMessageWaitsItsBackoff(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)
@@ -169,8 +174,6 @@ func TestAFailingMessageWaitsItsBackoff(t *testing.T) {
 	})
 }
 
-// Send refuses a payload over PayloadMax, a payload that is not JSON, a send from an engine with
-// no project and a send outside a task.
 func TestAPayloadOverItsBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create table handled (v text not null)`)

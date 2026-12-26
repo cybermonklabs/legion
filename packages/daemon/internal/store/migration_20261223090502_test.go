@@ -21,13 +21,6 @@ var retiredMergeRowsKept = []string{"notice pr-merged", "dispatch_message pr-mer
 
 const queuedKinds = `select kind || ' ' || coalesce(payload->>'kind', '') from outbox order by id`
 
-// This migration deletes each queued notice of kind pr-merged-into-base and each queued
-// stacked_carry_read row, which this release decodes no more, so no such row fails at every
-// attempt and holds its lane. It keeps every other row, and the columns and indexes the release
-// before reads and writes of a merge into another issue's branch and of a production check's
-// stacked wait, with the values they hold. The controls are the rows of the release before that
-// this release decodes, and the columns and indexes before the migration: a migration that deleted
-// too much, or dropped what the release before reads, fails on them.
 func TestTheRetiredMergeRowsLeaveTheOutbox(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -163,14 +156,6 @@ func TestTheCutoverReopensAmbiguousMergeReads(t *testing.T) {
 	}
 }
 
-// The migration's way back (migrations.WayBack) leaves
-// the schema the release before runs, since the migration changes none, and deletes the version
-// row: it runs twice with no error. A deleted row does not come back. The roll forward runs the
-// migration again, which deletes the retired rows the release before queued in the meantime.
-//
-// The faults it catches are a header whose way back is not its last paragraph, which runs the
-// header's prose as SQL; a way back that leaves the version row, so the roll forward deletes no row
-// the release before queued; and a way back that changes the schema.
 func TestTheRetiredMergeRowsWayBackRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	before := emptyStore(t)

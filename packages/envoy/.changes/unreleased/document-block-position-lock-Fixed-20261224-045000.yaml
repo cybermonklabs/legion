@@ -1,0 +1,5 @@
+kind: Fixed
+body: The document block position migration retries instead of queuing behind an active reader or writer.
+time: 2026-12-24T04:50:00Z
+custom:
+    Issue: INFRA-7106

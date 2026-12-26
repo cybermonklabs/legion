@@ -8,8 +8,11 @@ import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
+import { settledInRealTime } from "../test/settled-in-real-time";
 import { HOST_STOP_GRACE_MS } from "./host-stop";
 
 mock.module("@oh-my-pi/pi-coding-agent", () => ({
@@ -102,12 +105,6 @@ const PANE_SESSION = "ses_pane_stopping";
 const SUBAGENT_TRANSCRIPT = "/sessions/-x/2026-08-30T03-47-40-329Z_abc/Worker.jsonl";
 const STATE_DIR = temporaryDirectory("claim-session-state");
 
-function settled(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setImmediate(resolve);
-  return promise;
-}
-
 function pane(
   options: {
     readonly ready?: () => Response;
@@ -164,6 +161,21 @@ function pane(
   return { claim, context, claims, exits, exited: exited.promise, reached: reached.promise };
 }
 
+it("exposes only the issue and session ID as registration metadata", async () => {
+  const { claim, context } = pane();
+  jest.useFakeTimers();
+  try {
+    await claim.bootstrap(context);
+
+    const registered = claim.registered();
+    expect(Object.keys(registered ?? {}).sort()).toEqual(["issue", "sessionID"]);
+    expect(registered).toEqual({ issue: "LEGION-208", sessionID: PANE_SESSION });
+  } finally {
+    claim.stop();
+    jest.useRealTimers();
+  }
+});
+
 describe("a claim whose session's stop has begun", () => {
   it("is not made once the session's shutdown stopped the claim session, and exits nothing", async () => {
     const { claim, context, claims, exits } = pane();
@@ -173,7 +185,7 @@ describe("a claim whose session's stop has begun", () => {
       await claim.bootstrap(context);
       claim.stop();
       jest.advanceTimersByTime(1);
-      await settled();
+      await turn();
 
       expect(claims).toEqual([]);
       expect(exits).toEqual([]);
@@ -189,8 +201,8 @@ describe("a claim whose session's stop has begun", () => {
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
     try {
       await claim.bootstrap(context);
-      await reached;
-      await settled();
+      await settled("the pane's role claim to reach Envoy at the bound", reached);
+      await turn();
 
       expect(claims).toHaveLength(1);
       expect(exits).toEqual([]);
@@ -209,8 +221,8 @@ describe("a claim with no stop begun", () => {
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
     try {
       await claim.bootstrap(context);
-      await exited;
-      await settled();
+      await settled("the pane's exit", exited);
+      await turn();
 
       expect(claims).toHaveLength(1);
       expect(exits).toEqual([1]);
@@ -249,7 +261,7 @@ describe("a claim the daemon refuses while the host's stop runs", () => {
     try {
       await claim.bootstrap(context);
       stop.end();
-      await exited;
+      await settled("the pane's exit after the stop's DELETE", exited);
 
       expect(steps).toEqual(["release", "delete", "exit 1"]);
       expect(lines).toHaveBeenCalledTimes(1);
@@ -288,7 +300,7 @@ describe("a claim the daemon refuses while the host's stop runs", () => {
       await Promise.resolve();
       expect(steps).toEqual(["release"]);
       jest.advanceTimersByTime(1);
-      await exited;
+      await settledInRealTime("the pane's exit at the host stop's bound", exited);
 
       expect(steps).toEqual(["release", "exit 1"]);
     } finally {

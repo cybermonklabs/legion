@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -71,7 +71,7 @@ func newInteractionServer(t testing.TB, makeDocs func(*store.Store) docs.API, ad
 	return mux, database, deps, srv
 }
 
-func shutDownAtEnd(t *testing.T, service *docs.Service) {
+func shutDownAtEnd(t testing.TB, service *docs.Service) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	testcleanup.Add(t, func() {

@@ -52,7 +52,7 @@ interface FakeGithubRepo {
   readonly workflows?: readonly string[];
   readonly workflow_runs?: Record<
     string,
-    readonly { check_suite_id: number; event: string; id: number; name: string }[]
+    readonly { check_suite_id: number; event: string; id: number; path: string }[]
   >;
   readonly default_branch?: string;
   readonly commit_pulls?: Record<string, readonly number[]>;
@@ -102,18 +102,6 @@ export async function fakeGithubSnippetReads(): Promise<Record<string, Record<st
     snippets: Record<string, Record<string, number>>;
   };
   return answer.snippets;
-}
-
-export async function seedDeliveryReconcileGithub(): Promise<void> {
-  if (process.env.PLAYWRIGHT_BASE_URL) return;
-  await putFakeGithubRepos({
-    "acme/widgets": {
-      actions: "read",
-      contents: "read",
-      installation_id: 690,
-      pull_requests: "read",
-    },
-  });
 }
 
 export async function resetFakeGithub(): Promise<void> {

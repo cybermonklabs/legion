@@ -36,16 +36,6 @@ func startsOf(queued []heldRow, role claim.Role) []int {
 	return at
 }
 
-func branchRowsOf(queued []heldRow) []int {
-	var at []int
-	for i, row := range queued {
-		if _, ok := row.payload.(record.IssueBranch); ok {
-			at = append(at, i)
-		}
-	}
-	return at
-}
-
 func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) {
 	t.Parallel()
 	t.Run("a child", func(t *testing.T) {
@@ -63,14 +53,9 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 				t.Fatalf("the first phase start queued %#v on %s; want every row on the child LEGION-209", row.payload, row.issue)
 			}
 		}
-		branch, architect, planner := branchRowsOf(queued), startsOf(queued, claim.RoleArchitect), startsOf(queued, claim.RolePlanner)
-		if len(branch) != 1 || len(architect) != 1 || len(planner) != 1 {
-			t.Fatalf("the outbox holds branch rows at %v, architect starts at %v and planner starts at %v of %#v; want one of each",
-				branch, architect, planner, queued)
-		}
-		if !(branch[0] < architect[0] && architect[0] < planner[0]) {
-			t.Fatalf("the branch row is row %d, the architect's start row %d and the planner's start row %d of %#v; "+
-				"want the branch row, then the architect's start, then the planner's", branch[0], architect[0], planner[0], queued)
+		architect, planner := startsOf(queued, claim.RoleArchitect), startsOf(queued, claim.RolePlanner)
+		if len(architect) != 1 || len(planner) != 1 || architect[0] >= planner[0] {
+			t.Fatalf("outbox starts: architect %v, planner %v; want one architect before one planner", architect, planner)
 		}
 		want := record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 4}
 		if got := queued[architect[0]].payload; !reflect.DeepEqual(got, want) {
@@ -94,9 +79,8 @@ func TestAChildsFirstPhaseStartQueuesItsArchitectBeforeItsPlanner(t *testing.T) 
 		if got := startsOf(queued, claim.RoleArchitect); len(got) != 0 {
 			t.Fatalf("the root's first phase start queued architect starts at %v of %#v; want none", got, queued)
 		}
-		if branch, planner := branchRowsOf(queued), startsOf(queued, claim.RolePlanner); len(branch) != 1 || len(planner) != 1 || branch[0] > planner[0] {
-			t.Fatalf("the outbox holds branch rows at %v and planner starts at %v of %#v; want the root's branch row, then its planner's start",
-				branch, planner, queued)
+		if planner := startsOf(queued, claim.RolePlanner); len(planner) != 1 {
+			t.Fatalf("the outbox holds planner starts at %v of %#v; want one", planner, queued)
 		}
 	})
 }

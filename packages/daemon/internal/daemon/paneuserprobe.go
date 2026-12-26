@@ -22,7 +22,7 @@ type paneUserHost struct {
 	account    func(name string) (paneuser.Account, error)
 	sudo       func(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error)
 	inGroup    func(account paneuser.Account) error
-	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error)
+	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error)
 }
 
 func thisHost() paneUserHost {
@@ -34,11 +34,7 @@ type paneUserRead struct {
 	unproven *launchProbe
 }
 
-func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
-	legion, err := os.Executable()
-	if err != nil {
-		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", account.Name, err)
-	}
+func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error) {
 	paneUserEnv, err := paneUserHelperEnvironment(cfg, environ, account)
 	if err != nil {
 		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)

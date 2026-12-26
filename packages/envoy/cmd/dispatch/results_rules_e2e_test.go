@@ -128,7 +128,12 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	} else {
 		cieventstest.ActivateLongAgo(t, database.Pool)
 	}
-	listener := startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
+	var listener *rulesListener
+	if dispatchBinary == "" {
+		listener = startRulesListenerFrom(t, natsURL, listenerBinary, "results-rules")
+	} else {
+		listener = startRulesListenerOn(t, natsURL, listenerBinary, "results-rules", bus.Stream)
+	}
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)

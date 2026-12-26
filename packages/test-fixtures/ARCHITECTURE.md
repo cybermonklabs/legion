@@ -11,6 +11,7 @@ The rules they serve are in `docs/testing/`; this package has no `AGENTS.md`.
 - Scratch state: temporary directories, a test's own PostgreSQL database, environment restores, ports, sockets and the host programs a test runs.
 
 - Go commands: the runs of go that a test or test helper starts, with go's standard error reaching the test's output as go writes it, its standard output kept apart as the caller's data, and a failure that names the command and carries both streams; the asynchronous run also works under Node, for the Dispatch e2e harness that Playwright loads.
+  A synchronous run can be `quiet`, for a caller whose own standard error is part of what it answers: go's standard error then reaches only the run's answer and its failure, so a download that stalls shows nothing until go exits.
 
 - `sleep-rule/` contains the Biome plugin that detects real-clock sleeps in TypeScript tests and the per-package Bazel checks that run it.
 

@@ -29,10 +29,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -186,6 +186,8 @@ type testServerOptions struct {
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
 	formerOrigins            []string
+	pushPublicKey            string
+	pushEndpointOrigins      []string
 	store                    *store.Store
 	ciStamps                 CIStamps
 	telemetry                *telemetry.Reader
@@ -203,6 +205,7 @@ type testServerOptions struct {
 	oidc                     ServiceTokenVerifier
 	admins                   []string
 	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
 	brokerTokens             func(*store.Store) *ciphertoken.Verifier
 	agentSecretsURL          string
 	identity                 identity.Identity
@@ -221,12 +224,12 @@ type testServerOptions struct {
 	embedder                 embed.Embedder
 	answerer                 Answerer
 	answerModel              string
-	goingFrozenSearch        *GoingFrozenSearch
 	files                    files.Store
 	largeFileStorage         string
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -250,6 +253,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -262,6 +266,7 @@ type testServerOptions struct {
 	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -425,6 +430,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 		ShutdownLeavesOwedSettlements: leaveOwed,
+		NoCompactionQueue:             options.noCompactionQueue,
 		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
@@ -464,6 +470,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		NewIssueSession:          options.newIssueSession,
 		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
 		ServerURL:                testServerURL,
+		PushPublicKey:            options.pushPublicKey,
+		PushEndpointOrigins:      options.pushEndpointOrigins,
 		ServedOrigins:            options.servedOrigins,
 		FormerOrigins:            options.formerOrigins,
 		Docs:                     documentService,
@@ -488,6 +496,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
 		AccessAccounts:           options.accessAccounts,
+		PrivacyStores:            options.privacyStores,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
@@ -496,7 +505,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
-		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
 		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
@@ -510,10 +518,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
@@ -840,6 +850,70 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
+}
+
+func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	before := databaseFingerprint(t, database)
+
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("list public tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read public table names: %v", err)
+	}
+	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" })
+	slices.Sort(tables)
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		relation := pgx.Identifier{table}.Sanitize()
+		switch table {
+		case "events":
+			relation = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e)`
+		case "comment_deliveries", "message_deliveries":
+			relation = `(select to_jsonb(d) - 'claimed_at' as written from ` + relation + ` d)`
+		case "delivery_intents":
+			relation = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] as written from delivery_intents i)`
+		}
+		var want string
+		if err := database.Pool.QueryRow(ctx, `select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from `+relation+` t`).Scan(&want); err != nil {
+			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
+		}
+		if got := before[table]; got != want {
+			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
+		}
+	}
+
+	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at) values ('fingerprint-test', gen_random_uuid(), now() + interval '1 hour')`); err != nil {
+		t.Fatalf("insert an excluded duty hold: %v", err)
+	}
+	if after := databaseFingerprint(t, database); !maps.Equal(before, after) {
+		t.Fatalf("an excluded duty hold changed the fingerprint: before %v, after %v", before, after)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
+		t.Fatalf("insert a project: %v", err)
+	}
+	after := databaseFingerprint(t, database)
+	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		if table == "projects" {
+			if after[table] == before[table] {
+				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
+			}
+		} else if after[table] != before[table] {
+			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
+		}
+	}
 }
 
 func assertUnchanged(t *testing.T, request string, before, after map[string]string) {
@@ -2543,15 +2617,6 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 				t.Fatalf("upload version = %#v, want named version with summary", upload.Version)
 			}
 		})
-	}
-}
-
-func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 

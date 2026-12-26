@@ -184,9 +184,6 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
-var sessionsSeenStatement = `select listed.id from unnest($1::text[]) as listed (id) where ` +
-	access.SessionClause("listed.id", "$2")
-
 const agentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
 	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +
 	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
@@ -235,7 +232,7 @@ func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewe
 		}
 		return seen, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, sessionsSeenStatement, ids, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}

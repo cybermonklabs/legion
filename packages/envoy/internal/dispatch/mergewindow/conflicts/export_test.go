@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 func SetGitVolumeStat(h http.Handler, statfs func(string, *syscall.Statfs_t) error) {

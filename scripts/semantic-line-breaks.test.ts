@@ -71,15 +71,23 @@ test("the end of a list item closes a fence the item left open, so later text is
   expect(exitCode).toBe(1);
 });
 
+test("R1 skips sentences in a table row but reports the same sentences in a paragraph", async () => {
+  const sentences = "The command ran. The timer stopped.";
+  const table = await markdownFile(`| Step | Result |\n| --- | --- |\n| Run | ${sentences} |\n`);
+  const paragraph = await markdownFile(`${sentences}\n`);
+  const result = run([paragraph, table]);
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toBe("");
+  expect(result.stdout).toBe(`${paragraph}:1: R1: ${sentences}\n`);
+});
+
 test("--write reads a table written without leading pipes as a table, which it does not re-lay out", async () => {
   const text =
     "Parts, in order:\n\nPart | Content\n--- | ---\n`Summary` | The change in the reader's terms\n`Problem` | What goes wrong. For whom\n";
   const result = await written(text);
   expect(result.text).toBe(text);
-  expect(result.stderr).toBe(
-    `${result.path}: refusing to write: line 6 would fail R1: \`Problem\` | What goes wrong. For whom\n`
-  );
-  expect(result.exitCode).toBe(2);
+  expect(result.stderr).toBe("");
+  expect(result.exitCode).toBe(0);
 });
 
 test("--write does not join a paragraph's last line into the header row of a table below it", async () => {

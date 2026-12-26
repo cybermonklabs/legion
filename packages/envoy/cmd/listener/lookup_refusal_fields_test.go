@@ -183,6 +183,7 @@ func TestARoleLookupWithNoLiveHolderSaysWhetherTheRolesProjectAnswers(t *testing
 		{name: "the role, its project's answering record not decoding", role: handoffRoleToken, entry: true, unreadable: true},
 		{name: "the role on an edge listener, its project answering", role: handoffRoleToken, entry: true, answering: true, edge: true},
 		{name: "a role that is no Legion role's token, the project answering", role: "reviewer", entry: true, answering: true},
+		{name: "a project controller's token, its project answering", role: "legion-infra-controller", entry: true, answering: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

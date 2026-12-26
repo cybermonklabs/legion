@@ -270,7 +270,7 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 	}
 }
 
-func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
+func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEvent) error {
 	last := frames[len(frames)-1]
 	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
@@ -305,7 +305,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFra
 				return err
 			}
 		}
-		frames[i].Event, err = encodeLiveEvent(event)
+		frames[i].wire.Event, err = encodeLiveEvent(event)
 		if err != nil {
 			return err
 		}
@@ -524,10 +524,20 @@ func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	}
 }
 
-func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) LiveEventFrame {
-	frame := liveEventFrame(sub, event)
-	frame.epoch, frame.position, frame.createdAt = epoch, event.Event.ID, event.Event.CreatedAt
-	return frame
+type queuedLiveEvent struct {
+	wire      LiveEventFrame
+	epoch     <-chan struct{}
+	position  int64
+	createdAt time.Time
+}
+
+func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) queuedLiveEvent {
+	return queuedLiveEvent{
+		wire:      liveEventFrame(sub, event),
+		epoch:     epoch,
+		position:  event.Event.ID,
+		createdAt: event.Event.CreatedAt,
+	}
 }
 
 func encodeLiveEvent(event model.Event) ([]byte, error) {

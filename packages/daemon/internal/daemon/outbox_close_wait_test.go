@@ -126,16 +126,6 @@ func waitingIssue(t *testing.T, since time.Time, wait record.StoredWait) record.
 		CloseWaitSince: &since, CloseWait: stored}
 }
 
-// it read and the count of deletes that read gave, so a write after the document was deleted and
-// restored is taken at the raised count. It renders the wait the issue's row holds when the row
-// runs, not the one it held when the row was queued, so a row that stands while the wait changes
-// writes the newest wait. A person's edit between the read and the write is refused with the token
-// that stands, and the row writes once more over it at the same count, replacing the edit and
-// logging that it did. A delete and a restore between the read and the write are refused with
-// DOCUMENT_DELETED_SINCE_READ, and the row reads the token and the count again and writes once
-// more at the raised count; an outage on that read fails the run. No write replaces the document
-// unguarded. A permanent refusal and a closed issue's ISSUE_CLOSED finish the row, each logged,
-// and an outage fails it, so the row runs again.
 func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
