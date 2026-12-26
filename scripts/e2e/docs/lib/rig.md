@@ -23,12 +23,12 @@ Each item below names a function, then what it does.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
   A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
-  Each Docker wait makes a private `rig_docker_reason_file` and clears it before each poll.
-  The wait expects one result from every bounded Docker call, including a successful call or an ordinary nonzero exit.
-  An incomplete result, an invalid result, or a read or write failure stops the wait, even if a later call succeeds.
-  The wait uses a separate pipe to receive write failures.
-  A successfully read empty file with no write failure still permits a retry.
-  The wait removes its file before it returns or reports failure.
+  Each Docker wait keeps a private journal.
+  Before a bounded call starts, it registers an identifier that belongs to its poll.
+  The wait closes registration before it checks the results.
+  The wait accepts success or retries only if each registered call has exactly one valid, complete result and there are no other results.
+  A poll with no registered calls and no results can still retry.
+  The wait removes its journal before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
 - `start_process NAME CMD…`

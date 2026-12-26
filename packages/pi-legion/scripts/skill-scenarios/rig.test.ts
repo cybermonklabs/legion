@@ -731,14 +731,13 @@ exec sleep 600`,
       expect({
         ready,
         code: result.code,
-        stoppedAtOneCall:
-          result.stderr.includes("after 1 polls") && result.stderr.includes("status 137"),
+        deadline: /\bdeadline\b/.test(result.stderr) && /\b137\b/.test(result.stderr),
         namesTheBound: result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
         seen,
       }).toEqual({
         ready: true,
         code: 1,
-        stoppedAtOneCall: true,
+        deadline: true,
         namesTheBound: true,
         seen: [call],
       });
@@ -759,7 +758,8 @@ until_true 10 "batch query" ready`
     expect(seen).toEqual(["docker exec fixture-pg pg_isready"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("SKILL_SCENARIOS_DOCKER_TIMEOUT");
-    expect(result.stderr).toContain("after 1 polls");
+    expect(result.stderr).toMatch(/\bdeadline\b/);
+    expect(result.stderr).toMatch(/\b137\b/);
   });
 });
 

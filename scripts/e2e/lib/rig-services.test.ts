@@ -79,14 +79,13 @@ esac`);
     // loaded host's process start room.
     const ran = run(dir, rigScript(dir, `rig_backend=docker\n${untilTrue}\n${start}`, "5"));
     const failed = ran.lines.filter((line) => line.startsWith("fail:")).join("\n");
-    // until_true's refusal counts its polls: one, not one per rig_service_wait's worth of them. The
-    // run ending on its own (code 1) is the bound: without it the silent call holds the run until
-    // SPAWN_LIMIT_MS kills it (code null), however slow the host is at the answered calls before.
+    const readinessCalls = ran.lines.filter((line) => line.startsWith(`docker ${silentCall} `));
     expect({
       code: ran.code,
-      polls: Number(/after (\d+) polls/.exec(failed)?.[1]),
+      calls: readinessCalls.length,
+      deadline: /\bdeadline\b/.test(failed) && /\b137\b/.test(failed),
       namesIt: namesCallAndBound(failed, `docker ${silentCall}`, "5"),
-    }).toEqual({ code: 1, polls: 1, namesIt: true });
+    }).toEqual({ code: 1, calls: 1, deadline: true, namesIt: true });
   });
 }
 

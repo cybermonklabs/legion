@@ -17,6 +17,18 @@ docker_call_signal() {
   fi
 }
 
+docker_call_register() {
+  local fd registered=0
+  exec {fd}<"$rig_docker_registration_file" || return 1
+  # Append to the opened inode, not a pathname the wait can seal by renaming it.
+  # If the poll is still open after the append, its reader cannot miss this registration.
+  if printf '%s\n' "$1" >>"/dev/fd/$fd" && [ "$rig_docker_registration_file" -ef "/dev/fd/$fd" ]; then
+    registered=1
+  fi
+  exec {fd}<&-
+  ((registered))
+}
+
 docker_call() {
   local seconds=$1 deadline_message=$2 control input pid status=0 before sig saved received='' signals=0 record
   local call identity
@@ -27,6 +39,15 @@ docker_call() {
   if [ "$call" = docker ] && [ "$#" -gt 1 ]; then call=$call/$2; fi
   docker_call_sequence=$((${docker_call_sequence:-0} + 1))
   identity=adapter.$BASHPID.$docker_call_sequence
+  if [ -n "${rig_docker_registration_file:-}" ]; then
+    identity=$rig_docker_poll_id.$BASHPID.$docker_call_sequence
+    if ! docker_call_register "$identity"; then
+      if ! read -t 0 -u "$rig_docker_registration_error_fd"; then
+        printf '\n' >&"$rig_docker_registration_error_fd"
+      fi
+      return "$docker_call_status"
+    fi
+  fi
   if ! docker_call_require_python; then
     docker_call_how=launch docker_call_status=127
     docker_call_publish "$identity" "$seconds" "$call"
@@ -37,7 +58,6 @@ docker_call() {
     docker_call_publish "$identity" "$seconds" "$call"
     return "$docker_call_status"
   fi
-  identity=${control##*/}
   if ! { exec {input}<&0; } 2>/dev/null && ! exec {input}</dev/null; then
     rmdir -- "$control"
     docker_call_how=launch docker_call_status=125
@@ -65,7 +85,7 @@ docker_call() {
   done
   docker_call_status=$status
   if docker_call_read_wire "$control/result" record &&
-    docker_call_decode "${record%$'\n'}" "$identity" "$status"; then
+    docker_call_decode "${record%$'\n'}" "${control##*/}" "$status"; then
     :
   else
     if (( status >= 128 )); then
@@ -147,43 +167,56 @@ docker_call_publish() {
   [[ $bound_name =~ $token ]] || bound_name=-
   if ! printf 'v1 %s %s %s %s %s %s %s %s\n' "$identity" "$docker_call_how" "$docker_call_output" \
     "$docker_call_status" "$rig_docker_complete" "$seconds" "$call" "$bound_name" >>"$rig_docker_reason_file"; then
-    if [ -n "${rig_docker_reason_error_fd:-}" ] && ! read -t 0 -u "$rig_docker_reason_error_fd"; then
-      printf '\n' >&"$rig_docker_reason_error_fd"
-    fi
     docker_call_unreported
     if ((status != 0)); then docker_call_status=$status; fi
   fi
 }
 
 docker_call_poll_failure() {
-  local file=$1 journal line record bound call bound_name docker_call_id docker_call_how docker_call_output docker_call_status rig_docker_complete
+  local file=$1 registration=$2 scope=$3 journal starts line id record bound call bound_name
+  local docker_call_id docker_call_how docker_call_output docker_call_status rig_docker_complete
+  local identity_grammar='^[a-zA-Z0-9.-]{1,64}$'
   local grammar='^(v1 [a-zA-Z0-9.-]{1,64} [a-z]+ [a-z:,]+ [0-9]{1,3} (yes|no)) ([0-9.eE+-]{1,24}) ([a-zA-Z0-9_/.-]{1,64}) ([a-zA-Z0-9_/.-]{1,64})$'
-  local -A seen=()
-  if read -t 0 -u "$2" || [ ! -r "$file" ]; then
-    until_true_stop="could not record the Docker call result"
+  local -A pending=()
+  if read -t 0 -u "$rig_docker_registration_error_fd"; then
+    until_true_stop="could not register a Docker call"
     return 0
   fi
-  if ! docker_call_read_wire "$file" journal; then
-    until_true_stop="could not read the Docker call result"
+  if ! docker_call_read_wire "$registration" starts || ! docker_call_read_wire "$file" journal; then
+    until_true_stop="could not read the Docker call registrations or results"
     return 0
   fi
-  [ -n "$journal" ] || return 1
-  while IFS= read -r line; do
-    if [[ ! $line =~ $grammar ]]; then
-      until_true_stop="could not read the Docker call result"
-      return 0
-    fi
-    record=${BASH_REMATCH[1]} bound=${BASH_REMATCH[3]} call=${BASH_REMATCH[4]} bound_name=${BASH_REMATCH[5]}
-    if ! docker_call_decode "$record" '' '' || [[ ${seen[$docker_call_id]:-} ]]; then
-      until_true_stop="could not read the Docker call result"
-      return 0
-    fi
-    seen[$docker_call_id]=1
-    if [ "$rig_docker_complete" != yes ]; then
-      until_true_stop="${call//\// }: $docker_call_how (output $docker_call_output, status $docker_call_status, bound $bound s)"
-      if [ "$bound_name" != - ]; then until_true_stop+=" ($bound_name)"; fi
-      return 0
-    fi
-  done <<<"${journal%$'\n'}"
+  if [ -n "$starts" ]; then
+    while IFS= read -r id; do
+      if [[ ! $id =~ $identity_grammar || $id != "$scope".* || ${pending[$id]+present} ]]; then
+        until_true_stop="invalid Docker call registration"
+        return 0
+      fi
+      pending[$id]=1
+    done <<<"${starts%$'\n'}"
+  fi
+  if [ -n "$journal" ]; then
+    while IFS= read -r line; do
+      if [[ ! $line =~ $grammar ]]; then
+        until_true_stop="could not read the Docker call result"
+        return 0
+      fi
+      record=${BASH_REMATCH[1]} bound=${BASH_REMATCH[3]} call=${BASH_REMATCH[4]} bound_name=${BASH_REMATCH[5]}
+      if ! docker_call_decode "$record" '' '' || [[ ! ${pending[$docker_call_id]+present} ]]; then
+        until_true_stop="invalid or unmatched Docker call result"
+        return 0
+      fi
+      unset "pending[$docker_call_id]"
+      if [ "$rig_docker_complete" != yes ]; then
+        until_true_stop="${call//\// }: $docker_call_how (output $docker_call_output, status $docker_call_status, bound $bound s)"
+        if [ "$bound_name" != - ]; then until_true_stop+=" ($bound_name)"; fi
+        return 0
+      fi
+    done <<<"${journal%$'\n'}"
+  fi
+  if [[ ${pending[*]-} ]]; then
+    until_true_stop="a registered Docker call has no result"
+    return 0
+  fi
   return 1
 }

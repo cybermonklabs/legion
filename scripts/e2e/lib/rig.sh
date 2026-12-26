@@ -50,24 +50,25 @@ pinned_bun() {
 # A Docker failure inside a command substitution cannot set until_true_stop in this shell.
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS last=0 succeeded=0
-  local reason_dir=${rig_docker_reason_dir:-} rig_docker_reason_file= rig_docker_reason_error_fd=
+  local reason_dir=${rig_docker_reason_dir:-} wait_dir= abort_note=
+  local rig_docker_reason_file= rig_docker_registration_file= rig_docker_poll_id= rig_docker_registration_error_fd=
   if [ -z "$reason_dir" ] && [ "${rig_backend:-}" = docker ]; then
     reason_dir=${work:-${TMPDIR:-/tmp}}
   fi
   shift 2
   until_true_stop=
   if [ -n "$reason_dir" ]; then
-    # A failed write must reach this shell without the journal's filesystem.
-    # Hold both pipe ends so an empty pipe does not report readiness through EOF.
-    if ! exec {rig_docker_reason_error_fd}<> <(:); then
-      fail "could not open a Docker write failure channel before waiting for $what"
+    # A failed registration must reach this shell even if the callback ignores its status.
+    if ! exec {rig_docker_registration_error_fd}<> <(:); then
+      fail "could not open a Docker registration failure channel before waiting for $what"
       return 1
     fi
-    rig_docker_reason_file=$(mktemp "$reason_dir/rig-docker-wait.XXXXXXXX") || {
-      exec {rig_docker_reason_error_fd}>&-
-      fail "could not create a Docker reason file before waiting for $what"
+    wait_dir=$(mktemp -d "$reason_dir/rig-docker-wait.XXXXXXXX") || {
+      exec {rig_docker_registration_error_fd}>&-
+      fail "could not create a Docker journal before waiting for $what"
       return 1
     }
+    rig_docker_reason_file=$wait_dir/results
   fi
   if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
@@ -75,23 +76,29 @@ until_true() {
     if ((SECONDS - began >= limit)); then
       last=1
     elif [ -s "$evidence/pane-endpoint-violation.txt" ]; then
-      if [ -n "$rig_docker_reason_file" ]; then
-        exec {rig_docker_reason_error_fd}>&-
-        rm -f -- "$rig_docker_reason_file"
-      fi
-      fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
-      return 1
+      abort_note="ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+      break
     fi
     polls=$((polls + 1))
-    if [ -n "$rig_docker_reason_file" ] && ! : >"$rig_docker_reason_file"; then
-      until_true_stop="could not clear the Docker call results"
-      break
+    if [ -n "$wait_dir" ]; then
+      rig_docker_poll_id=p.${wait_dir##*.}.$polls
+      rig_docker_registration_file=$wait_dir/register.$polls
+      if ! { : >"$rig_docker_registration_file" && : >"$rig_docker_reason_file"; }; then
+        until_true_stop="could not open the Docker poll journal"
+        break
+      fi
     fi
     if "$@" >/dev/null 2>&1; then succeeded=1; fi
-    if [ -n "$rig_docker_reason_file" ] &&
-      docker_call_poll_failure "$rig_docker_reason_file" "$rig_docker_reason_error_fd"; then
-      succeeded=0
-      break
+    if [ -n "$wait_dir" ]; then
+      if ! mv -T -- "$rig_docker_registration_file" "$wait_dir/registered"; then
+        until_true_stop="could not close the Docker call registrations"
+        succeeded=0
+        break
+      fi
+      if docker_call_poll_failure "$rig_docker_reason_file" "$wait_dir/registered" "$rig_docker_poll_id"; then
+        succeeded=0
+        break
+      fi
     fi
     if ((succeeded)); then break; fi
     if [ -n "$until_true_stop" ] || ((last)); then break; fi
@@ -101,9 +108,13 @@ until_true() {
     fi
     sleep 0.5
   done
-  if [ -n "$rig_docker_reason_file" ]; then
-    exec {rig_docker_reason_error_fd}>&-
-    rm -f -- "$rig_docker_reason_file"
+  if [ -n "$wait_dir" ]; then
+    exec {rig_docker_registration_error_fd}>&-
+    rm -rf -- "$wait_dir"
+  fi
+  if [ -n "$abort_note" ]; then
+    fail "$abort_note"
+    return 1
   fi
   if ((succeeded)); then return 0; fi
   if [ -n "$until_true_stop" ]; then

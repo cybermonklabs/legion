@@ -268,16 +268,16 @@ sample() {
     return 1
   fi
   if [ "${mode}" = 'write error' ]; then
-    chmod a-w "$rig_docker_reason_file" "$rig_docker_reason_dir" || exit 2
-    if [ -w "$rig_docker_reason_file" ] || [ -w "$rig_docker_reason_dir" ]; then
-      chmod u+w "$rig_docker_reason_file" "$rig_docker_reason_dir"
+    chmod a-w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}" || exit 2
+    if [ -w "$rig_docker_reason_file" ] || [ -w "\${rig_docker_reason_file%/*}" ]; then
+      chmod u+w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}"
       exit 2
     fi
   fi
   answer=$(call_client) || status=$?
   printf 'client %s %s\\n' "$status" "$answer" >>"$LOG"
   if [ "${mode}" = 'write error' ]; then
-    chmod u+w "$rig_docker_reason_file" "$rig_docker_reason_dir" || exit 2
+    chmod u+w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}" || exit 2
     answer=$(cat -- "$rig_docker_reason_file") || exit 2
     [ -z "$answer" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
     printf 'failed write left an empty journal\\n' >>"$LOG"
@@ -329,6 +329,126 @@ until_true 25 "result fixture" sample`
     },
     { mode: "empty", code: 0, events: ["poll", "empty input read", "poll", "empty input read"] },
   ]);
+});
+
+for (const [mode, change, status, invocations] of [
+  ["intact", "", 0, ["docker ps"]],
+  ["missing", ': >"$rig_docker_reason_file"', 1, ["docker ps"]],
+  [
+    "missing before a second success",
+    `: >"$rig_docker_reason_file"
+  answer=$(docker_call 8 '' docker inspect) || exit 2
+  [ "$answer" = payload ] || exit 2
+  printf 'second client delivered payload\\n' >>"$LOG"`,
+    1,
+    ["docker ps", "docker inspect"],
+  ],
+  [
+    "replacement",
+    `printf '%s\\n' "\${record/$id/$id.extra}" >"$rig_docker_reason_file"`,
+    1,
+    ["docker ps"],
+  ],
+  [
+    "extra",
+    `printf '%s\\n' "\${record/$id/$id.extra}" >>"$rig_docker_reason_file"`,
+    1,
+    ["docker ps"],
+  ],
+  ["duplicate", `printf '%s\\n' "$record" >>"$rig_docker_reason_file"`, 1, ["docker ps"]],
+] as const) {
+  test(`a masked callback with ${mode} journal records must match its registered calls`, () => {
+    const ran = run(
+      scene("printf payload"),
+      `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { exit 1; }
+sample() {
+  local answer record version id rest
+  printf 'poll\\n' >>"$LOG"
+  answer=$(docker_call 8 '' docker ps) || exit 2
+  [ "$answer" = payload ] || exit 2
+  IFS= read -r record <"$rig_docker_reason_file" || exit 2
+  read -r version id rest <<<"$record" || exit 2
+  printf 'first client %s\\n' "$rest" >>"$LOG"
+  ${change}
+  printf 'callback success\\n' >>"$LOG"
+  return 0
+}
+until_true 30 "result fixture" sample`
+    );
+    const seen: readonly string[] = ran.lines.filter((line) => line.startsWith("docker "));
+    expect({
+      code: ran.code,
+      invocations: seen,
+      first: ran.lines.filter((line) => line.startsWith("first client ")),
+      second: ran.lines.includes("second client delivered payload"),
+      polls: ran.lines.filter((line) => line === "poll" || line === "callback success"),
+    }).toEqual({
+      code: status,
+      invocations,
+      first: ["first client exit complete 0 yes 8 docker/ps -"],
+      second: invocations.length === 2,
+      polls: ["poll", "callback success"],
+    });
+  });
+}
+
+test("a call whose registration cannot be written does not launch", () => {
+  const ran = run(
+    scene("printf payload"),
+    `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { exit 1; }
+sample() {
+  local status=0
+  if [ -n "\${rig_docker_registration_file:-}" ]; then
+    chmod a-w "$rig_docker_registration_file" || exit 2
+    [ ! -w "$rig_docker_registration_file" ] || exit 2
+  fi
+  docker_call 8 '' docker ps || status=$?
+  if [ -n "\${rig_docker_registration_file:-}" ]; then
+    chmod u+w "$rig_docker_registration_file" || exit 2
+  fi
+  printf 'result %s %s %s\\n' "$status" "$docker_call_how" "$rig_docker_complete" >>"$LOG"
+  return 0
+}
+until_true 25 "result fixture" sample`
+  );
+  expect({ code: ran.code, events: ran.lines }).toEqual({
+    code: 1,
+    events: ["result 125 unknown no"],
+  });
+});
+
+test("a call cannot launch after its poll has closed", () => {
+  const ran = run(
+    scene("printf payload"),
+    `${untilTrue}
+work=$STATE evidence=$STATE rig_backend=docker timeout_hook=
+note() { :; }
+fail() { return 1; }
+sample() {
+  (
+    status=0
+    while [ ! -e "$STATE/release" ]; do sleep 0.02; done
+    docker_call 8 '' docker ps || status=$?
+    printf 'late result %s %s %s\\n' "$status" "$docker_call_how" "$rig_docker_complete" >>"$LOG"
+  ) &
+  late_pid=$!
+}
+status=0
+until_true 25 "result fixture" sample || status=$?
+printf 'wait result %s\\n' "$status" >>"$LOG"
+: >"$STATE/release"
+wait "$late_pid"`
+  );
+  expect({ code: ran.code, events: ran.lines }).toEqual({
+    code: 0,
+    events: ["wait result 0", "late result 125 unknown no"],
+  });
 });
 
 for (const [name, holdOwn, startOther, otherClient, otherCalls] of [

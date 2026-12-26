@@ -241,32 +241,53 @@ test("counter_db ends at its bound when the daemon stops answering", () => {
   });
 });
 
-test("the park wait stops when its journal cannot be written", () => {
-  const dir = scene(`if [ "$1" != exec ]; then exit 2; fi
+for (const [fault, injection, publisherStatus] of [
+  [
+    "read-only journal",
+    `chmod a-w "$PARK_JOURNAL" "\${PARK_JOURNAL%/*}" || exit 2
+  if [ -w "$PARK_JOURNAL" ] || [ -w "\${PARK_JOURNAL%/*}" ]; then exit 2; fi`,
+    143,
+  ],
+  [
+    "publisher killed by SIGXFSZ",
+    `set -- $(ps -o ppid= -p "$LEGION_CALL_OWNER")
+  prlimit --pid "$1" --fsize=0:unlimited || exit 2`,
+    153,
+  ],
+] as const) {
+  test(`the park wait does not retry after a ${fault}`, () => {
+    const dir = scene(`if [ "$1" != exec ]; then exit 2; fi
 printf 'park query %s\\n' "$(printf '%s' "$*" | tr '\\n' ' ')" >>"$LOG"
 if [ ! -e "$STATE/park-queried" ]; then
   touch "$STATE/park-queried"
-  chmod a-w "$PARK_JOURNAL" "\${PARK_JOURNAL%/*}" || exit 2
-  if [ -w "$PARK_JOURNAL" ] || [ -w "\${PARK_JOURNAL%/*}" ]; then exit 2; fi
+  ${injection}
   printf 'park client printed 1 before TERM\\n' >>"$LOG"
   echo 1
   kill -TERM "$$"
 fi
 echo 1`);
-  const ran = run(
-    dir,
-    singleNodeScript(
+    const ran = run(
       dir,
-      `${untilTrue}
-${["counter_db", "counter_park_queued"].map(singleNodeFunctions).join("\n")}
+      singleNodeScript(
+        dir,
+        `${untilTrue}
+${singleNodeFunctions("counter_db").replace("counter_db()", "park_counter_db()")}
+${singleNodeFunctions("counter_park_queued")}
 unset -f sleep
 issue=TEST-1 timeout_hook= rig_docker_reason_dir=$STATE/journal
 mkdir "$rig_docker_reason_dir" || exit 2
+counter_db() {
+  local answer status=0
+  answer=$(park_counter_db "$@") || status=$?
+  printf 'park publisher %s %s\\n' "$status" "$answer" >>"$LOG"
+  printf '%s' "$answer"
+  return "$status"
+}
 poll_park() {
   local status=0 journal
   PARK_JOURNAL=$rig_docker_reason_file counter_park_queued "$@" || status=$?
   if [ ! -e "$STATE/journal-restored" ]; then
-    chmod u+w "$rig_docker_reason_file" "$rig_docker_reason_dir" || exit 2
+    chmod u+w "$rig_docker_reason_file" "\${rig_docker_reason_file%/*}" || exit 2
     journal=$(command cat -- "$rig_docker_reason_file") || exit 2
     [ -z "$journal" ] && [ ! -s "$rig_docker_reason_file" ] || exit 2
     touch "$STATE/journal-restored"
@@ -275,18 +296,20 @@ poll_park() {
   return "$status"
 }
 until_true 300 "park" poll_park 2000-01-01`,
-      "8"
-    )
-  );
-  const queries = ran.lines.filter((line) => line.startsWith("park query "));
-  expect(queries[0]).toContain("single_node_outbox_audit");
-  expect(queries[0]).toContain("row->>'issue' = 'TEST-1'");
-  expect(queries[0]).toContain("'end_session', 'suspend'");
-  expect(queries[0]).toContain("at >= '2000-01-01'");
-  expect(ran.lines).toContain("park client printed 1 before TERM");
-  expect(ran.lines).toContain("park poll 1, journal readable and empty");
-  expect({ code: ran.code, queries: queries.length }).toEqual({ code: 1, queries: 1 });
-});
+        "8"
+      )
+    );
+    const queries = ran.lines.filter((line) => line.startsWith("park query "));
+    expect(queries[0]).toContain("single_node_outbox_audit");
+    expect(queries[0]).toContain("row->>'issue' = 'TEST-1'");
+    expect(queries[0]).toContain("'end_session', 'suspend'");
+    expect(queries[0]).toContain("at >= '2000-01-01'");
+    expect(ran.lines).toContain("park client printed 1 before TERM");
+    expect(ran.lines).toContain(`park publisher ${publisherStatus} 1`);
+    expect(ran.lines).toContain("park poll 1, journal readable and empty");
+    expect({ code: ran.code, queries: queries.length }).toEqual({ code: 1, queries: 1 });
+  });
+}
 
 for (const mode of ["terminal", "signalled", "ready after retry", "later wait"] as const) {
   test(`the park query's outer wait handles ${mode}`, () => {
@@ -339,12 +362,9 @@ ${wait}
       const failures = mode === "later wait" ? beforeLater : ran.lines;
       expect(namesCallAndBound(failures.join("\n"), "docker exec", dockerWait)).toBe(true);
       if (mode === "signalled") expect(failures).toContain("park client ready");
-      expect(failures.some((line) => line.includes("after 1 polls"))).toBe(true);
-      expect(
-        failures.some((line) =>
-          line.includes(mode === "signalled" ? "exec: signal" : "exec: deadline")
-        )
-      ).toBe(true);
+      const terminal = failures.join("\n");
+      expect(terminal).toMatch(mode === "signalled" ? /\bsignal\b/ : /\bdeadline\b/);
+      expect(terminal).toMatch(/\b137\b/);
       if (mode === "later wait") {
         expect(afterLater.filter((line) => line === "false-poll").length).toBeGreaterThan(1);
         expect(afterLater.at(-1)).toContain("unrelated wait");
