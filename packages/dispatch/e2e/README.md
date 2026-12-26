@@ -2303,13 +2303,13 @@ stubbed layer's own origin (e2e/stub/static-server.ts). The harness is the pool'
 `globalSetup` starts (e2e/harness-pool.ts).
 It is declared for a run that holds a stubbed row and for no other (e2e/stub/selection.ts
 says which runs those are and why the question has to be asked at all).
-`reuseExistingServer: false`, deliberately, and it is the one thing that makes the fixed
-port safe. The port has to be fixed because Playwright polls a URL before the command it
-starts exists; reusing whatever answers it would let a second checkout on one machine
-replay this one's rows against that one's `web/dist`, silently, since the probe only asks
-for a document every build serves. Refusing instead makes the collision a message:
-Playwright says the port is in use and names it, and `DISPATCH_E2E_STUB_PORT` moves this
-run off it.
+The static server binds port 0 and prints the address the operating system gave it.
+Playwright waits for that line (`wait: { stdout }`) and hands its named group,
+`DISPATCH_E2E_STUB_PORT`, to every worker, so no run polls a URL before the command it
+started exists and no run can reuse another checkout's server: two checkouts, two Bazel
+targets or two local runs on one machine each get a port of their own. That is why neither
+`reuseExistingServer` nor a reserved port is needed, and why a target that runs stubbed
+rows alone starts no loopback port keeper.
 
 `cwd`:
 Playwright runs a `webServer` command in the config's own directory, and every

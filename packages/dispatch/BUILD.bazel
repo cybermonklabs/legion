@@ -554,7 +554,6 @@ filegroup(
     name = "e2e_group_inputs",
     srcs = [
         "bunfig.toml",
-        "e2e/dispatch-browser-ports.py",
         "e2e/package.json",
         "e2e/tsconfig.json",
         "package.json",
@@ -779,6 +778,7 @@ filegroup(
 )
 
 _REAL_BROWSER_DATA = [
+    "e2e/dispatch-browser-ports.py",
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
