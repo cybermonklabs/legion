@@ -24,6 +24,20 @@ files and turns go list's output into the comma-separated -coverpkg argument wit
 An explicit coverpkg selects packages such as the standard-library walks above. Alternatively,
 modules emits the go list mapping of every non-standard dependency to its module. The same
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
+
+Two more attributes, each empty by default, change what the binary counts. std_coverpkg adds
+standard-library packages to the -coverpkg that modules derives; the modules file still names
+only non-standard packages. overlay_tool names a tool, built for the platform that runs the
+action, which the runner runs in the package's directory of its tree before go test -c, as
+`<tool> <GOROOT> <file>`, with the SDK's directory as GOROOT: it writes at <file> the JSON that go
+test -c then reads by -overlay, and beside it a private SDK at goroot/. The runner sets GOROOT
+to that SDK so the cover subprocess, which opens source paths without applying -overlay, sees
+real replacement and added files. A repository file the JSON names is among the srcs.
+
+A target that sets neither passes the runner its ten arguments and holds no tool beside the SDK's
+go; the two arguments more and the tool come only with a target that sets one. The runner is a
+tool of every target's action, so any change to it, its handling of these two attributes too,
+makes Bazel build each target's binary again, the dispatch API's among them.
 """
 
 def _resources(_os, _inputs_size):
@@ -36,6 +50,8 @@ def _go_coverage_test_binary_impl(ctx):
     modules = ctx.outputs.modules
     if bool(ctx.attr.coverpkg) == bool(modules):
         fail("%s: supply either coverpkg or a modules output, not both" % ctx.label)
+    if ctx.attr.std_coverpkg and not modules:
+        fail("%s: std_coverpkg adds to the packages modules lists; name standard-library packages in coverpkg instead" % ctx.label)
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
     sdk = toolchain.sdk
     for src in ctx.files.srcs:
@@ -57,12 +73,21 @@ def _go_coverage_test_binary_impl(ctx):
     sources.set_param_file_format("multiline")
     sources.use_param_file("%s", use_always = True)
     sources.add_all(ctx.files.srcs, map_each = _source_pair)
+    arguments, tools = [args, sources], [sdk.go]
+    tool = ctx.attr.overlay_tool
+    if ctx.attr.std_coverpkg or tool:
+        extended = ctx.actions.args()
+        extended.add(",".join(ctx.attr.std_coverpkg))
+        extended.add(ctx.executable.overlay_tool.path if tool else "")
+        arguments = arguments + [extended]
+        if tool:
+            tools = tools + [tool[DefaultInfo].files_to_run]
     ctx.actions.run(
         executable = ctx.executable._runner,
         outputs = [binary, modules] if modules else [binary],
         inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
-        tools = [sdk.go],
-        arguments = [args, sources],
+        tools = tools,
+        arguments = arguments,
         env = {
             "CGO_ENABLED": "0",
             "GOARCH": toolchain.default_goarch,
@@ -80,7 +105,9 @@ go_coverage_test_binary = rule(
         "covermode": attr.string(default = "atomic", values = ["atomic", "count"], doc = "The Go coverage counter mode."),
         "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
-        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
+        "overlay_tool": attr.label(executable = True, cfg = "exec", doc = "A tool the action runs as `<tool> <GOROOT> <file>` before go test -c: it writes go's overlay JSON at <file> and a private SDK at <directory of file>/goroot, which the action selects as GOROOT."),
+        "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl), //:go_work and each file overlay_tool's overlay adds."),
+        "std_coverpkg": attr.string_list(doc = "Standard-library packages the binary also counts, added to the -coverpkg that modules derives."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
         "_runner": attr.label(default = Label("//bazel/go/internal/actionrunner"), executable = True, cfg = "exec"),
     },

@@ -1,0 +1,39 @@
+kind: Changed
+body: |-
+  `pmdoc`'s counted tests now measure standard-library statements and the Go builtins' work
+  instead of using CPU time for the `a_b&` render and the refusal of a mebibyte of quotes.
+  The render is checked at 2 KiB, 32 KiB and 512 KiB; the refusal retains its `ErrSchema`
+  checks at 64 KiB and 1 MiB and its bound of 48 times the work for 16 times the input.
+  Runtime counts belong only to the goroutine that runs the operation. They include the
+  bytes searched or compared for order, SHA-256 block bytes, the bytes `copy` and `append`
+  move, the bytes equality inspects, the bytes `clear` zeroes, map steps and hashed key
+  bytes, and the bytes `len([]rune(s))` scans. A leaf also fails if its operation starts
+  a goroutine. The live check requires one counted start for one `go` statement.
+  Standard-library statements are counted across the process during the operation.
+  Coverage follows the full standard-library import closure, including callable packages
+  imported only for constants or interfaces. A selected-build source inventory refuses
+  declarations-only exclusions that acquire executable input. Architecture-specific packages
+  are checked only when selected; every selected package with Go bodies must hold coverage.
+  For the nine selected non-syscall native compute families, the counted build derives
+  the selected architecture's native entry declarations from `go list` and installs
+  process-wide invocation and in-flight guards inside the statement reader. Any unaccounted
+  entry execution refuses the measured window by entry name; missing guard metadata fails closed.
+  An empty coverage block contributes one unit for each execution rather than disappearing.
+  Generic map hashes count their key bytes once, while fast string hashes retain
+  their direct byte counts.
+  The runtime's own allocation, growth and profiling copies and zeroing remain bounded
+  by allocated bytes instead. This includes only the fresh allocation in
+  `bytes.growSlice`; its subsequent copy and all explicit or reused-capacity clears
+  stay counted. The statement reader adds no allocation or work to its own window.
+  Each growth leaf bounds every count with its existing growth limit. A comparison
+  fails when the busiest raw coverage count at the smaller size, multiplied by the
+  square of the input growth, reaches 2^32. The build refuses missing or changed
+  runtime rune-counting, goroutine-start, map-hash adapter, equality and coverage hooks
+  instead of silently returning zero counts.
+  The many-marks case runs in its own small Bazel part so other counted rows cannot
+  consume its parallel-slot wait. The API's four independent counted-walk rows run
+  concurrently under the existing limits, with successful child exit and complete
+  coverage profiles still required.
+time: 2026-12-23T02:00:00Z
+custom:
+    Issue: INFRA-8087

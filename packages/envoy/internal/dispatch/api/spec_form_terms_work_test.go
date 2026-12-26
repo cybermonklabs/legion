@@ -123,7 +123,6 @@ func termListWalks() []termListWalk {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 	t.Parallel()
 	var binary string
@@ -132,6 +131,7 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 	}
 	for _, row := range termListWalks() {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			sizes := []int{row.n, 4 * row.n}
 			found := []int{row.walk(t, sizes[0])(), row.walk(t, sizes[1])()}
 			if found[0] == 0 || found[1] == 0 {
@@ -180,7 +180,6 @@ func readTwoDocumentList(t *testing.T, db *store.Store, roots []string, root str
 	return len(approved.definitions)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms(t *testing.T) {
 	t.Parallel()
 	sizes := []int{250, 4 * 250}

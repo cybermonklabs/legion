@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "genbytealg",
+    srcs = [
+        "bytes.go",
+        "coverage.go",
+        "genbytealg.go",
+        "goroot.go",
+        "inventory.go",
+        "native.go",
+        "runtime.go",
+        "sha256.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "genbytealg_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "bytes_test.go",
+        "coverage_test.go",
+        "genbytealg_test.go",
+        "goroot_test.go",
+        "inventory_test.go",
+        "native_test.go",
+    ],
+    embed = [":genbytealg"],
+    tools = ["go"],  # keep
+)
