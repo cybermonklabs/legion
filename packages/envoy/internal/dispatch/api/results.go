@@ -215,7 +215,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -328,11 +328,11 @@ func prepareFreshResult(ctx context.Context, q queryer, check resolvedCheck, inp
 	return refuseCheckProvedByCI(ctx, q, check, input.Commit)
 }
 
-func prepareCarryResult(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite, commitRepo *string) (*string, error) {
+func (s *server) prepareCarryResult(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite, commitRepo *string) (*string, error) {
 	if input.CarriedFrom == nil {
 		return commitRepo, nil
 	}
-	return prepareResultCarry(ctx, q, check, input)
+	return s.prepareResultCarry(ctx, q, check, input)
 }
 
 func (s *server) resultCheckRepository(ctx context.Context, q queryer, checkIssue string) *string {
@@ -547,7 +547,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := prepareFreshResult(ctx, tx, current, input); err != nil {
 		return recordedCheckResult{}, err
 	}
-	resolved.commitRepo, err = prepareCarryResult(ctx, tx, current, &input, resolved.commitRepo)
+	resolved.commitRepo, err = s.prepareCarryResult(ctx, tx, current, &input, resolved.commitRepo)
 	if err != nil {
 		return recordedCheckResult{}, err
 	}

@@ -1171,7 +1171,7 @@ var _ = capabilityMatrixStates{
 		"dispatch_result/carry-with-a-screenshot-of-no-image"}},
 	"api.carryCheckResultInput.resultWrite": {cases: []string{"dispatch_result/carry-with-no-reason", "dispatch_result/carry-with-a-multiline-reason",
 		"dispatch_result/carry-from-the-same-commit", "dispatch_result/carry-from-an-invalid-commit"}},
-	"api.prepareResultCarry": {cases: []string{"dispatch_result/carry-a-pinned-ci-check", "dispatch_result/carry-a-pinned-production-check",
+	"api.server.prepareResultCarry": {cases: []string{"dispatch_result/carry-a-pinned-ci-check", "dispatch_result/carry-a-pinned-production-check",
 		"dispatch_result/carry-a-pinned-graph-check", "dispatch_result/carry-with-no-standing-source-pass", "dispatch_result/carry-from-a-different-pull-request"}},
 	"POST /api/v2/issues/{key}/result-carries refs.VersionTexts.BlockText": {noFixture: "it reads the pinned, newest and last-changed versions " +
 		"of the check's document, whose rows resolveCheckPin bounds by the newest stored version; this server numbers versions consecutively " +

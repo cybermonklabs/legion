@@ -172,7 +172,7 @@ func (s *server) judgeResultCarry(ctx context.Context, q queryer, caller ruleCal
 	if err != nil {
 		return nil, err
 	}
-	if _, err := prepareResultCarry(ctx, q, check, &input); err != nil {
+	if _, err := s.prepareResultCarry(ctx, q, check, &input); err != nil {
 		return nil, err
 	}
 	if err := refuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {

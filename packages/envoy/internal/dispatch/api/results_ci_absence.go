@@ -42,7 +42,7 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 }
 
 func (s *server) resultCISubject(ctx context.Context, q queryer, check resolvedCheck, sha string) (checkStateSubject, error) {
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
 		return checkStateSubject{}, err
 	}

@@ -432,7 +432,6 @@ func init() {
 		(*server).writeHandlerError,
 		(*server).writeAuthenticationError,
 		(*server).writeEnvoyError,
-		(*server).writeSessionGroupError,
 		(*server).writeUploadDocumentError,
 		(*server).writeTextRefusal,
 		(*server).writeBrokerLookupError,

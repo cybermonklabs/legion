@@ -826,7 +826,7 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeResultRecord", Form: atCallForm, Ordinal: 3}: {"api.server.refuseUnknownCommit",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseMissingNegativeControl", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
-	{Function: "api.server.judgeResultCarry", Form: atCallForm, Ordinal: 1}: {"api.prepareResultCarry",
+	{Function: "api.server.judgeResultCarry", Form: atCallForm, Ordinal: 1}: {"api.server.prepareResultCarry",
 		"docs.Service.Text", "docs.Service.TextWithBlocks", "pmdoc.ParseRendering",
 		"api.issuesOpenForResult", "api.server.recordResultUnderOwnerLocks",
 		"api.refuseResultOnClosedIssue", "api.server.refuseResultScreenshots", "api.insertCheckResult"},
@@ -895,7 +895,7 @@ var atCallReasons = map[string]string{
 		"whether the plan refuses the move",
 	"api.refuseCheckProvedByCI": "the call rechecks CI eligibility and supersession under its owner locks; an unpinned check no approved " +
 		"Verification holds supplies its live ci_check only at the call, and a legacy or custom CI reader's absence decision precedes the recheck",
-	"api.prepareResultCarry": "the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes " +
+	"api.server.prepareResultCarry": "the ci_check and subject of an unpinned check that no approved Verification version holds are live attributes " +
 		"read through the document service only at the call, and decide whether a CI or live-system check may be carried",
 	"api.refuseResultOnClosedIssue": "a carry whose live check attributes the judge cannot read reaches its closed-issue check after " +
 		"prepareResultCarry, which only the call decides for that unpinned check",

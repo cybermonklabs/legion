@@ -17,7 +17,7 @@ var routeStops = map[string]map[string]RouteStop{
 	}),
 	"POST /api/v2/issues": issueCreateStops,
 	"POST /api/v2/issues/{key}/results": {
-		"api.prepareCarryResult": {Kind: Holds, Reason: "recordIssueResultV2 builds resultWrite from checkResultInput with no CarriedFrom, " +
+		"api.server.prepareCarryResult": {Kind: Holds, Reason: "recordIssueResultV2 builds resultWrite from checkResultInput with no CarriedFrom, " +
 			"which that body type does not declare; prepareCarryResult returns the existing linked repository without reading or refusing " +
 			"where CarriedFrom is nil, so only the separate result-carries route reaches its carry rules"},
 	},
