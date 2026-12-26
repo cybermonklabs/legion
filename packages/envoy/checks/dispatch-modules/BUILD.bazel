@@ -18,7 +18,7 @@ with_tools_test(
     data = [
         "//:dispatch_architecture",
         "//packages/envoy:go.mod",
-        "//packages/envoy:go_tree",
+        "//packages/envoy:go_import_tree",
         "//packages/envoy/cmd/dispatch-modules",
         "//packages/envoy/cmd/dispatch-modules:all_files",
         "//packages/envoy/internal/dispatch/tables:all_files",

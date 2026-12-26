@@ -159,8 +159,27 @@ func TestRecordedSingleJobInventory(t *testing.T) {
 
 func TestCurrentSingleJobInventory(t *testing.T) {
 	text := readNativeFixtureFile(t, "../../../../../..", ".github/workflows/ci.yaml")
-	if problems := singleJobInventoryProblems(t, text, RequiredChecks); len(problems) != 0 {
-		t.Fatalf("current ci.yaml and RequiredChecks disagree:\n%s", strings.Join(problems, "\n"))
+	for _, row := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"unmodified", text, nil},
+		{"another wait", text + "      - wait: another-setup\n", []string{
+			`ci: step "wait another-setup" has no RequiredChecks entry`,
+		}},
+		{"changed wait target", strings.Replace(text, "- wait: free-disk", "- wait: another-setup", 1), []string{
+			`ci: step "wait another-setup" has no RequiredChecks entry`,
+			`ci: RequiredChecks entry setup names absent step "wait free-disk"`,
+		}},
+		{"empty step", text + "      - {}\n", []string{
+			`ci: step "run " has no RequiredChecks entry`,
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if problems := singleJobInventoryProblems(t, row.text, RequiredChecks); !slices.Equal(problems, row.want) {
+				t.Fatalf("inventory problems %q, want %q", problems, row.want)
+			}
+		})
 	}
 }
 
@@ -270,6 +289,45 @@ func TestNativeSingleJobCIRequiresCompleteEvidence(t *testing.T) {
 					t.Fatal(err)
 				}
 				return
+			}
+			if v := NativeVerdict(n); v.Green != row.green {
+				t.Fatalf("green=%v, want %v: %v", v.Green, row.green, v.Reasons)
+			}
+			if c := CompareGroup(n, RunnerEvidence{Verdict: "green"}); c.Agree != row.green {
+				t.Fatalf("agreement=%v, want %v: %+v", c.Agree, row.green, c)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name, step, reported, label, conclusion string
+		loadError, green                        bool
+	}{
+		{"unnamed wait passed", "      - wait: free-disk\n", "Wait for free-disk", "wait free-disk", "success", false, true},
+		{"unnamed wait failed", "      - wait: free-disk\n", "Wait for free-disk", "wait free-disk", "failure", false, false},
+		{"unnamed wait unfinished", "      - wait: free-disk\n", "Wait for free-disk", "wait free-disk", "", false, false},
+		{"named wait passed", "      - name: Wait for disk space\n        wait: free-disk\n", "Wait for disk space", "Wait for disk space", "success", false, true},
+		{"named wait mismatched", "      - name: Wait for disk space\n        wait: free-disk\n", "Unrelated step", "Wait for disk space", "success", true, false},
+		{"named wait prefix mismatched", "      - name: wait free-disk\n        wait: free-disk\n", "Unrelated step", "wait free-disk", "success", true, false},
+		{"named run prefix mismatched", "      - name: run setup\n        run: echo ready\n", "Unrelated step", "run setup", "success", true, false},
+		{"named action prefix mismatched", "      - name: uses setup\n        uses: ./setup\n", "Unrelated step", "uses setup", "success", true, false},
+		{"unsupported unnamed step", "      - unsupported: setup\n", "Unrelated step", "run ", "success", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeNativeFixtureFile(t, dir, "ci.yaml", strings.Replace(workflow, "      - name: Build and test\n", row.step+"      - name: Build and test\n", 1))
+			wait := `{ "name": "` + row.reported + `", "status": "completed", "conclusion": "` + row.conclusion + `" },` + "\n"
+			writeNativeFixtureFile(t, dir, "jobs.json", strings.Replace(jobs, `{ "name": "Build and test",`, wait+`      { "name": "Build and test",`, 1))
+			writeNativeFixtureFile(t, dir, "run.json", run)
+			writeNativeFixtureFile(t, dir, "bazel-bep/bep.json", complete)
+			n, err := LoadNative(dir)
+			if (err != nil) != row.loadError {
+				t.Fatalf("LoadNative error = %v, want error %v", err, row.loadError)
+			}
+			if row.loadError {
+				return
+			}
+			if step, ok := n.Jobs[0].step(row.label); !ok || step.Conclusion != row.conclusion {
+				t.Fatalf("wait step = %+v, found %v; want conclusion %q", step, ok, row.conclusion)
 			}
 			if v := NativeVerdict(n); v.Green != row.green {
 				t.Fatalf("green=%v, want %v: %v", v.Green, row.green, v.Reasons)
