@@ -1,3 +1,16 @@
+// The invariant of this module: **the loop keeps only what it can keep current.** A pass carries
+// the issues whose change moment moved past its cursor, so anything derived from a fact the
+// cursor cannot observe changing must be read inside the answer's snapshot, never stored.
+//
+// The example that makes it concrete: a prerequisite link is added and removed without ever
+// touching its issue, so a bounded cursor would never carry that change and a stored `blocked`
+// column would freeze — with nothing failing, and no figure saying so. It is read, not stored,
+// for that reason (store.go's counts, notmerged.go, shouldmove.go).
+//
+// This belongs beside the code rather than in the module's architecture note because a note of
+// this repository holds front matter only: `TestEveryNoteHoldsOnlyItsFrontMatter` reports
+// "a note has front matter only" for any note with a body.
+//
 // Package activityoverview answers the Overview: for a set of issues at a cut, how many there
 // are, how many are open, done, closed otherwise or of no known state, and what each of those
 // figures may claim. The rules are the Activity app's, which this package replaces: a source that
