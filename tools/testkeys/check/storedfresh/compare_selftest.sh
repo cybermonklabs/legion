@@ -330,10 +330,15 @@ expect "a parsed file under a dot-directory of the root" FAIL "['.gen']" "$W"
 # with its files. These four worlds hold both shapes, and a fifth shows the test-variant
 # dependants.
 external_only() { # the xonly directory: only external test files, at both commits
+	# go list -test names three things for such a directory: the package itself with no file, its
+	# external test package with the test files, and `<path>.test`, the main it generates, whose
+	# one file is a generated file of the build cache. The judge expects the second alone.
 	local c
 	for c in "$C1" "$C2"; do
 		printf '%s/xonly\tpackages/envoy/xonly\t\t\t\n' "$PKG" >>"$W/meta/$c.$SLUG.plain.deps"
 		printf '%s/xonly_test [%s/xonly.test]\tpackages/envoy/xonly\t\tx_test.go|\t\n' "$PKG" "$PKG" \
+			>>"$W/meta/$c.$SLUG.plain.deps"
+		printf '%s/xonly.test\tpackages/envoy/xonly\t\t/work/gocache/00/0f-d|\t\n' "$PKG" \
 			>>"$W/meta/$c.$SLUG.plain.deps"
 	done
 }

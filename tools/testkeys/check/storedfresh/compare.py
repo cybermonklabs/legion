@@ -528,8 +528,13 @@ for index, commit in enumerate(COMMITS):
             # parse or type-check: a directory whose only Go files are external test files lists
             # its own import path with no files at all, and the package a run analyses is the
             # external test one, `<path>_test [<path>.test]`, which the list names with its files.
-            # A directory with both kinds lists both, and both are expected.
-            own = {plain(p) for p, v in pkgs.items() if not v[0].startswith("/") and v[2]}
+            # A directory with both kinds lists both, and both are expected. `<path>.test`, the
+            # main package go generates, is left out as it is left out of the changed set: its one
+            # file is a generated file of the build cache, not of the repository, and its plain
+            # name is the package under test's, so keeping it would expect that package even where
+            # the directory holds no file of it.
+            own = {plain(p) for p, v in pkgs.items()
+                   if not v[0].startswith("/") and v[2] and not p.endswith(".test")}
             lower_plain = {plain(p) for p in changed}
             upper_plain = {plain(p) for p in upper}
             analysed = set(kept_trace[0])
