@@ -66,7 +66,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Under a `HOME` of the test's own it refuses the real home's config as untrusted, or finds no version, and exits 1 before the program runs;
   behind a stand-in of the same name first on `PATH` it falls back to the stand-in, which runs the shim again, and mise stops with "shim fallback recursion detected".
   `hostTool` takes what `mise which` names for a shim, or the program the shim would fall back to, and skips the directory a stand-in lives in when it is given one.
-  So every gate and every PATH a test builds from it holds real programs (`hostToolsBin` links them into a directory of the test's own), and on a host without mise it runs no mise at all.
+  On a host without mise, `hostTool` does not run mise.
+  Use `hostToolsBin` from `@legion/test-fixtures/host-tools-bin` to link the resolved programs into a directory for the test's `PATH`.
   `hostTool` sees through a link to mise alone: a `python3` first on `PATH` that is a wrapper script, not a link to mise, it returns unchanged (`programAt`), and a wrapper that finds its program through the caller's `HOME` fails under the child's.
   A test that runs a rig's children under a `HOME` of its own, where they start tools by name, gives them `callerMiseEnvironment(stateDir)` (`@legion/test-fixtures/mise-environment`), which makes their mise state directory and fills it with the caller's trust records, so a shim they reach finds the caller's installs, configuration and trust records, and applies none of that configuration's `[env]` over the variables the test gives them (`MISE_NO_ENV=1`).
 

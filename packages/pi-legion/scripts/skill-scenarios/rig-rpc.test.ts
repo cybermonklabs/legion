@@ -1,9 +1,9 @@
-import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
+import { hostToolsBin } from "@legion/test-fixtures/host-tools-bin";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { bunBinLine, natsWithToken, useRigShell } from "./rig-test-fixtures";
@@ -140,11 +140,7 @@ interface FakeOmpPlan {
 
 let fakeOmpRelease: FakeRelease | undefined;
 
-const paneTools = temporaryDirectory("rig-pane-tools");
-const paneJq = hostTool("jq");
-beforeAll(() => {
-  if (paneJq !== null) symlinkSync(paneJq, path.join(paneTools, "jq"));
-});
+const paneTools = hostToolsBin("rig-pane-tools", { jq: hostTool("jq") });
 
 function rpcRun(
   name: string,

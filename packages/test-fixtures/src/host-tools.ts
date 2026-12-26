@@ -2,8 +2,6 @@ import { beforeEach, describe as bunDescribe, test as bunTest } from "bun:test";
 import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
-export { hostToolsBin } from "./host-tools-bin";
-
 export function hostTool(name: string, outside?: string): string | null {
   if (name.includes(sep)) {
     const path = resolve(name);
