@@ -414,7 +414,8 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ```
 
 `DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
-exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`
+exist yet, makes either provider place `fsync-stall.so` in it, a copy of the library
+`DISPATCH_E2E_PG_STALL_LIBRARY` names, else `e2e/fsync-stall.c` built with `cc`,
 and start the server with that library preloaded: while `stalled` exists in the
 directory, every `fsync` and `fdatasync` of the server waits, as on a disk that
 has stopped answering. The harness makes the directory readable by every user
@@ -521,7 +522,15 @@ The dashboard targets take `//packages/dispatch:e2e_chromium_netlink.so`, built 
 Their `dispatch_e2e_chromium_netlink` tool sets `DISPATCH_E2E_CHROMIUM_NETLINK` to the artifact's
 absolute runfiles path and `DISPATCH_E2E_CHROMIUM_NETLINK_OWNED=0`.
 The browser helper checks that this borrowed library is readable, compiles nothing and leaves it
-intact at teardown. The dashboard targets still declare `cc` to compile `e2e/fsync-stall.c` at runtime.
+intact at teardown.
+
+The dashboard targets compile nothing at runtime: their `dispatch_e2e_fsync_stall` tool sets
+`DISPATCH_E2E_PG_STALL_LIBRARY` to `//packages/dispatch:e2e_fsync_stall.so`, built from
+`e2e/fsync-stall.c` the same way.
+Each dashboard shard starts from a copy of `//packages/dispatch:empty_postgres_template`
+(`DISPATCH_E2E_PG_TEMPLATE`), a cluster that a Bazel action makes with the `vector` extension and no
+Dispatch table, so no shard runs `initdb` and Dispatch A still migrates an empty database at its boot.
+`e2e/build-postgres-template.sh` makes it, and the layout shards' migrated cluster too.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 

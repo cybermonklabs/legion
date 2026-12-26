@@ -1,5 +1,13 @@
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -9,6 +17,8 @@ import { sql } from "./psql";
 const execFileAsync = promisify(execFile);
 
 export const diskStallVariable = "DISPATCH_E2E_PG_STALL_DIR";
+
+const builtLibraryVariable = "DISPATCH_E2E_PG_STALL_LIBRARY";
 
 const library = "fsync-stall.so";
 const source = fileURLToPath(new URL("./fsync-stall.c", import.meta.url));
@@ -37,7 +47,7 @@ export function stallEnvironment(dir: string) {
   return { LD_PRELOAD: join(dir, library), PG_STALL_FILE: join(dir, "stalled") };
 }
 
-export async function buildStallLibrary(dir: string): Promise<void> {
+export async function placeStallLibrary(dir: string): Promise<void> {
   const others = existsSync(dir)
     ? readdirSync(dir).filter((name) => name !== library && name !== "stalled")
     : [];
@@ -52,16 +62,28 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   mkdirSync(dir, { recursive: true });
   chmodSync(dir, 0o755);
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
-  const built = join(dir, library);
+  const placed = join(dir, library);
+  const built = process.env[builtLibraryVariable];
   try {
-    await execFileAsync(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
+    if (built) copyFileSync(built, placed);
+    else {
+      await execFileAsync(process.env.CC || "cc", [
+        "-shared",
+        "-fPIC",
+        "-O2",
+        "-o",
+        placed,
+        source,
+      ]);
+    }
   } catch (error) {
+    const how = built ? `copying ${built} (${builtLibraryVariable})` : `building ${source} with cc`;
     throw new Error(
-      `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and building ${source} ` +
-        `into ${built} with cc failed: ${error instanceof Error ? error.message : String(error)}`
+      `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and ${how} ` +
+        `into ${placed} failed: ${error instanceof Error ? error.message : String(error)}`
     );
   }
-  chmodSync(built, 0o755);
+  chmodSync(placed, 0o755);
 }
 
 const probeStatus = "fsync-stall-probe.rc";

@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { previousPgDigestVariable, previousPgKeyVariable } from "./cross-build-channel";
-import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
+import { diskStallDir, placeStallLibrary, stallEnvironment } from "./disk-stall";
 import { reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
 import {
   announceWait,
@@ -467,17 +467,17 @@ async function startRestoredCluster(
 interface Stall {
   readonly dir: string;
   readonly environment: Readonly<Record<string, string>>;
-  built(): Promise<void>;
+  placed(): Promise<void>;
 }
 
 function stallOf(env: NodeJS.ProcessEnv): Stall | undefined {
   const dir = diskStallDir(env);
   if (dir === undefined) return undefined;
-  let build: Promise<void> | undefined;
+  let placing: Promise<void> | undefined;
   return {
-    built: () => {
-      build ??= buildStallLibrary(dir);
-      return build;
+    placed: () => {
+      placing ??= placeStallLibrary(dir);
+      return placing;
     },
     dir,
     environment: stallEnvironment(dir),
@@ -527,7 +527,6 @@ function binariesProvider(
       ["-D", data, "-U", "postgres", "--auth=trust", "--no-sync", "-E", "UTF8"],
       { env: { ...process.env, TZ: "UTC" } }
     );
-    await stall?.built();
     await startCluster(
       bin,
       data,
@@ -568,6 +567,7 @@ function binariesProvider(
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
+        await stall?.placed();
         if (previousArchive) {
           await restorePreviousPostgres(bin, data, previousArchive, signal);
           return startRestoredCluster(bin, data, stackDir, env, server, signal);
@@ -638,7 +638,7 @@ function imageProvider(
       stackOf(signal, async (): Promise<StackDatabase> => {
         const what = `stack ${index}'s Postgres`;
         const started = await serverSettings(env);
-        await stall?.built();
+        await stall?.placed();
         const container = `dispatch-e2e-pg-${run}-${index}`;
         const socketDirectory = join(dir, `pg-${index}`);
         const url = socketUrl("postgres:dispatch", databaseName, socketDirectory);

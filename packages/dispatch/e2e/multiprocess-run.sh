@@ -23,6 +23,7 @@ shard_pattern='^--shard=[1-9][0-9]*/[1-9][0-9]*$'
 case "${1:-}" in
   dashboard)
     [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
+    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the empty PostgreSQL cluster}"
     export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
     export DISPATCH_E2E_DASHBOARD_SHARD=1
     exec bun run e2e:multiprocess:run -- \

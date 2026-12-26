@@ -98,6 +98,9 @@ TOOLS = {
         files = {"DISPATCH_E2E_CHROMIUM_NETLINK": "//packages/dispatch:e2e_chromium_netlink.so"},
         env = {"DISPATCH_E2E_CHROMIUM_NETLINK_OWNED": "0"},
     ),
+    "dispatch_e2e_fsync_stall": struct(
+        files = {"DISPATCH_E2E_PG_STALL_LIBRARY": "//packages/dispatch:e2e_fsync_stall.so"},
+    ),
     "dispatch_script_shells": struct(files = {
         "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
         "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
