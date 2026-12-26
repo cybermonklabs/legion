@@ -123,7 +123,7 @@ const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
   "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
 };
 
-function demandingTrees(node: unknown, name: string, demanded: Set<string>): unknown {
+function demandingTrees(node: unknown, name: string, demanded: string[]): unknown {
   if (node === null || typeof node !== "object") return node;
   if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
   const copied: Record<string, unknown> = {};
@@ -142,7 +142,7 @@ function demandingTrees(node: unknown, name: string, demanded: Set<string>): unk
     if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
     const trees = one ? `${field}_tree` : `${field}_trees`;
     const pair = `${name}.${field}`;
-    demanded.add(pair);
+    demanded.push(pair);
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     const holdsText = {
       properties: {
@@ -178,7 +178,7 @@ function demandingTrees(node: unknown, name: string, demanded: Set<string>): unk
 const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 const demandsByContract = contracts.map((contract) => {
-  const pairs = new Set<string>();
+  const pairs: string[] = [];
   const demanded = demandingTrees(contract.document, "", pairs);
   withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
   ajv.addSchema({ $id: contract.id, ...contract.document });
@@ -841,7 +841,7 @@ describe("every committed recording answers the display tree of every stored tex
   }
 
   test("every condition on a demand names a pair the contract declares", () => {
-    const pairs = new Set(demandsByContract.flatMap(({ pairs }) => [...pairs]));
+    const pairs = new Set(demandsByContract.flatMap(({ pairs }) => pairs));
     expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
   });
 
