@@ -341,6 +341,9 @@ func (r *mergeWaitReadableLive) aPushMovesTheHead() {
 
 	r.publishChecks(r.stuckNumber, mergeWaitSecondHead, "unit")
 	r.submitReview(r.stuck, record.ReviewApprove, mergeWaitSecondHead)
+	if err := r.reviewers[r.stuck].sh.conn.Close(); err != nil {
+		t.Fatalf("close the reviewer shim before GitHub answers the new head: %v", err)
+	}
 	r.note("drove CI's settlement of the new head, one run of unit, and the reviewer's APPROVE of %s", mergeWaitShort(mergeWaitSecondHead))
 	testwait.Eventually(t, "the daemon's read of the new head, which GitHub answers nothing for", func() bool {
 		return r.github.refusals(r.stuckNumber) > 0
@@ -404,6 +407,16 @@ func (r *mergeWaitReadableLive) theNegativeControl() {
 func (r *mergeWaitReadableLive) theWaitEnds() {
 	t := r.t
 	before := r.mergeWaitOf(r.stuck)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
+		GrantID: r.reviewerGrant(r.stuck), Commit: before.WaitsOn, Summary: "Reviewed the approved head",
+		Report: `{"summary":"Reviewed the approved head"}`,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the reviewer's handoff = %d %s, want 200", status, body)
+	}
+	if got := r.issue(r.stuck); got.Phase != phase.Reviewing {
+		t.Fatalf("%s is in %s after the handoff, want reviewing while GitHub reports a draft", r.stuck, got.Phase)
+	}
 	r.github.answers(r.stuckNumber, true, "behind")
 	r.publishBasePush()
 	r.note("drove one more push onto %s, GitHub now answering %s %q, a state record.MergeState.Mergeable holds true of",

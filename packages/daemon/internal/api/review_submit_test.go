@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -251,6 +252,279 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 		got[0].Session != reviewer.session || got[0].Head != headSHA || got[0].Entry != roleEntry(t, h, "LEGION-208", claim.RoleReviewer) {
 		t.Fatalf("the daemon recorded %+v, want review %d of the reviewer's claim %s and session %s at %s and its entry", got, answer.ReviewID,
 			reviewer.token, reviewer.session, headSHA)
+	}
+}
+
+func TestAReviewerCanHandOffAfterApprovingItsTasksCleanPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name             string
+		taskAttestations bool
+		want             record.TaskState
+	}{
+		{name: "legacy task", want: record.TaskDone},
+		{name: "task with attestations", taskAttestations: true, want: record.TaskPassed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, engine, _ := newReviewHarness(t)
+			reviewer, run := reviewFinalStep(t, h, test.taskAttestations)
+			applyEntryFact(t, h, engine, "read-clean-merge-state", intake.PullRequestMergeability{
+				Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
+			})
+
+			approveFinalStep(t, h, reviewer)
+			assertFinalReviewStillRunning(t, h, run)
+			handoff := completeFinalReview(t, h, reviewer)
+			assertFinalReviewFinished(t, h, run, handoff, test.want)
+		})
+	}
+}
+
+func TestAnApprovedReviewWaitsForTheCurrentDraftFlag(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer, run := reviewFinalStep(t, h, true)
+	at := time.Now().UTC()
+	clean := intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: at,
+	}
+	applyEntryFact(t, h, engine, "read-clean-merge-state", clean)
+	approveFinalStep(t, h, reviewer)
+	draft := intake.PullRequestDraft{Repo: "acme/widgets", Number: 42, HeadSHA: headSHA,
+		Draft: true, UpdatedAt: at.Add(time.Second)}
+	applyEntryFact(t, h, engine, "converted-to-draft", draft)
+	if pr := reviewPullRequestRecord(t, h); !pr.Draft || pr.MergeState != record.MergeStateClean {
+		t.Fatalf("the pull request holds draft=%t and cached state %q, want draft with the earlier clean read", pr.Draft, pr.MergeState)
+	}
+
+	handoff := completeFinalReview(t, h, reviewer)
+	assertFinalReviewStillRunning(t, h, run)
+	clean.ReadAt = at.Add(2 * time.Second)
+	applyEntryFact(t, h, engine, "clean-read-while-draft", clean)
+	assertFinalReviewStillRunning(t, h, run)
+
+	draft.Draft, draft.UpdatedAt = false, at.Add(3*time.Second)
+	applyEntryFact(t, h, engine, "ready-for-review", draft)
+	if pr := reviewPullRequestRecord(t, h); pr.Draft {
+		t.Fatal("the pull request is still draft after ready_for_review")
+	}
+	assertFinalReviewFinished(t, h, run, handoff, record.TaskPassed)
+}
+
+func TestAnAppApprovalAndMergeWaitForTheReviewersHandoff(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer, run := reviewFinalStep(t, h, true)
+	approveFinalStep(t, h, reviewer)
+	applyEntryFact(t, h, engine, "merged", intake.PullRequestMerged{
+		Repo: "acme/widgets", Number: 42, HeadSHA: headSHA, MergeSHA: strings.Repeat("c", 40), MergedAt: time.Now(),
+	})
+	if got := reviewPullRequestRecord(t, h).State; got != record.PullRequestMerged {
+		t.Fatalf("the pull request is %s, want merged", got)
+	}
+	assertFinalReviewStillRunning(t, h, run)
+
+	handoff := completeFinalReview(t, h, reviewer)
+	assertFinalReviewFinished(t, h, run, handoff, record.TaskPassed)
+}
+
+func TestALaterRequestForChangesReturnsTheWorkBeforeTheReviewersHandoff(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	applyEntryFact(t, h, engine, "read-clean-merge-state", intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now(),
+	})
+	approveFinalStep(t, h, reviewer)
+	approval := reviewerDecision(t, h).ReviewID
+	assertIssuePhase(t, h, phase.Reviewing)
+	rejection := submitted(t, submitReview(h, map[string]any{
+		"grantId": reviewer.grant(t), "event": "request_changes", "head": headSHA, "body": "Cover the empty list.",
+	}))
+	if rejection.ReviewID <= approval || rejection.Head != headSHA {
+		t.Fatalf("the request for changes was %+v, want a later review at %s after approval %d", rejection, headSHA, approval)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+
+	completeFinalReview(t, h, reviewer)
+	assertIssuePhase(t, h, phase.Implementing)
+}
+
+func reviewPullRequestRecord(t *testing.T, h *harness) *record.PullRequest {
+	t.Helper()
+	var pr *record.PullRequest
+	if err := store.TransactWith(t.Context(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		pr, err = record.NewStore().PullRequestRowByNumber(ctx, tx, "acme/widgets", 42)
+		return err
+	}); err != nil || pr == nil {
+		t.Fatalf("read the pull request: %+v, %v", pr, err)
+	}
+	return pr
+}
+
+func TestAReviewerCanHandOffBeforeItsTasksChecksConclude(t *testing.T) {
+	t.Parallel()
+	h, engine, _ := newReviewHarness(t)
+	reviewer, run := reviewFinalStep(t, h, true)
+	evidence := intake.PullRequestMergeability{
+		Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
+		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBlocked,
+		ReviewsRequested: new(0), HeadChecks: record.HeadChecksRunning, ReadAt: time.Now(),
+	}
+	applyEntryFact(t, h, engine, "read-running-checks", evidence)
+
+	approveFinalStep(t, h, reviewer)
+	assertFinalReviewStillRunning(t, h, run)
+	handoff := completeFinalReview(t, h, reviewer)
+	assertFinalReviewStillRunning(t, h, run)
+
+	applyEntryFact(t, h, engine, "settle-checks", intake.PullRequestChecks{
+		Repo: "acme/widgets", Number: 42, HeadSHA: headSHA, Generation: 1, Snapshot: "settled",
+		CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Conclusion: record.RunSucceeded}},
+		Failing:   []string{}, Cancelled: []string{},
+	})
+	evidence.HeadChecks, evidence.ReadAt = record.HeadChecksConcluded, time.Now()
+	applyEntryFact(t, h, engine, "read-concluded-checks", evidence)
+	assertFinalReviewFinished(t, h, run, handoff, record.TaskPassed)
+}
+
+func TestAReviewHandoffOfTheSupersededEntryWritesNothing(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newReviewHarness(t)
+	reviewer, run := reviewFinalStep(t, h, true)
+	approveFinalStep(t, h, reviewer)
+	assertFinalReviewStillRunning(t, h, run)
+
+	next := seedEntryRun(t, h, reviewer.issue, claim.RoleReviewer, record.RunEntry{
+		Entry: run.Entry.Entry + 1, Task: "Review the widget implementation again.", MovedBack: true,
+	})
+	if next.Ref == run.Ref || next.Ref.Place() != run.Ref.Place() || next.Mark != record.RunOpen {
+		t.Fatalf("replacement run = %+v, want a new open review run at %v", next, run.Ref.Place())
+	}
+	serving, entry := h.stored(reviewer.token).ServingAt(run.Ref.Generation(), phase.Reviewing, claim.RoleReviewer)
+	if serving != run.Ref.Generation() || entry != run.Entry.Entry {
+		t.Fatalf("the reviewer serves generation %d entry %d, want the old generation %d entry %d", serving, entry, run.Ref.Generation(), run.Entry.Entry)
+	}
+
+	refused(t, h.complete(completionOf(t, reviewer, "review", headSHA, 1)), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+	if writes := h.handoffs.written; len(writes) != 0 {
+		t.Fatalf("the superseded entry wrote %+v to Dispatch, want zero writes", writes)
+	}
+}
+
+func reviewFinalStep(t *testing.T, h *harness, taskAttestations bool) (liveClaim, record.Run) {
+	t.Helper()
+	const issue, task = "LEGION-208", "a"
+	const entry = 1
+	const work = "Review the widget implementation."
+	seedIssueAt(t, h, issue, phase.Reviewing)
+	seedReviewedTasks(t, h, issue, false)
+	reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	started := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+
+	var run record.Run
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		if taskAttestations {
+			if err := records.MarkRunStarted(ctx, tx, issue, 1, issue, started, true); err != nil {
+				return err
+			}
+		}
+		id := storedTaskID(t, tx, records, issue, 1, task)
+		branch, err := records.AssignTaskBranch(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: "acme/widgets", Number: 42,
+			Branch: branch, Base: "main", HeadSHA: headSHA, CheckedHead: headSHA, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, id, place, record.TaskRunning); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, issue, 1, task, headSHA); err != nil {
+			return err
+		}
+		if err := records.SetJoinedHeads(ctx, tx, issue, 1, task, headSHA, nil); err != nil {
+			return err
+		}
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer.token,
+			StepTask: task, StepPlace: place.Position}); err != nil {
+			return err
+		}
+		run, err = records.StartRun(ctx, tx, id, place, record.RunStart{
+			Claim: reviewer.token, StartedAt: started, Entry: record.RunEntry{Entry: entry, Task: work},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(issue, ref.Generation(), ref.Place(), ref.Starts()),
+					Task: task, Step: place.Position, Kind: record.PlaceStep, Role: string(claim.RoleReviewer),
+					Type: "review", Agent: string(reviewer.token), Generation: ref.Generation(), StartedAt: &started}
+			},
+		})
+		return err
+	})
+	reviewer.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: work, Phase: phase.Reviewing,
+		Generation: 1, Entry: entry, Role: claim.RoleReviewer, PlanTask: task})
+	return reviewer, run
+}
+
+func approveFinalStep(t *testing.T, h *harness, reviewer liveClaim) {
+	t.Helper()
+	answer := submitted(t, submitReview(h, map[string]any{
+		"grantId": reviewer.grant(t), "event": "approve", "head": headSHA, "body": "The widget handles the empty list.",
+	}))
+	if answer.ReviewID == 0 || answer.Head != headSHA {
+		t.Fatalf("the review submission = %+v, want a review ID at %s", answer, headSHA)
+	}
+	decision := reviewerDecision(t, h)
+	if decision == nil || decision.State != "approved" || decision.Head != headSHA || decision.ReviewID != answer.ReviewID || decision.Person {
+		t.Fatalf("before handoff, the task's review decision = %+v, want the reviewer's approval %d at %s", decision, answer.ReviewID, headSHA)
+	}
+}
+
+func completeFinalReview(t *testing.T, h *harness, reviewer liveClaim) string {
+	t.Helper()
+	const report = `{"summary":"The widget handles the empty list.","finding":"No blockers."}`
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed the widget",
+		Commit: headSHA, Report: report}))
+	writes := handoffWrites(h, reviewer.issue, "review")
+	if len(writes) != 1 || writes[0].body != report || writes[0].session != reviewer.session || writes[0].record.ID == "" {
+		t.Fatalf("Dispatch review handoffs = %+v, want one with the exact report %s from %s", writes, report, reviewer.session)
+	}
+	return writes[0].record.ID
+}
+
+func assertFinalReviewStillRunning(t *testing.T, h *harness, run record.Run) {
+	t.Helper()
+	tasks := planTasksOf(t, h, run.Ref.Issue())
+	if a, m := tasks["a"], tasks["m"]; a.State != record.TaskRunning || a.Place != run.Ref.Place().TaskPlace() || m.State != record.TaskWaiting {
+		t.Errorf("review task a is %s at %v and dependent task m is %s, want a reviewing and m waiting", a.State, a.Place, m.State)
+	}
+	if saved := entryRunOf(t, h, run.Ref.Issue(), claim.RoleReviewer); saved.Ref != run.Ref || saved.Mark != record.RunOpen {
+		t.Errorf("review run = %v (%s), want %v open", saved.Ref, saved.Mark, run.Ref)
+	}
+}
+
+func assertFinalReviewFinished(t *testing.T, h *harness, run record.Run, handoff string, want record.TaskState) {
+	t.Helper()
+	if a := planTasksOf(t, h, run.Ref.Issue())["a"]; a.State != want {
+		t.Fatalf("review task a is %s, want %s", a.State, want)
+	}
+	saved := entryRunOf(t, h, run.Ref.Issue(), claim.RoleReviewer)
+	if saved.Ref != run.Ref || saved.Mark != record.RunEnded {
+		t.Fatalf("saved review run = %v (%s), want %v ended", saved.Ref, saved.Mark, run.Ref)
+	}
+	var written int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
+		where issue = $1 and kind = 'step_record' and payload->>'id' = $2 and payload->>'report' = $3`,
+		run.Ref.Issue(), run.Kept.ID, handoff).Scan(&written); err != nil {
+		t.Fatalf("read the review run's Dispatch step record: %v", err)
+	}
+	if written != 1 {
+		t.Fatalf("the outbox holds %d step records for review run %s naming handoff %s, want one", written, run.Kept.ID, handoff)
 	}
 }
 

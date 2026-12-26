@@ -135,8 +135,9 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	apply := applyFacts(t, pool, engine)
 	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
 		Body: "the review", Submitted: reviewerSubmitted(headOne)})
+	reviewApprovedNow(t, pool, engine, "LEGION-208")
 	if got := issueAt(t, pool, "LEGION-208"); got != phase.Accepting {
-		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)
+		t.Fatalf("LEGION-208 stands at %s before the rollback, want accepting", got)
 	}
 	rollBackStepRecords(t, pool)
 	execSQL(t, pool, `update issues set phase = 'retro' where key = 'LEGION-208'`)

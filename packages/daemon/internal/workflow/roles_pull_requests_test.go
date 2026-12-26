@@ -97,34 +97,91 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	})
 
 	const linkedHeadSHA = reviewLinkedHead
-	t.Run("the architect's acceptance", func(t *testing.T) {
+	checkAcceptance := func(t *testing.T, renamed bool) {
 		t.Parallel()
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
+		linkedRepo, links := deployLink.Repo, []intake.PullRequestLink{deployLink}
+		if renamed {
+			engine.cfg.RepositoryRenames = renamedLegion
+			linkedRepo = "cybermonklabs/legion"
+			links[0].Repo = root.GitHubRepo
+			links = append(links, intake.PullRequestLink{Repo: linkedRepo, Number: 42})
+		}
+		linked := prName(linkedRepo, deployLink.Number)
 		seedAt(t, pool, root, phase.Reviewing)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
-		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
+		seedRoundOneRows(t, pool)
+		entry := entryOf(t, pool, root.Key, claim.RoleReviewer).Entry.Entry
 		apply := applyFacts(t, pool, engine)
-		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
-		read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+		mustSpend(t, "the link of "+linked, apply("linked", linkEvent(t, pool, root.Key, "", 2, links...)))
+		linkedNumber, recordedRepo := deployLink.Number, links[0].Repo
+		read := linkRead(root.Key, recordedRepo, linkedNumber, record.PullRequestOpen, "fix/deploy")
 		read.HeadSHA = linkedHeadSHA
-		mustSpend(t, "the read of "+linkedPR, apply("read", read))
-		cleanMergeState(t, pool, deployLink.Repo, deployLink.Number)
-		mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)))
-		mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(deployLink.Repo, deployLink.Number, linkedHeadSHA, "approved", 2)))
-		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
-		finished := noticesOf(t, pool, root.Key, "phase-finished")
-		if len(finished) == 0 {
-			t.Fatalf("the move into accepting told the architect nothing, want the phase-finished notice of the reviewer's step")
+		mustSpend(t, "the read of "+linked, apply("read", read))
+		cleanMergeState(t, pool, recordedRepo, linkedNumber)
+		approveOwn := reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)
+		approveOwn.Submitted = submittedAt(reviewClaim, headOne, entry)
+		approveLinked := reviewerReview(recordedRepo, linkedNumber, linkedHeadSHA, "approved", 2)
+		approveLinked.Submitted = submittedAt(reviewClaim, linkedHeadSHA, entry)
+		mustSpend(t, "approve own", apply("approve-own", approveOwn))
+		mustSpend(t, "approve linked", apply("approve-linked", approveLinked))
+		stillOpen(t, pool, root.Key, phase.Reviewing, "both approvals before the handoff")
+		if row := reviewerRow(t, pool); row.ReviewedHead != headOne {
+			t.Fatalf("the reviewer entry %d records %q, want the reviewed head %s", entry, row.ReviewedHead, headOne)
 		}
-		reason := finished[len(finished)-1].Reason
-		namesBoth(t, "architect's acceptance notice", reason)
-		if !namesInOrder(reason, ownPR, headOne, linkedPR, linkedHeadSHA) {
+		if renamed {
+			records := record.NewStore()
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return records.MovePullRequest(t.Context(), tx, recordedRepo, linkedNumber, linkedRepo)
+			})
+			if set := pullRequestSetOf(t, pool, root.Key); len(set) != 1 || set[0] != ownPR {
+				t.Fatalf("the SQL pull request set is %v, want only %s before alias resolution", set, ownPR)
+			}
+			var resolved *record.PullRequest
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				holds, err := setHolds(t.Context(), records, engine.cfg.RepositoryRenames, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				for _, held := range holds {
+					if held.link.Repo == recordedRepo && held.link.Number == linkedNumber {
+						resolved = held.row
+						break
+					}
+				}
+				return nil
+			})
+			if resolved == nil || resolved.Issue != root.Key || resolved.Repo != linkedRepo ||
+				resolved.Branch != "fix/deploy" || resolved.State != record.PullRequestOpen || resolved.HeadSHA != linkedHeadSHA ||
+				resolved.ReviewDecision == nil || resolved.ReviewDecision.Head != linkedHeadSHA || resolved.ReviewDecision.State != "approved" {
+				t.Fatalf("the link under %s resolves to %+v, want %s open on fix/deploy with its approval at %s",
+					recordedRepo, resolved, linked, linkedHeadSHA)
+			}
+		}
+		handoff := reviewerCompletesAt(headOne)
+		handoff.Entry = entry
+		mustSpend(t, "the reviewer's report", apply("reviewer-handoff", handoff))
+		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals and the reviewer's handoff")
+		acceptance := ownerSteps(t, pool, root.Key)
+		if len(acceptance) != 1 || acceptance[0].Phase != phase.Accepting || acceptance[0].OwnerStep == nil {
+			t.Fatalf("the move into accepting queued %+v, want one owner-step for the architect's acceptance", acceptance)
+		}
+		reason := acceptance[0].Reason
+		if !renamed {
+			namesBoth(t, "architect's acceptance notice", reason)
+		}
+		if !namesInOrder(reason, ownPR, headOne, linked, linkedHeadSHA) {
 			t.Fatalf("the architect's acceptance notice = %q, want it to name %s at %s, then %s at %s: each open pull request of the issue at its head",
-				reason, ownPR, headOne, linkedPR, linkedHeadSHA)
+				reason, ownPR, headOne, linked, linkedHeadSHA)
 		}
-	})
+		if strings.Count(reason, ownPR+" at "+headOne) != 1 || strings.Count(reason, linked+" at "+linkedHeadSHA) != 1 {
+			t.Fatalf("the architect's acceptance notice lists a pull request more than once or without its exact head: %q", reason)
+		}
+	}
+	t.Run("the architect's acceptance", func(t *testing.T) { checkAcceptance(t, false) })
+	t.Run("the architect's acceptance with a renamed link", func(t *testing.T) { checkAcceptance(t, true) })
 
 	t.Run("retro after close", func(t *testing.T) {
 		t.Parallel()
@@ -224,6 +281,7 @@ func TestLinkedReviewApprovalCarriesIntoTheMergerTask(t *testing.T) {
 				}
 			}
 			mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 2)))
+			mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 			mustSpend(t, "read linked head", apply("read-linked-head", intake.PullRequestMergeability{
 				Repo: repo, Number: number, HeadSHA: reviewLinkedHeadNext, Base: "main",
 				Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
@@ -277,6 +335,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 				decisionOf(t, pool, deployLink.Repo, deployLink.Number, "", "", "the approval of "+ownPR)
 			}
 			mustSpend(t, "the second approval", apply("second", second))
+			mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 			stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
 			decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "both approvals")
 			if d := reviewerRow(t, pool).Decision; d == nil || d.State != "approved" || d.Head != headOne {
@@ -325,6 +384,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 		mustSpend(t, "the approval of head on "+ownPR, apply("approve-own", approveOwn))
 		decisionOf(t, pool, shared.Repo, shared.Number, "approved", headOne, "the approval of head on "+ownPR)
+		mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals with shared head")
 	})
 
@@ -333,6 +393,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		pool, engine, apply, root := reviewingWithLink(t)
 		mustSpend(t, "the approval of "+ownPR, apply("approve-own", approveOwn))
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
+		mustSpend(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,

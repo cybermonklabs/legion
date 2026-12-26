@@ -195,6 +195,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 		mustSpend(t, "changes requested on draft L2", apply("changes-second", reviewerReview(second.Repo, second.Number, secondHead, "changes_requested", 5)))
 		stillOpen(t, pool, root.Key, phase.Reviewing, "changes requested on draft L2 must not reject the round")
 		approveOwn(t, apply)
+		complete(t, apply)
 		accepted(t, pool, "changes requested on draft L2")
 		decisionOf(t, pool, second.Repo, second.Number, "changes_requested", secondHead, "the round ends")
 	})

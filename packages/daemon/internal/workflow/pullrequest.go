@@ -399,14 +399,14 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	draftMoves := false
+	draftChanged := false
 	if fact.Draft != nil {
-		observed, _, moves, err := e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
+		observed, changed, err := e.writeDraft(ctx, tx, pr.Repo, pr.Number, *fact.Draft, fact.UpdatedAt)
 		if err != nil {
 			return intake.Result{}, err
 		}
 		pr.Draft, pr.DraftAt, pr.MergeState = observed.Draft, observed.DraftAt, observed.MergeState
-		draftMoves = moves
+		draftChanged = changed
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
@@ -427,7 +427,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if err := e.reaskRound(ctx, tx, s, pr, prior, byPush); err != nil {
 			return intake.Result{}, err
 		}
-	case draftMoves:
+	case draftChanged:
 		if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
 			return intake.Result{}, err
 		}
@@ -528,8 +528,12 @@ func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.Pu
 }
 
 func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time, member *record.PullRequest) (*record.PullRequest, error) {
-	pr, s, moves, err := e.writeDraft(ctx, tx, repo, number, draft, at)
-	if err != nil || !moves {
+	pr, changed, err := e.writeDraft(ctx, tx, repo, number, draft, at)
+	if err != nil || !changed {
+		return pr, err
+	}
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return pr, err
 	}
 	before := *pr
@@ -540,42 +544,31 @@ func (e *Engine) recordDraft(ctx context.Context, tx pgx.Tx, repo string, number
 	return pr, e.reaskRound(ctx, tx, s, pr, before, byDraft)
 }
 
-func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, TaskScope, bool, error) {
+func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number int, draft bool, at time.Time) (*record.PullRequest, bool, error) {
 	prior, err := e.pullRequestRow(ctx, tx, repo, number)
 	if err != nil || prior == nil {
-		return prior, TaskScope{}, false, err
+		return prior, false, err
 	}
 	changed, err := e.store.SetPullRequestDraft(ctx, tx, prior.Repo, prior.Number, draft, at, e.now())
 	if err != nil {
-		return nil, TaskScope{}, false, err
+		return nil, false, err
 	}
 	pr, err := e.pullRequestRow(ctx, tx, prior.Repo, prior.Number)
 	if err != nil || !changed {
-		return pr, TaskScope{}, false, err
+		return pr, false, err
 	}
 	if !pr.Draft && pr.MergeState == record.MergeStateDraft {
 		full, err := e.pullRequest(ctx, tx, pr.Repo, pr.Number)
 		if err != nil || full == nil {
-			return nil, TaskScope{}, false, err
+			return nil, false, err
 		}
 		full.MergeState = record.MergeStateUnread
 		if err := e.putPullRequest(ctx, tx, *full); err != nil {
-			return nil, TaskScope{}, false, err
+			return nil, false, err
 		}
 		pr.MergeState = record.MergeStateUnread
 	}
-	if !pr.Linked {
-		return pr, TaskScope{}, false, nil
-	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
-		return pr, TaskScope{}, false, err
-	}
-	own, err := e.scopePullRequestRow(ctx, tx, s)
-	if err != nil || e.roundsOwn(own, *pr) {
-		return pr, TaskScope{}, false, err
-	}
-	return pr, s, true, nil
+	return pr, true, nil
 }
 
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {

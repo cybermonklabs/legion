@@ -26,16 +26,17 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name    string
-		waiting []intake.Fact
-		then    intake.Fact
-		want    phase.Phase
+		name        string
+		waiting     []intake.Fact
+		then        intake.Fact
+		want        phase.Phase
+		ownApproval bool
 	}{
 		{name: "the reviewer completes", then: reviewerCompletesAt(headOne), want: phase.Accepting},
 		{name: "the reviewer requests changes", then: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested",
 			CommitID: headOne, Author: testReviewApp, Body: "fix the widget", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Implementing},
 		{name: "the reviewer approves", then: intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "approved",
-			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Accepting},
+			CommitID: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne), SubmittedAt: submitted.Add(time.Minute)}, want: phase.Accepting, ownApproval: true},
 		{name: "the pull request merges, then the reviewer completes",
 			waiting: []intake.Fact{intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}},
 			then:    reviewerCompletesAt(headOne), want: phase.Accepting},
@@ -60,6 +61,13 @@ func TestAPersonsApprovalEndsTheRoundOnlyOnceTheReviewerCompletes(t *testing.T) 
 				}
 			}
 			apply(tc.name, tc.then)
+			if tc.ownApproval {
+				if got := reviewerDecision(t, pool); got == nil || got.ReviewID != 2 || got.Person {
+					t.Fatalf("after the reviewer approves, the decision = %+v, want the reviewer's approval", got)
+				}
+				assertPhase(t, pool, phase.Reviewing)
+				mustTake(t, "the reviewer's report", apply("reviewer-handoff", reviewerCompletesAt(headOne)))
+			}
 			if got := issuePhase(t, pool); got != tc.want {
 				t.Fatalf("after %s the issue is in %s, want %s", tc.name, got, tc.want)
 			}

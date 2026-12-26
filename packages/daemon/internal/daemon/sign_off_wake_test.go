@@ -193,6 +193,9 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
 		State: "approved", CommitID: head, HeadSHA: head, Author: reviewReadApp,
 		Body: "ship it", Submitted: submittedFor(mustClaimToken(r.t, key, claim.RoleReviewer), head, 0)}, engine)
+	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
+		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
+		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
 	var reviewed record.Run
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var found bool
@@ -208,11 +211,8 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 	applyFact(r.t, r.pool, "outbox", "verified-head-"+key, intake.TaskJoined{Issue: key, Generation: 1, Task: "a",
 		Branch: claim.IssueBranch(key), Head: head, Inputs: map[string]string{"head:a": head}, SourceHeads: map[string]string{},
 		ReadAttestations: true, AttestationPosition: 3, AttestationEntry: reviewed.Entry.Entry}, engine)
-	applyCompletion(r.t, r.pool, "reviewed-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Task: "a",
-		Role: claim.RoleReviewer, Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "approved",
-		Commit: head, HandoffRecord: "review-" + key, HandoffVersion: 1}, engine)
 	if oldLine {
-		r.wantPhase(key, phase.Retro, "the reviewer's approval")
+		r.wantPhase(key, phase.Retro, "the reviewer's handoff and its verified head")
 		r.completeRetro(key, head, engine)
 	}
 	r.wantPhase(key, phase.Merging, "the pass of the task's last step")

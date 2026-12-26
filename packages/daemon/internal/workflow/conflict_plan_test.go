@@ -101,8 +101,10 @@ func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 			confirmsConflict(t, pool)
 			assertNothingActed(t, pool, phase.Reviewing)
 			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute), 1, conflictHead, firstConflictRead.Add(2*time.Minute))
+			assertPhase(t, pool, phase.Reviewing)
+			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), reviewerCompletesAt(conflictHead))
 			if got := issuePhase(t, pool); got != tc.next {
-				t.Fatalf("after the approval the issue is in %s, want %s: an approval of a conflicting head ends its round", got, tc.next)
+				t.Fatalf("after the approval and handoff the issue is in %s, want %s", got, tc.next)
 			}
 			if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead {
 				t.Fatalf("after the approval the conflict is %q, want %s", pr.ConflictingHead, conflictHead)

@@ -567,6 +567,12 @@ func (e *Engine) pullRequestText(ctx context.Context, tx pgx.Tx, s TaskScope, ow
 	if !worksLinks(s) {
 		return pullRequestPart(works, own, scopedPulls{}), "", nil
 	}
+	if works == phase.Accepting {
+		named, err := e.acceptancePart(ctx, tx, s.issue, own)
+		if err != nil || named != "" {
+			return named, "", err
+		}
+	}
 	pulls, err := e.issuePullRequests(ctx, tx, s.issue, own)
 	if err != nil {
 		return "", "", err
@@ -591,18 +597,30 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return named
 	}
 	var named []string
-	if own != nil && own.State == record.PullRequestOpen {
-		named = append(named, at(*own))
+	var shown []record.PullRequest
+	addOpen := func(pr record.PullRequest) {
+		if pr.State != record.PullRequestOpen || slices.ContainsFunc(shown, func(other record.PullRequest) bool {
+			return e.samePullRequest(other, pr)
+		}) {
+			return
+		}
+		shown = append(shown, pr)
+		named = append(named, at(pr))
+	}
+	if own != nil {
+		addOpen(*own)
 	}
 	for _, pr := range set {
-		if pr.State == record.PullRequestOpen && (own == nil || !e.samePullRequest(pr, *own)) {
-			named = append(named, at(pr))
-		}
+		addOpen(pr)
 	}
 	for _, held := range holds {
 		if held.row == nil {
 			named = append(named, held.named())
+			continue
 		}
+		pr := *held.row
+		pr.Linked = true
+		addOpen(pr)
 	}
 	if len(named) == 0 {
 		return "", nil
