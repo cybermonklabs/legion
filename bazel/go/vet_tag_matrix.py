@@ -10,12 +10,16 @@ it, every file some choice of those tags builds there. `<name>_tag_sets` then ch
 printed against what `go list` compiles (go_build_tags.py --covers), so a set this misses is
 named by a test rather than left to a vet that never reads the file.
 
-Each name is read as the go command reads it for a build: a declared tag is on only in a set that
-holds it; a platform name (a GOOS, a GOARCH, `unix`) is decided by the platform the set is for;
-`cgo`, `gc` are on and the sanitizer tags off, as the vets build; a `go1.<n>` is on, since the
-toolchain is newer than any this tree names; a tag no package declares is off, so a file under one
-asks for no set, and `go_build_tags.py --covers` is what names it. A file's own name suffix
-(`_linux`, `_amd64`, `_linux_amd64`) is read too.
+Each name is read as the go command reads it for that build: a declared tag is on only in a set
+that holds it; a platform name (a GOOS, a GOARCH, `unix`) is decided by the platform; `gc` is on
+and the sanitizer tags off; `cgo` is on where a C toolchain is registered, which the darwin_arm64
+variants have none of; a `go1.<n>` is on for the release go.work pins and older; an architecture
+feature tag (`amd64.v1`, `arm64.v8.0`) takes the toolchain's default, since nothing here sets
+GOAMD64 or GOARM64; and a tag no package declares is off, so a file under one asks for no set and
+`go_build_tags.py --covers` is what names it. A file's own name suffix (`_linux`, `_amd64`,
+`_linux_amd64`) is read too. A name the go command settles that this does not model, such as a
+`goexperiment.<name>`, stops the read (Unmodelled): it fails the branch that adds the file,
+rather than passing for a set that does not build it and failing a later merge.
 
 Usage: vet_tag_matrix.py <input.json>, whose object maps a module's directory to
 {"tags": [declared tag], "files": [path of a Go file, relative to the workspace],
@@ -145,16 +149,30 @@ UNIX = frozenset({
     "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "linux",
     "netbsd", "openbsd", "solaris",
 })
-# What the vets set beyond the tags and the platform: they build with cgo and without the
-# sanitizers, and the toolchain is newer than any go1.<n> a constraint of this tree names.
-SET_BY_THE_BUILD = frozenset({"cgo", "gc", "unix"})
+# What the build settles beyond the tags and the platform. The vets build with the Go rules'
+# ordinary settings: the gc toolchain, no sanitizer, and cgo where a C toolchain is registered,
+# which the darwin_arm64 variants have none of (bazel/go/vet.bzl). The go command's own
+# architecture feature tags take the defaults the toolchain ships, since nothing in this
+# repository sets GOAMD64, GOARM64 or their kin.
 NOT_SET_BY_THE_BUILD = frozenset({"gccgo", "race", "msan", "asan", "ignore"})
+ARCHITECTURE_FEATURES = {
+    "amd64": {"v1": True, "v2": False, "v3": False, "v4": False},
+    "arm64": {"v8.0": True, "v8.1": False, "v8.2": False, "v8.3": False, "v8.4": False,
+              "v8.5": False, "v8.6": False, "v8.7": False, "v8.8": False, "v8.9": False,
+              "v9.0": False, "v9.1": False, "v9.2": False, "v9.3": False, "v9.4": False,
+              "v9.5": False},
+}
 
-def _name_value(name: str, on: set, goos: str, goarch: str):
+class Unmodelled(Exception):
+    """A build constraint names something this reading cannot decide."""
+
+def _name_value(name: str, on: set, goos: str, goarch: str, release: int):
     """Whether a build with the tags `on`, for goos/goarch, makes `name` true.
 
     A tag the vet does not pass is false, as it is for the go command, so a file under a name no
     package declares asks for no set here; `go_build_tags.py --covers` is what names such a file.
+    A name the go command supplies itself and this reading cannot decide raises Unmodelled, so a
+    file under it fails the branch that adds it rather than the merge that meets it.
     """
     if name in GOOS:
         return name == goos
@@ -162,15 +180,30 @@ def _name_value(name: str, on: set, goos: str, goarch: str):
         return name == goarch
     if name == "unix":
         return goos in UNIX
-    if name in SET_BY_THE_BUILD:
+    if name == "gc":
         return True
-    if name in NOT_SET_BY_THE_BUILD or name.startswith("goexperiment."):
+    if name == "cgo":
+        return goos != "darwin"
+    if name in NOT_SET_BY_THE_BUILD:
         return False
-    if name.startswith("go1.") and name[4:].replace(".", "").isdigit():
-        return True
+    if name.startswith("go1."):
+        rest = name[len("go1."):]
+        if not rest.isdigit():
+            raise Unmodelled(name)
+        return int(rest) <= release
+    if "." in name:
+        architecture, _, feature = name.partition(".")
+        features = ARCHITECTURE_FEATURES.get(architecture)
+        if features is None and architecture not in GOARCH:
+            raise Unmodelled(name)
+        if architecture != goarch:
+            return False
+        if features is None or feature not in features:
+            raise Unmodelled(name)
+        return features[feature]
     return name in on
 
-def evaluate(tree, on: set, goos: str, goarch: str) -> bool:
+def evaluate(tree, on: set, goos: str, goarch: str, release: int) -> bool:
     """Whether a build of goos/goarch with the tags `on` compiles a file whose constraint is
     `tree`, as far as the constraint says: a file name's own platform suffix is `suffix_platform`,
     and nothing else here decides."""
@@ -178,12 +211,14 @@ def evaluate(tree, on: set, goos: str, goarch: str) -> bool:
     if kind == "const":
         return bool(tree[1])
     if kind == "name":
-        return _name_value(tree[1], on, goos, goarch)
+        return _name_value(tree[1], on, goos, goarch, release)
     if kind == "not":
-        return not evaluate(tree[1], on, goos, goarch)
+        return not evaluate(tree[1], on, goos, goarch, release)
     if kind == "and":
-        return evaluate(tree[1], on, goos, goarch) and evaluate(tree[2], on, goos, goarch)
-    return evaluate(tree[1], on, goos, goarch) or evaluate(tree[2], on, goos, goarch)
+        return (evaluate(tree[1], on, goos, goarch, release) and
+                evaluate(tree[2], on, goos, goarch, release))
+    return (evaluate(tree[1], on, goos, goarch, release) or
+            evaluate(tree[2], on, goos, goarch, release))
 
 def suffix_platform(path: Path, goos: str, goarch: str) -> bool:
     """Whether goos/goarch builds a file of this name: the go command reads `_<goos>`,
@@ -231,7 +266,7 @@ def _off_choices(names: list):
             yield set(chosen)
 
 
-def wanted(path: Path, tree, first: set, platforms: list) -> list:
+def wanted(path: Path, tree, first: set, platforms: list, release: int) -> list:
     """The platforms of `platforms` that build `path` under some choice of the declared tags, so
     the sets must build it there. A file the platform never builds, and a file under a name no
     set can turn on, such as a tag no package declares, wants nothing."""
@@ -240,12 +275,12 @@ def wanted(path: Path, tree, first: set, platforms: list) -> list:
     for goos, goarch in platforms:
         if not suffix_platform(path, goos, goarch):
             continue
-        if any(evaluate(tree, first - off, goos, goarch) for off in _off_choices(names)):
+        if any(evaluate(tree, first - off, goos, goarch, release) for off in _off_choices(names)):
             out.append((goos, goarch))
     return out
 
 
-def matrix(tags: list, files: list, platforms: list) -> list:
+def matrix(tags: list, files: list, platforms: list, release: int) -> list:
     """The tag sets covering `files` on each platform of `platforms`, each a list of tags that
     are on.
 
@@ -260,12 +295,12 @@ def matrix(tags: list, files: list, platforms: list) -> list:
     for path in files:
         tree = constraint(Path(path))
         names = sorted(name for name in _names(tree) if name in first)
-        for goos, goarch in wanted(Path(path), tree, first, platforms):
-            if evaluate(tree, first, goos, goarch):
+        for goos, goarch in wanted(Path(path), tree, first, platforms, release):
+            if evaluate(tree, first, goos, goarch, release):
                 continue
             taken = False
             for index, chosen in enumerate(sets):
-                if evaluate(tree, chosen, goos, goarch):
+                if evaluate(tree, chosen, goos, goarch, release):
                     held[index].append((tree, goos, goarch))
                     taken = True
                     break
@@ -273,9 +308,9 @@ def matrix(tags: list, files: list, platforms: list) -> list:
                 continue
             for index, chosen in enumerate(sets):
                 for off in _off_choices(sorted(name for name in names if name in chosen)):
-                    if not off or not evaluate(tree, chosen - off, goos, goarch):
+                    if not off or not evaluate(tree, chosen - off, goos, goarch, release):
                         continue
-                    if all(evaluate(other, chosen - off, os_, arch) for other, os_, arch in held[index]):
+                    if all(evaluate(other, chosen - off, os_, arch, release) for other, os_, arch in held[index]):
                         sets[index] = chosen - off
                         held[index].append((tree, goos, goarch))
                         taken = True
@@ -285,7 +320,7 @@ def matrix(tags: list, files: list, platforms: list) -> list:
             if taken:
                 continue
             for off in _off_choices(names):
-                if off and evaluate(tree, first - off, goos, goarch):
+                if off and evaluate(tree, first - off, goos, goarch, release):
                     sets.append(first - off)
                     held.append([(tree, goos, goarch)])
                     break
@@ -308,8 +343,16 @@ def main() -> None:
     for module, entry in request.items():
         tags = sorted(entry["tags"])
         platforms = [tuple(pair) for pair in entry["platforms"]]
-        out[module] = [",".join(chosen)
-                       for chosen in matrix(tags, sorted(entry["files"]), platforms)]
+        release = int(entry["release"])
+        try:
+            out[module] = [",".join(chosen)
+                           for chosen in matrix(tags, sorted(entry["files"]), platforms, release)]
+        except Unmodelled as unmodelled:
+            raise SystemExit(
+                "vet_tag_matrix.py: a Go file of %s has a build constraint naming `%s`, which the "
+                "go command settles and this reading does not model. Add it to bazel/go/"
+                "vet_tag_matrix.py (ARCHITECTURE_FEATURES or _name_value) so a vet set can be "
+                "derived for it." % (module, unmodelled))
     json.dump(out, sys.stdout, sort_keys=True)
 
 

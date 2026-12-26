@@ -102,13 +102,26 @@ def _walk(ctx, not_vet_tags):
         fail("could not walk the main repository's Go modules")
     return tags, files
 
+def _go_release(ctx):
+    """The Go minor release go.work pins, so the matrix reads a `go1.<n>` constraint as the
+    toolchain does: true for this release and older, false for a newer one."""
+    for line in ctx.read(Label("//:go.work")).splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0] == "go" and words[1].startswith("1."):
+            minor = words[1].split(".")[1]
+            if minor.isdigit():
+                return int(minor)
+    fail("//:go.work names no `go 1.<n>` release for the build-tag matrix")
+
 def _vet_tags_repository_impl(ctx):
+    release = _go_release(ctx)
     tags, files = _walk(ctx, _not_vet_tags(ctx))
     request = {
         module: {
             "tags": sorted({tag: True for tag in module_tags}),
             "files": files[module],
             "platforms": _PLATFORMS,
+            "release": release,
         }
         for module, module_tags in tags.items()
         if files[module]

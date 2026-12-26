@@ -21,6 +21,7 @@ Without the line Gazelle leaves the file out of every target's `srcs`, so Bazel 
 The derived vets of a module read their build-tag sets off these declarations and the files' own build constraints (`bazel/go/vet_tags_repository.bzl`), so a new tag edits no list the module shares.
 The module is vetted under every tag its packages declare, and under a further set for each file no earlier set builds, such as one built only while a tag is off (`//go:build !testhooks`) or one that needs one tag on while another is off.
 A tag whose files no vet compiles, such as one whose file builds only against a patched dependency, is named in `bazel/go/go_build_tags.py`'s `NOT_TAGS` and takes no set.
+A constraint may also name what the go command itself settles: a platform, `cgo`, a `go1.<n>` or an architecture feature such as `amd64.v1`, which the reading decides for each platform it checks, and anything it cannot decide, such as a `goexperiment.<name>`, stops the read and names the module, so the branch that adds the file fails rather than a later merge.
 `//packages/envoy:code_rules_vet_tag_sets` and the `go_vet_darwin_tag_sets` of each module check those sets with `go list`: they fail naming a file no set builds, and a tag the sets name that no build constraint does.
 
 Tests that read files from another package need explicit `data` dependencies.
