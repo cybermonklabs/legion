@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -400,4 +401,306 @@ func TestTheReplaysCreatesAskForForceAtTheDaysShare(t *testing.T) {
 		t.Errorf("no create the replay did not force was refused 409: the day's refusals are gone")
 	}
 	t.Logf("%d of %d drawn creates asked for force; of 40 sent, %d unforced were refused 409", forced, draws, refused)
+}
+
+func TestMixCreateProjectConcentratesOnlyCreates(t *testing.T) {
+	t.Parallel()
+	for _, copiedSpecs := range []bool{false, true} {
+		for _, copies := range []int{0, 2} {
+			t.Run(strconv.FormatBool(copiedSpecs)+"/copies="+strconv.Itoa(copies), func(t *testing.T) {
+				setup := func(project string) *mixSetup {
+					fs := newCommandFlagSet("run", "", "")
+					flags := registerMixFlags(fs)
+					args := []string{"-mix", mixFixtureFile, "-copy", copyFixtureFile, "-mix-hour", "22"}
+					if project != "" {
+						args = append(args, "-mix-create-project", project)
+					}
+					if err := parseCommandFlags(fs, args); err != nil {
+						t.Fatal(err)
+					}
+					o, err := flags.options(7)
+					if err != nil {
+						t.Fatal(err)
+					}
+					o.phaseCopies = copies
+					o.schedule, err = readMixSchedule("testdata/mix/schedule-2026-11-30T22.json")
+					if err != nil {
+						t.Fatal(err)
+					}
+					o.scheduleStart = 39
+					base := mixTestSetup(t, mixReplayOptions{})
+					doc := base.doc
+					doc.Routes = nil
+					for _, route := range base.doc.Routes {
+						switch route.Method + " " + route.Route {
+						case "POST /api/v1/issues", "POST /api/v1/issues/{key}/comments", "PATCH /api/v1/issues/{key}",
+							"GET /api/v1/issues/{key}", "GET /api/v1/agents/{session_id}/answers":
+							route.RequestsPerDay = 86400
+							route.RequestsPerHour[22] = 3600
+							route.AnswerBytes = mixBytes{P50: 64, P95: 120}
+							if len(route.Keys) > 0 && route.Keys[0].Hole == "key" {
+								route.Keys = []mixKeySpread{spreadOf("key", []string{"FIXT-1", "FIXT2-1"})}
+							}
+							doc.Routes = append(doc.Routes, route)
+						}
+					}
+					doc.Sessions.Day = mixSessionStat{Peak: 4, AnswersPollsPerSecond: 1}
+					doc.Sessions.Hours[22] = doc.Sessions.Day
+					rec := base.copy
+					rec.Census.Sizes.Copy.IssueBytes = copyDistribution{P50: 64, P90: 80, P95: 100, P99: 120, Max: 128}
+					pools := dryMixPools(16)
+					pools.forcedCreates = 0.25
+					if copiedSpecs {
+						pools.specs = []string{"# First\n\nThe queue drains.\n", "# Second\n\nThe lane opens.\n", "# Third\n\nThe pool grows.\n"}
+						pools.specNext = new(atomic.Uint64)
+					}
+					s, err := planMixSetup(o, doc, "mixsha", rec, "copysha", pools)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return s
+				}
+				type arrival struct {
+					at   time.Time
+					reqs []mixRequest
+					held []bool
+				}
+				walk := func(s *mixSetup) []arrival {
+					var marker int64
+					d := newMixDrawer(s, s.sessionIDs(), 7159, func() int64 { marker++; return marker })
+					start := time.Unix(0, 0).UTC()
+					var out []arrival
+					openLoopPlan(7, requestStream, s.mixRatePlan(s.drawnPerSecond(), start, start), start, start.Add(2*time.Minute),
+						func(r *rand.Rand, at time.Time, _ bool) bool {
+							if copies > 0 {
+								reqs, held := d.drawCopies(r.Uint64())
+								out = append(out, arrival{at, reqs, held})
+							} else {
+								req, held := d.draw(r)
+								out = append(out, arrival{at, []mixRequest{req}, []bool{held}})
+							}
+							return true
+						})
+					return out
+				}
+				original, concentrated := setup(""), setup("FIXT2")
+				beforeTargets, err := json.Marshal(concentrated.copy.WriteTargets)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, b := walk(original), walk(concentrated)
+				if len(a) != len(b) {
+					t.Fatalf("arrivals changed from %d to %d", len(a), len(b))
+				}
+				creates, laterWrites, forced := 0, 0, 0
+				projects := map[string]int{}
+				for i := range a {
+					if !a[i].at.Equal(b[i].at) || !reflect.DeepEqual(a[i].held, b[i].held) {
+						t.Fatalf("arrival %d changed its time or held copies", i)
+					}
+					for k, left := range a[i].reqs {
+						right := b[i].reqs[k]
+						if left.entry.Name != right.entry.Name {
+							t.Fatalf("arrival %d copy %d changed route from %s to %s", i, k, left.entry.Name, right.entry.Name)
+						}
+						if left.method == http.MethodPost && left.entry.Route == "/api/v1/issues" {
+							creates++
+							lb, rb := left.body.(map[string]any), right.body.(map[string]any)
+							projects[lb["project"].(string)]++
+							if rb["project"] != "FIXT2" || right.target != "FIXT2" {
+								t.Fatalf("create %d targets %q with body %v", creates, right.target, rb)
+							}
+							if rb["force"] == true {
+								forced++
+							}
+							rb = maps.Clone(rb)
+							rb["project"] = lb["project"]
+							right.body, right.target = rb, left.target
+						} else if creates > 0 && left.entry.Kind == kindWrite {
+							laterWrites++
+						}
+						left.entry, right.entry = nil, nil
+						if !reflect.DeepEqual(left, right) {
+							t.Fatalf("arrival %d copy %d changed beyond create destination:\n%+v\n%+v", i, k, left, right)
+						}
+					}
+				}
+				if len(projects) != 2 || creates == 0 || laterWrites == 0 || forced == 0 || forced == creates {
+					t.Fatalf("control coverage: %d creates over %v, %d later writes, %d forced", creates, projects, laterWrites, forced)
+				}
+				if copiedSpecs && original.pools.specNext.Load() != concentrated.pools.specNext.Load() {
+					t.Fatal("concentration changed spec cycling")
+				}
+				afterTargets, err := json.Marshal(concentrated.copy.WriteTargets)
+				if err != nil || string(beforeTargets) != string(afterTargets) {
+					t.Fatalf("copy write targets changed: %s, %v", afterTargets, err)
+				}
+				op, cp := planMix(setup(""), 2*time.Minute, requestStream), planMix(setup("FIXT2"), 2*time.Minute, requestStream)
+				if !reflect.DeepEqual(op.Schedule, cp.Schedule) || !reflect.DeepEqual(op.Entries, cp.Entries) ||
+					op.Sessions != cp.Sessions || op.Messages != cp.Messages || op.Polls != cp.Polls ||
+					!reflect.DeepEqual(op.Presented, cp.Presented) {
+					t.Fatal("concentration changed the plan's schedule, entries, sessions, messages, polls or principals")
+				}
+			})
+		}
+	}
+}
+
+func TestMixCreateProjectReportsProvenance(t *testing.T) {
+	t.Parallel()
+	for _, project := range []string{"", "ED2"} {
+		t.Run("project="+project, func(t *testing.T) {
+			t.Parallel()
+			c := writeTargetCopy(t)
+			editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "ED2", "name": "Second"})
+			editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice",
+				map[string]any{"project": "ED2", "title": "Keep the other lane", "spec": "# Other\n\nAnother lane stays open.\n"})
+			doc := mixDocument{Schema: mixSchema, Routes: []mixRoute{
+				targetRoute("POST /api/v1/issues", accesslog.KindSession, landing),
+				targetRoute("POST /api/v1/issues/{key}/comments", accesslog.KindSession, landing),
+			}}
+			doc.Routes[1].Keys = []mixKeySpread{spreadOf("key", []string{"ED-1", "ED2-1"})}
+			rec := copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 3}, {Project: "ED2", Issues: 1}},
+				WriteTargets: copyWriteTargets{Targets: []copyWriteTarget{
+					{EventType: evIssueCreated, Project: "ED", Count: 9}, {EventType: evIssueCreated, Project: "ED2", Count: 1},
+				}}}
+			mr, _ := c.drawerOn(t, doc, rec)
+			fs := newCommandFlagSet("run", "", "")
+			flags := registerMixFlags(fs)
+			args := []string{"-mix", mixFixtureFile, "-copy", copyFixtureFile, "-mix-hour", mixHourDay}
+			if project != "" {
+				args = append(args, "-mix-create-project", project)
+			}
+			if err := parseCommandFlags(fs, args); err != nil {
+				t.Fatal(err)
+			}
+			o, err := flags.options(7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mr.setup.opt = o
+			mr.setup.mixSHA, mr.setup.copySHA = "mixsha", "copysha"
+			mr.setup.pools.forcedCreates = 1
+			var marker int64
+			d := newMixDrawer(mr.setup, []string{traceSession}, 7159, func() int64 { marker++; return marker })
+			rng := rand.New(rand.NewPCG(5, 11))
+			recs := newCollector[reqRec](128)
+			client := newAPI(c.server.URL, mixAgentToken, 1)
+			defer client.client.CloseIdleConnections()
+			actual := map[string]int64{}
+			var creates, comments int64
+			for range 120 {
+				req, held := d.draw(rng)
+				if !held {
+					t.Fatal("the prepared mix drew no target")
+				}
+				mr.counts[req.entry.Name].offered.Add(1)
+				mr.send(t.Context(), client, req, true, recs)
+				rows := recs.snapshot()
+				if status := rows[len(rows)-1].status; status/100 != 2 {
+					t.Fatalf("%s answered %d", req.entry.Name, status)
+				}
+				if req.entry.Route == "/api/v1/issues" {
+					creates++
+					actual[req.target]++
+				} else {
+					comments++
+				}
+			}
+			if creates == 0 || comments == 0 {
+				t.Fatalf("sender coverage: %d creates, %d comments", creates, comments)
+			}
+			if project != "" && (len(actual) != 1 || actual[project] != creates) {
+				t.Fatalf("sent create projects = %v, want only %s", actual, project)
+			}
+			if project == "" && len(actual) != 2 {
+				t.Fatalf("original creates did not cover both projects: %v", actual)
+			}
+			for p, baseline := range map[string]int64{"ED": 3, "ED2": 1} {
+				if got := c.value(t, `select count(*)::text from issues where project_key = $1`, p); got != strconv.FormatInt(actual[p]+baseline, 10) {
+					t.Fatalf("stored creates in %s = %s, want %d plus %d existing", p, got, actual[p], baseline)
+				}
+			}
+			var failed mixRequest
+			for {
+				req, _ := d.draw(rng)
+				if req.entry.Route == "/api/v1/issues" {
+					failed = req
+					break
+				}
+			}
+			mr.counts[failed.entry.Name].offered.Add(20)
+			mr.counts[failed.entry.Name].dropped.Add(1)
+			mr.send(t.Context(), refusedTestDial(), failed, true, recs)
+			mr.send(t.Context(), client, failed, false, recs)
+			evidence := mr.record(recs.snapshot(), nil, nil, mixSocketCounts{})
+			wantMode := "original"
+			if project != "" {
+				wantMode = "one-project-creates"
+			}
+			readProvenance := func(v any) map[string]int64 {
+				t.Helper()
+				raw, err := json.Marshal(v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got struct {
+					MixMode          string           `json:"mix_mode"`
+					CreateProject    string           `json:"create_project"`
+					CreatesByProject map[string]int64 `json:"creates_by_project"`
+				}
+				if err := json.Unmarshal(raw, &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.MixMode != wantMode || got.CreateProject != project {
+					t.Errorf("provenance = %s, want mode %s, project %q", raw, wantMode, project)
+				}
+				return got.CreatesByProject
+			}
+			if got := readProvenance(evidence); !reflect.DeepEqual(got, actual) {
+				t.Fatalf("runtime create projects = %v, want transport-written window creates %v", got, actual)
+			}
+			for _, entry := range evidence.Entries {
+				if entry.Name == "POST /api/v1/issues" && (entry.Offered != creates+20 || entry.Sent != creates ||
+					entry.Answered != creates || entry.Dropped != 1 || entry.Unsent != 19 || !entry.Unmeasured) {
+					t.Fatalf("create accounting changed: %+v", entry)
+				}
+			}
+			if !evidence.Unmeasured {
+				t.Fatal("creates sent below 95 percent of offered were measured")
+			}
+			plan := planMix(mr.setup, time.Hour, requestStream)
+			planned := readProvenance(plan)
+			var total int64
+			for _, n := range planned {
+				total += n
+			}
+			if total != int64(planEntry(t, plan, "POST /api/v1/issues").Offered) ||
+				(project != "" && (len(planned) != 1 || planned[project] != total)) || (project == "" && len(planned) != 2) {
+				t.Fatalf("planned create projects = %v, total %d", planned, total)
+			}
+			dir := judgeInputFixture(t)
+			writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: evidence})
+			assembled := readAssembledInput(t, dir)
+			if got := readProvenance(assembled.Run); !reflect.DeepEqual(got, actual) {
+				t.Fatalf("judge-input projects = %v, want %v", got, actual)
+			}
+			in, run, err := readJudgeInput(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			report := reportOf(in, run, runJudgeMeasures(in))
+			if got := readProvenance(report.Run); !reflect.DeepEqual(got, actual) {
+				t.Fatalf("report projects = %v, want %v", got, actual)
+			}
+			if md := renderReportMarkdown(report); !strings.Contains(md, wantMode) ||
+				(project != "" && !strings.Contains(md, project)) {
+				t.Fatalf("formatted report lacks mode/project:\n%s", md)
+			}
+			if evidence.MixSHA256 != "mixsha" || evidence.CopySHA256 != "copysha" || evidence.CorpusMultiple != 1 ||
+				evidence.RateMultiple != 1 || evidence.SessionMultiple != 1 || evidence.MixHour != mixHourDay {
+				t.Fatalf("input identity changed: %+v", evidence)
+			}
+		})
+	}
 }

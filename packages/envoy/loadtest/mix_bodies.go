@@ -67,6 +67,9 @@ func genIssueCreate(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (any, 
 			x -= t.Count
 		}
 	}
+	if s.opt.createProject != "" {
+		project = s.opt.createProject
+	}
 	var spec string
 	if specs := s.pools.specs; len(specs) > 0 {
 		spec = specs[(s.pools.specNext.Add(1)-1)%uint64(len(specs))]

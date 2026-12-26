@@ -343,6 +343,7 @@
 #       multiply again (which itself resumes).
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
+#                 [--create-project KEY]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -409,6 +410,9 @@
 #       (the migrate step, above), a failed step stopping the run before the window, and --drain-at
 #       scales the build of --drain's SHA to 0 at its offset;
 #       --mix-change is loadgen run's -mix-change, the run's own change of the saved mix.
+#       --create-project KEY passes -mix-create-project KEY to the measured mix runner.
+#       Only issue creates move to KEY. Provision that copy project and its memberships before
+#       the window. Empty keeps the original spread. The pre-window phase is unchanged.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run, with its own
 #       probe, migrate step, setting and readiness (a failed step stops the run), and reports
 #       whether it serves (its /readyz or /healthz answer, or the refusal it logged). images.json
@@ -689,6 +693,7 @@
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
+#                  [--create-project KEY]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -5639,7 +5644,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
 layout_opts() {
   local memory=$1 role f api worker
@@ -6268,6 +6273,7 @@ replay_mix_schedule_check() {
     return 0
   fi
   [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
+  [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
   out=$("$loadgen" replay-plan -source mix "${args[@]}" -copy "$copy" \
     -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}" 2>&1 >/dev/null) ||
     die "$cmd: loadgen replay-plan -source mix refused --schedule '${OPT[schedule]}' with the copy's record $copy; nothing was started: $out"
@@ -7029,6 +7035,7 @@ replay_mix_run() {
     note "replay-mix $name: the run stages $ATTRIBUTION_STAGE_ROWS stored pull requests for delivery reconcile's next attribution pass as its window opens (loadgen run -attribution-stage)"
   fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
+  [ -z "${OPT[create-project]:-}" ] || probe_args+=(-mix-create-project "${OPT[create-project]}")
   [ -z "$schedule_path" ] || probe_args+=(-schedule "$schedule_path" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
   if [ -n "${OPT[merges-per-day]:-}" ]; then
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")

@@ -59,8 +59,8 @@ packages/envoy/loadtest/run-series.sh
 packages/envoy/loadtest/stack.sh stop
 ```
 
-For a before-and-after comparison, keep the generator, seed, input mix, and resource limits fixed.
-Build and seed first from the current checkout. Then set `LOADTEST_DISPATCH_SRC` to the baseline checkout for the first step only.
+For a before-and-after comparison, keep generator, seed, input mix and resource limits fixed.
+Build and seed from this checkout. For the first step only, set `LOADTEST_DISPATCH_SRC` to the baseline checkout.
 
 ```bash
 packages/envoy/loadtest/stack.sh setup
@@ -90,7 +90,7 @@ packages/envoy/loadtest/stack.sh loadgen step-check -h
 packages/envoy/loadtest/stack.sh loadgen server-latency -h
 ```
 
-`loadgen server-latency` judges the server's own time per route from a step's *dispatch.log* request lines: p95 at most 300 ms, p99 at most 1,000 ms and at most 1 answer in 1,000 a 5xx, and, with the step's *summary.json*, each listed route's 200s against its schedule.
+`loadgen server-latency` judges each route's server time in *dispatch.log*: p95 ≤ 300 ms, p99 ≤ 1,000 ms, 5xx share ≤ 1/1,000. With *summary.json*, it judges listed routes' 200s against their schedule.
 
 ### Conditional reads and server cost
 
@@ -263,7 +263,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
    `-schedule-hours 22` (UTC hours, or `all`) also counts every request line of each hour named and writes `schedule-<day>T<HH>.json`, its per-minute counts and factors (`mix-fetch -h`).
 
-2. Set `mix_file` to the generated mix JSON and export `LEGION_ISSUE` for the run lock. Set the Job, Dispatch and listener images to digest references. `run-job` prints the manifest of the ten-times run, `tenfold`, with the local mix and input files in a ConfigMap; of each stand-in's sample it carries only the fields `loadgen sample-filter` keeps, those the stand-in reads.
+2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock. Pin Job, Dispatch and listener images by digest. `run-job` prints `tenfold`'s manifest. Its ConfigMap holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`. Cloud SQL uses `--recovery-point` and `--build-start`, or `--reuse-copy`; `--seed` replaces the restore with synthetic data.
    `<up's flags>` here stand for up's flags and the stub embedder's: `--embed-sample FILE` or `--embed-no-record WHY --stub-embed-latency D`, and `--stub-embed-documents-latency D`.
@@ -285,6 +285,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
    `replay-mix` drives the mix and writes Postgres pod CPU to *db-cpu.json* (`loadgen pod-cpu`).
    Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
+   `--create-project KEY` (`loadgen run`: `-mix-create-project KEY`) moves only issue creates. Prepare the copy project and memberships before the window. Empty keeps `original` spread. Plans/*summary.json.mix* record `mix_mode`, `create_project`, `creates_by_project` (planned/sent creates). *REPORT.md* names `original`/`one-project-creates`.
    Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` or `--webhook-no-record WHY`; `loadgen webhook-rates -split` needs `-split-why`.
    Under `--layout split`, `--background-multiple M` (≤ copy multiple) adds the pre-window phase; a failed step, or an open-documents drive that does not stay open through step 4 and exit on SIGTERM with its report, stops the run naming its error.
    Steps count covered background work at both window edges (`loadgen background`), giving reasons for excluded, inactive or unmeasured loops.
@@ -292,8 +293,8 @@ Production data goes to no shared build namespace or bucket; single-machine chec
    Stand-ins (`loadgen`) cover chat, model gateway, embedding, broker, merge window, file store, Legion and identity on a 04:00Z–04:00Z sample of the mix's day, or (all but Legion) `--<name>-no-record` plus a stated fallback.
    `up --mix` and `replay-mix` refuse wrong-day samples up front; *stand-ins.json* records timings and counts.
    People sign in via `stub-identity` (`loadtest/signin`); `DISPATCH_IDENTITY=header:X-Dispatch-User` stays where no issuer runs (local stack, `vm/vm.sh`).
-   Agent requests present credentials from `loadgen mix-credentials` (`-h` lists files); missing credentials refuse startup.
-   `cluster.sh replay-mix --help` lists flags and output files; the log also records Deployments, pods, endpoints at window start, and rollout history.
+   Agents use `loadgen mix-credentials` files (`-h` lists them). Missing credentials refuse startup.
+   `replay-mix --help` lists flags/files. Logs list window-start Deployments, pods, endpoints and rolls.
    **The CI lane** (`cluster/cilane.sh`): results routes read the copy's CI record (none copied) when `ci_lane_serving` is true, else the fake.
    `--ci-lane serve` (`--github-fake`, Postgres pod) or a serving restore switches it (`replay-mix --help`) when `/healthz` names the measured commit.
    A main lacking the spacing hook needs `--ci-backfill-*`: one parent (the `main` parent of the head's last merge) plus the head's hook files, checked by `run-job` (`git`) for the head's loadtest image.
@@ -429,7 +430,7 @@ For the generator examples, run the local setup first to build its binary.
 | --- | --- |
 | loadgen | `./stack.sh loadgen --help` lists every command; `./stack.sh loadgen <command> -h` describes one and its flags. |
 | browsertype, natsmem | `go run ./browsertype --help`, `go run ./natsmem -h` |
-| cmd/webhook-corpus | `go run ./cmd/webhook-corpus -h`, `mix -h` and `scan -h` for its two subcommands; [its README](cmd/webhook-corpus/README.md) gives their flags, inputs and exit statuses. |
+| cmd/webhook-corpus | `go run ./cmd/webhook-corpus -h`, `mix -h`, `scan -h`. [README](cmd/webhook-corpus/README.md): flags, inputs, exit statuses. |
 | stack.sh, run-step.sh, run-series.sh, restart-step.sh, polls-limits.sh, polls-check.sh, results-load.sh | `./<script> --help`, as `./stack.sh --help` |
 | cluster/cluster.sh, cluster/render-nats.sh, vm/vm.sh, vm/sample.sh | `<path> --help`, as `cluster/cluster.sh --help` |
 | [common.sh](common.sh) | Sourced, not executable: shared setup, locking, CPU checks and step-window helpers. |

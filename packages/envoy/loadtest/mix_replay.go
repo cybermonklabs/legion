@@ -19,6 +19,11 @@ import (
 const sourceMix = "mix"
 
 const (
+	mixModeOriginal          = "original"
+	mixModeOneProjectCreates = "one-project-creates"
+)
+
+const (
 	mixHourDay  = "day"
 	mixHourPeak = "peak"
 )
@@ -40,6 +45,7 @@ type mixReplayOptions struct {
 	hour                   string
 	changes                []string
 	only                   string
+	createProject          string
 	rngSeed                uint64
 	phaseCopies            int
 	credentialFiles        map[string]string
@@ -53,6 +59,7 @@ type mixFlags struct {
 	mix, copy, hour, only  *string
 	rate, sessions         *float64
 	changes                *mixChangeFlags
+	createProject          *string
 	phaseCopies            *int
 	credentialFiles        map[string]*string
 	brokerKeyFile          *string
@@ -63,13 +70,14 @@ type mixFlags struct {
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	f := &mixFlags{
-		mix:      fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch (required with -source mix)"),
-		copy:     fs.String("copy", "", "the copy record, copy.json of loadgen copy (required with -source mix)"),
-		hour:     fs.String("mix-hour", mixHourPeak, "the mix's hour: day (day's mean), peak (busiest hour), or HH (00 to 23); with -schedule, defaults to its hour and must match it"),
-		only:     fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
-		rate:     fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
-		sessions: fs.Float64("session-multiple", 1, "s: the live sessions, the answers polls and the browser and document sockets times s"),
-		changes:  &mixChangeFlags{},
+		mix:           fs.String("mix", "", "the saved mix, mix-<day>.json of loadgen mix-fetch (required with -source mix)"),
+		copy:          fs.String("copy", "", "the copy record, copy.json of loadgen copy (required with -source mix)"),
+		hour:          fs.String("mix-hour", mixHourPeak, "the mix's hour: day (day's mean), peak (busiest hour), or HH (00 to 23); with -schedule, defaults to its hour and must match it"),
+		only:          fs.String("mix-only", "", "run this one entry of the mix alone, by its name in summary.json mix.entries (\"GET /api/v2/issues/{key}?exclude=artifacts\")"),
+		createProject: fs.String("mix-create-project", "", "send issue creates to this existing copy project. Empty keeps the saved project spread. Other draws stay unchanged"),
+		rate:          fs.Float64("rate-multiple", 1, "r: every route of the mix at its rate of -mix-hour times r"),
+		sessions:      fs.Float64("session-multiple", 1, "s: the live sessions, the answers polls and the browser and document sockets times s"),
+		changes:       &mixChangeFlags{},
 		phaseCopies: fs.Int("phase-copies", 0, "the pre-window phase's multiple M: send the mix's writes alone, each arrival M times at its offset, "+
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 		credentialFiles: map[string]*string{},
@@ -88,7 +96,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 
 func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, sessions: *f.sessions, hour: *f.hour,
-		changes: slices.Clone(*f.changes), only: *f.only, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
+		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
@@ -112,7 +120,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 }
 
 func mixFlagNames() []string {
-	names := []string{"mix", "copy", "mix-hour", "mix-only", "rate-multiple", "session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
+	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
 	}
@@ -246,6 +254,13 @@ type mixSetup struct {
 	pin              int
 	credentials      mixCredentials
 	edits            *mixEditWalks
+}
+
+func (s *mixSetup) mode() string {
+	if s.opt.createProject != "" {
+		return mixModeOneProjectCreates
+	}
+	return mixModeOriginal
 }
 
 func readMixFile(path string) (mixDocument, string, error) {

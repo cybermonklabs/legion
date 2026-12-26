@@ -61,6 +61,9 @@ type reportRun struct {
 	ServerCommitUnread string             `json:"server_commit_unread,omitempty"`
 	HarnessCommit      string             `json:"harness_commit"`
 	MixSHA256          string             `json:"mix_sha256"`
+	MixMode            string             `json:"mix_mode"`
+	CreateProject      string             `json:"create_project"`
+	CreatesByProject   map[string]int64   `json:"creates_by_project"`
 	MixChanges         []string           `json:"mix_changes"`
 	CopyRecordSHA256   string             `json:"copy_record_sha256"`
 	Multiples          reportMultiples    `json:"multiples"`

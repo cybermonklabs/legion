@@ -18,6 +18,9 @@ func mixMessageSessions(ids []string) []string {
 }
 
 type mixPlanCounts struct {
+	MixMode            string                    `json:"mix_mode"`
+	CreateProject      string                    `json:"create_project"`
+	CreatesByProject   map[string]int            `json:"creates_by_project"`
 	MixSHA256          string                    `json:"mix_sha256"`
 	CopySHA256         string                    `json:"copy_sha256"`
 	MixHour            string                    `json:"mix_hour"`
@@ -82,6 +85,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		DurationS: duration.Seconds(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
+	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()
 	switch {
 	case s.opt.phaseCopies > 0:
@@ -112,6 +116,9 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 		}
 		out.Remapped += req.remapped
 		out.Presented[cmp.Or(req.credential, req.caller)]++
+		if e.Method == "POST" && e.Route == "/api/v1/issues" {
+			out.CreatesByProject[req.target]++
+		}
 		if holes[e.Name] == nil {
 			for range s.holes[e.Name] {
 				holes[e.Name] = append(holes[e.Name], &holeTally{counts: map[string]int{}})

@@ -645,6 +645,9 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 	run.ServerCommit, run.ServerImageDigest, run.ServerCommitUnread = serverBuildOf(step, meta)
 	if sum.Mix != nil {
 		run.MixSHA256 = sum.Mix.MixSHA256
+		run.MixMode = sum.Mix.MixMode
+		run.CreateProject = sum.Mix.CreateProject
+		run.CreatesByProject = sum.Mix.CreatesByProject
 		run.CopyRecordSHA256 = sum.Mix.CopySHA256
 		run.Schedule = sum.Mix.Schedule
 		run.Multiples = reportMultiples{

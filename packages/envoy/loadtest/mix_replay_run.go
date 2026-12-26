@@ -62,13 +62,13 @@ type mixEntryCounts struct {
 }
 
 type mixWrite struct {
-	marker      int64
-	entry       string
-	status      int
-	inWindow    bool
-	project     string
-	eventType   string
-	sent, acked int64
+	marker          int64
+	entry           string
+	status          int
+	inWindow, wrote bool
+	project         string
+	eventType       string
+	sent, acked     int64
 }
 
 type mixRun struct {
@@ -311,7 +311,8 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 		mr.tags.observe(req.reader, req.path, res.status, res.etag)
 	}
 	if req.marker > 0 {
-		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, project: req.target, eventType: mixWriteEventType[req.entry.Method+" "+req.entry.Route], sent: res.start, acked: res.end})
+		mr.writes.add(mixWrite{marker: req.marker, entry: req.entry.Name, status: res.status, inWindow: in, wrote: res.wrote != 0,
+			project: req.target, eventType: mixWriteEventType[req.entry.Method+" "+req.entry.Route], sent: res.start, acked: res.end})
 		if in && res.status/100 == 2 && req.entry.Method == http.MethodPost && req.entry.Route == "/api/v1/issues" {
 			if project, number, ok := createdIssue(res.body); ok {
 				mr.numbers.add(effectsNumber{Project: project, Number: number})
@@ -737,6 +738,9 @@ type mixMessageCounts struct {
 }
 
 type mixRecord struct {
+	MixMode           string             `json:"mix_mode"`
+	CreateProject     string             `json:"create_project"`
+	CreatesByProject  map[string]int64   `json:"creates_by_project"`
 	MixSHA256         string             `json:"mix_sha256"`
 	CopySHA256        string             `json:"copy_sha256"`
 	MixHour           string             `json:"mix_hour"`
@@ -811,6 +815,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		DocSockets:  mixSocketCounts{Registered: mr.docs.Registered, Open: mr.docs.Open, Reconnected: mr.docReconn.Load()},
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
 		LeftOut:     s.leftOut, Presented: map[string]int64{}, Frames: mr.framesOf(commits, frames, live.Registered)}
+	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int64{}
 	out.Schedule = mr.recordedSchedule()
 	for presented, n := range mr.credentials {
 		if n.Load() > 0 {
@@ -870,6 +875,9 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 			continue
 		}
 		out.Writes++
+		if w.wrote && w.eventType == evIssueCreated {
+			out.CreatesByProject[w.project]++
+		}
 		if committed[w.marker] {
 			out.Committed++
 		}
