@@ -1,16 +1,5 @@
--- 20261224050004_issue_backlink_mark_artifacts_triggers.up.sql — the four triggers
--- that mark each write of artifacts for the issue's backlink count kept in the
--- background: after insert, after update and after delete, for each statement, with the
--- statement's transition rows, each running issue_backlink_mark_artifacts(), and before
--- truncate, running issue_backlink_mark_truncate(), functions 20261224050000 creates, whose
--- header says what a mark holds.
---
--- Locks: every statement here is a `set` or a `create trigger`, so no row of any existing table
--- is read or rewritten. `create trigger` takes SHARE ROW EXCLUSIVE on artifacts
--- alone (waits for writers only, never for readers), under a 500ms `lock_timeout`, and this
--- migration locks no other existing table: each counted relation's triggers are a migration
--- of their own, 20261224050001 to 20261224050014 in the store's lock order, for the reason
--- 20261224050000's "What it locks" gives.
+-- replaces: 20261226000004_issue_backlink_mark_artifacts_triggers.up.sql sha256:cccf19430a4db2e1fd894fd48f936c44f11fec1408b29e841d64a8f4fc026856
+-- Separate trigger migrations prevent opposite-order writers from forming a lock cycle.
 set local lock_timeout = '500ms';
 
 create trigger issue_backlink_mark_artifacts_insert after insert on public.artifacts

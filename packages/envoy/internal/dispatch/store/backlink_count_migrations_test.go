@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const backlinkCountLastVersion = 20261226000014
+const backlinkCountLastVersion = 20261226000015
 
 var backlinkCountMigrationFiles = []migrationLockSpec{
 	{"20261226000000_issue_backlink_counts.up.sql", map[string][]string{}, []string{"issue_backlink_count_definitions", "issue_backlink_issue_marks", "issue_backlink_mark_queue"}},
@@ -30,11 +30,33 @@ var backlinkCountMigrationFiles = []migrationLockSpec{
 	{"20261226000012_issue_backlink_mark_ask_block_refs_triggers.up.sql", map[string][]string{"ask_block_refs": {"ShareRowExclusiveLock"}}, []string{"ask_block_refs"}},
 	{"20261226000013_issue_backlink_mark_refs_triggers.up.sql", map[string][]string{"refs": {"ShareRowExclusiveLock"}}, []string{"refs"}},
 	{"20261226000014_issue_backlink_mark_graph_tuples_triggers.up.sql", map[string][]string{"graph_tuples": {"ShareRowExclusiveLock"}}, []string{"graph_tuples"}},
+	{"20261226000015_issue_backlink_scoped_parts.up.sql", map[string][]string{}, []string{"issue_backlink_counts"}},
 }
 
-func backlinkCountRelationOrder() []string {
-	order := make([]string, 0, len(backlinkCountMigrationFiles)-1)
-	for _, spec := range backlinkCountMigrationFiles[1:] {
+func backlinkCountTriggerMigrations(t *testing.T) []migrationLockSpec {
+	t.Helper()
+	var triggers []migrationLockSpec
+	for _, spec := range backlinkCountMigrationFiles {
+		text, err := migrationFiles.ReadFile("migrations/" + spec.file)
+		if err != nil {
+			t.Fatalf("read %s: %v", spec.file, err)
+		}
+		marks := backlinkCountMarkTrigger.MatchString(pgmigrate.WithoutComments(string(text)))
+		if strings.HasSuffix(spec.file, "_triggers.up.sql") && !marks {
+			t.Fatalf("%s creates no backlink mark trigger", spec.file)
+		}
+		if marks {
+			triggers = append(triggers, spec)
+		}
+	}
+	return triggers
+}
+
+func backlinkCountRelationOrder(t *testing.T) []string {
+	t.Helper()
+	triggers := backlinkCountTriggerMigrations(t)
+	order := make([]string, 0, len(triggers))
+	for _, spec := range triggers {
 		order = append(order, spec.touched[0])
 	}
 	return order
@@ -44,12 +66,19 @@ var backlinkCountMarkTrigger = regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+repla
 
 func requireTheBacklinkCountMarksOneRelationAMigration(t *testing.T) {
 	t.Helper()
-	want := make(map[string]string, len(backlinkCountMigrationFiles)-1)
-	for _, spec := range backlinkCountMigrationFiles[1:] {
+	triggers := backlinkCountTriggerMigrations(t)
+	want := make(map[string]string, len(triggers))
+	for _, spec := range triggers {
 		want[spec.file] = spec.touched[0]
 	}
-	var marking []string
+	var specifiedFiles, shippedFiles, marking []string
+	for _, spec := range backlinkCountMigrationFiles {
+		specifiedFiles = append(specifiedFiles, spec.file)
+	}
 	for _, migration := range shippedMigrations(t) {
+		if strings.Contains(migration.Name, backlinkCountMigrationName) {
+			shippedFiles = append(shippedFiles, migration.Name)
+		}
 		marked := map[string]bool{}
 		for _, match := range backlinkCountMarkTrigger.FindAllStringSubmatch(pgmigrate.WithoutComments(migration.SQL), -1) {
 			marked[strings.ToLower(match[1])] = true
@@ -72,22 +101,16 @@ func requireTheBacklinkCountMarksOneRelationAMigration(t *testing.T) {
 		t.Errorf("the shipped migrations that create the backlink count's mark triggers are %v, want the %d trigger migrations of backlinkCountMigrationFiles, %v",
 			marking, len(specified), specified)
 	}
+	if !slices.Equal(shippedFiles, specifiedFiles) {
+		t.Errorf("the shipped backlink count migrations are %v, want every migration in the lock matrix, %v", shippedFiles, specifiedFiles)
+	}
 }
 
-// TestTheBacklinkCountMigrationsLockOneTableEach proves that each of the fifteen migrations of the
-// backlink count locks at most one existing table above ACCESS SHARE and takes no ACCESS
-// EXCLUSIVE lock on one, and that none waits for a reader that holds every counted relation, as a
-// page's read of an issue's count does: by reading pg_locks while such a reader holds the fourteen
-// (requireMigrationsTakeNoAccessExclusiveLock says how). It holds the modes above ACCESS SHARE on
-// each existing table to the migration's exact set: none for 20261226000000, which creates its
-// tables, their indexes and the functions, its foreign keys referencing a table it creates, and
-// SHARE ROW EXCLUSIVE on its one relation for each of 20261226000001 to 20261226000014, which
-// `create trigger` takes. First it holds every shipped migration that creates a mark trigger of the
-// count to one relation (requireTheBacklinkCountMarksOneRelationAMigration).
 func TestTheBacklinkCountMigrationsLockOneTableEach(t *testing.T) {
 	t.Parallel()
 	requireTheBacklinkCountMarksOneRelationAMigration(t)
-	requireMigrationsTakeNoAccessExclusiveLock(t, backlinkMarksVersion, backlinkCountMigrationFiles, backlinkCountRelationOrder())
+	requireMigrationsTakeNoAccessExclusiveLock(t, backlinkMarksVersion, backlinkCountMigrationFiles, backlinkCountRelationOrder(t))
+	requireBacklinkScopedPartsLocks(t)
 }
 
 // RequireBacklinkCountsAreQAfterTheFill is set by backlink_count_fill_test.go, of package
@@ -285,34 +308,13 @@ func backlinkLockOrderWrite(name string, n int, first, second string) lockOrderW
 	return lockOrderWrite{name: name, first: a.statement, second: b.statement, committed: "select " + a.written + " and " + b.written}
 }
 
-// TestTheBacklinkCountMigrationsApplyBesideWritesInBothLockOrders proves that the fifteen
-// migrations of the backlink count apply beside two writes that lock two counted relations in
-// opposite orders, for each pair of counted relations one transaction of a writer writes, that
-// neither write ever waits on a session that waits on it, and that no migration of the set locks
-// both relations of a pair (requireMigrationsApplyBesideWritesInBothLockOrders says how). The pairs
-// are those of backlinkCountWriterGroups, each act with the counted relations one transaction of
-// it writes; each pair's two writes insert a row into each of its relations
-// (backlinkCountWriteOf), one the later relation first and the other the earlier one first, over
-// the rows of backlinkLockOrderSeed, on a database of the pair's own.
-//
-// The migrations commit one by one, so between two of them some counted relations carry their
-// triggers and the rest do not, and a write of a relation with none leaves no mark. After each
-// migration but the last, a write inserts a row into each of the fourteen relations, most of them
-// links into an issue, so each step between two migrations holds writes some of whose marks are
-// missing. Then the count's first definition is registered, as a server of this release registers
-// it once it has migrated, its fill runs until it ends and its worker until it settles, and every
-// stored count must be Q (RequireBacklinkCountsAreQAfterTheFill): no step leaves a write the
-// stored counts miss.
-//
-// First it holds every shipped migration that creates a mark trigger of the count to one relation
-// (requireTheBacklinkCountMarksOneRelationAMigration).
 func TestTheBacklinkCountMigrationsApplyBesideWritesInBothLockOrders(t *testing.T) {
 	t.Parallel()
 	if RequireBacklinkCountsAreQAfterTheFill == nil {
 		t.Fatal("nothing lends this test the backlink count's fill: backlink_count_fill_test.go, of package store_test, sets RequireBacklinkCountsAreQAfterTheFill")
 	}
 	requireTheBacklinkCountMarksOneRelationAMigration(t)
-	order := backlinkCountRelationOrder()
+	order := backlinkCountRelationOrder(t)
 	steps := len(backlinkCountMigrationFiles) - 1
 	requireMigrationsApplyBesideWritesInBothLockOrders(t, migrationLockOrder{
 		projection: "issue_backlink_counts",
