@@ -551,34 +551,58 @@ func assertLockWaitKeepsOwnBound(t *testing.T, holderPool *Pool, waiterConn lock
 		t.Fatalf("set the waiter transaction's own bound: %v", err)
 	}
 	pid := waiter.Conn().PgConn().PID()
-	waited := make(chan error, 1)
+	type lockWaitAnswer struct {
+		err error
+		at  time.Time
+	}
+	waited := make(chan lockWaitAnswer, 1)
 	began := time.Now()
-	go func() { waited <- ExecLockWait(ctx, waiter, lockSQL) }()
-	var errWait error
+	go func() {
+		err := ExecLockWait(ctx, waiter, lockSQL)
+		waited <- lockWaitAnswer{err: err, at: time.Now()}
+	}()
+	var answer lockWaitAnswer
 	var answered bool
+	var queueObserved time.Time
 	testwait.Until(t, "the waiter to queue behind the held lock or answer", func() (bool, bool) {
 		select {
-		case errWait = <-waited:
+		case answer = <-waited:
 			answered = true
+			queueObserved = time.Time{}
 			return true, true
 		default:
 		}
 		queued := lockWaitQueued(t, holder, pid)
+		if queued {
+			queueObserved = time.Now()
+		}
 		return queued, queued
 	})
+	var timerStarted, timerSelected, releaseStarted, released time.Time
 	if !answered {
+		timerStarted = time.Now()
 		select {
-		case errWait = <-waited:
+		case answer = <-waited:
 		case <-time.After(pastBound):
-			_ = holder.Commit(ctx)
-			errWait = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
-			t.Fatalf("the wait did not end within %s under the transaction's own %s bound (answered %v after release)", pastBound, ownBound, errWait)
+			timerSelected = time.Now()
+			releaseStarted = time.Now()
+			releaseErr := holder.Commit(ctx)
+			released = time.Now()
+			answer = testwait.Receive(t, "the wait to answer once the lock was let go", waited)
+			t.Fatalf("the wait did not end within %s under the transaction's own %s bound (answered %v after release); lock timing: call=%s queue=%s timer-start=%s timer-selected=%s answer=%s release-start=%s release-end=%s release-error=%v",
+				pastBound, ownBound, answer.err,
+				began.Format(time.RFC3339Nano), queueObserved.Format(time.RFC3339Nano),
+				timerStarted.Format(time.RFC3339Nano), timerSelected.Format(time.RFC3339Nano), answer.at.Format(time.RFC3339Nano),
+				releaseStarted.Format(time.RFC3339Nano), released.Format(time.RFC3339Nano), releaseErr)
 		}
 	}
 	elapsed := time.Since(began)
+	t.Logf("lock timing: pid=%d call=%s queue=%s timer-start=%s answer=%s completed-after=%s observed-after=%s",
+		pid, began.Format(time.RFC3339Nano), queueObserved.Format(time.RFC3339Nano), timerStarted.Format(time.RFC3339Nano),
+		answer.at.Format(time.RFC3339Nano), answer.at.Sub(began), elapsed)
 	var pgErr *pgconn.PgError
-	if !errors.As(errWait, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
-		t.Fatalf("the wait answered %v after %s, want SQLSTATE 57014 (statement timeout) at %s", errWait, elapsed, ownBound)
+	if !errors.As(answer.err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
+		t.Fatalf("the wait answered %v after %s, want SQLSTATE 57014 (statement timeout) at %s", answer.err, elapsed, ownBound)
 	}
 	if elapsed < ownBound {
 		t.Fatalf("the wait ended with 57014 after %s, before %s", elapsed, ownBound)
