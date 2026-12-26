@@ -80,8 +80,6 @@ Use `kind` values `answer`, `review` or `principle`.
 
 1. **Caller: validate.** In this skill's directory, pipe it to `python3 scripts/validate_list.py`.
    If it fails, ask the finder once for a valid list; validate again. If it fails twice, put "the finder returned no valid list" in the ask, never those answers.
-2. **Ask.** Follow `skill://using-dispatch`. Copy each valid item's link, date, quotes, context and same-question mark; `[]` stays `[]`, not an answer.
-   Include failed or unavailable reads from the reader's tool log as limits, not proof no earlier answer exists.
-   For repeats, name the earlier answer and what changed; say when nothing changed rather than inventing a difference.
+2. **Ask.** Follow `skill://using-dispatch`. Write the ask, with each valid item and each failed or unavailable read from the reader's tool log, as `skill://asking-well` says; `[]` is not an answer.
 3. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
    Owner proxies use their own judging procedure, not the finder's judgment.

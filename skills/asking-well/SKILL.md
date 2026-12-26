@@ -5,10 +5,9 @@ description: "Use when preparing a question, approval request or required action
 
 # Asking well
 
-Ask for the decision or act the person must provide, with enough context to answer from their inbox.
-They triage many issues and may remember none of this one's context.
+Ask only for the decision or act the person must provide, with context to answer from their inbox.
 
-**Done when:** a fresh reader understood the question, its facts and consequences without other reading.
+**Done when:** a fresh reader understood the question, its facts and consequences from the ask alone, in about 20 seconds.
 
 ## 1. Decide whether a question is needed
 
@@ -19,50 +18,102 @@ Their answer settles only that question: cite it as `skill://using-dispatch` say
 Read `skill://using-dispatch` to find existing work and answers.
 
 Make routine implementation choices within the approved request yourself.
-A function's return type is usually an engineering choice, not a person's decision.
 When the default is clear, take it and record what you did.
 Ask when the remaining question needs the person's authority, taste, risk judgment or something only they can provide.
 
 ## 2. Draft an answerable question
 
-- **Keep it short.** Ask for one decision or act in a few sentences. For a standalone ask, use at most three short sentences of context and one question. Keep that text at or below 1,000 UTF-16 code units, counting raw Markdown and line breaks but not options.
-- **Put facts before the question.** Start with the decision and the facts it rests on: the outcome, cost or risk the person controls. Keep enough facts in the ask to answer without opening a link. Link to examples and evidence that the reader does not need inline.
-- **Check the facts.** State only findings and unknowns that affect the decision. Link to searches and evidence instead of recounting them. Measure claims that need measurements. Do not call an approach unavailable without evidence that its precondition fails.
-- **Link each record you name** with words that describe it, as `skill://plain-words` explains. Attach a link to the words it supports instead of adding a sentence just for the link.
-- **Make each real choice selectable.** Give each offered answer its own option. Put what happens and what it costs in the option, not again in the question. Do not invent options. Use no fixed count unless your role prompt requires one. Give an open-ended question no options. For a request for one act, you may offer `Done` and `Can't` as completion responses, not alternative decisions.
-- **Explain a requested act.** Say what only the person can do, its effect and how to do it. For example: “The test account cannot publish reports. Can you enable report publishing for it under Settings → Permissions?” Leave the options empty or offer `Done` and `Can't`.
-- **Make recommendations useful.** Say which trade-off makes an option preferable. Do not recommend approval merely because you wrote the document. A recommendation is optional unless your role prompt requires one.
+The person reads the question and options in about 20 seconds and answers without opening a record.
+Aim at about 60 visible words; above about 80, cut unneeded text.
+Reading time excludes linked records, document review and deciding.
+
+Use this order of priority:
+
+1. Keep the command's limits: at most 1,000 UTF-16 code units of raw Markdown (with line breaks) in a standalone question; one sentence for a reapproval summary.
+2. Keep every fact that changes the answer and every decision-support item, including conditions, risks and uncertainty.
+3. The writing aids below give way only when they would remove something in item 2.
+
+Draft in this order:
+
+1. **State one decision or act.**
+   Keep one decision in one ask.
+   Give each real choice an option: a label and, where needed, one or two sentences (20 words or fewer total) for costs and risks the label omits, including work taken from other work (such as staff time).
+   State risks as what can happen. Say when facts show no extra cost. A complete label needs no description.
+   Offer only real choices. Use a fixed count only if your role requires one. Open-ended questions take no options.
+
+2. **Select and place the facts.**
+   Apart from step 3, include a fact only if its absence could change the choice or hide cost or risk.
+   Keep each threshold, needed current value, whole condition with its timing, and pending evidence's expected date and what it will settle.
+   Keep uncertainty at the source's strength.
+   Put each fact once: in its one option, or before the question if several options need it.
+   Put at most three shared sentences before the question, each 15 words or fewer.
+   Put a distinguishing value (in its shortest form) and the current state in the relevant option's label.
+   An ask without options states its current state in a sentence.
+   Name a shared unit once in the question.
+   State a limit as either a shared threshold or its consequence for an option, not both.
+   In an ask block, give each condition a short sentence in a paragraph of its own, linked on its value: Dispatch reserves its final list for options.
+   For standalone conditions and steps, follow the list rules of `skill://asd-ste100`.
+   Records hold background: locations, methods, history, how a number was found, and implementation schedules that do not change the answer.
+
+3. **Add the decision-support list.**
+   Include every valid `skill://dispatch-decision-support` item as one short dated sentence, linking the words stating the earlier answer or principle.
+   For an earlier answer to the same question, state what changed since, or that nothing changed.
+   State failed or unavailable reads as uncertainty; keep full quotes and context in the linked source.
+   An empty list adds nothing (no reply on an approval request).
+   For approval, omit items from the summary and post the list as one reply in the request's thread right after it.
+
+4. **Link the supporting records.**
+   Put each link on words the ask already needs that say what the record holds or name the fact it supports, as `skill://plain-words` says; add no word only for a link.
+   Open each link, and link records that hold the other supporting facts.
+   If the person cannot open the source, link a readable record with the same evidence.
+   If access is unknown, keep every needed fact in the ask.
+
+5. **Count, cut and restore.**
+   Count visible words in the question, options and link labels; hidden addresses add none, bare displayed addresses add one.
+   Above about 60 words, cut background, duplicates and inferable words. Recount after each cut.
+   Exceed about 80 words only for content priority 2 protects.
+   Verify every choice, cost, risk, condition, uncertainty, changed limit, new bound, new protection and list item; restore cut content.
+
+6. **Check English and count.**
+   Use `skill://asd-ste100`'s strict mode, checklist and revision process on the final question, labels, descriptions, conditions and approval summaries.
+   Each has a subject and a verb, except that a label may be a name or value without a verb.
+   A needed technical term keeps its name and gets a short definition.
+   Count the final ask, including English-pass changes.
+
+- **Check facts:** measure claims that need measurements. Call an approach unavailable only with evidence that its precondition fails.
+- **Request an act:** explain what only the person can do, its effect and how to do it. Offer no options, or `Done` and `Can't` as completion responses.
+- **Recommend a trade-off:** explain why one option is preferable, not merely that you wrote the document. Recommendations are optional unless your role requires one.
+
+**Approval summary:** apply these steps to `dispatch request-approval --summary`.
+Say only what the person approves, in one to three sentences; the command adds the question.
+After an earlier approval, use one sentence within `skill://asd-ste100`'s descriptive-sentence limit for answer-changing changes: old and new outcomes, each removed limit's new bound, and each new protection by result.
+Leave mechanics and other details in the approval card's diff.
+
+Read `skill://asking-well/references/examples.md` for examples, block syntax and reading estimates.
 
 ## 3. Get a fresh reading of the draft
 
-1. Apply `skill://asd-ste100` in strict mode.
-2. Give a fresh subagent the draft and its inline content, without your working context.
-3. Ask it to name the decision or act and check the draft against step 2. Have it cut what the reader does not need. The edited ask must still be answerable without opening a link and must not introduce the writer.
-4. Ask it to check claims against the cited sources and confirm that each named record has a working link.
-5. Read its answer with `wait`. Fix each valid finding, such as missing context or an unsupported claim.
+1. Give a fresh subagent the draft and its inline content, without your working context.
+2. Ask it to state the decision or act and current state from the draft alone.
+   Have it check section 2 before cutting background. The ask must remain answerable without links and must not introduce the writer.
+3. Ask it to count visible words and check the 20-second reading target.
+4. Ask it to open every link, check claims against records, and confirm the person can open them.
+5. Read its answer with `wait`. Fix each valid finding.
 
 ## 4. Put the checked draft where the person can answer
 
-Put a spec question in an ask block at the relevant decision in that spec.
-Put facts the reader needs in prose inside the block. Put supporting lists of facts next to it or behind a link. Reserve the final bullet list inside the block for real options only; omit it when there are none.
-
-```md
-:::ask{urgency="med"}
-The facts the decision rests on, then the question, in one or more paragraphs.
-
-- Label A: consequence of the first choice.
-- Label B: consequence of the second choice.
-:::
-```
+Put a spec question in an `:::ask` block at its relevant decision.
+Keep needed facts in paragraphs, supporting background lists beside the block or behind links, and only options in its final bullet list.
+Omit that list when there are no options.
 
 For a question with no relevant document, use a standalone ask.
-Use `dispatch ask` and repeat `--option 'Label: consequence'` for each real choice, for example `--option 'Keep: no downtime' --option 'Replace: one restart'`. Do not list the choices in the question instead of setting options.
+Use `dispatch ask --question '...'` and repeat `--option 'Label: The choice has this consequence.'` for each real choice.
+Do not list the choices in the question instead of setting options.
 An answered ask stays fixed. A new decision needs a new ask.
 Read the command's help for editing, approval and reply operations.
 
-An ask reaches its asked-of person first.
-Without one, it reaches the issue's assignee, then the project's default assignee.
-A project document with no issue uses that project default.
+An ask reaches its asked-of person, else the issue's assignee, else the project default.
+A project document without an issue uses that default.
 A person's name in prose does not retarget the ask.
 Read the write's answer to confirm the person it waits on.
 When an answer's text and selected option disagree, follow the text.
