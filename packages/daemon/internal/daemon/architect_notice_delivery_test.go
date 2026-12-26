@@ -1,14 +1,18 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +21,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -168,4 +176,289 @@ func captureArchitectNotice(t *testing.T, artifacts string, runner *outbox, issu
 		requireDPoP(t, server.URL, req, daemonBrokerToken)
 	}
 	t.Logf("captured %s outbox row %d to %s, keep=%v", kind, id, role, wantKeeps)
+}
+
+func TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce(t *testing.T) {
+	if fixture := os.Getenv(overdueReadFixture); fixture != "" {
+		var input overdueReadInput
+		if err := json.Unmarshal([]byte(fixture), &input); err != nil {
+			t.Fatal(err)
+		}
+		input.read(t)
+		return
+	}
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		gate config.DesignGate
+	}{
+		{"design approval required", config.DesignGateRootIssues},
+		{"no design step", config.DesignGateOff},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const overdue, passed, recent, foreign = "LEGION-1", "LEGION-2", "LEGION-3", "CIVIC-1"
+			const noticeKind = "post-merge-check-overdue"
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			var logged bytes.Buffer
+			runner, _ := routedOutbox(t, &logged, func() time.Time { return now })
+			runner.supervisor, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+			listener := newNoticeListener()
+			listener.holds(legionController, "ses_controller")
+			listener.holds(string(mustClaimToken(t, overdue, claim.RoleArchitect)), "ses_architect")
+			listener.refuseUnheldRoles()
+			server := httptest.NewServer(listener)
+			t.Cleanup(server.Close)
+			runner.notices = notify.New(server.URL, "")
+			ctx := t.Context()
+			const addressed = "Explicit controller message."
+			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, overdue, record.RoleMessage{
+				Role: legionController, Body: addressed,
+			}, now))
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := listener.acceptedOn(controllerRoleTopic); len(got) != 1 || got[0].Message != addressed {
+				t.Fatalf("the controller observer did not see the explicit message: %+v", got)
+			}
+			answers := make(map[string]record.CheckReadAnswer, 4)
+			block := dispatch.DocumentBlock{Type: "check", ID: "c-after"}
+			for _, issue := range []struct {
+				key, project string
+				age          time.Duration
+				passed       bool
+			}{
+				{overdue, "LEGION", 24 * time.Hour, false},
+				{passed, "LEGION", 25 * time.Hour, true},
+				{recent, "LEGION", 24*time.Hour - time.Minute, false},
+				{foreign, "CIVIC", 25 * time.Hour, false},
+			} {
+				merged := now.Add(-issue.age)
+				const repo, sha = "acme/widgets", "4444444444444444444444444444444444444444"
+				wait, err := json.Marshal(record.StoredWait{Entered: merged.Add(time.Minute), EnteredGeneration: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				putOutboxIssue(t, runner.pool, runner.records, record.Issue{
+					Key: issue.key, Tree: issue.key, Project: issue.project, Title: issue.key,
+					Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Generation: 1, Rank: "U",
+					Phase: phase.Verifying, Status: "testing", DispatchStatus: "testing", CloseWait: wait,
+				})
+				verdict := dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}
+				if issue.passed {
+					verdict = dispatch.PassStands{Answer: dispatch.PassStandsYes}
+				}
+				answers[issue.key] = record.CheckReadAnswer{
+					Results: dispatch.IssueResults{Issue: issue.key, VerificationArtifactID: "verification", Checks: []dispatch.CheckBlock{{
+						BlockID: block.ID, When: dispatch.CheckAfterMerge, PassStands: verdict,
+						ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: sha}},
+					}}},
+					Approval: &record.CheckApproval{Version: 1, Approved: []dispatch.DocumentBlock{block}, Current: []dispatch.DocumentBlock{block}},
+				}
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					merge := record.Merge{Repo: repo, Base: "main", Number: 42, Head: strings.Repeat("3", 40), SHA: sha, MergedAt: merged}
+					wrote, err := runner.records.PutMergeSnapshot(ctx, tx, issue.key, merge)
+					if err != nil || !wrote {
+						return fmt.Errorf("seed the merge of %s (written %t): %v", issue.key, wrote, err)
+					}
+					stored, err := runner.records.Issue(ctx, tx, issue.key)
+					if err != nil || stored == nil || stored.Merge != merge {
+						return fmt.Errorf("the fixture for %s did not read back merge %+v: %v", issue.key, merge, err)
+					}
+					if tc.gate == config.DesignGateRootIssues {
+						return runner.records.PutGate(ctx, tx, record.DesignGate{
+							Issue: issue.key, ArtifactID: "spec-" + issue.key, LatestVersion: 1, ApprovedVersion: new(1),
+						})
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.records.MarkProcessed(ctx, tx, noticeKind+":CIVIC", overdue)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sweep := func(project, id string, issues ...string) {
+				t.Helper()
+				overdueReadInput{DSN: runner.pool.Config().ConnString(), Project: project, ID: id, WantIssues: issues,
+					Now: now, Design: tc.gate, Answers: answers}.runAndKill(t)
+			}
+			runNotices := func() {
+				t.Helper()
+				rows, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice, record.OutboxKindRoleMessage}, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range rows {
+					if err := runner.runRow(ctx, row); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			foreignCount := func(want int) {
+				t.Helper()
+				var reads, notices int
+				if err := runner.pool.QueryRow(ctx, `select
+					(select count(*) from close_reads join issues on issues.key = close_reads.issue where issues.project = upper($1)),
+					(select count(*) from outbox where project = upper($1) and payload->>'kind' = $2)`,
+					"CIVIC", noticeKind).Scan(&reads, &notices); err != nil {
+					t.Fatal(err)
+				}
+				if reads != want || notices != want {
+					t.Errorf("CIVIC's one eligible issue has %d reads and %d overdue notices, want %d of each", reads, notices, want)
+				}
+			}
+			wantOnlyOverdue := func(sweep string) {
+				t.Helper()
+				var recipients []string
+				listener.mu.Lock()
+				published := slices.Clone(listener.accepted)
+				listener.mu.Unlock()
+				for _, sent := range published {
+					if sent.Topic == controllerRoleTopic && sent.Message != addressed {
+						t.Errorf("%s: controller got %q", sweep, sent.Message)
+					}
+					if !strings.HasPrefix(sent.Message, noticeKind+" on ") {
+						continue
+					}
+					recipients = append(recipients, sent.Topic+" "+sent.Message)
+					if !strings.Contains(sent.Payload, block.ID) || sent.DedupeKey == "" {
+						t.Errorf("%s: notice lacks the check or its delivery key: %+v", sweep, sent)
+					}
+				}
+				want := []string{architectTopic(t, overdue) + " " + noticeKind + " on " + overdue}
+				if !slices.Equal(recipients, want) {
+					t.Errorf("%s: three local merged issues (overdue, passed, recent) gave %v, want %v", sweep, recipients, want)
+				}
+				t.Logf("%s: overdue notices sent after scanning three local merged issues: %v", sweep, recipients)
+			}
+			sweep("LEGION", "first", overdue, passed, recent)
+			if got := readIssue(t, runner.pool, passed); got.Phase != phase.Done {
+				t.Fatalf("the control with a valid pass did not close: %s stands in %s", passed, got.Phase)
+			}
+			runNotices()
+			wantOnlyOverdue("first sweep")
+			foreignCount(0)
+			now = now.Add(time.Second)
+			sweep("LEGION", "after-restart", overdue, recent)
+			runNotices()
+			wantOnlyOverdue("restarted sweep")
+			foreignCount(0)
+			sweep("CIVIC", "foreign", foreign)
+			foreignCount(1)
+			for project, issue := range map[string]string{"LEGION": overdue, "CIVIC": foreign} {
+				var told bool
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+					told, err = runner.records.Processed(ctx, tx, noticeKind+":"+project, issue)
+					return err
+				}); err != nil || !told {
+					t.Errorf("the overdue notice has no durable receipt for project %s and issue %s: %v", project, issue, err)
+				}
+			}
+		})
+	}
+}
+
+const overdueReadFixture = "LEGION_TEST_OVERDUE_CHECK_READ"
+const overdueReadCommitted = "post-merge check reads committed"
+
+type overdueReadInput struct {
+	DSN, Project, ID string
+	WantIssues       []string
+	Now              time.Time
+	Design           config.DesignGate
+	Answers          map[string]record.CheckReadAnswer
+}
+
+func (input overdueReadInput) read(t *testing.T) {
+	t.Helper()
+	ctx := t.Context()
+	db, err := store.Open(ctx, input.DSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pool := db.Pool()
+	pool.UseProject(input.Project)
+	engine := workflow.New(record.NewStore(), workflow.Config{
+		Project: input.Project, Clock: func() time.Time { return input.Now }, Steps: input.Design.Steps(),
+	}, quietLogger(), workflowtest.Core)
+	applyFact(t, pool, "test", input.ID, intake.ReconcileTick{}, engine)
+	rows, err := pool.Query(ctx, `select issue from outbox where project = upper($1) and kind = 'close_read' order by issue`, input.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range input.WantIssues {
+		if !slices.Contains(issues, want) {
+			t.Fatalf("%s sweep queued reads for %v, want to read %s", input.Project, issues, want)
+		}
+	}
+	for _, issue := range issues {
+		answer, ok := input.Answers[issue]
+		if !ok {
+			t.Fatalf("a read was queued for unseeded issue %s", issue)
+		}
+		applyFact(t, pool, "test", input.ID+":"+issue, intake.CloseChecksRead{
+			Issue: issue, Generation: 1, ReadAt: input.Now, Answer: &answer,
+		}, engine)
+	}
+	fmt.Println(overdueReadCommitted)
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func (input overdueReadInput) runAndKill(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestAnOverduePostMergeCheckNotifiesOnlyItsArchitectOnce$", "-test.v")
+	cmd.Env = append(os.Environ(), overdueReadFixture+"="+string(fixture))
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	var output []string
+	lines := bufio.NewScanner(stdout)
+	for lines.Scan() {
+		if lines.Text() == overdueReadCommitted {
+			if err := cmd.Process.Kill(); err != nil {
+				t.Fatalf("kill the process after its reads committed: %v", err)
+			}
+			if err := cmd.Wait(); cmd.ProcessState.ExitCode() != -1 {
+				t.Fatalf("the read process did not exit by signal: %v", err)
+			}
+			t.Logf("%s: killed process %d after its reads committed", input.ID, cmd.Process.Pid)
+			return
+		}
+		output = append(output, lines.Text())
+	}
+	t.Fatalf("read process did not commit: %v, output %q", lines.Err(), output)
 }

@@ -179,6 +179,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 func keepsFaultForNextArchitect(kind record.NoticeKind) bool {
 	switch kind {
 	case record.EventGivenUpNotice, record.ClosedCheckFailedNotice, record.MergeUnreadNotice, record.ProductionCheckHeldNotice,
+		record.PostMergeCheckOverdueNotice,
 		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.WorkspaceNoReaderNotice, record.CoreObligationConfigNotice,
 		"session-store-fault", record.ClaimWriteRefusedNotice, stallBackstopNotice:
 		return true

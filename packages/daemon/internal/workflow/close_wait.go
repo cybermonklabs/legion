@@ -1041,6 +1041,9 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 		return e.WriteIssue(ctx, tx, issue)
 	}
+	if err := e.tellOverduePostMergeCheck(ctx, tx, issue, view); err != nil {
+		return err
+	}
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err
 	}
@@ -1049,6 +1052,37 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 	}
 	_, err = e.startChangeIfDue(ctx, tx, issue.Key)
 	return err
+}
+
+func (e *Engine) tellOverduePostMergeCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
+	if len(view.wait.Checks) == 0 || !strings.EqualFold(issue.Project, e.cfg.Project) {
+		return nil
+	}
+	for _, check := range view.answer.Results.Checks {
+		if check.When != dispatch.CheckAfterMerge && check.When != dispatch.CheckDefaultBranch {
+			continue
+		}
+		if !slices.ContainsFunc(view.wait.Checks, func(wait record.CheckWait) bool {
+			return wait.Check == check.BlockID && (wait.State == record.CheckStateNoResult || wait.State == record.CheckStateFail)
+		}) {
+			continue
+		}
+		merge, known := view.facts.CheckMerge(check)
+		if !known || !merge.Merged() || merge.MergedAt.IsZero() || view.facts.Read.ReadAt.Before(merge.MergedAt.Add(24*time.Hour)) {
+			continue
+		}
+		source := string(record.PostMergeCheckOverdueNotice) + ":" + strings.ToUpper(issue.Project)
+		fresh, err := e.store.MarkProcessed(ctx, tx, source, issue.Key)
+		if err != nil || !fresh {
+			return err
+		}
+		return e.notice(ctx, tx, issue.Key, record.Notice{
+			Kind: record.PostMergeCheckOverdueNotice, Role: claim.RoleArchitect,
+			Reason: fmt.Sprintf("Check %s of %s still has no pass 24 hours after the merge of %s. Read its results in Dispatch.",
+				check.BlockID, issue.Key, prName(merge.Repo, merge.Number)),
+		})
+	}
+	return nil
 }
 
 func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {

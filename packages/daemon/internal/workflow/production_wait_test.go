@@ -464,6 +464,9 @@ func TestAnEndedProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t
 	if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice); len(told) != 0 {
 		t.Fatalf("over three daily turns the architect got %d close-wait-standing notices for a wait only a result for c-after can end: %+v", len(told), told)
 	}
+	if told := noticesOfKind(t, rig.pool, waitRoot, "post-merge-check-overdue"); len(told) != 1 {
+		t.Fatalf("overdue check notices after three daily turns = %+v, want exactly one", told)
+	}
 }
 
 func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t *testing.T) {
@@ -478,6 +481,12 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 	for day := 0; day <= 3; day++ {
 		if day > 0 {
 			rig.now = rig.now.Add(24 * time.Hour)
+			if day == 1 {
+				rig.fact(intake.ReconcileTick{})
+				if told := noticesOfKind(t, rig.pool, waitRoot, "post-merge-check-overdue"); len(told) != 0 {
+					t.Fatalf("the sweep sent an overdue notice from a read made before the boundary: %+v", told)
+				}
+			}
 			rig.read(waitRoot, missing)
 		}
 		rig.fact(intake.ReconcileTick{})
@@ -486,9 +495,12 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 		}
 		rig.stands(waitRoot, phase.Verifying, "testing")
 	}
-	if after := noticeKinds(t, rig.pool, waitRoot); len(after) != len(before) {
-		t.Fatalf("over four daily turns with the production check open, the owner's issue has notices %v, want the %v it had before (close-wait-standing: %+v)",
-			after, before, noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice))
+	if told := noticesOfKind(t, rig.pool, waitRoot, "post-merge-check-overdue"); len(told) != 1 {
+		t.Fatalf("overdue check notices after four daily turns = %+v, want exactly one", told)
+	}
+	if after := noticeKinds(t, rig.pool, waitRoot); len(after) != len(before)+1 {
+		t.Fatalf("over four daily turns with the production check open, the issue's notices changed from %v to %v; want only the overdue check notice added",
+			before, after)
 	}
 }
 
