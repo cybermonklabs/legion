@@ -3741,7 +3741,7 @@ const PEER_SESSION = "0190d6a2-4b4c-7c3e-9a1b-2c3d4e5f6a7b";
 test("rebuild stages a catch-up case from the daemon's cards alone, passing over another session's catch-up and resting-root cards", async () => {
   const { result, staged } = await stageCatchUp(catchUpKase(), {
     session: [
-      ...OWNER_SESSION,
+      envoyCard("card-3", LAST_CATCH_UP, catchUpCard("DEMO-20", 3, [])),
       envoyCard(
         "card-peer",
         "2026-11-30T23:30:00.000Z",
@@ -3756,6 +3756,7 @@ test("rebuild stages a catch-up case from the daemon's cards alone, passing over
   });
   expect(result).toBeUndefined();
   expect(staged?.catchUp?.generation).toBe(3);
+  expect(staged?.catchUp?.gates).toEqual([]);
 });
 
 test("rebuild stages a catch-up case whose owned issues' descendants outside the owner's tree are out of the workflow, and reads the event log of every issue under its owned issues", async () => {
