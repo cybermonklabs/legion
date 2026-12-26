@@ -908,6 +908,17 @@ for command in (() if sys.argv[2] == "github-data" else ("reserve-tag", "push-pi
     doc, job, step = keyed(command)
     job["container"] = "example.invalid/image"
     check(f"{command}: job container changes execution context", doc, False)
+    for scope, directory in (("workflow", "."), ("job", "${{ github.workspace }}"), ("step", "tarball")):
+        doc, job, step = keyed(command)
+        if scope == "step":
+            step["working-directory"] = directory
+        else:
+            {"workflow": doc, "job": job}[scope]["defaults"] = {"run": {"working-directory": directory}}
+        check(f"{command}: {scope} working directory", doc, False, (("pi_envoy_publish", "Advance pin"),))
+doc, job, step = keyed("reserve-tag")
+build = next(step for step in doc["jobs"]["pi_envoy_build"]["steps"] if step.get("name") == "Build the daemon")
+build["working-directory"] = "packages/daemon"
+check("a build step keeps its working directory", doc, True)
 
 github_reads = (
     "${{ github.token }}",

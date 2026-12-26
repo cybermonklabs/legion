@@ -17,6 +17,7 @@ The NATS image artifact is downloaded under `runner.temp`, so its outer artifact
 The credential guard accepts only a complete checkout-anchored keyed helper command with one literal tag or an expansion of a supported release-version variable.
 It resolves the full shell from the step, then job defaults, then workflow defaults, then the supported Ubuntu runner default.
 Authored shells are limited to literal `bash`; shell templates, wrappers, expressions and job containers are refused.
+Keyed steps refuse every authored `working-directory` at step, job-default or workflow-default scope; ordinary build directories remain supported.
 It overlays workflow, job and step environment mappings and refuses names outside its closed set of release data variables and the canonical step-local `DEPLOY_KEY` binding.
 Release-data bindings cannot read secrets, `github.token` or an unresolved `github` context.
 It scans job text and inherited workflow environment separately for unresolved secret access, so copying or serializing the entire `secrets` context cannot bypass the deploy-key restriction.

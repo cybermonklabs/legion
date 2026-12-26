@@ -344,9 +344,13 @@ def keyed_execution(step: Mapping, job: Mapping, workflow: Mapping) -> bool:
     shell = full_shell_of(step, job, workflow)
     if shell != "bash":
         return False
-    if "container" in job:
+    if "working-directory" in step or "container" in job:
         return False
     for scope in (workflow, job, step):
+        defaults = scope.get("defaults")
+        run_defaults = defaults.get("run") if isinstance(defaults, Mapping) else None
+        if isinstance(run_defaults, Mapping) and "working-directory" in run_defaults:
+            return False
         if "env" not in scope:
             continue
         authored = scope["env"]
@@ -899,7 +903,7 @@ def check_job(
                     f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; "
                     f"the deploy key may appear only as 'DEPLOY_KEY: ${{{{ secrets.DEPLOY_KEY }}}}' "
                     f"in the env of a step whose run calls {KEY_STEP}, with a supported literal "
-                    "Bash shell and only the closed release-data environment",
+                    "Bash shell, no authored working directory and only the closed release-data environment",
                 )
 
     # A names job holds the deployment's term list: only the allow-listed actions run beside it, so
