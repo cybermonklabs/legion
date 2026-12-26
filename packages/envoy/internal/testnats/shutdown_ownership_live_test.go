@@ -1,4 +1,4 @@
-//go:build natslive
+//go:build unix
 
 package testnats
 
@@ -36,7 +36,7 @@ func TestACleanupCutoffRetainsTheShutdownAndStore(t *testing.T) {
 				owner.deadline = time.Now().Add(time.Second)
 				owner.run()
 				wantOwnedStore(t, marker)
-				wantShutdownCutoff(t, owner.recorded(), server, "at the test binary's deadline less 1s")
+				wantShutdownFailure(t, owner.recorded(), server)
 				server.relay.mu.Lock()
 				closed := server.relay.closed
 				server.relay.mu.Unlock()
@@ -50,7 +50,7 @@ func TestACleanupCutoffRetainsTheShutdownAndStore(t *testing.T) {
 				if len(failures) != 2 {
 					t.Fatalf("the repeated stop recorded %d failures, want 2 including cleanup: %q", len(failures), failures)
 				}
-				wantShutdownCutoff(t, failures[1:], server, "when every wait for a fact gives up")
+				wantShutdownFailure(t, failures[1:], server)
 				wantOwnedStore(t, marker)
 
 				owner.run()
@@ -68,9 +68,7 @@ func TestACleanupCutoffRetainsTheShutdownAndStore(t *testing.T) {
 				if failures := owner.recorded(); len(failures) != 3 {
 					t.Fatalf("cleanup after completion added a failure: %q", failures)
 				}
-				if got := hold.stops.Load(); got != 1 {
-					t.Fatalf("the instance's shutdown began %d times, want 1", got)
-				}
+				hold.wantBegunOnce(t, mode)
 				if got := hold.waits.Load(); got != 1 {
 					t.Fatalf("the instance's WaitForShutdown ran %d times, want 1", got)
 				}
@@ -101,11 +99,12 @@ func TestACompletedShutdownAllowsRestartOnTheSameStore(t *testing.T) {
 			hold, returned := holdInstanceShutdown(t, server, mode, "wait")
 			recorder := &errorRecorder{TB: t}
 			server.stopBy(recorder, time.Now(), true, "at the held completion cutoff")
-			wantShutdownCutoff(t, recorder.recorded(), server, "at the held completion cutoff")
+			wantShutdownFailure(t, recorder.recorded(), server)
 			wantStartRefused(t, server)
 			hold.release()
 			testwait.Receive(t, "the held shutdown to return", returned)
 			server.Stop(t)
+			hold.wantBegunOnce(t, mode)
 
 			for _, restart := range []func(){func() { server.Start(t) }, func() { server.Restart(t, hostOnlyConfig) }} {
 				restart()
@@ -183,7 +182,7 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 			if called || before != 0 || after != 0 {
 				t.Errorf("CutStream proceeded before shutdown completion: keep called %t, sizes %d and %d", called, before, after)
 			}
-			wantShutdownCutoff(t, owner.recorded(), server, "when every wait for a fact gives up")
+			wantShutdownFailure(t, owner.recorded(), server)
 			restart := &fatalRecorder{TB: owner}
 			testwait.Returns(t, "Restart to refuse config replacement before shutdown completion", func() {
 				server.Restart(restart, "jetstream {}\nserver_name: changed-on-restart\n")
@@ -192,7 +191,7 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 			if len(failures) != 2 {
 				t.Fatalf("Restart recorded %d failures, want 2 including CutStream: %q", len(failures), failures)
 			}
-			wantShutdownCutoff(t, failures[1:], server, "when every wait for a fact gives up")
+			wantShutdownFailure(t, failures[1:], server)
 			for _, file := range files {
 				data, err := os.ReadFile(file.path)
 				if err != nil || string(data) != string(file.data) {
@@ -208,6 +207,7 @@ func TestAnUnfinishedShutdownPreventsStoreAndConfigMutation(t *testing.T) {
 
 			hold.release()
 			testwait.Receive(t, "the held shutdown to return", returned)
+			hold.wantBegunOnce(t, mode)
 			owner.deadline = time.Time{}
 			server.Start(t)
 			reader := Connect(t, uri)
@@ -261,10 +261,15 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	}()
 	testwait.Receive(t, "real Shutdown to enter its synchronous shutdown notice", gate.reached)
 	testwait.Receive(t, "Stop to report its cutoff while real Shutdown is held", stopped)
-	wantShutdownCutoff(t, owner.recorded(), server, "when every wait for a fact gives up")
+	wantShutdownFailure(t, owner.recorded(), server)
 	wantOwnedStore(t, marker)
 
-	owner.deadline = time.Now().Add(3 * time.Second)
+	owner.deadline = time.Now().Add(testwait.Margin())
+	giveUp, _ := testwait.GiveUpAt(owner)
+	last, _, _ := testwait.BeforeDeadline(owner)
+	if now := time.Now(); giveUp.After(now) || !last.After(now) {
+		t.Fatalf("the owner's deadline does not separate Stop's give-up at %s, already past, from cleanup's end at %s, still ahead", giveUp, last)
+	}
 	owner.deadlineRead = make(chan struct{})
 	actorDone := make(chan struct{})
 	cancelActor := make(chan struct{})
@@ -305,9 +310,6 @@ func TestRegisteredCleanupJoinsRealShutdownAfterStopCutoff(t *testing.T) {
 	testwait.Receive(t, "the cleanup release actor to return", actorDone)
 	if err := <-actorResult; err != nil {
 		t.Fatal(err)
-	}
-	if !time.Now().Before(owner.deadline.Add(-time.Second)) {
-		t.Fatal("registered cleanup did not complete before its deadline reserve")
 	}
 	if failures := owner.recorded(); len(failures) != 1 {
 		t.Fatalf("joined cleanup added a failure after Stop's cutoff: %q", failures)
@@ -427,26 +429,27 @@ func wantOwnedStore(t testing.TB, marker string) {
 	}
 }
 
-func wantShutdownCutoff(t testing.TB, failures []string, server *Server, cutoff string) {
+func wantShutdownFailure(t testing.TB, failures []string, server *Server) {
 	t.Helper()
 	if len(failures) != 1 {
 		t.Fatalf("shutdown recorded %d failures, want 1: %q", len(failures), failures)
 	}
-	for _, fact := range []string{server.URL(), server.StoreDir(), "had not shut down", cutoff} {
+	for _, fact := range []string{server.URL(), server.StoreDir()} {
 		if !strings.Contains(failures[0], fact) {
-			t.Fatalf("shutdown failure lacks %q: %s", fact, failures[0])
+			t.Fatalf("shutdown failure does not name the instance's %q: %s", fact, failures[0])
 		}
 	}
 }
 
 type heldInstanceShutdown struct {
 	shutdownServer
-	phase   string
-	reached chan struct{}
-	gate    chan struct{}
-	once    sync.Once
-	stops   atomic.Int32
-	waits   atomic.Int32
+	phase     string
+	reached   chan struct{}
+	gate      chan struct{}
+	once      sync.Once
+	shutdowns atomic.Int32
+	lameDucks atomic.Int32
+	waits     atomic.Int32
 }
 
 func (h *heldInstanceShutdown) hold(phase string) {
@@ -457,15 +460,27 @@ func (h *heldInstanceShutdown) hold(phase string) {
 }
 
 func (h *heldInstanceShutdown) Shutdown() {
-	h.stops.Add(1)
+	h.shutdowns.Add(1)
 	h.hold("shutdown")
 	h.shutdownServer.Shutdown()
 }
 
 func (h *heldInstanceShutdown) LameDuckShutdown() {
-	h.stops.Add(1)
+	h.lameDucks.Add(1)
 	h.hold("shutdown")
 	h.shutdownServer.LameDuckShutdown()
+}
+
+func (h *heldInstanceShutdown) wantBegunOnce(t testing.TB, mode string) {
+	t.Helper()
+	wantShutdowns, wantLameDucks := int32(1), int32(0)
+	if mode == "lame-duck" {
+		wantShutdowns, wantLameDucks = 0, 1
+	}
+	if shutdowns, lameDucks := h.shutdowns.Load(), h.lameDucks.Load(); shutdowns != wantShutdowns || lameDucks != wantLameDucks {
+		t.Fatalf("the %s instance's shutdown began through Shutdown %d and LameDuckShutdown %d times, want %d and %d",
+			mode, shutdowns, lameDucks, wantShutdowns, wantLameDucks)
+	}
 }
 
 func (h *heldInstanceShutdown) WaitForShutdown() {

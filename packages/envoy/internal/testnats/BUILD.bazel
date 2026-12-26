@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -180,48 +180,51 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nats_server_v2//server",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/clock/clocktest",
+            "@com_github_nats_io_nats_server_v2//server",
         ],
         "//conditions:default": [],
     }),
-)
-
-go_tagged_test(
-    name = "testnats_natslive_test",
-    of = "testnats_test",
-    deadline = 60,
-    tag = "natslive",
 )
