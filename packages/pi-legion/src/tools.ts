@@ -881,7 +881,8 @@ export function createLegionTool(deps: {
         "For a next change after a merge, use the plan registered for that change or the default steps. Earlier plans do not carry over. " +
         "On an ordinary restart, Legion can retain an earlier plan instead of the newest or default plan to preserve recorded implementation work. " +
         "To restart a stopped task, register a new plan version that changes it. You can replace the task only if it has no implementation work. " +
-        "A person can also set a root held for the stop to `todo`. The task restarts at its first step. " +
+        "A person can also set a root held for the stop to `todo`. Neither action restarts the task while any task on the issue is in `verifying`. " +
+        "When the task restarts, it returns to its first step. " +
         "If the task never started, it still waits for its gate and admission.\n" +
         "A task whose plan role uses a model the deployment no longer lists stays stopped.\n" +
         "  - Use a new plan version instead on a root awaiting its first human decision. You can stop the task after that answer. " +
