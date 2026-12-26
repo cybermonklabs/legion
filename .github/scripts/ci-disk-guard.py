@@ -169,16 +169,38 @@ def wait_empty(group):
     return True
 
 
-def stop_writers(group, parent, temp):
-    groups = [group]
+def writer_groups(group, parent, temp):
+    yield group
     if os.environ.get('LEGION_TEST_DOCKER_HOST') == f'unix://{temp}/legion-test-docker/docker.sock':
         # These are job-owned and outside the build group's tree. Test processes move
         # there to receive Docker's network restrictions.
-        groups += [parent / 'legion-test-net', CGROUP_ROOT / 'legion-test-containers']
-    present = [group] + [path for path in groups[1:] if (path / 'cgroup.kill').exists()]
-    sent = [as_root('tee', '--', path / 'cgroup.kill', data='1\n', check=False).returncode == 0
-            for path in present]
-    return all(sent) and all(wait_empty(path) for path in present)
+        for path in (parent / 'legion-test-net', CGROUP_ROOT / 'legion-test-containers'):
+            if (path / 'cgroup.kill').exists():
+                yield path
+
+
+def arm_killer(groups):
+    # Open the controls while there is room for sudo to start. On pressure, a
+    # single pipe write tells the waiting helper to stop every writer group.
+    script = '''
+        fds=()
+        for path; do
+            exec {fd}>"$path"
+            fds+=("$fd")
+        done
+        printf 'ready\\n'
+        if IFS= read -r request && [[ "$request" == stop ]]; then
+            status=0
+            for fd in "${fds[@]}"; do
+                printf '1\\n' >&"$fd" || status=1
+            done
+            exit "$status"
+        fi
+    '''
+    return subprocess.Popen(
+        ['sudo', '-n', 'bash', '-euc', script, 'disk-guard-kill', *(group / 'cgroup.kill' for group in groups)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    )
 
 
 def start_build(command, group):
@@ -205,6 +227,7 @@ def monitor(command, filesystem=Path('/'), min_bytes=MIN_BYTES, min_inodes=None,
     parent = cgroup_of(os.getpid())
     group = parent / f'legion-ci-build-{os.getpid()}'
     as_root('mkdir', '--', group)
+    killer = None
     try:
         # Bazel's server may have been started by target selection or `bazel info`.
         # Entering the build shell alone would leave that daemon outside supervision.
@@ -212,6 +235,10 @@ def monitor(command, filesystem=Path('/'), min_bytes=MIN_BYTES, min_inodes=None,
             location = read(Path(f'/proc/{pid}/cgroup')).removeprefix('0::').strip()
             if location.startswith('/') and CGROUP_ROOT / location.lstrip('/') == parent:
                 cgroup_write(group / 'cgroup.procs', pid)
+        groups = list(writer_groups(group, parent, temp))
+        killer = arm_killer(groups)
+        if killer.stdout.readline() != b'ready\n':
+            raise OSError('cannot arm the CI disk guard')
         build = None
         while build is None or build.poll() is None:
             stat = os.statvfs(filesystem)
@@ -220,7 +247,8 @@ def monitor(command, filesystem=Path('/'), min_bytes=MIN_BYTES, min_inodes=None,
             if available[0] <= min_bytes or (stat.f_files and available[1] <= inode_floor):
                 if build is not None and build.poll() is not None:
                     break
-                stopped = stop_writers(group, parent, temp)
+                killer.communicate(b'stop\n')
+                stopped = killer.returncode == 0 and all(wait_empty(path) for path in groups)
                 if build is not None and stopped:
                     build.wait()
                 report('under disk pressure', filesystem, pressure=available, stopped=stopped)
@@ -234,6 +262,10 @@ def monitor(command, filesystem=Path('/'), min_bytes=MIN_BYTES, min_inodes=None,
         status = build.returncode
         return status if status >= 0 else 128 - status
     finally:
+        if killer is not None:
+            killer.stdin.close()
+            killer.wait()
+            killer.stdout.close()
         # Preserve the live Bazel/cache servers for the normal report and cache drain.
         for pid in read(group / 'cgroup.procs').split():
             cgroup_write(parent / 'cgroup.procs', pid, check=False)
