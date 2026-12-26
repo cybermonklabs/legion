@@ -110,6 +110,8 @@ func trustedBy(trust reuse.Trust) []string {
 		return *trust
 	case *movingTrust:
 		return trust.writers
+	case *editingTrust:
+		return trust.writers
 	default:
 		panic(fmt.Sprintf("a request carries a trust the harness cannot read: %T", trust))
 	}

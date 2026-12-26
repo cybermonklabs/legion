@@ -20,8 +20,10 @@ func (w *Walker) Decide(req reuse.Request) (reuse.Decision, error) {
 	if moving, ok := req.Trust.(*movingTrust); ok {
 		clear(moving.asked)
 	}
-	_, edits := req.Answers.(*editingAnswers)
-	if !edits {
+	if editing, ok := req.Trust.(*editingTrust); ok {
+		editing.edited = false
+	}
+	if !editsWhatItHandedOver(req) {
 		decision := reuse.Decide(req)
 		return decision, w.checkDecision(req, decision)
 	}

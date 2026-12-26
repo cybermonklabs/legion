@@ -42,7 +42,7 @@ func (w *Walker) Compare(known map[string]Outcome, prove func(lines []string) ([
 	requests, err := w.Walk(func(req reuse.Request) bool {
 		line := w.Line(req)
 		described := ""
-		if _, edits := req.Answers.(*editingAnswers); edits {
+		if editsWhatItHandedOver(req) {
 			described = w.Describe(req)
 		}
 		describe := func() string {

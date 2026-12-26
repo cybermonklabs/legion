@@ -91,8 +91,8 @@ tell two records of one identity apart.
 ## Branches for a request shape the bound does not build
 
 `gate:107:6:cond-false` and `gate:108:4:return-delete` drop the nil case of `trustedBy`'s
-`*reuse.TrustedWriters`, and `gate:119:51:logic-swap`, `gate:119:59:cmp-swap-eq` and
-`gate:121:3:return-delete` do the same to `restoreTrust`. No request of the bound carries a trust
+`*reuse.TrustedWriters`, and `gate:121:51:logic-swap`, `gate:121:59:cmp-swap-eq` and
+`gate:123:3:return-delete` do the same to `restoreTrust`. No request of the bound carries a trust
 that is a nil `*reuse.TrustedWriters`, so no walk takes either branch; `restoreTrust` writes
 through the slice header `trustedBy` returns instead, which holds the same array. A request whose
 trust is a nil `*reuse.TrustedWriters` would kill all five.
