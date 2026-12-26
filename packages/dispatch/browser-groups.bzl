@@ -712,18 +712,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/search-tiers.e2e.ts",
         ],
     },
-    {
-        "seconds": 35,
-        "specs": [
-            "e2e/comment-focus.e2e.ts",
-        ],
-    },
-    {
-        "seconds": 60,
-        "specs": [
-            "e2e/links.e2e.ts",
-        ],
-    },
 ]
 
 BROWSER_STUB_GROUPS = [
@@ -838,6 +826,11 @@ BROWSER_SPLIT_SPECS = {
             2019,
             2020,
         ],
+    },
+    "e2e/comment-focus.e2e.ts": {
+        "seconds": 35,
+        "size": "small",
+        "shards": [2195],
     },
     "e2e/csp.e2e.ts": {
         "seconds": 51,
@@ -987,6 +980,17 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2100,
             2101,
+        ],
+    },
+    "e2e/links.e2e.ts": {
+        "seconds": 178,
+        "size": "small",
+        "shards": [
+            2196,
+            2197,
+            2198,
+            2199,
+            2200,
         ],
     },
     "e2e/markdown-table-width.e2e.ts": {
