@@ -835,7 +835,7 @@ go_tagged_test(
         args = [
             "-test.run",
             anchored(cases),
-        ],
+        ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
         case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
     )
