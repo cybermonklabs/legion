@@ -1,7 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { StoreResponseError, StoreUnavailableError, UnreadIssuesError } from "../sources/store";
 import type { MarkerRecord, Sources } from "../sources/types";
-import { openModel, readFailureCause, stageMarksMissingDetail, type TimeRange } from "./index";
+import {
+  openModel,
+  readFailureCause,
+  stageMarksMissingDetail,
+  stageRetryMs,
+  type TimeRange,
+} from "./index";
 
 const signal = () => new AbortController().signal;
 // Observations an hour apart, so the note's minute shows which one it names.
@@ -13,6 +19,18 @@ const [firstCut, secondCut, thirdCut] = [hour, 2 * hour, 3 * hour].map((observed
 })) as [TimeRange, TimeRange, TimeRange];
 // The store's answer to a read past its per-query memory limit.
 const memoryLimit = () => new StoreResponseError(500, 241);
+/**
+ * What a stage source does when the store refused these issues for memory at `at`: it tells its
+ * caller of each refusal, then ends the read as the reader does.
+ */
+const refuseIssues = (
+  keys: readonly string[],
+  at: number,
+  onRefused?: (issueKey: string, at: number) => void
+) => {
+  for (const key of keys) onRefused?.(key, at);
+  return new UnreadIssuesError(keys, memoryLimit());
+};
 const outOfMemory = readFailureCause(memoryLimit());
 const note = (project: string, since: number, unread?: { issues: number; of: number }) =>
   stageMarksMissingDetail(project, since, outOfMemory, unread);
@@ -46,7 +64,7 @@ function source(failing: ReadonlySet<string>): Sources {
         href: null,
       };
     },
-    async *stageMarkers(_cut, project) {
+    async *stageMarkers(_cut, project, _signal, _onRefused) {
       if (failing.has(project)) throw memoryLimit();
       yield stageMark(project);
     },
@@ -162,22 +180,28 @@ test("a read that fails after some rows publishes none of them, says nothing of 
   const errors = spyOn(console, "error").mockImplementation(() => undefined);
   const midway = (failing: boolean): Sources => ({
     ...source(new Set()),
-    async *stageMarkers(_cut, project) {
+    async *stageMarkers(_cut, project, _signal, _onRefused) {
       yield stageMark(project);
       if (failing && project === "OPS") throw memoryLimit();
     },
   });
   try {
-    await model.refresh(midway(true), firstCut, signal());
+    await model.refresh(midway(true), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
     expect(marks(model)).toEqual(["dispatch-1", "stage-DEMO"]);
     expect(notes(model)).toEqual([note("OPS", hour)]);
     expect(notes(model)[0]).not.toContain("in this refresh");
     expect(errors.mock.calls.flat().join(" ")).toContain(
       "Activity could not read the stage marks of OPS."
     );
-    await model.refresh(midway(false), secondCut, signal());
+    await model.refresh(midway(false), secondCut, signal(), undefined, {
+      now: () => secondCut.observedAt ?? 0,
+    });
     expect(notes(model)).toEqual([]);
-    await model.refresh(midway(true), thirdCut, signal());
+    await model.refresh(midway(true), thirdCut, signal(), undefined, {
+      now: () => thirdCut.observedAt ?? 0,
+    });
     expect(notes(model)).toEqual([note("OPS", 3 * hour)]);
   } finally {
     errors.mockRestore();
@@ -204,7 +228,7 @@ test("the writer reads the projects of issues known only through memberships", a
             evidence: ["title"],
           };
         },
-        async *stageMarkers(_cut, project) {
+        async *stageMarkers(_cut, project, _signal, _onRefused) {
           read.push(project);
           yield stageMark(project);
         },
@@ -238,7 +262,7 @@ test("each project read gets that project's issues, so the store takes them in p
             evidence: ["title"],
           };
         },
-        async *stageMarkers(cut, project) {
+        async *stageMarkers(cut, project, _signal, _onRefused) {
           read.set(project, cut.issueKeys ?? []);
           yield stageMark(project);
         },
@@ -263,9 +287,9 @@ test("a project read that names the issues it has no marks for publishes the mar
     await model.refresh(
       {
         ...twoIssues,
-        async *stageMarkers(_cut, project) {
+        async *stageMarkers(cut, project, _signal, onRefused) {
           yield stageMark(project);
-          if (project === "OPS") throw new UnreadIssuesError(["OPS-2"], memoryLimit());
+          if (project === "OPS") throw refuseIssues(["OPS-2"], cut.observedAt ?? 0, onRefused);
         },
       },
       firstCut,
@@ -289,13 +313,17 @@ test("the note of a partly read project gives the count and says the rest is cur
   try {
     const partly: Sources = {
       ...twoIssues,
-      async *stageMarkers(_cut, project) {
+      async *stageMarkers(cut, project, _signal, onRefused) {
         yield stageMark(project);
-        if (project === "OPS") throw new UnreadIssuesError(["OPS-2"], memoryLimit());
+        if (project === "OPS") throw refuseIssues(["OPS-2"], cut.observedAt ?? 0, onRefused);
       },
     };
-    await model.refresh(partly, firstCut, signal());
-    await model.refresh(partly, secondCut, signal());
+    await model.refresh(partly, firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    await model.refresh(partly, secondCut, signal(), undefined, {
+      now: () => secondCut.observedAt ?? 0,
+    });
     expect(notes(model)).toEqual([
       "Stage marks of OPS are missing since 1 Jan, 01:00 UTC: " +
         "the store refused the read because it ran out of memory (ClickHouse 241). " +
@@ -323,8 +351,8 @@ test("the note of a project whose issues were all unread does not call the rest 
     await model.refresh(
       {
         ...source(new Set()),
-        async *stageMarkers(_cut, project) {
-          if (project === "OPS") throw new UnreadIssuesError(["OPS-1"], memoryLimit());
+        async *stageMarkers(cut, project, _signal, onRefused) {
+          if (project === "OPS") throw refuseIssues(["OPS-1"], cut.observedAt ?? 0, onRefused);
           yield stageMark(project);
         },
       },
@@ -351,7 +379,7 @@ test("the count falls when an issue the store refused fits again, and its marks 
   try {
     const refused = (keys: readonly string[]): Sources => ({
       ...twoIssues,
-      async *stageMarkers(_cut, project) {
+      async *stageMarkers(_cut, project, _signal, _onRefused) {
         yield stageMark(project);
         if (project !== "OPS") return;
         if (!keys.includes("OPS-2"))
@@ -359,10 +387,14 @@ test("the count falls when an issue the store refused fits again, and its marks 
         if (keys.length > 0) throw new UnreadIssuesError(keys, memoryLimit());
       },
     });
-    await model.refresh(refused(["OPS-2"]), firstCut, signal());
+    await model.refresh(refused(["OPS-2"]), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
     expect(notes(model)).toEqual([note("OPS", hour, { issues: 1, of: 2 })]);
     expect(marks(model)).not.toContain("stage-OPS-2");
-    await model.refresh(refused([]), secondCut, signal());
+    await model.refresh(refused([]), secondCut, signal(), undefined, {
+      now: () => secondCut.observedAt ?? 0,
+    });
     expect(notes(model)).toEqual([]);
     expect(marks(model)).toContain("stage-OPS-2");
   } finally {
@@ -381,19 +413,23 @@ test("the note counts the unread issues, not just that some are unread", async (
   });
   const refusing = (keys: readonly string[]): Sources => ({
     ...opsIssues(3),
-    async *stageMarkers(_cut, project) {
+    async *stageMarkers(_cut, project, _signal, _onRefused) {
       yield stageMark(project);
       if (project === "OPS" && keys.length > 0) throw new UnreadIssuesError(keys, memoryLimit());
     },
   });
   try {
-    await model.refresh(refusing(["OPS-2", "OPS-3"]), firstCut, signal());
+    await model.refresh(refusing(["OPS-2", "OPS-3"]), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
     expect(notes(model)).toEqual([
       "Stage marks of OPS are missing since 1 Jan, 01:00 UTC: " +
         "the store refused the read because it ran out of memory (ClickHouse 241). " +
         "2 of 3 issues of OPS had no answer in this refresh; the other issues' marks are from it.",
     ]);
-    await model.refresh(refusing(["OPS-3"]), secondCut, signal());
+    await model.refresh(refusing(["OPS-3"]), secondCut, signal(), undefined, {
+      now: () => secondCut.observedAt ?? 0,
+    });
     expect(notes(model)).toEqual([
       "Stage marks of OPS are missing since 1 Jan, 01:00 UTC: " +
         "the store refused the read because it ran out of memory (ClickHouse 241). " +
@@ -405,7 +441,329 @@ test("the note counts the unread issues, not just that some are unread", async (
       "Activity stored the stage marks of OPS of every issue but 1 of 3. " +
         "Unread issues (1 to 1): OPS-3.",
     ]);
-    await model.refresh(refusing([]), thirdCut, signal());
+    await model.refresh(refusing([]), thirdCut, signal(), undefined, {
+      now: () => thirdCut.observedAt ?? 0,
+    });
+    expect(notes(model)).toEqual([]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("an issue the store refused for memory is not asked for again at once, and is asked for after the wait", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked: (readonly string[])[] = [];
+  const refusing = (keys: readonly string[]): Sources => ({
+    ...opsIssues(3),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      if (project === "OPS") asked.push(cut.issueKeys ?? []);
+      yield stageMark(project);
+      const refused = (cut.issueKeys ?? []).filter((key) => keys.includes(key));
+      if (refused.length > 0) throw refuseIssues(refused, cut.observedAt ?? 0, onRefused);
+    },
+  });
+  try {
+    await model.refresh(refusing(["OPS-3"]), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-2", "OPS-3"]);
+    const beforeTheWait = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(refusing(["OPS-3"]), beforeTheWait, signal(), undefined, {
+      now: () => beforeTheWait.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-2"]);
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 1, of: 3 })]);
+    const stillWaiting = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 + 1 };
+    await model.refresh(refusing(["OPS-3"]), stillWaiting, signal(), undefined, {
+      now: () => stillWaiting.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-2"]);
+    const afterTheWait = { from: 0, to: 100, observedAt: hour + stageRetryMs + 1 };
+    await model.refresh(refusing([]), afterTheWait, signal(), undefined, {
+      now: () => afterTheWait.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-2", "OPS-3"]);
+    expect(notes(model)).toEqual([]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("the note counts a skipped issue beside the issues the read named", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const refusing = (keys: readonly string[]): Sources => ({
+    ...opsIssues(3),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      yield stageMark(project);
+      const refused = (cut.issueKeys ?? []).filter((key) => keys.includes(key));
+      if (refused.length > 0) throw refuseIssues(refused, cut.observedAt ?? 0, onRefused);
+    },
+  });
+  try {
+    await model.refresh(refusing(["OPS-3"]), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 1, of: 3 })]);
+    const soonAfter = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(refusing(["OPS-2"]), soonAfter, signal(), undefined, {
+      now: () => soonAfter.observedAt ?? 0,
+    });
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 2, of: 3 })]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("an issue that only timed out is asked for again at once, unlike one the store refused", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked: (readonly string[])[] = [];
+  const mixed: Sources = {
+    ...opsIssues(3),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      if (project !== "OPS") {
+        yield stageMark(project);
+        return;
+      }
+      asked.push(cut.issueKeys ?? []);
+      yield stageMark(project);
+      const keys = (cut.issueKeys ?? []).filter((key) => key !== "OPS-1");
+      if (keys.length === 0) return;
+      // OPS-2 is past the store's memory; OPS-3 only timed out, which the issue does not own.
+      for (const key of keys) if (key === "OPS-2") onRefused?.(key, cut.observedAt ?? 0);
+      throw new UnreadIssuesError(keys, new StoreResponseError(500, 241));
+    },
+  };
+  try {
+    await model.refresh(mixed, firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 2, of: 3 })]);
+    const insideTheWait = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(mixed, insideTheWait, signal(), undefined, {
+      now: () => insideTheWait.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-3"]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("an issue the store refused is remembered although the read then failed for another reason", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked: (readonly string[])[] = [];
+  const failing = (refuse: boolean): Sources => ({
+    ...opsIssues(3),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      if (project !== "OPS") {
+        yield stageMark(project);
+        return;
+      }
+      asked.push(cut.issueKeys ?? []);
+      yield stageMark(project);
+      if (!refuse) return;
+      // The store refused OPS-2 for memory, and a later part of the same project failed for
+      // another reason, which ends the read.
+      onRefused?.("OPS-2", cut.observedAt ?? 0);
+      throw new StoreResponseError(500, 62);
+    },
+  });
+  try {
+    await model.refresh(failing(true), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    const insideTheWait = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(failing(false), insideTheWait, signal(), undefined, {
+      now: () => insideTheWait.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-3"]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("a refused issue waits under the project it was read for, not the project of its key", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked: (readonly string[])[] = [];
+  // DEMO holds an issue whose key names another project, which the store's issues do.
+  const crossed = (refuse: boolean): Sources => ({
+    ...source(new Set()),
+    async *issues() {
+      yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+      yield { key: "LAB-9", project: "DEMO", title: null, status: null, ancestors: [] };
+      yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
+    },
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      if (project === "DEMO") asked.push(cut.issueKeys ?? []);
+      yield stageMark(project);
+      const refused = (cut.issueKeys ?? []).filter((key) => refuse && key === "LAB-9");
+      if (refused.length > 0) throw refuseIssues(refused, cut.observedAt ?? 0, onRefused);
+    },
+  });
+  try {
+    await model.refresh(crossed(true), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["DEMO-1", "LAB-9"]);
+    const insideTheWait = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(crossed(true), insideTheWait, signal(), undefined, {
+      now: () => insideTheWait.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["DEMO-1"]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("each project's wait is measured when its own read is built", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked = new Map<string, readonly string[]>();
+  const refusing = (keys: readonly string[]): Sources => ({
+    ...opsIssues(2),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      asked.set(project, cut.issueKeys ?? []);
+      yield stageMark(project);
+      const refused = (cut.issueKeys ?? []).filter((key) => keys.includes(key));
+      if (refused.length > 0) throw refuseIssues(refused, cut.observedAt ?? 0, onRefused);
+    },
+  });
+  try {
+    await model.refresh(refusing(["OPS-2"]), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    // DEMO is read inside the wait and OPS after it, in one refresh.
+    const times = [hour + stageRetryMs - 1, hour + stageRetryMs + 1];
+    await model.refresh(refusing([]), secondCut, signal(), undefined, {
+      now: () => times.shift() ?? hour + stageRetryMs + 1,
+    });
+    expect(asked.get("OPS")).toEqual(["OPS-1", "OPS-2"]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("the wait ends by the clock of the read, not by the time the refresh started", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked: (readonly string[])[] = [];
+  const refusing = (keys: readonly string[]): Sources => ({
+    ...opsIssues(2),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      if (project === "OPS") asked.push(cut.issueKeys ?? []);
+      yield stageMark(project);
+      const refused = (cut.issueKeys ?? []).filter((key) => keys.includes(key));
+      if (refused.length > 0) throw refuseIssues(refused, cut.observedAt ?? 0, onRefused);
+    },
+  });
+  try {
+    await model.refresh(refusing(["OPS-2"]), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    // The refresh starts inside the wait and reaches the stage read after it: a long refresh must
+    // not hold the issue back for another one.
+    const longRefresh = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(refusing([]), longRefresh, signal(), undefined, {
+      now: () => hour + stageRetryMs + 1,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-2"]);
+    expect(notes(model)).toEqual([]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("a project whose every issue waits is not read at all, and keeps its whole count", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked: (readonly string[])[] = [];
+  const refusing = (keys: readonly string[]): Sources => ({
+    ...opsIssues(2),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      if (project === "OPS") asked.push(cut.issueKeys ?? []);
+      yield stageMark(project);
+      const refused = (cut.issueKeys ?? []).filter((key) => keys.includes(key));
+      if (refused.length > 0) throw refuseIssues(refused, cut.observedAt ?? 0, onRefused);
+    },
+  });
+  try {
+    await model.refresh(refusing(["OPS-1", "OPS-2"]), firstCut, signal(), undefined, {
+      now: () => firstCut.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-2"]);
+    const insideTheWait = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(refusing(["OPS-1", "OPS-2"]), insideTheWait, signal(), undefined, {
+      now: () => insideTheWait.observedAt ?? 0,
+    });
+    // The store is asked nothing for OPS: an empty list would read the whole project.
+    expect(asked).toHaveLength(1);
+    expect(notes(model)).toEqual([note("OPS", hour, { issues: 2, of: 2 })]);
+  } finally {
+    warn.mockRestore();
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+test("an issue the store refused is asked for again on the first refresh of a new release", async () => {
+  const model = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const asked: (readonly string[])[] = [];
+  const refusing = (keys: readonly string[]): Sources => ({
+    ...opsIssues(2),
+    async *stageMarkers(cut, project, _signal, onRefused) {
+      if (project === "OPS") asked.push(cut.issueKeys ?? []);
+      yield stageMark(project);
+      const refused = (cut.issueKeys ?? []).filter((key) => keys.includes(key));
+      if (refused.length > 0) throw refuseIssues(refused, cut.observedAt ?? 0, onRefused);
+    },
+  });
+  try {
+    await model.refresh(refusing(["OPS-2"]), firstCut, signal(), undefined, {
+      revision: "one",
+      now: () => firstCut.observedAt ?? 0,
+    });
+    const soonAfter = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 };
+    await model.refresh(refusing(["OPS-2"]), soonAfter, signal(), undefined, {
+      revision: "one",
+      now: () => soonAfter.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1"]);
+    const newRelease = { from: 0, to: 100, observedAt: hour + stageRetryMs / 2 + 1 };
+    await model.refresh(refusing([]), newRelease, signal(), undefined, {
+      revision: "two",
+      now: () => newRelease.observedAt ?? 0,
+    });
+    expect(asked.at(-1)).toEqual(["OPS-1", "OPS-2"]);
     expect(notes(model)).toEqual([]);
   } finally {
     warn.mockRestore();
@@ -490,7 +848,7 @@ test("after the store stops answering, the other projects are marked missing wit
     await model.refresh(
       {
         ...source(new Set()),
-        async *stageMarkers(_cut, project) {
+        async *stageMarkers(_cut, project, _signal, _onRefused) {
           read.push(project);
           yield* [];
           throw new StoreUnavailableError(new Error("connection reset"));
