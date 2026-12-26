@@ -27,29 +27,29 @@ import (
 // transient 5xx, a rate limit) -- reconcile.reconcileRun marks the run's jobs unfetchable rather
 // than retrying forever, the same treatment github_prs.go's ErrPullRequestNotFound gives a
 // permanently-gone pull request.
-var ErrRunNotFound = errors.New("workflow run not found or gone")
+const ErrRunNotFound deliveryError = "workflow run not found or gone"
 
 // ErrRunRefused is GitHub's 403 that is no rate limit to a read of a run, a listing of its jobs,
 // one attempt's jobs or its artifacts, or an artifact's download: the installation may not read the
 // repository's Actions. A rate limit behind a 403 is the *githubapp.RateLimitError instead.
-var ErrRunRefused = errors.New("GitHub refused the read of the workflow run")
+const ErrRunRefused deliveryError = "GitHub refused the read of the workflow run"
 
 // The refusals of ReadArtifactFile, each wrapped with what it found, so a caller tells them apart
 // with errors.Is.
-var (
+const (
 	// ErrArtifactNotFound is GitHub's 404 to an artifact's download, an artifact it does not hold,
 	// or its 410, an artifact past its retention.
-	ErrArtifactNotFound = errors.New("artifact not found, expired or gone")
+	ErrArtifactNotFound deliveryError = "artifact not found, expired or gone"
 	// ErrArtifactTooLarge is an artifact GitHub lists over the caller's bound, a zip past it, or a
 	// zip whose file is past it.
-	ErrArtifactTooLarge = errors.New("artifact is over the bound")
+	ErrArtifactTooLarge deliveryError = "artifact is over the bound"
 	// ErrArtifactDigestMismatch is a zip whose sha256 is not the digest GitHub lists for the
 	// artifact, or an artifact whose digest is no sha256 (sha256:<hex>), whose bytes nothing holds.
-	ErrArtifactDigestMismatch = errors.New("artifact bytes are not its sha256 digest")
+	ErrArtifactDigestMismatch deliveryError = "artifact bytes are not its sha256 digest"
 	// ErrArtifactShape is a zip of another shape than one file of the name asked for: bytes that
 	// are no zip, a zip of no entry or of more than one, an entry of another name or one that is
 	// no regular file, or a file that does not read whole.
-	ErrArtifactShape = errors.New("artifact is not a zip of the one file asked for")
+	ErrArtifactShape deliveryError = "artifact is not a zip of the one file asked for"
 )
 
 // FetchedRun is one workflow run's GitHub facts.

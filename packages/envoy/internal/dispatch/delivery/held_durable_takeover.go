@@ -238,7 +238,7 @@ func isFallbackConfig(config natsgo.ConsumerConfig) bool {
 	return bus.MetadataGeneration(config.Metadata, consumerGenerationKey) < consumerConfigGeneration
 }
 
-var errHoldNotHeld = errors.New("the intake no longer holds its hold")
+const errHoldNotHeld deliveryError = "the intake no longer holds its hold"
 
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
 	wait := takeOverBackoff.Next(0)

@@ -400,7 +400,7 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 	return owner, repo, token, nil
 }
 
-var ErrTokenMint = errors.New("mint installation token")
+const ErrTokenMint deliveryError = "mint installation token"
 
 func readRepository(ctx context.Context, client *githubapp.Client, repoFull string) (githubapp.RepositoryAnswer, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)

@@ -101,9 +101,9 @@ const ciResultsRunsPerWindow = 10
 
 var ciResultsPaths = [...]string{contracts.CIResultsPushPath, contracts.CIResultsPath}
 
-var (
-	errRunsEnded  = errors.New("the CI-results repair pass ended in a listing of CI-results runs")
-	errRunsCapped = errors.New("the CI-results repair pass read as many CI-results runs as one pass reads")
+const (
+	errRunsEnded  deliveryError = "the CI-results repair pass ended in a listing of CI-results runs"
+	errRunsCapped deliveryError = "the CI-results repair pass read as many CI-results runs as one pass reads"
 )
 
 // CIResultsRepair reads each CI-results run whose workflow_run event Dispatch missed, so its

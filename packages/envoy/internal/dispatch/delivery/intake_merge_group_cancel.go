@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-var errMergeGroupNotRecorded = errors.New("the merge group event was not recorded for the merge-group cancel")
+const errMergeGroupNotRecorded deliveryError = "the merge group event was not recorded for the merge-group cancel"
 
 func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contracts.Envelope, payload map[string]string) error {
 	repo := payload["repo"]

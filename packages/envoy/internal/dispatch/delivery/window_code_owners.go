@@ -24,7 +24,7 @@ const (
 	windowFileMaxAge            = 6 * time.Hour
 )
 
-var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
+const errWindowFileBootstrapBudgetSpent deliveryError = "merge window file-list catch-up request allowance spent"
 
 func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context) error {
 	tag, err := r.pool.Exec(ctx, `

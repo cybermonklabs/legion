@@ -32,9 +32,9 @@ func (g SessionGroup) ParentAgentValue() string {
 	return SessionGroupValuePrefix + g.ID
 }
 
-var ErrSessionGroupNotFound = errors.New("no such session group")
+const ErrSessionGroupNotFound deliveryError = "no such session group"
 
-var ErrSessionGroupEmpty = errors.New("a session group holds at least one session; delete the group instead")
+const ErrSessionGroupEmpty deliveryError = "a session group holds at least one session; delete the group instead"
 
 type SessionInGroupError struct {
 	Session   string

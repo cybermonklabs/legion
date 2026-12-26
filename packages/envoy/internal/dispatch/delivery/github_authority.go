@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends was not stored")
+const errGitHubAuthorityNotApplied deliveryError = "the authority a GitHub event ends was not stored"
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 

@@ -37,7 +37,7 @@ func ScanSettings(row pgx.Row) (DeliverySettings, error) {
 	return settings, nil
 }
 
-var ErrNoSettings = errors.New("delivery settings are not configured")
+const ErrNoSettings deliveryError = "delivery settings are not configured"
 
 func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error) {
 	settings, err := ScanSettings(q.QueryRow(ctx, `select `+SettingsColumns+` from delivery_settings where singleton`))
@@ -541,9 +541,9 @@ func ScanJob(row pgx.Row) (DeliveryRunJob, error) {
 	return job, nil
 }
 
-var ErrRunGone = errors.New("the run is not stored")
+const ErrRunGone deliveryError = "the run is not stored"
 
-var ErrRunAttemptMoved = errors.New("the run's stored attempt is not the attempt read")
+const ErrRunAttemptMoved deliveryError = "the run's stored attempt is not the attempt read"
 
 type JobsListing struct {
 	afterEnd bool

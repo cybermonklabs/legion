@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -236,17 +237,27 @@ func windowCauses(cause string, facts ...string) map[string]string {
 	return causes
 }
 
-var windowVolatile = regexp.MustCompile(strings.Join([]string{
-	"\\s*Please include `[^`]*` when reporting this issue\\.?",
-	`(?i:\s*(?:If you reach out to GitHub Support for help, )?please include the request ID [0-9A-F:]+(?: and timestamp [0-9-]+ [0-9:]+ UTC)?\.?)`,
-	`, next request in [^:;]+`,
-	` recorded at \S+`,
-	`(?:; )?X-RateLimit-Reset: \d+`,
-	` (?:\S+->)?(?:\[[^\]\s]+\]|(?:\d{1,3}\.){3}\d{1,3}):\d+`,
-}, "|"))
+var (
+	windowVolatileOnce sync.Once
+	windowVolatileRE   *regexp.Regexp
+)
+
+func windowVolatile() *regexp.Regexp {
+	windowVolatileOnce.Do(func() {
+		windowVolatileRE = regexp.MustCompile(strings.Join([]string{
+			"\\s*Please include `[^`]*` when reporting this issue\\.?",
+			`(?i:\s*(?:If you reach out to GitHub Support for help, )?please include the request ID [0-9A-F:]+(?: and timestamp [0-9-]+ [0-9:]+ UTC)?\.?)`,
+			`, next request in [^:;]+`,
+			` recorded at \S+`,
+			`(?:; )?X-RateLimit-Reset: \d+`,
+			` (?:\S+->)?(?:\[[^\]\s]+\]|(?:\d{1,3}\.){3}\d{1,3}):\d+`,
+		}, "|"))
+	})
+	return windowVolatileRE
+}
 
 func windowStoredCause(cause string) string {
-	return windowVolatile.ReplaceAllString(cause, "")
+	return windowVolatile().ReplaceAllString(cause, "")
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
@@ -511,7 +522,7 @@ func recordWindowMergeGroup(ctx context.Context, db windowDB, e windowEnvelope) 
 	return tag.RowsAffected() > 0, err
 }
 
-var errWindowBasePushNotRecorded = errors.New("merge window base branch move was not recorded")
+const errWindowBasePushNotRecorded deliveryError = "merge window base branch move was not recorded"
 
 func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]

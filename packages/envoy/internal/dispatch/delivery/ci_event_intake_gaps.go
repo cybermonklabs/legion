@@ -141,7 +141,7 @@ func ciPositionStart(reading ciStreamReading) uint64 {
 	return reading.delivered
 }
 
-var errCIDurableGone = errors.New("the durable is no longer on the hub")
+const errCIDurableGone deliveryError = "the durable is no longer on the hub"
 
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {

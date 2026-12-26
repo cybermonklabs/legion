@@ -50,7 +50,7 @@ const (
 // ErrAttemptNotLatest is CIResults.Read's answer for an attempt of a run that GitHub names a later
 // attempt of: GitHub's run, its status and its artifacts are those of the latest attempt, so the
 // read takes the latest attempt alone, and the caller reads that one. Nothing is written.
-var ErrAttemptNotLatest = errors.New("the attempt is not the run's latest")
+const ErrAttemptNotLatest deliveryError = "the attempt is not the run's latest"
 
 // CIRunRead is what one CIResults.Read did: its outcome (specresults.ReadRecorded,
 // specresults.ReadRefused, CIRunReadBefore or CIRunPending), a refusal's code and words, and how

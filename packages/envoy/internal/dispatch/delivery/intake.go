@@ -155,7 +155,7 @@ type PushImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
 }
 
-var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
+const errPushNotHandedOver deliveryError = "the push of a branch was not handed to the architecture importer"
 
 // Run delivers GitHub events from the durable consumer while this process holds the durable's
 // hold, and stands by for the hold while another process holds it, until ctx is cancelled; then
@@ -325,10 +325,10 @@ func sameWorkflow(a, b string) bool {
 	return workflowPathIs(a, b) || workflowPathIs(b, a)
 }
 
-var (
-	errTimelineNotStored  = errors.New("delivery timeline row not stored")
-	errWorkflowRunID      = errors.New("workflow envelope: malformed run_id")
-	errDeployNotInstalled = fmt.Errorf("%w: the App is not installed on the deploy repository", errTimelineNotStored)
+const (
+	errTimelineNotStored  deliveryError           = "delivery timeline row not stored"
+	errWorkflowRunID      deliveryError           = "workflow envelope: malformed run_id"
+	errDeployNotInstalled deployNotInstalledError = deployNotInstalledError(errTimelineNotStored) + ": the App is not installed on the deploy repository"
 )
 
 func timelineFinal(err error) bool {
@@ -388,7 +388,7 @@ func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]strin
 	return true, nil
 }
 
-var errMalformedPayload = errors.New("malformed envelope payload")
+const errMalformedPayload deliveryError = "malformed envelope payload"
 
 func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	payload := make(map[string]string, len(fields))
@@ -570,7 +570,7 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 	return meta.NumDelivered, meta.NumDelivered >= allowed
 }
 
-var errCheckStatesNotMarked = errors.New("the check states of the issues holding the settled pull request were not marked owed")
+const errCheckStatesNotMarked deliveryError = "the check states of the issues holding the settled pull request were not marked owed"
 
 func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]string) error {
 	number, err := strconv.Atoi(payload["number"])

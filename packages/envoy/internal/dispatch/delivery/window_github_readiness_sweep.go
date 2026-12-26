@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-var errReadinessIncomplete = errors.New("readiness sweep incomplete")
+const errReadinessIncomplete deliveryError = "readiness sweep incomplete"
 
 const (
 	windowReadinessSweepLease    = "merge-window-github-readiness-sweep"

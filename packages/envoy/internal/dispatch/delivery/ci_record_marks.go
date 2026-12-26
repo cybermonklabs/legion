@@ -7,7 +7,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"sync"
@@ -72,7 +71,7 @@ func (w *recordWatch) run(ctx context.Context) {
 	}
 }
 
-var errRecordWatchNotConnected = errors.New("the NATS client is not connected")
+const errRecordWatchNotConnected deliveryError = "the NATS client is not connected"
 
 func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error {
 	conn := w.nats.Connection()

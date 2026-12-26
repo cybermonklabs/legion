@@ -29,7 +29,7 @@ const (
 	mergedHeadNoBucketLine = "dispatch delivery: NATS answers that it holds no CI bucket, so Dispatch keeps none of a merged pull request's final head's runs"
 )
 
-var errMergedHeadCINotKept = errors.New("the CI runs of a merged pull request's final head were not kept")
+const errMergedHeadCINotKept deliveryError = "the CI runs of a merged pull request's final head were not kept"
 
 func newMergedHeadRecords(natsClient *bus.Client, c clock.Clock) CIRecords {
 	if natsClient == nil {

@@ -30,9 +30,9 @@ type windowDB interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
-var errWindowNotRecorded = errors.New("the merge window's write of the event did not commit")
+const errWindowNotRecorded deliveryError = "the merge window's write of the event did not commit"
 
-var errWindowMalformed = errors.New("the event names too little for the merge window to record")
+const errWindowMalformed deliveryError = "the event names too little for the merge window to record"
 
 const (
 	windowRepairMarker        = "marker"

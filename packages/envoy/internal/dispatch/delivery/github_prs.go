@@ -17,7 +17,7 @@ import (
 // request or its repository no longer exists, or no longer reaches this token. A permanent
 // condition, unlike every other FetchPullRequest failure (a transient 5xx, a rate limit) --
 // reconcile.completePartialPullRequest marks the row unfetchable rather than retrying it forever.
-var ErrPullRequestNotFound = errors.New("pull request not found or gone")
+const ErrPullRequestNotFound deliveryError = "pull request not found or gone"
 
 // FetchedPullRequest is one pull request's GitHub facts: everything RawPullRequest needs for the
 // population/task-label decision, plus everything model.DeliveryPullRequest needs once a PR is

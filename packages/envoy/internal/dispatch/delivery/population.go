@@ -1,10 +1,10 @@
 package delivery
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,7 +27,15 @@ type RawPullRequest struct {
 
 var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
-var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
+var (
+	revertTitleOnce sync.Once
+	revertTitleRE   *regexp.Regexp
+)
+
+func revertTitle() *regexp.Regexp {
+	revertTitleOnce.Do(func() { revertTitleRE = regexp.MustCompile(`(?i)^revert\b`) })
+	return revertTitleRE
+}
 
 // IsPopulationPR reports whether pr belongs to LEGION-294's population: pr.Repo is not one of
 // settings.ExcludedRepos, pr.Author is one of settings.PopulationAuthors (exact string match --
@@ -59,7 +67,7 @@ func IsPopulationPR(pr RawPullRequest, settings DeliverySettings) (bool, error) 
 	return !isTask, nil
 }
 
-var errUnclassifiedPullRequest = errors.New("has neither task nor non-task label")
+const errUnclassifiedPullRequest deliveryError = "has neither task nor non-task label"
 
 func IsTaskPR(repo string, number int, labels []string, settings DeliverySettings) (bool, error) {
 	if !strings.EqualFold(repo, settings.DeployRepo) {
@@ -92,7 +100,7 @@ func IsRework(title string) bool {
 }
 
 func RevertKind(title string) string {
-	if revertTitle.MatchString(strings.TrimSpace(title)) {
+	if revertTitle().MatchString(strings.TrimSpace(title)) {
 		return "revert"
 	}
 	return "fix"

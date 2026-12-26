@@ -135,7 +135,7 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // recordPullRequestHead writes the row from the envelope alone, as an incomplete write, which
 // leaves it unread for the reconcile's own next pass (UpsertPullRequestHead). Handing a
 // rate-limited envelope back instead would spend the limit over again on every redelivery.
-var ErrHeadNotStored = errors.New("the pull request's head row was not stored")
+const ErrHeadNotStored deliveryError = "the pull request's head row was not stored"
 
 func markHeadNotStored(err error) error {
 	return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
