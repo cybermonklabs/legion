@@ -696,23 +696,46 @@ func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	}
 	pending := !attempt.identityChecked
 	if pending {
-		if _, ambiguous := w.namedDeliveryPull(attempt.ResultPullRequest()); ambiguous {
+		if _, ambiguous := w.namedDeliveryPull(attempt.ResultPullRequest(), true); ambiguous {
 			return nil
 		}
 	}
-	var match *TaskPull
+	var match, delivered *TaskPull
+	var finalState, mergeCommit string
 	for i := range w.PullRequests {
 		pull := &w.PullRequests[i]
-		if pull.repositoryID == attempt.pullRepositoryID && pull.pullRequestID == attempt.pullRequestID {
-			if pending {
-				if match != nil {
+		if pull.repositoryID != attempt.pullRepositoryID || pull.pullRequestID != attempt.pullRequestID {
+			continue
+		}
+		merge := pull.DeliveryMerge()
+		if !pending && merge != "" {
+			return pull
+		}
+		// A rename can leave an older open observation beside the final state.
+		if pending && (pull.State == "closed" || pull.State == "merged") {
+			if finalState != "" && finalState != pull.State {
+				return nil
+			}
+			finalState = pull.State
+			if pull.State == "merged" && pull.Merge != "" {
+				if mergeCommit != "" && mergeCommit != pull.Merge {
 					return nil
 				}
-			} else if pull.DeliveryMerge() != "" {
-				return pull
+				mergeCommit = pull.Merge
 			}
-			match = pull
 		}
+		if merge != "" {
+			if delivered != nil && delivered.DeliveryMerge() != merge {
+				return nil
+			}
+			if delivered == nil {
+				delivered = pull
+			}
+		}
+		match = pull
+	}
+	if delivered != nil {
+		return delivered
 	}
 	return match
 }
@@ -729,7 +752,7 @@ func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) (*TaskPull, *rep
 		return nil, nil
 	}
 	reported := attempt.ResultPullRequest()
-	match, ambiguous := w.namedDeliveryPull(reported)
+	match, ambiguous := w.namedDeliveryPull(reported, false)
 	if ambiguous {
 		return nil, reported
 	}
@@ -739,7 +762,7 @@ func (w *TaskWorkflow) legacyDeliveryPull(attempt *TaskAttempt) (*TaskPull, *rep
 	return match, nil
 }
 
-func (w *TaskWorkflow) namedDeliveryPull(reported *report.ResultPullRequest) (*TaskPull, bool) {
+func (w *TaskWorkflow) namedDeliveryPull(reported *report.ResultPullRequest, allowSameIdentity bool) (*TaskPull, bool) {
 	if reported == nil {
 		return nil, false
 	}
@@ -750,7 +773,11 @@ func (w *TaskWorkflow) namedDeliveryPull(reported *report.ResultPullRequest) (*T
 			continue
 		}
 		if match != nil {
-			return nil, true
+			if !allowSameIdentity || match.repositoryID <= 0 || match.pullRequestID <= 0 ||
+				match.repositoryID != pull.repositoryID || match.pullRequestID != pull.pullRequestID {
+				return nil, true
+			}
+			continue
 		}
 		match = pull
 	}

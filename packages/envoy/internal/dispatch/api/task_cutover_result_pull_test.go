@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -314,6 +315,129 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 				snapshot := f.workflow(t)
 				if len(snapshot.Attempts) != 2 || taskSlotIn(t, snapshot, "dependent").Ready {
 					t.Fatalf("replaying %s released the dependent more than once: %+v", receipt.ID, snapshot.Attempts)
+				}
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T) {
+	const (
+		repo    = "acme/widgets"
+		renamed = "acme/widgets-renamed"
+		number  = 70
+	)
+	merge := strings.Repeat("c", 40)
+	for _, tc := range []struct {
+		name, oldState, otherRepo, otherState, otherMerge string
+		otherRepository                                   int64
+		attributedFirst, delivered                        bool
+	}{
+		{name: "rename with an older open observation", oldState: "open", otherRepo: renamed, otherState: "merged", otherMerge: merge, delivered: true},
+		{name: "different IDs at the reported name", oldState: "merged", otherRepo: "ACME/WIDGETS", otherState: "merged", otherMerge: merge, otherRepository: 32},
+		{name: "different merge commits for the same IDs", oldState: "merged", otherRepo: renamed, otherState: "merged", otherMerge: strings.Repeat("d", 40)},
+		{name: "merged and closed unmerged for the same IDs", oldState: "merged", otherRepo: renamed, otherState: "closed"},
+		{name: "consistent merges for the same IDs", oldState: "merged", otherRepo: renamed, otherState: "merged", otherMerge: merge, delivered: true},
+		{name: "identity checked at acceptance", oldState: "merged", otherRepo: renamed, otherState: "merged", otherMerge: merge, attributedFirst: true, delivered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+			repositoryID, pullID := testPullIDs(repo, number)
+			f.serveTaskPullIdentity(repo, number)
+			setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), repo)
+			seedExec(t, f.database, "record the protected default branches", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`, repo, renamed)
+			f.setPlan(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
+				map[string]any{"id": "dependent", "role": "implementer", "merges": false, "needs": []string{"source"}})
+			attempt := f.take(t, "source", f.team)
+			worker := f.worker(t, "session-0123456789abcdef")
+			binding := f.confirm(t, attempt, f.team, worker)
+			record := func(name string, repoID, prID int64, state, mergeSHA string) {
+				t.Helper()
+				now := time.Now().UTC()
+				observation := delivery.PullRequestHead{
+					Repo: name, Number: number, PullRepositoryID: repoID, PullRequestID: prID,
+					HeadSHA: taskWorkflowHead, HeadRef: "legion/work", BaseRef: "main", State: state,
+					IssueKey: &f.issue.Key, AttributionSource: "title", AttributionComplete: true,
+					URL: fmt.Sprintf("https://github.com/%s/pull/%d", name, number), EventAt: &now, CheckedAt: &now,
+				}
+				if state == "merged" {
+					observation.MergedAt, observation.MergeCommitSHA = &now, mergeSHA
+				}
+				if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, observation); err != nil {
+					t.Fatalf("record %s observation of %s#%d: %v", state, name, number, err)
+				}
+			}
+			if tc.attributedFirst {
+				record(repo, repositoryID, pullID, "open", "")
+			}
+			receipt := f.reportFor(t, attempt, binding, worker, report.Facts{
+				Summary: "Finished the source task", Commit: taskWorkflowHead, Body: "{}",
+				PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID},
+			})
+			var checked bool
+			if err := f.database.Pool.QueryRow(t.Context(), `select pull_identity_checked from workflow_run_reports where id = $1`, receipt.ID).Scan(&checked); err != nil {
+				t.Fatal(err)
+			}
+			if checked != tc.attributedFirst {
+				t.Fatalf("receipt identity checked=%t, want %t", checked, tc.attributedFirst)
+			}
+			record(repo, repositoryID, pullID, tc.oldState, merge)
+			if tc.otherRepository != 0 {
+				// The writer normalizes repository names; keep both legacy spellings in storage.
+				writeKnownMergeOnBase(t, f.database, tc.otherRepo, number, taskWorkflowHead, f.issue.Key, "main", tc.otherMerge)
+				seedExec(t, f.database, "store the replacement pull's immutable IDs", `update pull_request_heads
+					set pull_repository_id = $3, pull_request_id = $4 where repo = $1 and number = $2`,
+					tc.otherRepo, number, tc.otherRepository, testPullID(tc.otherRepository, number))
+			} else {
+				record(tc.otherRepo, repositoryID, pullID, tc.otherState, tc.otherMerge)
+			}
+			workflow := f.workflow(t)
+			if len(workflow.PullRequests) != 2 {
+				t.Fatalf("workflow sees %d attributed observations, want 2", len(workflow.PullRequests))
+			}
+			source := taskAttemptIn(t, workflow, attempt)
+			ready := taskSlotIn(t, workflow, "dependent").Ready
+			path := "/tasks/dependent/take"
+			input := takeTaskBody(f.team, uuid.NewString(), f.revision(t, "dependent"))
+			take := f.call(t, http.MethodPost, path, f.daemon, input)
+			if take.Code == http.StatusOK {
+				grant := decodeBody[taskTakeResult](t, take)
+				if grant.Attempt == "" || grant.TeamRun != f.team {
+					t.Fatalf("take returned invalid grant %+v", grant)
+				}
+				replay := f.call(t, http.MethodPost, path, f.daemon, input)
+				if repeated := decodeBody[taskTakeResult](t, wantStatus(t, "replay the dependent take", replay, http.StatusOK)); repeated != grant {
+					t.Fatalf("take replay returned %+v, want %+v", repeated, grant)
+				}
+				fresh := f.call(t, http.MethodPost, path, f.daemon, takeTaskBody(f.team, uuid.NewString(), f.revision(t, "dependent")))
+				wantStatus(t, "take the dependent under a fresh request", fresh, http.StatusConflict)
+				if got := len(f.workflow(t).Attempts); got != 2 {
+					t.Fatalf("workflow has %d attempts, want the source and exactly one dependent", got)
+				}
+				t.Logf("dependent take=%d, replay=%d (same grant), fresh take=%d", take.Code, replay.Code, fresh.Code)
+			}
+			close := closeRig{routeTour: f.routeTour, issue: f.issue.Key, daemon: f.daemon}
+			response := close.close(t, f.daemon, uuid.NewString(), close.revision(t))
+			t.Logf("identity checked=%t, delivered=%t, dependent ready=%t, take=%d, verified close=%d",
+				checked, source.Delivered, ready, take.Code, response.Code)
+			if source.Report == nil || source.Report.ID != receipt.ID || source.Delivered != tc.delivered || ready != tc.delivered {
+				t.Errorf("receipt %s: delivered=%t dependent ready=%t, want both %t", receipt.ID, source.Delivered, ready, tc.delivered)
+			}
+			if tc.delivered {
+				wantClosed(t, response, closeOutcomeClosed)
+				wantStatus(t, "take the released dependent", take, http.StatusOK)
+				if close.status(t) != "done" || close.events(t, "issue.closed") != 1 {
+					t.Fatal("verified close did not close the issue exactly once")
+				}
+			} else {
+				refusal := wantCloseRefused(t, response, apicode.CloseDeliveryMissing, "source")
+				t.Logf("verified close refusal: %s", *refusal.Code)
+				wantStatus(t, "take the blocked dependent", take, http.StatusConflict)
+				if close.status(t) == "done" || close.events(t, "issue.closed") != 0 || len(f.workflow(t).Attempts) != 1 {
+					t.Fatal("conflicting observations closed the issue or started the dependent")
 				}
 			}
 		})
