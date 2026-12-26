@@ -12,6 +12,7 @@ import {
   sendAndTake,
   standaloneCase,
 } from "./no-native-ask-codex-delivery";
+import type { HookAudit } from "./no-native-ask-codex-hooks";
 import {
   assertOffer,
   asyncMessage,
@@ -44,7 +45,11 @@ const filteredCatalog = "const filtered = codexFilteredCatalog(catalog);";
 const catalogOpenReason =
   "Non-deterministic shell execution (one failure in four reviewed runs, ownership unresolved).";
 
-export type CodexCase = Case & { blockedDisposition?: ResumeDispositionBlock; open?: string };
+export type CodexCase = Case & {
+  blockedDisposition?: ResumeDispositionBlock;
+  open?: string;
+  hookAudit?: HookAudit;
+};
 
 export class KnownCatalogShellCrash extends Error {}
 
@@ -78,10 +83,21 @@ export async function codexCases(rig: Rig): Promise<CodexCase[]> {
     const label = `codex-${name}`;
     const blockedDisposition = deferredResumeDisposition(name);
     const independent = name === "signed-out" || name === "dispatch-ask-outside-codex";
+    const hookAudit: HookAudit = {
+      aborts: [],
+      wires: new Set(),
+      panes: new Set(),
+      execLogs: new Set(),
+    };
     const run = async () => {
       const remaining = deadline - Date.now();
       requireCase(remaining > 0, "not run: Codex suite deadline reached");
-      return runCodexCase(label, execute, Math.min(remaining, concurrent ? 1_020_000 : 120_000));
+      return runCodexCase(
+        label,
+        execute,
+        Math.min(remaining, concurrent ? 1_020_000 : 120_000),
+        hookAudit
+      );
     };
     let background:
       | Promise<{ value: string; error?: never } | { value?: never; error: unknown }>
@@ -95,6 +111,7 @@ export async function codexCases(rig: Rig): Promise<CodexCase[]> {
       });
     cases.push({
       name: blockedDisposition ? `${label}-native` : label,
+      hookAudit,
       ...(blockedDisposition ? { blockedDisposition } : {}),
       ...(name === "requirements-catalog" ? { open: catalogOpenReason } : {}),
       async run() {

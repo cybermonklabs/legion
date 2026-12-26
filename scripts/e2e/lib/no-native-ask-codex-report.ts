@@ -111,10 +111,16 @@ export async function reportCodex(cases: CodexCase[]) {
   let failed = 0;
   let openCount = 0;
   let blockedCount = 0;
+  let hookAbortCount = 0;
+  let wiresRead = 0;
+  let panesRead = 0;
+  let execLogsRead = 0;
   const blockersByIssue = new Map<string, number>();
-  for (const { name, run, open, blockedDisposition } of cases) {
+  for (const { name, run, open, blockedDisposition, hookAudit } of cases) {
+    const hookAborts = hookAudit?.aborts ?? [];
     try {
       const result = await run();
+      requireCase(hookAborts.length === 0, "A Codex hook exited without a status code");
       if (open) {
         openCount++;
         console.log(`OPEN ${name} ${open} This run passed. ${result}`);
@@ -124,13 +130,22 @@ export async function reportCodex(cases: CodexCase[]) {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (open && error instanceof KnownCatalogShellCrash) {
+      if (open && error instanceof KnownCatalogShellCrash && hookAborts.length === 0) {
         openCount++;
         console.log(`OPEN ${name} ${open} ${message}`);
       } else {
         failed++;
         console.error(`FAIL ${name} ${message.replaceAll(/\s+/gu, " ")}`);
       }
+    }
+    hookAbortCount += hookAborts.length;
+    wiresRead += hookAudit?.wires.size ?? 0;
+    panesRead += hookAudit?.panes.size ?? 0;
+    execLogsRead += hookAudit?.execLogs.size ?? 0;
+    for (const { thread, hook } of hookAborts) {
+      console.error(
+        `HOOK ABORT ${name} thread=${thread} hook=${hook} exited without a status code`
+      );
     }
     if (blockedDisposition) {
       const { name: blocked, issue, url, reason } = blockedDisposition;
@@ -148,8 +163,13 @@ export async function reportCodex(cases: CodexCase[]) {
     counts.push(`${failed} fail`);
     process.exitCode = 1;
   }
+  const inspected = wiresRead + panesRead + execLogsRead;
+  if (!inspected) {
+    console.error("FAIL Codex hook inspection found no backend wire files, panes or exec logs");
+    process.exitCode = 1;
+  }
   console.log(
-    `${cases.length + blockedCount} results from the ${cases.length}-case Codex matrix: ${counts.join(", ")}`
+    `${cases.length + blockedCount} results from the ${cases.length}-case Codex matrix: ${counts.join(", ")}, ${inspected ? hookAbortCount : "unknown"} hook aborts (${wiresRead} backend wire files, ${panesRead} panes, ${execLogsRead} exec logs)`
   );
 }
 

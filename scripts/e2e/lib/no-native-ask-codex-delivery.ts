@@ -817,7 +817,10 @@ export function deliveryCases(rig: Rig): Case[] {
           new Response(child.stderr).text(),
           child.exited,
         ]);
-        writeFileSync(join(current.evidence, "exec.log"), stdout + stderr);
+        const path = join(current.evidence, "exec.log");
+        const output = stdout + stderr;
+        writeFileSync(path, output);
+        current.inspectHookConsole("execLogs", path, output, turn.requests);
         requireCase(
           status === 0 && stdout.includes(turn.finish) && result(turn, "native"),
           `codex exec failed: ${stderr}`

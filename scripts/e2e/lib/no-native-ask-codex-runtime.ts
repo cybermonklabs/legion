@@ -22,13 +22,25 @@ import {
   within,
 } from "./live-conversation-runtime";
 import { type Control, compileControl } from "./no-native-ask-codex-control";
-import { liteModel, modelFixture, shellLine, type Turn } from "./no-native-ask-codex-model";
+import { type HookAudit, nativeHookAbort, renderedHookAborts } from "./no-native-ask-codex-hooks";
+import {
+  liteModel,
+  type ModelRead,
+  modelFixture,
+  shellLine,
+  type Turn,
+} from "./no-native-ask-codex-model";
 import { envValue, type Rig, requireCase, sessionEnv } from "./no-native-ask-common";
 
-const caseSignal = new AsyncLocalStorage<AbortSignal>();
+const caseContext = new AsyncLocalStorage<{ signal: AbortSignal; hookAudit?: HookAudit }>();
 
-export function runCodexCase(name: string, run: () => Promise<string>, ms: number) {
-  return within(name, ({ signal }) => caseSignal.run(signal, run), ms);
+export function runCodexCase(
+  name: string,
+  run: () => Promise<string>,
+  ms: number,
+  hookAudit?: HookAudit
+) {
+  return within(name, ({ signal }) => caseContext.run({ signal, hookAudit }, run), ms);
 }
 
 export function waitFor<T>(
@@ -36,7 +48,7 @@ export function waitFor<T>(
   read: (budget: Budget) => Promise<T | undefined>,
   ms: number
 ) {
-  return waitForRuntime(what, read, ms, caseSignal.getStore());
+  return waitForRuntime(what, read, ms, caseContext.getStore()?.signal);
 }
 
 export type WireRow = {
@@ -173,6 +185,23 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
   const planDrafts = new Set<string>();
   let servedPane: Pane | undefined;
   let daemon = false;
+  const hookAudit = caseContext.getStore()?.hookAudit;
+  const seenHookAborts = new Set<string>();
+  function inspectHookConsole(
+    source: "panes" | "execLogs",
+    path: string,
+    output: string,
+    reads: readonly ModelRead[]
+  ) {
+    if (!hookAudit || !output.trim()) return;
+    hookAudit[source].add(path);
+    hookAudit.aborts.push(
+      ...renderedHookAborts(
+        output,
+        reads.map(({ body }) => body)
+      )
+    );
+  }
   let sequence = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -215,10 +244,13 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
           };
           const forwarded = options.modify?.(row) ?? packet;
           wire[route].push({ ...row, forwarded });
-          appendFileSync(
-            join(evidence, `${route}.wire.jsonl`),
-            `${JSON.stringify({ ...row, forwarded })}\n`
-          );
+          const wireFile = join(evidence, `${route}.wire.jsonl`);
+          appendFileSync(wireFile, `${JSON.stringify({ ...row, forwarded })}\n`);
+          if (hookAudit && route === "backend" && direction === "server") {
+            hookAudit.wires.add(wireFile);
+            const abort = nativeHookAbort(packet, seenHookAborts);
+            if (abort) hookAudit.aborts.push(abort);
+          }
           return { data: forwarded, barrier: options.pause?.(row) };
         };
         taps.set(socket, await tap(socket, target, observe));
@@ -268,6 +300,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     const terminalLog = join(evidence, `${name}.tty`);
     const started = join(directory, `${name}.start`);
     const hosted = argv[0] === dispatch && argv[1] === "codex";
+    const modelOffset = model.reads.length;
     const launcher =
       options.control?.target === "launcher" ? dispatch : join(rig.work, "cli/dispatch.js");
     const commandArgs = hosted
@@ -453,7 +486,12 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
       send,
       key,
       close() {
-        writeFileSync(join(evidence, `${name}.screen.txt`), screen());
+        const output = hosted
+          ? screen()
+          : execute(["capture-pane", "-p", "-t", "codex", "-S", "-"], true).stdout;
+        const path = join(evidence, `${name}.screen.txt`);
+        writeFileSync(path, output);
+        if (!hosted) inspectHookConsole("panes", path, output, model.reads.slice(modelOffset));
         execute(["kill-session", "-t", "codex"], true);
       },
     };
@@ -653,6 +691,7 @@ export async function codexRuntime(rig: Rig, label: string, options: CodexOption
     env.CODEX_PROOF_CAPTURE = `${server.url.origin}/tap`;
     env.CODEX_PROOF_TERMINAL_SOCKET = join(directory, "terminal.sock");
     env.CODEX_PROOF_BACKEND_LOG = join(evidence, "backend.stderr");
+    if (label === "resume") env.CODEX_PROOF_SOCKET_TRACE = join(evidence, "launch-socket.jsonl");
     writeFileSync(
       wrapper,
       `#!/bin/bash
@@ -753,6 +792,7 @@ exec "$codex" "$@"
       record,
       mark,
       rollout,
+      inspectHookConsole,
       shared,
       turnThread,
       close,
