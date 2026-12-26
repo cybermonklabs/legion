@@ -169,7 +169,7 @@ func TestEachLoaderReadsTheStoresUnusualRowsAndEachDocumentOncePerList(t *testin
 	for _, list := range readCostLists(t, ctx, database.Pool) {
 		recorder := &statementRecorder{Queryer: database.Pool}
 		nodes := map[[2]string]resolvedNode{}
-		if err := nodeRegistry[list.kind].load(ctx, recorder, bob, list.kind, list.kind == "artifact", list.ids, nodes); err != nil {
+		if err := nodeRegistry[list.kind].load(ctx, recorder, bob, list.kind, list.kind == "artifact", allScopes, list.ids, nodes); err != nil {
 			t.Fatalf("load %s: %v", list.name, err)
 		}
 		if len(recorder.statements) != 1 {
@@ -245,7 +245,7 @@ func requireStoredRowsAnswered(t *testing.T, ctx context.Context, pool *store.Po
 		t.Fatal(err)
 	}
 	alices := map[[2]string]resolvedNode{}
-	if err := nodeRegistry[list.kind].load(ctx, pool, alice, list.kind, list.kind == "artifact", list.ids, alices); err != nil {
+	if err := nodeRegistry[list.kind].load(ctx, pool, alice, list.kind, list.kind == "artifact", allScopes, list.ids, alices); err != nil {
 		t.Fatalf("load %s for alice: %v", list.name, err)
 	}
 	counts := map[string]int{}

@@ -93,7 +93,7 @@ func TestEachLoaderOfTheReadReadsTheStoresRowOfANodeOnce(t *testing.T) {
 		}
 		recorder := &statementRecorder{Queryer: database.Pool}
 		nodes := map[[2]string]resolvedNode{}
-		if err := nodeRegistry[loader.kind].load(ctx, recorder, who, loader.kind, true, ids[loader.kind], nodes); err != nil {
+		if err := nodeRegistry[loader.kind].load(ctx, recorder, who, loader.kind, true, allScopes, ids[loader.kind], nodes); err != nil {
 			t.Fatalf("load the %s nodes: %v", loader.kind, err)
 		}
 		if len(recorder.statements) != 1 {

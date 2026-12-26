@@ -255,11 +255,11 @@ func main2847aebbComments(ctx context.Context, q store.Queryer, statement string
 		}
 		switch parent := document.parent(); {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock)
+			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock, model.NamedDocument{})
 		case replyTo != nil:
-			node.Parent = itemParent("comment", issueKey, project, slug, *replyTo)
+			node.Parent = itemParentNamed("comment", issueKey, project, slug, *replyTo, model.NamedDocument{})
 		case askID != nil:
-			node.Parent = itemParent("ask", issueKey, project, slug, *askID)
+			node.Parent = itemParentNamed("ask", issueKey, project, slug, *askID, model.NamedDocument{})
 		case parent != nil:
 			node.Parent, node.ParentVersion = parent, version
 		default:
@@ -297,9 +297,9 @@ func main2847aebbMessages(ctx context.Context, q store.Queryer, statement string
 		}
 		switch {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock)
+			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock, model.NamedDocument{})
 		case inReplyTo != nil:
-			node.Parent = itemParent("message", issueKey, project, "", *inReplyTo)
+			node.Parent = itemParentNamed("message", issueKey, project, "", *inReplyTo, model.NamedDocument{})
 		default:
 			node.Parent = issueParent(issueKey)
 		}
