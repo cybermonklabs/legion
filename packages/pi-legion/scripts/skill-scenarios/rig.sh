@@ -2194,7 +2194,10 @@ judge_image_present() {
 bounded_call() {
   local seconds=$1 started=${EPOCHREALTIME/./} code=0
   shift
-  { timeout -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
+  {
+    if [[ -e /proc/self/fd/2 ]]; then exec 4>&2; else exec 4>/dev/null; fi
+    { timeout -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 2>/dev/null
+  } 4>&-
   late=
   [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
   return "$code"

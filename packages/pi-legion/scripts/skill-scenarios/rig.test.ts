@@ -1029,6 +1029,13 @@ exec /usr/bin/rmdir "$@"
 }
 
 describe("judge-omp without Docker", () => {
+  test("the Bubblewrap bound runs the client with stderr closed", () => {
+    const call = `${fn("bounded_call")}
+bounded_call 5 bash -c 'printf "client ran\\n"; printf "diagnostic\\n" >&2; exit 7'`;
+    expect(bash(call)).toEqual({ code: 7, stdout: "client ran\n", stderr: "diagnostic\n" });
+    expect(bash(`${call} 2>&-`)).toEqual({ code: 7, stdout: "client ran\n", stderr: "" });
+  });
+
   function judgeHost(
     withBwrap: boolean,
     memory?: string,
@@ -2333,9 +2340,7 @@ describe("a batch's own Postgres container", () => {
     expect(none.result.code).toBe(1);
     expect(none.result.stderr).toContain("t-pg");
     const consumed = (lines: string[]) =>
-      lines.filter(
-        (line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch ")
-      );
+      lines.filter((line) => line.startsWith("docker exec ") || line.startsWith("start_dispatch "));
     expect(consumed(none.seen)).toEqual([]);
 
     const partialResults = (["socket", "id"] as const).map((partial) => {

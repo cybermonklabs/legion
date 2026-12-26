@@ -224,6 +224,22 @@ rig_docker ps 2>&-`
   });
 });
 
+test("a signal after control cleanup reaches the restored caller trap", () => {
+  const ran = run(
+    scene("exit 0"),
+    `trap 'printf "caller trap\\n" >>"$LOG"' TERM
+rmdir() {
+  command rmdir "$@" || return
+  printf 'control removed\\n' >>"$LOG"
+  kill -s TERM "$BASHPID"
+}
+docker_call 5 '' docker ps`
+  );
+  expect(ran.lines).toEqual(["docker ps", "control removed", "caller trap"]);
+  expect(ran.stderr).toBe("");
+  expect(ran.code).toBe(0);
+});
+
 test("a detached child keeps only private output when the probe reaches its deadline", () => {
   const dir = scene(`setsid /usr/bin/sleep 30 &
 printf 'escaped %s\\n' "$!" >>"$LOG"

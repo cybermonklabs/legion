@@ -51,12 +51,12 @@ docker_call() {
   elif (( status >= 128 )); then
     printf 'bounded call: runner exited without reporting child cleanup\n' >&2 || true
   fi
-  rm -f -- "$control/result" "$control/signal" "$control/ignored"
-  rmdir -- "$control"
   for sig in HUP INT TERM; do
     saved=${dispositions[$sig]}
     if [ -n "$saved" ]; then eval "$saved"; else trap -- - "$sig"; fi
   done
+  rm -f -- "$control/result" "$control/signal" "$control/ignored"
+  rmdir -- "$control"
   if [ -n "$received" ]; then
     case $received in HUP) status=129 ;; INT) status=130 ;; TERM) status=143 ;; esac
     kill -s "$received" "$BASHPID"
