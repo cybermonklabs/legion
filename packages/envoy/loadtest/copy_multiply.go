@@ -877,7 +877,7 @@ func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string
 	for _, trigger := range triggers {
 		batch.Queue(fmt.Sprintf("alter table %s disable trigger %s", ident, quoteIdent(trigger.Name)))
 	}
-	batch.Queue(fmt.Sprintf("update %s set %s", ident, strings.Join(sets, ", ")), shift)
+	batch.Queue(fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift)
 	for _, trigger := range triggers {
 		mode := "enable"
 		if trigger.Enabled == "A" {
