@@ -158,6 +158,7 @@ func (s *server) issueReferenceGraph(ctx context.Context, q queryer, who model.A
 	}
 	incoming, err := refs.Edges(ctx, q, who, refs.Query{
 		Kind: "issue", ID: key, Direction: "in", Kinds: []string{"child_of", "blocked_by"},
+		Origins: s.deps.Origins,
 	})
 	if err != nil {
 		return nil, err

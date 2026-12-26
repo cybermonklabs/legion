@@ -204,6 +204,57 @@ func TestIssueReferenceGraphUsesTheCallersVisibleIssues(t *testing.T) {
 	}
 }
 
+func TestScopedIssueReferenceGraphUsesConfiguredExcerptOrigins(t *testing.T) {
+	t.Parallel()
+	const active = "https://active.example.test"
+	const former = "https://former.example.test"
+	rig := newPrivateProjectRig(t, testServerOptions{servedOrigins: []string{active}, formerOrigins: []string{former}})
+	if !rig.served.deps.Store.Pool.IsRequest() || rig.database.Pool.IsRequest() {
+		t.Fatal("the scope control requires the mounted request pool")
+	}
+	target := rig.issue(t, brokerTestProject, "Target of the visible references", nil)
+	prefix := "Excerpt starts here " + strings.Repeat("x", 195)
+	const cut = 240
+	type backlink struct{ kind, excerpt string }
+	want := make(map[string]backlink)
+	for _, tc := range []struct {
+		origin, label, kind string
+		relationship        map[string]any
+	}{
+		{active, "configured current", "child_of", map[string]any{"parent": target}},
+		{former, "configured former", "blocked_by", map[string]any{"blocked_by": []string{target}}},
+		{"https://foreign.example.test", "unconfigured", "child_of", map[string]any{"parent": target}},
+	} {
+		head := tc.label + " " + prefix
+		address := tc.origin + "/issues/" + target
+		title := head + " " + address + " more words"
+		if len(head)+1 >= cut || len(head)+1+len(address) <= cut {
+			t.Fatalf("the %s URL does not cross the excerpt boundary", tc.label)
+		}
+		source := rig.issue(t, brokerTestProject, title, tc.relationship)
+		if tc.label == "unconfigured" {
+			head = title[:cut]
+		}
+		want[source] = backlink{tc.kind, head}
+	}
+	response := rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+target+"/references?graph=true", nil)
+	requireTaken(t, "read the scoped issue graph", response, http.StatusOK)
+	answer := decodeBody[issueReferencesRead](t, response)
+	if answer.Graph == nil || len(answer.Graph.Incoming) != len(want) {
+		t.Fatalf("expected one incoming structural row per title, got %s", response.Body)
+	}
+	for _, edge := range answer.Graph.Incoming {
+		expected, exists := want[edge.Node.ID]
+		if !exists || edge.Excerpt == nil {
+			t.Fatalf("unexpected structural backlink: %+v", edge)
+		}
+		if got := (backlink{edge.Kind, edge.Excerpt.Text}); got != expected {
+			t.Errorf("%s: backlink = %#v, want %#v", edge.Node.ID, got, expected)
+		}
+		delete(want, edge.Node.ID)
+	}
+}
+
 const (
 	privateTestProject = "PRIV"
 	scopedToken        = "a-token-naming-its-own-project"
