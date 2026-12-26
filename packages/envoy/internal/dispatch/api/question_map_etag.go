@@ -276,7 +276,7 @@ func (s *server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 		if kind != "artifact" && (c.state.SourceKind != kind || c.state.SourceID != id || c.state.SourceAccess == "") {
 			continue
 		}
-		if c.state.SourceKind != "" && (!stored || currentEvidence != c.state.SourceAccess || normalizedViewer != c.state.SourceViewer) {
+		if c.state.SourceKind != "" && (!stored || normalizedViewer != c.state.SourceViewer) {
 			continue
 		}
 		if !candidateMatchesRevisions(c.state, revisions) {
