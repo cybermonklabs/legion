@@ -257,6 +257,8 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
+The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
 
 Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
 writable files in its own test directory and holds its loopback ports until its services stop.
@@ -1202,8 +1204,8 @@ Three clockless checks run in the regular `chromium` project:
 - `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
 
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
-issue larger than the largest in production to every card drawn within 10 s of the press, with no
-long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+issue larger than the largest in production to every card drawn, with no long task over 500 ms from
+the press on, at 1440 px and at 390 px, and to a failed comments read that the tab says.
 
 `chromium-alone` also runs `e2e/deep-documents.e2e.ts`, one row for each of the five deep corpus
 documents (the chained and nested lists, the 100-deep quotes and the 32-deep typed blocks).
@@ -1613,10 +1615,9 @@ and which keys close the list or pick a person: the six independent list groups 
 `table-controls-interactions` (the "Lists of options" section above). Hand on's list is that
 same list, so its Inbox move rows in `asked-of` and `issue-page-m` run in Chromium alone:
 this engine's Linux build focuses a pressed control as Chromium does (`e2e/safari-press.ts`).
-Focus at the phone Inbox options panel and the chips beside it: four
+Focus at the phone Inbox options panel and the chips beside it: three
 `table-controls-interactions` rows walk the chips by Tab, open the overflow panel and pick
-a chip by pointer, press Escape on the closed Inbox options trigger with selection active,
-and recover focus inside Inbox options when Mark all read goes.
+a chip by pointer, and recover focus inside Inbox options when Mark all read goes.
 A send held open across two in-app navigations, with the row's draft, its picker and its
 Reply held until the server answers: `keyboard-agents-picker`'s row back after the reader
 left mid-send, which carries `@webkit` alone because each of its six measured failures was

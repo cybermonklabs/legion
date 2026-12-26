@@ -24,7 +24,7 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
-_LANE_DATA = glob(
+_LOCAL_LANE_DATA = glob(
     ["**"],
     exclude = [
         "**/*.test.ts",
@@ -36,7 +36,9 @@ _LANE_DATA = glob(
         "legacy-web-dist.tgz",
         "web/dist/**",
     ],
-) + _LANE_LABELS
+)
+
+_LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS
 
 _WEB_TEST_PATTERNS = [
     "web/**/*.test.ts",
@@ -232,7 +234,8 @@ bun_build(
     srcs = _TYPECHECK_WEB_DATA,
     memory = 2300,
     out_dir = ".tsbuild",
-    script = "typecheck:declarations",
+    overlay = API_GENERATED,
+    script = "typecheck:declarations:emit",
 )
 
 _WITH_DECLARATIONS = """
@@ -343,11 +346,14 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
+_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ]) + [
     "e2e/tsconfig.json",
+]
+
+_BUILD_DATA = _LOCAL_BUILD_DATA + _LANE_LABELS + [
     "//packages/proof-editor:LICENSE",
 ]
 
@@ -359,11 +365,24 @@ bun_script_test(
     tools = ["node"],
 )
 
-_PRODUCTION_BUILD_ENV = {"DISPATCH_BUILD": "bazel"}
+# Tailwind also scans the web sources that no JavaScript import reaches.
+_PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith("web/")] + [
+    "bunfig.toml",
+    "e2e/tsconfig.json",
+    "package.json",
+    "tsconfig.base.json",
+    "tsconfig.json",
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/proof-editor:LICENSE",
+    "//packages/proof-editor:srcs",
+    "//scripts:third-party-notices.ts",
+]
 
 bun_build(
     name = "route_budget_web_dist",
-    srcs = _BUILD_DATA,
+    srcs = _PRODUCTION_BUILD_DATA,
     command = [
         "bun",
         "--bun",
@@ -372,7 +391,7 @@ bun_build(
         "--",
         "--manifest",
     ],
-    env = _PRODUCTION_BUILD_ENV,
+    env = {"DISPATCH_BUILD": "bazel"},
     memory = 5600,
     out_dir = "web/dist",
 )
@@ -735,11 +754,7 @@ _E2E_READERS = {
         name = "e2e_%s_closure" % group["id"],
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {
-            path: modules
-            for path, modules in _E2E_READERS.items()
-            if group["split"] or path != "e2e/shard-weights.json"
-        },
+        reads = _E2E_READERS,
         specs = group["specs"],
         stack = group["mode"],
     )
@@ -832,6 +847,8 @@ _FULL_SHARD_WORKERS = 4
         ) + (
             (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
         ) + (
+            ["e2e/shard-weights.json"] if group["split"] else []
+        ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ),
         env = {
@@ -904,7 +921,7 @@ _STUB_ENGINE_CPUS = {
         name = project.replace("-", "_") + "_closure",
         testonly = True,
         srcs = [":e2e_closure_srcs"],
-        reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+        reads = _E2E_READERS,
         specs = specs,
         stack = "stub",
     )
