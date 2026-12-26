@@ -6,8 +6,8 @@ It must fail TestTheMarkStoresNeedCoversTheirTerms:
 
 --- a/packages/envoy/topology/fixed_infra-9512.go
 +++ b/packages/envoy/topology/fixed_infra-9512.go
-@@ -174,4 +174,4 @@
- // start a minute.
+@@ -217,4 +217,4 @@
+ // A caller passes starts (S) rounded up to the next whole session start a minute.
  func SessionMarksNeedBytes(live, starts uint64) uint64 {
 -	records := MarkRecordsMaxCount(live, starts)
 +	records := uint64(500)

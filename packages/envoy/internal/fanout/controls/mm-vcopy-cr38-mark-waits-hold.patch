@@ -5,7 +5,7 @@ It must fail TestTheAnswerWaitsForTheHeldWritesBelowTheMark, then TestMarksVCopy
 
 --- a/packages/envoy/internal/fanout/scan/marks_apply.go
 +++ b/packages/envoy/internal/fanout/scan/marks_apply.go
-@@ -483,6 +483,9 @@
+@@ -551,7 +551,10 @@
  		l.setBack(job)
  		return false
  	}
@@ -13,5 +13,6 @@ It must fail TestTheAnswerWaitsForTheHeldWritesBelowTheMark, then TestMarksVCopy
 +		return false
 +	}
  	out := l.put(ctx, s, w)
- 	switch {
- 	case out.stored:
+ 	if out.refused || out.lost {
+ 		job.conflictedCopy = w.Copy
+ 	}

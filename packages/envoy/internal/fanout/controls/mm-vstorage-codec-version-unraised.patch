@@ -5,7 +5,7 @@ It must fail TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes:
 
 --- a/packages/contracts/src/envoy-fanout.ts
 +++ b/packages/contracts/src/envoy-fanout.ts
-@@ -161,7 +161,7 @@
+@@ -184,7 +184,7 @@
   * source's among them, and each later change of the codec raises it by one. Version 2 adds
   * pass_control_stream_id. Version 3 adds ends_frontier_at.
   */
@@ -13,15 +13,15 @@ It must fail TestTheLargestFanoutCheckpointEncodesWithinItsStatedBytes:
 +export const FANOUT_CHECKPOINT_CODEC_VERSION = 2;
  
  /**
-  * The largest encoded authority state, one project's state on one partition. The state is one KV
+  * The standing-mark series each fan-out replica exports from its standing-mark reader: the count of
 --- a/packages/envoy/listenerwire/fanout_generated.go
 +++ b/packages/envoy/listenerwire/fanout_generated.go
-@@ -100,7 +100,7 @@
+@@ -128,7 +128,7 @@
  // FanoutCheckpointCodecVersion is the version of FanoutCheckpoint's codec, which
  // fanoutread.CopiedThrough reads beside fan-out: 1, the first that ships, and each later change of
  // the codec raises it by one. Generated from FANOUT_CHECKPOINT_CODEC_VERSION.
 -const FanoutCheckpointCodecVersion = 3
 +const FanoutCheckpointCodecVersion = 2
  
- // The kinds of wake report on notifications.legion.wake, which the Legion daemon decodes,
- // taking a kind it does not know as no fact. Generated from WAKE_REPORT_KINDS, whose comment says
+ // The standing-mark series each replica exports from its standing-mark reader: the count of
+ // standing marks, and now less the oldest marked_at. Generated from FANOUT_STANDING_MARKS_SERIES and
