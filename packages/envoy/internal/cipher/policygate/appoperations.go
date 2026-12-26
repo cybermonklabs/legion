@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -29,10 +30,11 @@ type operationCase struct {
 }
 
 func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snapshot, _ []policy.Requester, report *Report) error {
+	profiles, appIDs := convertedRequestProfiles(snap)
+	unconfiguredBindings(in, profiles, appIDs, report)
 	if len(in.Legacy.AppOperations) == 0 {
 		return nil
 	}
-	profiles, appIDs := convertedRequestProfiles(snap)
 	const unknownOperation = "policyGateUnknownOperation"
 	operations := append(slices.Clone(appops.All), unknownOperation)
 	known := map[string]bool{}
@@ -48,6 +50,7 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 			continue
 		}
 		profile := binding.Source + ".app-operations." + caller
+		configuredBinding(in, binding, profile, profiles[profile], appIDs, report)
 		bound := in.APIAccounts[caller]
 		if len(bound) == 0 {
 			report.missingPopulation("API accounts for App-operation binding " + profile)
@@ -112,6 +115,13 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 				row := profiles[profile]
 				if row.BindingAppID == "" {
 					after = routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none")
+					if row.Name == "" && in.AppIDs[binding.Source] == "" && appIDs[binding.Source] == "" {
+						// A credential with no validated App ID converts to a credential row
+						// with no App ID and no profile, so no policy was asked here and this
+						// contradicts no legacy answer. configuredBinding still compares every
+						// other part of the mapping, and report.go files the credential itself.
+						after.stage = stageNotAsked
+					}
 				} else {
 					out := ghrequest.DecideAppOperation(snap, policy.Requester{Holder: c.Principal}, in.Groups, row.Name, call.Operation, call.Repository)
 					if out.Allowed {
@@ -146,6 +156,87 @@ func compareAppOperations(ctx context.Context, in Inputs, snap *cedarpolicy.Snap
 	return nil
 }
 
+// configuredBinding compares one App-operation mapping as data: the credential, the App ID the
+// mapping declares, and the App ID that credential is. The third is a conversion input whose
+// preservation is the point — a dropped one already fails the conversion, a changed one failed
+// nothing until this check — and the gate's own controls mutate converted rows. It reads no
+// policy, so a control's baseline and its faulted run hold the same rows and subtract them, and
+// it is not a case: it adds nothing to the census, and Operation "binding" keeps it from
+// standing in for one, which is the field sameControlDifference keys on.
+//
+// One row is conditioned, and only one: a credential with no validated App ID on either side
+// converts to a credential row with no App ID and no profile, so "configured but not converted"
+// is the expected consequence there, and report.go files the credential itself, as Unknown under
+// P20 or as an expected unserved refusal. Every other row still blocks for such a credential —
+// an invented profile, a changed credential name, a changed declared ID — because each is data
+// about what will sign the moment its value lands, which is why the mapping is compared even
+// where no request could sign. A credential the gate could not bind (NotCompared) has no served
+// ID to compare, so that field alone is left out of its rows.
+//
+// A mapping whose source changed reads here as no converted binding, and unconfiguredBindings
+// reports the converted profile beside it. The two rows are the evidence of the change; which
+// replaced which is the reader's to draw, since the profile name is the only key either side has.
+func configuredBinding(in Inputs, binding config.AppOperationBinding, profile string, row policyrev.ProfileRow, appIDs map[string]string, report *Report) {
+	if _, owned := in.Unserved[row.Credential]; row.Name != "" && owned {
+		// report.go reports this row as a profile present for an unserved App. One failure, one
+		// row: it is not reported here as well.
+		return
+	}
+	_, unbound := in.NotCompared[binding.Source]
+	before := binding.Source + ":" + binding.AppID
+	if !unbound {
+		before += ":" + in.AppIDs[binding.Source]
+	}
+	after := "no converted binding"
+	switch {
+	case row.Name != "":
+		after = row.Credential + ":" + row.BindingAppID
+		if !unbound {
+			after += ":" + appIDs[row.Credential]
+		}
+	case in.AppIDs[binding.Source] == "" && appIDs[binding.Source] == "":
+		// No validated App ID: a credential row with no App ID and no profile is the expected
+		// conversion, and report.go files the credential itself. Only this row is excused, and
+		// only while the converted profile is absent.
+		return
+	}
+	if before != after {
+		report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
+			Case: Case{Credential: binding.Source, Profile: profile, Operation: "binding"}, Before: before, After: after})
+	}
+}
+
+// unconfiguredBindings reports each converted App-operation profile that no configured mapping
+// names: a binding that exists only after conversion, the absent value of the same fact and as
+// blocking as a changed one. It runs before the configured mappings, and before the return for a
+// deployment that configures none, which is where a converted-only binding matters most, and it
+// runs whatever any credential's state, since an invented binding on a credential with no App ID
+// is the case no per-case comparison can see. An orphan has no configured source to filter a
+// control run on, so it is filtered on the credential its own profile name carries, which is the
+// credential that run compares.
+func unconfiguredBindings(in Inputs, profiles map[string]policyrev.ProfileRow, appIDs map[string]string, report *Report) {
+	for _, name := range slices.Sorted(maps.Keys(profiles)) {
+		credential, caller, ok := strings.Cut(name, ".app-operations.")
+		if !ok || in.controlCredential != "" && in.controlCredential != credential {
+			continue
+		}
+		if binding, configured := in.Legacy.AppOperations[caller]; configured && binding.Source == credential {
+			continue
+		}
+		row := profiles[name]
+		if _, owned := in.Unserved[row.Credential]; owned {
+			// report.go reports this row as a profile present for an unserved App.
+			continue
+		}
+		after := row.Credential + ":" + row.BindingAppID
+		if _, unbound := in.NotCompared[row.Credential]; !unbound {
+			after += ":" + appIDs[row.Credential]
+		}
+		report.Differences = append(report.Differences, Difference{Gate: appOperationsRoute,
+			Case: Case{Credential: credential, Profile: name, Operation: "binding"}, Before: "no configured mapping", After: after})
+	}
+}
+
 // signingAnswer is the answer of a route the policy admitted: it signs with the bound App, or
 // refuses because the credential it would sign with is unserved or is not the App the binding
 // names. Each answer carries that admission, so none of them agrees with a refusal by policy.
@@ -153,14 +244,14 @@ func signingAnswer(credential, boundID, actualID string) routeAnswer {
 	switch {
 	case actualID == "":
 		unserved := routeRefusal(503, "APP_SOURCE_UNSERVED", "")
-		unserved.admitted = true
+		unserved.stage = stageAdmitted
 		return unserved
 	case boundID != actualID:
 		mismatch := routeRefusal(503, "APP_BINDING_MISMATCH", "")
-		mismatch.admitted = true
+		mismatch.stage = stageAdmitted
 		return mismatch
 	default:
-		return routeAnswer{status: 200, credential: credential, appID: actualID, admitted: true}
+		return routeAnswer{status: 200, credential: credential, appID: actualID, stage: stageAdmitted}
 	}
 }
 

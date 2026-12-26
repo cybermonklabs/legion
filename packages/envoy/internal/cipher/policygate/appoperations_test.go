@@ -131,10 +131,24 @@ func TestAppOperationPreservesTheBindingMismatch(t *testing.T) {
 	if len(r.Differences) == 0 {
 		t.Fatal("changing the binding ID was not detected")
 	}
+	// 777 -> 321 changes the App ID the mapping declares, so the mapping is reported as data
+	// beside the cases whose signing it changes. Each row is asserted for what it is, and
+	// neither stands in for the other.
+	bindings := 0
 	for _, d := range r.Differences {
+		if d.Case.Operation == "binding" {
+			bindings++
+			if d.Case.Profile != boundProfile || d.Before != "FIRST_APP:777:321" || d.After != "FIRST_APP:321:321" {
+				t.Fatalf("misreported mapping: %+v", d)
+			}
+			continue
+		}
 		if !strings.Contains(d.Before, "APP_BINDING_MISMATCH") || !strings.HasPrefix(d.After, "allow FIRST_APP") {
 			t.Fatalf("misclassified signing failure: %+v", d)
 		}
+	}
+	if bindings != 1 {
+		t.Fatalf("the changed mapping was reported %d times, want once", bindings)
 	}
 	if good := operationReport(t, in, nil); good.ExitCode() != 0 {
 		t.Fatalf("intact mismatched binding: %+v", good)
@@ -248,6 +262,8 @@ func TestCompareAgreesOnRefusalsOfTheSameStage(t *testing.T) {
 			routeRefusal(503, "APP_SOURCE_UNSERVED", ""), routeRefusal(403, "GITHUB_REQUEST_NOT_ALLOWED", "none"), false},
 		{"admitted but unable to sign, beside a policy refusal",
 			routeRefusal(403, "APP_REPOSITORY_NOT_PERMITTED", "none"), signingAnswer("FIRST_APP", "777", "321"), true},
+		{"both admitted and both signed with the same App",
+			signingAnswer("FIRST_APP", "321", "321"), signingAnswer("FIRST_APP", "321", "321"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report := Report{}
@@ -256,5 +272,47 @@ func TestCompareAgreesOnRefusalsOfTheSameStage(t *testing.T) {
 				t.Fatalf("difference = %t, want %t: %+v", got, tc.wantDifference, report.Differences)
 			}
 		})
+	}
+}
+
+// The App-operation binding is configured data: the credential, the App ID the mapping declares
+// and the App ID that credential is. No case comparison can see a change in the declared one,
+// because signingAnswer's refusals carry neither field — with the mapping declaring 777, the
+// conversion declaring 888 and the credential being 321, both sides answer the same
+// 503 APP_BINDING_MISMATCH. So the mapping is compared before the cases, as data, whatever a
+// request could sign.
+func TestAppOperationComparesEachConfiguredBindingAsData(t *testing.T) {
+	in := operationFixture(t, "777")
+	if quiet := operationReport(t, in, nil); quiet.ExitCode() != 0 || len(quiet.Differences) != 0 {
+		t.Fatalf("an unchanged mapping must stay quiet: %+v", quiet)
+	}
+	changed := operationReport(t, in, func(rows *policyrev.Rows) {
+		changeProfile(t, rows, boundProfile, func(p *policyrev.ProfileRow) { p.BindingAppID = "888" })
+	})
+	if changed.ExitCode() != 1 || !slices.ContainsFunc(changed.Differences, func(d Difference) bool {
+		return d.Case.Operation == "binding" && d.Case.Profile == boundProfile && d.Case.Principal == "" &&
+			d.Before == "FIRST_APP:777:321" && d.After == "FIRST_APP:888:321"
+	}) {
+		t.Fatalf("a changed declared App ID went unreported: exit %d, %+v", changed.ExitCode(), changed.Differences)
+	}
+}
+
+// A converted App-operation profile that no mapping configures is the same fact's other value: a
+// binding that exists only after conversion. A source the conversion moved shows as the pair of
+// rows, the configured mapping with no converted binding beside the converted profile with no
+// configured mapping; the gate draws no correspondence between them.
+func TestAppOperationReportsABindingNoMappingConfigures(t *testing.T) {
+	in := operationFixture(t, "777")
+	rows := decisionRows(t, in)
+	in.Legacy.AppOperations = nil
+	report := Report{Sources: map[string]Count{}}
+	if err := compareAppOperations(t.Context(), in, decisionSnapshot(t, rows), nil, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.ExitCode() != 1 || !slices.ContainsFunc(report.Differences, func(d Difference) bool {
+		return d.Case.Operation == "binding" && d.Case.Profile == boundProfile &&
+			d.Before == "no configured mapping" && d.After == "FIRST_APP:777:321"
+	}) {
+		t.Fatalf("a converted binding no mapping configures went unreported: exit %d, %+v", report.ExitCode(), report.Differences)
 	}
 }

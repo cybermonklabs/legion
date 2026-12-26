@@ -58,18 +58,24 @@ func (m *recordingMinter) mint(account string, scope *policy.GitHubBlock) {
 	m.ask.Scope.Repositories = slices.Compact(m.ask.Scope.Repositories)
 }
 
-// routeAnswer is one side's answer, with the stage it was decided at: admitted by policy, which
-// a signing failure afterwards does not take back; refused by policy; or undecided.
+// answerStage is what a side's answer says about policy, which is the only thing two refusals
+// can agree or differ about. A signing failure after an admission does not take the admission
+// back, and a side with no binding to ask about refused nothing.
+type answerStage int
+
+const (
+	stageRefused   answerStage = iota // the policy refused the case
+	stageAdmitted                     // the policy admitted it; the route may still fail to sign
+	stageUndecided                    // nothing decided it: ghrequest answered an error
+	stageNotAsked                     // no policy was asked: the side has no binding to ask about
+)
+
 type routeAnswer struct {
 	status            int
 	code, reason      string
 	credential, appID string
 	mint              mintAsk
-	// admitted marks an answer whose policy admitted the case, a 503 for a credential the route
-	// could not sign with included, so that it agrees with no refusal by policy.
-	admitted bool
-	// undecided marks a refusal that stands for no decision, so that no other refusal agrees.
-	undecided bool
+	stage             answerStage
 }
 
 func routeRefusal(status int, code, reason string) routeAnswer {
@@ -79,13 +85,15 @@ func routeRefusal(status int, code, reason string) routeAnswer {
 // cedarUndecided is the reason ghrequest gives where no policy decided the case: Decide refuses a
 // grant that carries no kind, having evaluated nothing, and Decider.authorize refuses a request
 // whose Cedar answer carries an error. That error is not always a broken policy — Answer.Err also
-// carries an input the request could not supply, such as policy.ErrNoProjectState — so the flag
+// carries an input the request could not supply, such as policy.ErrNoProjectState — so the stage
 // says that nothing decided the case, and no more.
 const cedarUndecided = "error"
 
 func cedarRefusal(code string, out ghrequest.Outcome) routeAnswer {
 	a := routeRefusal(403, code, out.Refusal.Reason)
-	a.undecided = out.Refusal.Reason == cedarUndecided
+	if out.Refusal.Reason == cedarUndecided {
+		a.stage = stageUndecided
+	}
 	return a
 }
 
@@ -97,14 +105,23 @@ func (a routeAnswer) String() string {
 	return fmt.Sprintf("allow %s app %s %s", a.credential, a.appID, scope)
 }
 
+// stagesAgree reports whether two refusals say the same thing about policy. An admission does
+// not agree with a refusal, in either direction, and nothing agrees with an undecided answer. A
+// side that was never asked contradicts nothing: only a credential the conversion classified as
+// unserved, whose converted row is absent, produces it, and report.go files that credential
+// itself, as Unknown under P20 or as an expected unserved refusal.
+func stagesAgree(before, after answerStage) bool {
+	if before == stageNotAsked || after == stageNotAsked {
+		return true
+	}
+	return before == after && before != stageUndecided
+}
+
 func (r *Report) compare(route string, c Case, before, after routeAnswer, allowInvalid bool) {
 	if reflect.DeepEqual(before, after) {
 		return
 	}
-	// Two refusals agree only where both sides reached the same stage. An evaluation error
-	// decides nothing, and a refusal that follows an admission is a credential that could not
-	// sign rather than a policy that refused, so neither agrees with a refusal by policy.
-	if before.status != 200 && after.status != 200 && !after.undecided && before.admitted == after.admitted {
+	if before.status != 200 && after.status != 200 && stagesAgree(before.stage, after.stage) {
 		return
 	}
 	difference := Difference{Gate: route, Case: c, Before: before.String(), After: after.String()}
