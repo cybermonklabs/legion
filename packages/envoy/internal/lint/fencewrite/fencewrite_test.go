@@ -286,6 +286,10 @@ func TestRelevantDatabaseSelectionsAreRefused(t *testing.T) {
 		at("api/method_selections.go", 341, "api.regressionContextSlotStart", "a transaction of the shared pool on a context that is not the request's"),
 		at("api/method_selections.go", 353, "api.regressionWorker.sendGeneric", "a bare write: update regression_generic_receiver set written = true"),
 		at("api/method_selections.go", 376, "api.regressionWorker.sendIntersection", "a bare write: update regression_intersection_receiver set written = true"),
+		at("api/method_selections.go", 408, "api.server.regressionUnknownCallbackStart", "a transaction of the shared pool on a context that is not the request's"),
+		at("api/method_selections.go", 440, "api.server.regressionUnknownReturnedWrite", "a bare write: update regression_unknown_returned set written = true"),
+		at("api/method_selections.go", 456, "api.server.beginCarrierContext", "a transaction of the shared pool on a context that is not the request's"),
+		at("api/method_selections.go", 472, "api.regressionUnknownFuncContext", "a transaction of the shared pool on a context that is not the request's"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

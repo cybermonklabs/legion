@@ -391,3 +391,91 @@ func (s *server) postGenericIntersection(w http.ResponseWriter, r *http.Request)
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/generic-intersection", Handler: s.postGenericIntersection, Scope: scopeProject, Versions: onlyV2}
 })
+
+func (regressionWorker) runUnknownContext(callback func(context.Context)) {
+	callback(context.Background())
+}
+
+func regressionUnknownCallback[F interface {
+	func(func(context.Context)) | func()
+	func(func(context.Context))
+}](s *server) {
+	var run F = regressionWorker{}.runUnknownContext
+	run(s.regressionUnknownCallbackStart)
+}
+
+func (s *server) regressionUnknownCallbackStart(ctx context.Context) {
+	commit(s.pool.Begin(ctx))
+}
+
+func (regressionWorker) runKnownContext(ctx context.Context, callback func(context.Context)) {
+	callback(ctx)
+}
+
+func (s *server) regressionKnownCallbackStart(ctx context.Context) {
+	commit(s.pool.Begin(ctx))
+}
+
+func (s *server) postUnknownCallback(w http.ResponseWriter, r *http.Request) {
+	regressionUnknownCallback[func(func(context.Context))](s)
+	run := regressionWorker{}.runKnownContext
+	run(r.Context(), s.regressionKnownCallbackStart)
+	regressionReturnedCallback()
+	regressionUnknownCarrierContext[func(regressionContextCarrier)](s)
+	s.beginCarrierContextSafe(r.Context())
+	regressionUnknownOrdinary[func(*store.Pool, context.Context)](s.pool)
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/unknown-callback", Handler: s.postUnknownCallback, Scope: scopeProject, Versions: onlyV2}
+})
+
+var regressionReturnedCallback func()
+
+func (regressionWorker) returnUnknown(callback func()) func() {
+	return callback
+}
+
+func (s *server) regressionUnknownReturnedWrite() {
+	_ = s.pool.Exec(context.Background(), "update regression_unknown_returned set written = true")
+}
+
+func initUnknownReturned[F interface {
+	func(func()) func() | func()
+	func(func()) func()
+}](s *server) {
+	var pass F = regressionWorker{}.returnUnknown
+	regressionReturnedCallback = pass(s.regressionUnknownReturnedWrite)
+}
+
+type regressionContextCarrier interface {
+	context.Context
+}
+
+func (s *server) beginCarrierContext(ctx regressionContextCarrier) {
+	commit(s.pool.Begin(ctx))
+}
+
+func (s *server) beginCarrierContextSafe(ctx regressionContextCarrier) {
+	commit(s.pool.Begin(ctx))
+}
+
+func regressionUnknownCarrierContext[F interface {
+	func(regressionContextCarrier) | func()
+	func(regressionContextCarrier)
+}](s *server) {
+	var run F = s.beginCarrierContext
+	run(context.Background())
+}
+
+func regressionUnknownFuncContext(pool *store.Pool, ctx context.Context) {
+	commit(pool.Begin(ctx))
+}
+
+func regressionUnknownOrdinary[F interface {
+	func(*store.Pool, context.Context) | func()
+	func(*store.Pool, context.Context)
+}](pool *store.Pool) {
+	var run F = regressionUnknownFuncContext
+	run(pool, derived{context.Background(), "nothing"})
+}

@@ -326,9 +326,16 @@ func (p *Program) returnedFrom(site *CallSite, depth int, params bool) []*Func {
 		if depth == 0 {
 			continue
 		}
-		if offset := site.Receivers(body); params && offset >= 0 {
-			for _, param := range body.Function.ReturnParams {
-				returned = appendNew(returned, p.argumentFrom(site, param+offset, depth-1, params)...)
+		if params {
+			first := site.Receivers(body)
+			last := first
+			if first < 0 {
+				first, last = 0, 1
+			}
+			for offset := first; offset <= last; offset++ {
+				for _, param := range body.Function.ReturnParams {
+					returned = appendNew(returned, p.argumentFrom(site, param+offset, depth-1, params)...)
+				}
 			}
 		}
 		for _, index := range body.Function.ReturnCalls {

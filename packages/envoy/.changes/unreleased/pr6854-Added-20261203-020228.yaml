@@ -78,6 +78,8 @@ body: |-
   Callable type parameters use a common signature only when their constraint's function terms
   agree. Unavailable method binding gives no transaction exemption and keeps SQL and context
   provenance unknown.
+  Unknown bindings retain possible callback targets, returned callables and adverse context
+  origins at both method layouts rather than dropping their obligations.
   Every SQL-carrier parameter is checked at its actual invocation, so a later SELECT cannot hide
   an earlier write and handing a callback over is not mistaken for calling it.
   Unresolvable interface-valued route callbacks are reported as unreadable; `fencewriter` reports

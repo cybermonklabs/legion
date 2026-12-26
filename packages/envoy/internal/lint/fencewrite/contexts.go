@@ -53,19 +53,23 @@ func newContexts(p *program.Program, guard *keyedwrite.Guard, reached []*program
 				indices = append(indices, returning.Arg)
 			}
 			for callee := range site.Runs() {
-				offset := site.Receivers(callee)
-				if offset < 0 {
-					continue
+				first := site.Receivers(callee)
+				last := first
+				if first < 0 {
+					first, last = 0, 1
 				}
 				for _, index := range indices {
-					formal := index - offset
-					if formal < 0 {
-						continue
-					}
-					key := param{callee, formal}
-					for _, handed := range p.Argument(site, index) {
-						if !slices.Contains(c.values[key], handed) {
-							c.values[key] = append(c.values[key], handed)
+					handed := p.Argument(site, index)
+					for offset := first; offset <= last; offset++ {
+						formal := index - offset
+						if formal < 0 {
+							continue
+						}
+						key := param{callee, formal}
+						for _, target := range handed {
+							if !slices.Contains(c.values[key], target) {
+								c.values[key] = append(c.values[key], target)
+							}
 						}
 					}
 				}
@@ -106,26 +110,31 @@ func (c *contexts) mark() {
 		for _, fn := range c.reached {
 			for _, site := range fn.Calls {
 				for _, target := range c.targets(site) {
-					offset := site.Receivers(target)
-					if offset < 0 {
+					if site.Call.Parameters < 0 {
 						for _, index := range target.Function.ContextParameters {
-							if record(target, index, c.place(fn.Package, site.Call.At, fn.Name+"'s call whose method context binding the summary cannot read"), fn.Declared()) {
+							if record(target, index, c.place(fn.Package, site.Call.At, fn.Name+"'s call whose context binding the summary cannot read"), fn.Declared()) {
 								changed = true
 							}
 						}
-						continue
+					}
+					first := site.Receivers(target)
+					last := first
+					if first < 0 {
+						first, last = 0, 1
 					}
 					for _, argument := range site.Call.Contexts {
 						made := c.origin(fn.Package, argument.Origins, nil, 0)
 						if made == nil {
 							continue
 						}
-						formal := argument.Index - offset
-						if formal < 0 {
-							continue
-						}
-						if record(target, formal, c.place(fn.Package, site.Call.At, fn.Name+"'s call")+", which hands it "+made.what, made.in) {
-							changed = true
+						for offset := first; offset <= last; offset++ {
+							formal := argument.Index - offset
+							if formal < 0 {
+								continue
+							}
+							if record(target, formal, c.place(fn.Package, site.Call.At, fn.Name+"'s call")+", which hands it "+made.what, made.in) {
+								changed = true
+							}
 						}
 					}
 				}
