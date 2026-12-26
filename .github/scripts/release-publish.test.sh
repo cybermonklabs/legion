@@ -325,11 +325,11 @@ def combined_publication():
     assert all(f"steps.{step}." not in worker_condition for step in ("claude", "codex", "claude_release"))
     for name in ("pi_envoy", "pi_legion"):
         assert jobs[f"{name}_build"]["outputs"]["resolved_version"] == "${{ steps.version.outputs.version || steps.version.outputs.previous }}"
-    assert order.index("worker_pair") < order.index("worker_push") < order.index("worker_attest") < order.index("worker")
+    assert order.index("worker_pair") < order.index("worker_layout") < order.index("worker_attest") < order.index("worker")
     assert order.index("worker") < order.index("legion_pair") < order.index("legion_attest")
     assert "steps.worker_pair.outcome == 'success'" in by_id["worker_registry"]["if"]
-    assert "steps.worker_archive.outcome == 'success'" in by_id["worker_push"]["if"]
-    assert "steps.worker_push.outcome == 'success'" in by_id["worker_attest"]["if"]
+    assert "steps.worker_archive.outcome == 'success'" in by_id["worker_layout"]["if"]
+    assert "steps.worker_layout.outcome == 'success'" in by_id["worker_attest"]["if"]
     assert "steps.worker_attest.outcome == 'success'" in by_id["worker"]["if"]
     assert "steps.worker.outcome == 'success'" in by_id["legion_pair"]["if"]
     [release] = [step for step in steps if step.get("name") == "Publish Legion"]
@@ -349,6 +349,63 @@ def combined_publication():
         assert result.returncode and all(value in result.stderr for value in (name, want, "9.9.9")), result
         subprocess.run(["bash", "-e", "-c", body], env=env, check=True)
 
+
+
+def worker_tags():
+    steps = {step["id"]: step for step in publish_steps("worker-image.yaml") if "id" in step}
+    root = work / "worker-tags"
+    tools = root / "tools"
+    scripts = root / ".github" / "scripts"
+    tools.mkdir(parents=True)
+    scripts.mkdir(parents=True)
+    calls = root / "calls"
+    image = "ghcr.io/example/worker"
+    digest = "sha256:" + "a" * 64
+    sha = "1" * 40
+    version = "35.4.1"
+    local = f"oci:{root}/worker-oci"
+
+    def command(directory, name, body):
+        path = directory / name
+        path.write_text("#!/bin/bash\nset -eu\n" + body)
+        path.chmod(0o755)
+
+    command(tools, "docker", 'echo "manifest $WORKER_DIGEST not found by digest" >&2\nexit 1\n')
+    command(tools, "skopeo", '''
+test "$#" = 5
+test "$1 $2 $3" = "copy --all --preserve-digests"
+printf 'copy %s %s\\n' "$4" "$5" >> "$CALLS"
+''')
+    command(scripts, "release-registry-image.sh", '''
+test "$1 $2 $3" = "$WORKER_IMAGE:$LEGION worker-image.yaml $WORKER_DIGEST"
+if [ "$VERSION_HELD" = true ]; then echo "digest=$WORKER_DIGEST"; fi
+''')
+    command(scripts, "release-create.sh", '''
+test "$1 $2" = "--reserve legion-v$LEGION"
+printf 'reserve %s\\n' "$2" >> "$CALLS"
+''')
+    env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", RUNNER_TEMP=str(root), GITHUB_WORKSPACE=str(root),
+               GITHUB_SHA=sha, WORKER_IMAGE=image, WORKER_DIGEST=digest, LEGION=version, CALLS=str(calls))
+
+    def step(name, present="", version_held=""):
+        result = subprocess.run(["bash", "-e", "-c", steps[name]["run"]],
+                                env=env | {"PRESENT": present, "VERSION_HELD": version_held},
+                                capture_output=True, text=True)
+        assert result.returncode == 0, (name, result.stderr)
+
+    step("worker")
+    step("worker_version")
+    commit_write = f"copy {local} docker://{image}:sha-{sha[:12]}"
+    reserve = f"reserve legion-v{version}"
+    version_dest = f"docker://{image}:{version}"
+    assert calls.read_text().splitlines() == [commit_write, reserve, f"copy {local} {version_dest}"]
+
+    calls.write_text("")
+    step("worker", present="true")
+    step("worker_version", present="true")
+    step("worker_version", present="true", version_held="true")
+    assert calls.read_text().splitlines() == [reserve, f"copy docker://{image}@{digest} {version_dest}", reserve]
+    print("PASS: new worker tags use local image bytes without a registry digest read")
 
 
 def latest_tag():
@@ -524,7 +581,7 @@ esac
 
 
 errors = []
-for check in (combined_publication, latest_tag, writer_archive):
+for check in (combined_publication, worker_tags, latest_tag, writer_archive):
     try:
         check()
     except (AssertionError, ValueError) as error:

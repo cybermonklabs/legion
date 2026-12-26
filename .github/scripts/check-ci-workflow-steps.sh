@@ -13,6 +13,8 @@ MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
 SAVE = "Save Bazel repository cache on main"
 DOCKER_SETUP = "Start isolated test Docker"
+# PR #14064 lets four wrapped Docker fixtures enter their network-restricted test cgroup
+# under Bazel's read-only /sys. Only CI appends this exact writable-mount block.
 CI_ONLY_DOCKER_MOUNT = (
     "\n# with-tools.sh moves each requires-docker test into this cgroup to close its network,\n"
     "# and linux-sandbox mounts /sys read-only, so the test may write this one directory.\n"
@@ -21,6 +23,9 @@ CI_ONLY_DOCKER_MOUNT = (
     '${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"\n'
 )
 SETUP_BAZEL = "./.github/actions/setup-bazel"
+# PR #14239 starts the ci job without the shared repository cache, which it no longer reads.
+# main-cache keeps restoring it, because its own successful run saves it. This one input may
+# differ; every other setting of the step must still match.
 CI_ONLY_SETUP_INPUT = ("restore-repository-cache", "false")
 
 
