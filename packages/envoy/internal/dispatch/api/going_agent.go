@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -372,7 +373,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	if err := ctx.Err(); err != nil {
 		return nil, a.finishRefusedClaim(ctx, run, goingAgentFailed(agentwire.CallClaim, err))
 	}
-	rows, err := a.pendingGoingRows(ctx, caller, run.ID)
+	rows, hasPlan, err := a.pendingGoingRows(ctx, caller, run.ID)
 	if err != nil {
 		var refusal *agentwire.Error
 		switch {
@@ -412,6 +413,24 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 			return nil, a.finishRefusedClaim(ctx, run, refusal)
 		}
 		claimed.Turns = turns
+	}
+	if a.private != nil && claimed.Line == agentwire.LineDo {
+		claimed.HasPlan = hasPlan
+	}
+	if a.private != nil && claimed.Line == agentwire.LineDo && !hasPlan && caller.hasGoingSignIn() {
+		page, refusal := a.plannerPage(ctx, authority, caller)
+		if refusal != nil {
+			return nil, a.finishRefusedClaim(ctx, run, refusal)
+		}
+		claimed.Context = page
+		caller, refusal = a.authorizeCall(ctx, authority)
+		if refusal != nil {
+			return nil, a.finishRefusedClaim(ctx, run, refusal)
+		}
+		if !caller.hasGoingSignIn() {
+			return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeGrantEnded, "the run no longer has a sign-in"))
+		}
+		claimed.ActingLogin = model.CanonicalLogin(caller.actor.ID)
 	}
 	return claimed, nil
 }
@@ -466,12 +485,14 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		}
 	}
 	var prose struct {
-		Used *agentwire.Budget `json:"sourced_prose_used"`
+		Used          *agentwire.Budget `json:"sourced_prose_used"`
+		Clarification bool              `json:"clarification"`
 	}
+	isModelReply := reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil
 	// A private worker is untrusted, so a reply or a block it publishes is held to the sources
 	// still visible to the person, not to the worker's own claim of what it used: a reply that
 	// omits sourced_prose_used could still quote evidence the person has since lost access to.
-	if block || (a.private != nil && reply) || (reply && req.Kind == agentwire.StepModel && json.Unmarshal(req.Body, &prose) == nil && prose.Used != nil) {
+	if block || (a.private != nil && reply) || (isModelReply && prose.Used != nil) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
 			return agentwire.StepAnswer{}, refusal
 		}
@@ -496,8 +517,25 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		step.PrepareFrames = func(ctx context.Context, tx pgx.Tx, frames []goingrun.Frame) error {
 			return goingKeepLinkWords(ctx, tx, req.Run, goingReadCaller(caller).actor, frames)
 		}
+		if a.private != nil && isModelReply && prose.Clarification {
+			step.Confirm = func(ctx context.Context, tx pgx.Tx) error {
+				authority := agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}
+				current, refusal := a.authorizeCallOn(ctx, tx, authority, true)
+				if refusal != nil {
+					return refusal
+				}
+				if refusal := holdPlannerSignIn(ctx, tx, req.Run, current); refusal != nil {
+					return refusal
+				}
+				return nil
+			}
+		}
 	}
 	seq, err := goingrun.Step(ctx, a.s.deps.Store.Pool, req.Run, req.LeaseToken, step)
+	var refused *agentwire.Error
+	if errors.As(err, &refused) {
+		return agentwire.StepAnswer{}, refused
+	}
 	return agentwire.StepAnswer{Sequence: seq}, goingWorkerError(agentwire.CallStep, req.Run, err)
 }
 

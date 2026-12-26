@@ -255,7 +255,8 @@ func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 // WithLeasedPlan saves a proposal and publishes its event in the same transaction.
 // keep runs under the lease lock and returns the inserted plan number, or zero on replay.
 // confirm rechecks the caller's grant after any blocking append and before commit.
-func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
+// If park is set, a new draft and its review wait become visible together.
+func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, park *Used, keep func(pgx.Tx) (int, error), confirm func(pgx.Tx) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -291,6 +292,24 @@ func WithLeasedPlan(ctx context.Context, pool *store.Pool, id, token string, kee
 	if err := lockLease(ctx, tx, id, token); err != nil {
 		return err
 	}
+	if park != nil {
+		if plan == 0 {
+			return errors.New("only a new plan can park in its storage transaction")
+		}
+		tag, err := tx.Exec(ctx, `update going_runs set state = 'waiting', lease_owner = null,
+			lease_token = null, lease_ends_at = null, `+addBudgetUsed+`
+			where id = $1::uuid and lease_token = $8::uuid and state = 'working' and lease_ends_at > clock_timestamp()`,
+			id, park.Calls, park.WorkingMS, park.Tokens, park.ModelMS, park.PaceMS, park.ToolMS, token)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, id); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 
@@ -307,6 +326,8 @@ type NewStep struct {
 	PrepareFrames func(context.Context, pgx.Tx, []Frame) error
 	// Confirm runs under the lease lock, before anything of the step is written: where a caller
 	// rechecks an authority that must hold at the moment of publication, not merely before it.
+	// The planner's clarification check reads only the authority, so running it here rather than
+	// after the frames are appended holds the same grant to the same commit.
 	Confirm func(context.Context, pgx.Tx) error
 }
 

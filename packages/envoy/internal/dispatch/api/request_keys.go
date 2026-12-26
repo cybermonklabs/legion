@@ -200,9 +200,10 @@ func keepKeyedFailure(ctx context.Context) {
 type resolvedCallerKey struct{}
 
 type resolvedCaller struct {
-	actor model.Actor
-	human bool
-	err   error
+	actor          model.Actor
+	human          bool
+	err            error
+	goingGrantKind string
 }
 
 // one read of the caller the limited-token gate's three checks share (refuseLimitedToken):
