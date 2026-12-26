@@ -154,11 +154,11 @@ async function storedBlock(artifactId: string, blockId: string) {
   return stored === null ? undefined : findBlock(readTree(stored).tree, blockId);
 }
 
-async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  const issue = await kindIssue(browser, kind, {
-    project: "ORDINARY",
-    title: `Ordinary edits of ${kind}`,
-  });
+async function editKind(
+  browser: Browser,
+  kind: string,
+  issue: Awaited<ReturnType<typeof kindIssue>>
+): Promise<string[]> {
   const id = issue.primary_artifact_id;
   const body = `Edit the ${kind} body.`;
   const a = await openOn(browser, "a", issue.key, body, { clock: true });
@@ -353,7 +353,23 @@ test("each kind the manifest reads takes typing, a paste, inserted and deleted b
   const paragraphs = ["type", "paste", "insert-paragraph", "delete-paragraph", "undo-paragraph"];
   const blocks = ["insert-block", "delete-block", "undo-block"];
   const covered: Record<string, string[]> = {};
-  for (const kind of kinds) covered[kind] = await editKind(browser, kind);
+  const issues: { kind: string; issue: Awaited<ReturnType<typeof kindIssue>> }[] = [];
+  for (const kind of kinds) {
+    const title = `Ordinary edits of ${kind}`;
+    issues.push({ issue: await kindIssue(browser, kind, { project: "ORDINARY", title }), kind });
+  }
+  for (let at = 0; at < issues.length; at += 2) {
+    const pair = await Promise.allSettled(
+      issues.slice(at, at + 2).map(async ({ issue, kind }) => {
+        covered[kind] = await editKind(browser, kind, issue);
+      })
+    );
+    const failures = pair.flatMap((edited) =>
+      edited.status === "rejected" ? [edited.reason] : []
+    );
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, failures.map(String).join("\n"));
+  }
   expect(covered).toEqual(
     Object.fromEntries(
       kinds.map((kind) => [
