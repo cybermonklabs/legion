@@ -35,6 +35,7 @@ func envoyListenerRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 func unsubscribeRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return envoyListenerRefusals(append(more,
+		apicode.Refusal{Condition: apicode.RemovalSessionOutOfBounds, Code: apicode.InvalidSessionID},
 		apicode.Refusal{Condition: apicode.RemovalByUnprovenSession, Code: apicode.OAuthScopeRequired},
 		apicode.Refusal{Condition: apicode.RemovalPending, Code: apicode.EnvoyUnavailable},
 		apicode.Refusal{Condition: apicode.RemovalRefusedByCatchUp, Code: apicode.EnvoyUnsubscribeFailed},

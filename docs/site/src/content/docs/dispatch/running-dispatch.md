@@ -768,10 +768,20 @@ setting, whatever `DISPATCH_NATIVE_REMOVAL_STEP` says. A server whose value is `
 the record at start logs a warning naming the record's time and commit, and serves with the step
 on. A server that cannot read the record at start logs the error and starts.
 
-Where the step is on, a subscriber `DELETE` whose credential proves no session and holds no `person`
-scope is refused `403 OAUTH_SCOPE_REQUIRED`, before it records anything or asks the listener: only
-the session's own broker-issued credential, or a person, removes a session's follow. At either
-value of the step, such a `DELETE` whose `actor` names a session first stores the time of the
+Where the step is on, a subscriber `DELETE` whose path session id exceeds 1,905 bytes or contains
+a control character answers `400 INVALID_SESSION_ID`, before any removal event or unproven-removal
+time is written and without asking the listener or catch-up to remove a follow.
+The check uses catch-up's shared request validator.
+An invalid UTF-8 path already answers `400 INVALID_UTF8` at either value of the step.
+With the step off, the byte-length and control-character checks do not change the legacy removal.
+Where the step is on, an id within these bounds that cannot name a native session still goes to
+catch-up, whose `not_native` answer completes the removal on its legacy part.
+
+For an id within these bounds, where the step is on, a subscriber `DELETE` whose credential proves
+no session and holds no `person` scope is refused `403 OAUTH_SCOPE_REQUIRED`, before it records a
+removal event or asks the listener: only the session's own broker-issued credential, or a person,
+removes a session's follow.
+At either value of the step, such a `DELETE` whose `actor` names a session first stores the time of the
 last one of its kind, which `/healthz` reports as `native_removal.unproven_session_removals`;
 where that time cannot be stored, the `DELETE` answers `503 ENVOY_UNAVAILABLE`, saying that
 nothing was recorded, and removes nothing.

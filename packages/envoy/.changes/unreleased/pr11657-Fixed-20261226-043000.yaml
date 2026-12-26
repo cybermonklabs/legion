@@ -35,6 +35,10 @@ body: |-
   tests, retaining their corpus, assertions, measured budgets and case-time ceilings.
   Each historical-search scenario runs its isolated all-reader and limited-reader cases
   concurrently, with synchronized reuse of their original raw-input counts.
+  With the effective native-removal step on, all four subscriber DELETE routes use catch-up's
+  shared session-id validator before removal events or unproven-removal times can change.
+  Oversized or control-character ids answer 400; a concurrent turn-on is checked again before
+  the removal request is recorded. The effective-off legacy behavior is unchanged.
 time: 2026-12-26T04:30:00Z
 custom:
   Issue: pr11657

@@ -591,7 +591,7 @@ func TestEachTransferStateRoutesARemoval(t *testing.T) {
 			}
 			session := "planner"
 			if row.name == "no key subject for the id" {
-				session = strings.Repeat("s", 1906)
+				session = "plan.ner"
 			}
 			frame.follow(session)
 			code := ""

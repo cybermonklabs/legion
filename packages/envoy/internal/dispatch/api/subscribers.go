@@ -299,6 +299,9 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, own
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, TurnOnState{}, false
 	}
+	if !removalSessionAllowed(w, r, step, r.PathValue("session_id")) {
+		return model.Actor{}, TurnOnState{}, false
+	}
 	if human {
 		acting, ok := s.actingPerson(w, r)
 		return acting, step, ok
@@ -341,6 +344,16 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, own
 			sessionID, model.ScopePerson))
 		return model.Actor{}, TurnOnState{}, false
 	}
+}
+
+func removalSessionAllowed(w http.ResponseWriter, r *http.Request, step TurnOnState, sessionID string) bool {
+	if step.On() {
+		if err := listenerwire.ValidCatchupDispatchSessionID(sessionID); err != nil {
+			writeError(w, r, apicode.InvalidSessionID, "the native removal step is on: "+err.Error())
+			return false
+		}
+	}
+	return true
 }
 
 func (s *server) removingPerson(w http.ResponseWriter, r *http.Request, named *model.Actor, step TurnOnState) (model.Actor, TurnOnState, bool) {
@@ -581,6 +594,9 @@ func (s *server) commitRemovalRequest(
 	if err != nil {
 		s.log().Warn("dispatch: a subscriber DELETE could not read the native removal step's turn-on record before its removal record", "error", err)
 		writeRemovalNotRecorded(w, r, "the native removal step's turn-on record could not be read")
+		return pendingRemoval{}, TurnOnState{}, false
+	}
+	if !removalSessionAllowed(w, r, recordStep, sessionID) {
 		return pendingRemoval{}, TurnOnState{}, false
 	}
 	records, err := s.pendingSubscriptionRemovals(ctx, tx, own, sessionID, matched)

@@ -389,7 +389,9 @@ var (
 	InvalidRouteStatus = both("INVALID_ROUTE_STATUS", http.StatusBadRequest)
 	// InvalidSessionID refuses an empty session_id on an agent artifact route, or one containing
 	// /, ?, #, whitespace, a control character or another character that ends a reference
-	// in text. No reference could name what the session owns. Nothing is written.
+	// in text. No reference could name what the session owns. It also refuses a subscriber
+	// DELETE whose session id fails listenerwire.ValidCatchupDispatchSessionID while the native
+	// removal step is on. Nothing is written.
 	InvalidSessionID    = both("INVALID_SESSION_ID", http.StatusBadRequest)
 	InvalidSince        = both("INVALID_SINCE", http.StatusBadRequest)
 	InvalidState        = both("INVALID_STATE", http.StatusBadRequest)

@@ -222,6 +222,9 @@ var (
 	// UnsubscribeOfAnotherSession is the unsubscription of a session other than the one the
 	// request acts as, from a credential that does not hold the person scope.
 	UnsubscribeOfAnotherSession = Condition{"unsubscription of another session without the person scope"}
+	// RemovalSessionOutOfBounds is an unsubscription whose session id fails
+	// listenerwire.ValidCatchupDispatchSessionID while the native removal step is on.
+	RemovalSessionOutOfBounds = Condition{"unsubscription session id outside catch-up's bounds while the native removal step is on"}
 	// RemovalByUnprovenSession is the unsubscription of a session, where the native removal step
 	// is on, from a credential that proves no session and does not hold the person scope.
 	RemovalByUnprovenSession = Condition{"unsubscription by a credential that proves no session while the native removal step is on"}

@@ -8,7 +8,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Unsubscribe a session from an issue's topics: a session removes its own subscription with no " +
+		Description: "Where the native removal step is on, a path session id outside catch-up's shared request bounds " +
+			"(over 1,905 bytes, invalid UTF-8 or a control character) answers 400 before any removal event, " +
+			"unproven-removal time or removal RPC. With the step off, the legacy answers are unchanged. " +
+			"Unsubscribe a session from an issue's topics: a session removes its own subscription with no " +
 			"scope, a bearer that proves no session naming itself in actor, and removing another session's needs the " +
 			"person scope, 403 OAUTH_SCOPE_REQUIRED. Where the native removal step is on, a credential that proves no " +
 			"session and holds no person scope is refused 403 OAUTH_SCOPE_REQUIRED, so only the session's own " +

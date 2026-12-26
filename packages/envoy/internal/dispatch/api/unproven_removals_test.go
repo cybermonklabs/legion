@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -221,6 +225,222 @@ func subscriberRemovalRoutes(t *testing.T) []apiRoute {
 		t.Fatalf("the route table mounts %d subscriber DELETEs, want at least the four of an issue and a project document on both versions", len(removals))
 	}
 	return removals
+}
+
+func TestASubscriberDeleteRefusesAnInvalidSessionOnlyWithTheEffectiveStepOn(t *testing.T) {
+	t.Parallel()
+	routes := subscriberRemovalRoutes(t)
+	for _, stepOn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("configured_off_effective_on_%t", stepOn), func(t *testing.T) {
+			database := storetest.Open(t)
+			if stepOn {
+				writeTurnOnRecord(t, database)
+			}
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into unproven_session_removals (kind, last_at) values
+				('transition', '2020-01-01T00:00:00Z'), ('tmux', '2020-01-01T00:00:00Z'), ('other', '2020-01-01T00:00:00Z')`); err != nil {
+				t.Fatalf("seed the unproven-removal times: %v", err)
+			}
+			envoyURL, listener := newFakeListener(t, nil, nil)
+			remover := &fakeRemoval{}
+			remover.answering(func(_ context.Context, request NativeRemovalRequest, _ int) (NativeRemovalResult, error) {
+				if request.SessionID == "plan.ner" {
+					return NativeRemovalResult{}, ErrNotNative
+				}
+				return NativeRemovalResult{Contexts: 1}, nil
+			})
+			rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: envoyURL, store: database, nativeRemoval: remover})
+			fixture := seedProject(t, rig, brokerTestProject, "Session bounds")
+			documentResponse := rig.asPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.document, nil)
+			requireAnswer(t, "read the project document", documentResponse, http.StatusOK, "")
+			document := decodeBody[model.Artifact](t, documentResponse)
+			unproven := personalTokenHolding(t, database)
+			nativeCalls := func() [3]int {
+				remover.mu.Lock()
+				defer remover.mu.Unlock()
+				calls := [3]int{0, remover.buckets, len(remover.requests)}
+				for _, count := range remover.transfers {
+					calls[0] += count
+				}
+				return calls
+			}
+			for _, route := range routes {
+				own := issueOwner(fixture.issue)
+				topics := []string{issueSubscriberBase(fixture.issue) + ".>"}
+				if strings.Contains(route.Pattern, "/artifacts/") {
+					own = documentOwner(fixture.document)
+					topics = []string{documentSubscriberBase(document.Project, document.Slug) + ".>"}
+				}
+				for _, caller := range []string{"person", "unproven"} {
+					for _, row := range []struct {
+						name, session, named string
+						valid                bool
+						offStatus            int
+					}{
+						{name: "too_long", session: strings.Repeat("s", 1906), offStatus: http.StatusNoContent},
+						{name: "too_long_multibyte", session: strings.Repeat("é", 953), offStatus: http.StatusNoContent},
+						{name: "control", session: "plan\x01ner", offStatus: http.StatusNoContent},
+						{name: "invalid_utf8", session: "plan\xffner", named: "planner", offStatus: http.StatusBadRequest},
+						{name: "ascii_boundary", session: strings.Repeat("s", 1905), valid: true, offStatus: http.StatusNoContent},
+						{name: "multibyte_boundary", session: strings.Repeat("é", 952) + "s", valid: true, offStatus: http.StatusNoContent},
+						{name: "not_native", session: "plan.ner", valid: true, offStatus: http.StatusNoContent},
+					} {
+						if caller == "unproven" && row.valid {
+							continue
+						}
+						t.Run(route.Pattern+"/"+caller+"/"+row.name, func(t *testing.T) {
+							listener.mu.Lock()
+							listener.interests[row.session] = slices.Clone(topics)
+							listener.mu.Unlock()
+							if stepOn && !row.valid && row.offStatus == http.StatusNoContent {
+								actor := model.Actor{Kind: "session", ID: row.session}
+								if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+									_, err := rig.served.appendEvent(t.Context(), tx, own.event("subscription.remove_requested", actor,
+										subscriptionRemovedPayload{SessionID: row.session, By: actor, Topics: topics, Pending: true}))
+									return err
+								}); err != nil {
+									t.Fatalf("seed an unproven pending removal: %v", err)
+								}
+							}
+							events := countRows(t, database, `select count(*) from events`)
+							requested := countEventsOfType(t, database, "subscription.remove_requested")
+							removed := countEventsOfType(t, database, "subscription.removed")
+							times := unprovenRemovalTimes(t, database)
+							listenerCalls := len(listener.unsubscribeCalls())
+							native := nativeCalls()
+							path := strings.NewReplacer("{key}", fixture.issue, "{id}", fixture.document,
+								"{session_id}", url.PathEscape(row.session)).Replace(route.Pattern)
+							var response *httptest.ResponseRecorder
+							if caller == "person" {
+								response = rig.asPerson(t, http.MethodDelete, path, nil)
+							} else {
+								named := row.named
+								if named == "" {
+									named = row.session
+								}
+								response = agentRequest(t, rig.handler, http.MethodDelete, path, namingSession(named, nil), unproven)
+							}
+							want := row.offStatus
+							if stepOn && !row.valid {
+								want = http.StatusBadRequest
+							}
+							if response.Code != want {
+								t.Errorf("DELETE answered %d %s, want %d", response.Code, response.Body.String(), want)
+							}
+							if want == http.StatusBadRequest {
+								if got := countRows(t, database, `select count(*) from events`); got != events {
+									t.Errorf("the refused DELETE changed the event count from %d to %d", events, got)
+								}
+								if got := unprovenRemovalTimes(t, database); !maps.EqualFunc(got, times, time.Time.Equal) {
+									t.Errorf("the refused DELETE changed the unproven-removal times from %v to %v", times, got)
+								}
+								if got := len(listener.unsubscribeCalls()); got != listenerCalls {
+									t.Errorf("the refused DELETE made %d listener unsubscribe calls, want none", got-listenerCalls)
+								}
+								if got := nativeCalls(); got != native {
+									t.Errorf("the refused DELETE changed transfer, bucket and removal RPC counts from %v to %v", native, got)
+								}
+								listener.mu.Lock()
+								followed := slices.Clone(listener.interests[row.session])
+								listener.mu.Unlock()
+								if !slices.Equal(followed, topics) {
+									t.Errorf("the refused DELETE left the follow %v, want %v", followed, topics)
+								}
+								if response.Code == http.StatusBadRequest {
+									code := apicode.InvalidSessionID.Name()
+									if row.offStatus == http.StatusBadRequest {
+										code = apicode.InvalidUTF8.Name()
+									}
+									if got := responseCode(t, response); got != code {
+										t.Errorf("the refused DELETE answered code %s, want %s", got, code)
+									}
+								}
+								return
+							}
+							if got := countEventsOfType(t, database, "subscription.remove_requested"); got != requested+1 {
+								t.Errorf("the admitted DELETE added %d removal requests, want one", got-requested)
+							}
+							if got := countEventsOfType(t, database, "subscription.removed"); got != removed+1 {
+								t.Errorf("the admitted DELETE added %d completed removals, want one", got-removed)
+							}
+							if got := len(listener.unsubscribeCalls()); got != listenerCalls+1 {
+								t.Errorf("the admitted DELETE made %d listener unsubscribe calls, want one", got-listenerCalls)
+							}
+							if got := nativeCalls(); stepOn {
+								if got[0] <= native[0] || got[2] != native[2]+1 {
+									t.Errorf("the admitted DELETE changed transfer, bucket and removal RPC counts from %v to %v, want transfer reads and one removal", native, got)
+								}
+								if sent := remover.sent(); len(sent) > native[2] && sent[native[2]].SessionID != row.session {
+									t.Errorf("catch-up received session %q, want %q", sent[native[2]].SessionID, row.session)
+								}
+							} else if got != native {
+								t.Errorf("the effective-off DELETE changed transfer, bucket and removal RPC counts from %v to %v", native, got)
+							}
+						})
+					}
+				}
+			}
+		})
+	}
+	t.Run("turn_on_before_the_removal_record", func(t *testing.T) {
+		for _, row := range []struct{ name, session string }{
+			{"too_long", strings.Repeat("s", 1906)},
+			{"control", "plan\x01ner"},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				frame := newRemovalFrame(t, removalFrameOptions{})
+				frame.follow(row.session)
+				frame.seedRequest(t, row.session, model.Actor{Kind: "session", ID: row.session}, false)
+				handler, pid := oneConnectionHandler(t, frame.served.deps)
+				holder, err := frame.database.Pool.Begin(t.Context())
+				if err != nil {
+					t.Fatalf("begin the owner-lock hold: %v", err)
+				}
+				defer holder.Rollback(t.Context())
+				if err := store.LockOwner(t.Context(), holder, store.IssueOwner(frame.key)); err != nil {
+					t.Fatalf("hold the issue's owner lock: %v", err)
+				}
+				events := countRows(t, frame.database, `select count(*) from events`)
+				times := unprovenRemovalTimes(t, frame.database)
+				answered := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					answered <- dispatchRequest(t, handler, http.MethodDelete,
+						"/api/v1/issues/"+frame.key+"/subscribers/"+url.PathEscape(row.session), nil, "alice")
+				}()
+				if early, answeredEarly := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredEarly {
+					t.Fatalf("DELETE answered %d %s before waiting for the owner lock", early.Code, early.Body.String())
+				}
+				writeTurnOnRecord(t, frame.database)
+				if err := holder.Commit(t.Context()); err != nil {
+					t.Fatalf("release the issue's owner lock: %v", err)
+				}
+				response := awaitResponse(t, answered)
+				if response.Code != http.StatusBadRequest {
+					t.Errorf("DELETE answered %d %s after turn-on, want 400 INVALID_SESSION_ID", response.Code, response.Body.String())
+				} else if code := responseCode(t, response); code != apicode.InvalidSessionID.Name() {
+					t.Errorf("DELETE answered code %s after turn-on, want INVALID_SESSION_ID", code)
+				}
+				if got := countRows(t, frame.database, `select count(*) from events`); got != events {
+					t.Errorf("DELETE added %d events after turn-on, want none", got-events)
+				}
+				if got := unprovenRemovalTimes(t, frame.database); !maps.EqualFunc(got, times, time.Time.Equal) {
+					t.Errorf("DELETE changed the unproven-removal times from %v to %v", times, got)
+				}
+				if calls := frame.listener.unsubscribeCalls(); len(calls) != 0 {
+					t.Errorf("DELETE made listener unsubscribe calls %v after turn-on, want none", calls)
+				}
+				frame.removal.mu.Lock()
+				reads, buckets, removals := frame.removal.transfers[row.session], frame.removal.buckets, len(frame.removal.requests)
+				frame.removal.mu.Unlock()
+				if reads != 0 || buckets != 0 || removals != 0 {
+					t.Errorf("DELETE made %d transfer reads, %d bucket reads and %d catch-up removals after turn-on, want none", reads, buckets, removals)
+				}
+				if !frame.follows(row.session) {
+					t.Error("DELETE removed the legacy follow after turn-on")
+				}
+			})
+		}
+	})
 }
 
 // A credential that proves no session and holds no person scope cannot remove a session's
