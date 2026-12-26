@@ -200,10 +200,7 @@ export function useConversationThreadPages(issueKey: string) {
       }
     }
     for (const id of answered) unconfirmed.delete(id);
-    for (const id of carried) {
-      if (comments.hasNextPage || unconfirmed.has(id)) unconfirmed.add(id);
-    }
-    return unconfirmed;
+    return new Set<string>();
   }, [comments.hasNextPage, issueKey, pages]);
   useEffect(() => {
     if (pages === undefined) return;
