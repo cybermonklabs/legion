@@ -1,0 +1,160 @@
+{
+  "get": {
+    "description": "An issue's message threads, the successor of the order=activity page of GET /api/v1/issues/{key}/messages. A message thread is a root message and every message under it at any depth. An item is the root message's own fields at top level with the root's delivery attempts, and replies, every message under it, oldest first, each with its own attempts, as GET /api/v2/messages/{id} answers them. Each item is a thread, with last_activity_at, the newest time an entry of the thread was written, cut to whole microseconds and written in UTC with six fractional digits, such as 2026-11-23T22:34:52.010780Z: a deleted entry counts and an edit does not. The threads come newest last activity first, and of two with the same last activity the one with the larger id first. Position: last_activity_at,id, each bound \u003clast_activity_at\u003e,\u003cid\u003e, the two members of an item a page answered, written as the item writes them, the id in lower case. before keeps the threads strictly older than the position and after those strictly newer, both together a window. limit 1 to 100 (default 20) and offset, which skips threads once the filters and the positions have kept theirs; {items, total, limit, offset}, total the exact count of the threads the filters and the positions keep. author=\u003clogin or session id\u003e keeps the threads that hold an entry that actor wrote: a person's login, matched with no regard to case, or a session id, matched exactly; an empty author is 400 INVALID_QUERY. with_person is true where a person wrote an entry of the thread or its root names no target, false where its root targets a role or a session and no person wrote an entry, and none for a thread whose root the Legion daemon of the issue's project wrote, the session legion-daemon:\u003cPROJECT\u003e (legion-daemon:ACME on an ACME issue), whoever wrote its other entries. with_person=true, false or none keeps the threads of that value, and each item carries with_person, null where it is none. The answer carries an ETag over the page's bytes and every parameter of the request; If-None-Match answers 304. A before or an after that is no position of the route, and an after above the newest thread of the issue on the route, whatever the filters keep, are 400 POSITION_INVALID naming the parameter and last_activity_at,id. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "operationId": "getApiV2IssuesByKeyMessageThreads",
+    "parameters": [
+      {
+        "name": "key",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 20,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "after",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "before",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "author",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "with_person",
+        "in": "query",
+        "schema": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "const": "none"
+            }
+          ]
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PageOfMessageThreadItemV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 20,
+      "max_limit": 100,
+      "min_limit": 1
+    },
+    "x-position": {
+      "field": "last_activity_at,id",
+      "type": "time,id"
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_LIMIT": 400,
+      "INVALID_OFFSET": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "POSITION_INVALID": 400,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

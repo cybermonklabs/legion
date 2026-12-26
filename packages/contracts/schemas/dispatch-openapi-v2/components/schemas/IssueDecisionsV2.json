@@ -7,6 +7,15 @@
         "string"
       ]
     },
+    "entries": {
+      "items": {
+        "$ref": "#/components/schemas/DecisionEntry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/Decision"
@@ -37,6 +46,7 @@
     "total",
     "limit",
     "offset",
+    "entries",
     "document"
   ],
   "type": "object"
