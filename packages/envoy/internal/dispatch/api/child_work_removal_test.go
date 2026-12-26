@@ -12,10 +12,12 @@ import (
 // write boundary rather than in the daemon: a session that is not a person, not the project's
 // controller and not the daemon tries to take a started child's work away.
 //
-// Each case asserts the refusal AND that the prior status is unchanged, and the permitted case
-// at the end is what stops this from passing vacuously: a zero-writes or all-refused assertion
-// also passes if nobody can write anything at all.
-func TestOnlyAPersonOrTheControllerTakesAStartedChildsWorkAway(t *testing.T) {
+// Each case asserts the refusal, its reason, and that the prior status is unchanged. Two
+// permitted cases stop it passing vacuously, for two different reasons: a person's move, because
+// an all-refused assertion also passes if nobody can write anything at all; and the published
+// architect's own move, because the refusals alone cannot tell a published architect from an
+// absent one.
+func TestAStartedChildsWorkIsTakenAwayOnlyByAPersonOrTheController(t *testing.T) {
 	t.Parallel()
 	for _, route := range childStatusRoutes {
 		t.Run(route.name, func(t *testing.T) {
@@ -25,9 +27,10 @@ func TestOnlyAPersonOrTheControllerTakesAStartedChildsWorkAway(t *testing.T) {
 					rig := childStatusRigOn(t, testServerOptions{})
 					parent := rig.issue(t, []string{"legion"}, "", "in_progress")
 					child := rig.issue(t, []string{"legion"}, parent, "in_progress")
-					// Without this the first writer is the second one under a false label:
-					// no role holder is published, so before.architect is false and the
-					// write never reaches the architect branch of authorizeChildStatus.
+					// Without this the architect writer is the stranger writer under a
+					// false label: no role holder is published, so before.architect is
+					// false and the write never reaches the architect branch of
+					// authorizeChildStatus.
 					rig.publishRoles(t, parent, architectOf(childStatusArchitect))
 
 					// The architect session that holds the tree, and a session that holds
@@ -47,32 +50,34 @@ func TestOnlyAPersonOrTheControllerTakesAStartedChildsWorkAway(t *testing.T) {
 						})
 					}
 
-					// Two permitted actions, for two different reasons.
-					//
-					// The architect's own: proof that the role holder above is really
-					// published. Line 159 of issue_status_rights.go refuses any status
-					// other than todo BEFORE the architect branch at 162, so a published
-					// architect is refused these four exactly as a stranger is — which is
-					// the rule this test is named for, and also means the refusals alone
-					// cannot tell a published architect from an absent one. Setting an
-					// unstarted child to todo reaches the architect branch and is allowed
-					// only when the publication stands.
-					t.Run("the published architect can still start an unstarted child", func(t *testing.T) {
-						unstarted := rig.issue(t, []string{"legion"}, parent, "")
-						credential := rig.provenSession(t, childStatusArchitect)
-						requireTaken(t, "the published architect sets an unstarted child to todo",
-							route.write(t, rig, credential, unstarted, "todo", false), http.StatusOK)
-						requireChildStatus(t, rig, unstarted, "todo")
-					})
-
-					// The person's: without it, an all-refused assertion would also pass
-					// if nobody could write anything at all.
+					// The person's permitted move, which varies with the status and so
+					// belongs in this loop: without it, an all-refused assertion would
+					// pass even if nobody could write anything at all.
 					t.Run("a person moves it", func(t *testing.T) {
 						setChildStatusAsPerson(t, rig, child, away)
 						requireChildStatus(t, rig, child, away)
 					})
 				})
 			}
+
+			// The published architect's own permitted action, once per route rather than
+			// per status because it does not vary with the status: proof that the role
+			// holder above is really published. Line 159 of issue_status_rights.go refuses
+			// every status other than todo BEFORE the architect branch at 162, so a
+			// published architect is refused the four statuses exactly as a stranger is,
+			// and the refusals alone cannot tell a published architect from an absent one.
+			// Setting an unstarted child to todo reaches the architect branch and is
+			// allowed only while the publication stands.
+			t.Run("the published architect can still start an unstarted child", func(t *testing.T) {
+				rig := childStatusRigOn(t, testServerOptions{})
+				parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+				rig.publishRoles(t, parent, architectOf(childStatusArchitect))
+				unstarted := rig.issue(t, []string{"legion"}, parent, "")
+				credential := rig.provenSession(t, childStatusArchitect)
+				requireTaken(t, "the published architect sets an unstarted child to todo",
+					route.write(t, rig, credential, unstarted, "todo", false), http.StatusOK)
+				requireChildStatus(t, rig, unstarted, "todo")
+			})
 		})
 	}
 }
