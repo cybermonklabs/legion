@@ -1,0 +1,1012 @@
+{
+  "name": "example-cluster",
+  "initialNodeCount": 1,
+  "nodeConfig": {
+    "machineType": "e2-standard-4",
+    "diskSizeGb": 100,
+    "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+    "metadata": {
+      "disable-legacy-endpoints": "true"
+    },
+    "imageType": "COS_CONTAINERD",
+    "serviceAccount": "example-nodes@example-project.iam.gserviceaccount.com",
+    "diskType": "pd-balanced",
+    "workloadMetadataConfig": {
+      "mode": "GKE_METADATA"
+    },
+    "shieldedInstanceConfig": {
+      "enableSecureBoot": true,
+      "enableIntegrityMonitoring": true
+    },
+    "linuxNodeConfig": {
+      "cgroupMode": "CGROUP_MODE_V2"
+    },
+    "kubeletConfig": {
+      "insecureKubeletReadonlyPortEnabled": false,
+      "maxParallelImagePulls": 2,
+      "reservedResourcesConfig": {
+        "effectiveCpuReservedMillicore": "80",
+        "effectiveMemoryReservedMib": "2150"
+      }
+    },
+    "gcfsConfig": {},
+    "resourceLabels": {
+      "goog-gke-node-pool-provisioning-model": "on-demand"
+    },
+    "loggingConfig": {},
+    "windowsNodeConfig": {},
+    "effectiveCgroupMode": "EFFECTIVE_CGROUP_MODE_V2",
+    "bootDisk": {
+      "diskType": "pd-balanced",
+      "sizeGb": "100"
+    },
+    "nodeImageConfig": {
+      "image": "gke-1371-gke1552001-cos-133-19999-44-85-c-pre",
+      "imageProject": "gke-node-images"
+    }
+  },
+  "masterAuth": {
+    "clusterCaCertificate": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSURMRENDQWhTZ0F3SUJBZ0lCQVRBTkJna3Foa2lHOXcwQkFRc0ZBREF2TVMwd0t3WURWUVFERENRd01EQXcKTURBd01DMHdNREF3TFRRd01EQXRPREF3TUMwd01EQXdNREF3TURBd01EQXdIaGNOTWpZeE1qSTBNVEkxTlRRdwpXaGNOTXpFeE1qSXpNVEkxTlRRd1dqQXZNUzB3S3dZRFZRUUREQ1F3TURBd01EQXdNQzB3TURBd0xUUXdNREF0Ck9EQXdNQzB3TURBd01EQXdNREF3TURBd2dnRWlNQTBHQ1NxR1NJYjNEUUVCQVFVQUE0SUJEd0F3Z2dFS0FvSUIKQVFEeFFRTWNQWXlLaHdPOUNvRHFHejIwcWxKY1h2b0JsRE1PNVN3ZUxZN1NxRUJNbFF1b0k2M2pCTjYvTS82cgpDUm8raGdjYnAwaENHRVk5d21IN1gzYlFId3ZERE12c2FNN25wcGRYb2tUTHlSRVY1bjRYVDh1aFplS2gxcTZTCnBlTFM5clN6MGViUmZDcjlra0hHWHhrQkVXUjRXWERQWEJ2dVVSRjljSnVVMit2emcrcnpwMUVCeHVIejJTQ0QKSnpFTVQrL3dPcHhnaFEvMm53NnVUSUlCYld6M1VBUTUzNTlUY2QwZDZkdUwrY29Ld2t0WE1QcUtaSnBrNVVFTQo5NVlIS3JrZjFlRDFrZnJVVlBTd2NuUEd0bU13cGZJcGRFTVoza3VaOTlxdW1RSUJhbU96eXVLdFovWnQ1c0YzCmVlWWNXUkZlNnh2NVluZDYvNkQ5K3ZlYkFnTUJBQUdqVXpCUk1CMEdBMVVkRGdRV0JCVHFISDdKaXFmN1FRREkKcXMxMUYvQjFVbDdFb0RBZkJnTlZIU01FR0RBV2dCVHFISDdKaXFmN1FRRElxczExRi9CMVVsN0VvREFQQmdOVgpIUk1CQWY4RUJUQURBUUgvTUEwR0NTcUdTSWIzRFFFQkN3VUFBNElCQVFBTlByYXdLZENCYkVtamUzVW45ZjhuCnF1V0ltd0N4ZFdiU0RVVzNWa1liUFNGaE9nbnF5OFdtUXFnUVBOSENadEtrWnZDMUhud3hiVytneEszUzkveXMKdlAweTcrdXdCbjk0alYrTlpRYWRlb0VieWFOcHNOczFFNk5ybXNzbXBtSTdtcHNYb2psTjJPT2I1djV3MUU1NAp0a01UMitrMVkxK2ZtblI1eC8wc09EODUvSEd2ajFDRU9uWXgreFhaeUpvdW4rbW1yc0twbmlzUVpTek1aVE9DCndUb1ZnM2hXQUNOaHFVZVB3cTF3RXcvbkd4bTV0N2RPMzBuajR1emh6aTJqSlFmamx2M3gyazZra0g4aFBMOEYKYkFtam1nb0JiVjZSaG5nMldTemVmMThjQjZEdDkrT05KbkY2SnBHTlcycDVrM2pCVTlZY0U0Q3RhdW1BZko4VwotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg=="
+  },
+  "loggingService": "logging.googleapis.com/kubernetes",
+  "monitoringService": "monitoring.googleapis.com/kubernetes",
+  "network": "example-network-0000000",
+  "clusterIpv4Cidr": "10.4.0.0/14",
+  "addonsConfig": {
+    "kubernetesDashboard": {
+      "disabled": true
+    },
+    "networkPolicyConfig": {
+      "disabled": true
+    },
+    "dnsCacheConfig": {
+      "enabled": true
+    },
+    "gcePersistentDiskCsiDriverConfig": {
+      "enabled": true
+    },
+    "gcpFilestoreCsiDriverConfig": {
+      "enabled": true
+    },
+    "gcsFuseCsiDriverConfig": {
+      "enabled": true
+    },
+    "nodeReadinessConfig": {}
+  },
+  "subnetwork": "example-cluster-nodes",
+  "nodePools": [
+    {
+      "name": "example-pool-a",
+      "config": {
+        "machineType": "n2-highmem-80",
+        "diskSizeGb": 200,
+        "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+        "metadata": {
+          "disable-legacy-endpoints": "true"
+        },
+        "imageType": "UBUNTU_CONTAINERD",
+        "labels": {
+          "cloud.google.com/compute-class": "example-class-a",
+          "example.com/label-a": "true"
+        },
+        "serviceAccount": "example-nodes-b@example-project.iam.gserviceaccount.com",
+        "diskType": "pd-balanced",
+        "workloadMetadataConfig": {
+          "mode": "GKE_METADATA"
+        },
+        "taints": [
+          {
+            "key": "example.com/taint",
+            "value": "true",
+            "effect": "NO_SCHEDULE"
+          },
+          {
+            "key": "cloud.google.com/compute-class",
+            "value": "example-class-a",
+            "effect": "NO_SCHEDULE"
+          },
+          {
+            "key": "startup-taint.cluster-autoscaler.kubernetes.io/writable-cgroups",
+            "value": "pending",
+            "effect": "NO_SCHEDULE"
+          }
+        ],
+        "shieldedInstanceConfig": {
+          "enableSecureBoot": true,
+          "enableIntegrityMonitoring": true
+        },
+        "linuxNodeConfig": {
+          "sysctls": {
+            "fs.inotify.max_user_instances": "1048576",
+            "fs.inotify.max_user_watches": "1048576"
+          }
+        },
+        "kubeletConfig": {
+          "cpuManagerPolicy": "static",
+          "cpuCfsQuota": true,
+          "podPidsLimit": "524288",
+          "insecureKubeletReadonlyPortEnabled": false,
+          "maxParallelImagePulls": 3
+        },
+        "gcfsConfig": {},
+        "resourceLabels": {
+          "goog-gke-node-pool-provisioning-model": "on-demand"
+        },
+        "loggingConfig": {},
+        "windowsNodeConfig": {},
+        "ephemeralStorageLocalSsdConfig": {
+          "localSsdCount": 8
+        },
+        "containerdConfig": {
+          "writableCgroups": {
+            "enabled": true
+          }
+        },
+        "effectiveCgroupMode": "EFFECTIVE_CGROUP_MODE_V2",
+        "bootDisk": {
+          "diskType": "pd-balanced",
+          "sizeGb": "200"
+        },
+        "nodeImageConfig": {
+          "image": "gke-1364-gke2377000-ubuntu-2404-1-36-amd64-v20260927-c-pre",
+          "imageProject": "gke-ubuntu-node-images"
+        }
+      },
+      "autoscaling": {
+        "enabled": true,
+        "locationPolicy": "ANY",
+        "totalMaxNodeCount": 37
+      },
+      "management": {
+        "autoRepair": true
+      },
+      "maxPodsConstraint": {
+        "maxPodsPerNode": "110"
+      },
+      "podIpv4CidrSize": 24,
+      "locations": ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"],
+      "networkConfig": {
+        "podRange": "example-cluster-pods",
+        "podIpv4CidrBlock": "10.4.0.0/14",
+        "enablePrivateNodes": true,
+        "podIpv4RangeUtilization": 0.1189,
+        "subnetwork": "projects/example-project/regions/us-central1/subnetworks/example-cluster-nodes",
+        "networkTierConfig": {
+          "networkTier": "NETWORK_TIER_DEFAULT"
+        },
+        "datapathProvider": "ADVANCED_DATAPATH"
+      },
+      "selfLink": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster/nodePools/example-pool-a",
+      "version": "1.36.4-gke.2377000",
+      "instanceGroupUrls": [
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-0-00000000-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-0-00000001-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-0-00000002-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-0-00000003-grp"
+      ],
+      "status": "RUNNING",
+      "upgradeSettings": {
+        "maxSurge": 1,
+        "strategy": "SURGE"
+      },
+      "etag": "00000000-0000-4000-8000-000000000010",
+      "kubeletCertInfo": {
+        "tpmBootstrapCertExpireTime": "2031-12-15T05:26:51Z"
+      }
+    },
+    {
+      "name": "example-pool-b",
+      "config": {
+        "machineType": "e2-standard-2",
+        "diskSizeGb": 100,
+        "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+        "metadata": {
+          "disable-legacy-endpoints": "true"
+        },
+        "imageType": "COS_CONTAINERD",
+        "serviceAccount": "example-nodes-b@example-project.iam.gserviceaccount.com",
+        "diskType": "pd-balanced",
+        "workloadMetadataConfig": {
+          "mode": "GKE_METADATA"
+        },
+        "taints": [
+          {
+            "key": "components.gke.io/gke-managed-components",
+            "value": "true",
+            "effect": "NO_SCHEDULE"
+          }
+        ],
+        "shieldedInstanceConfig": {
+          "enableSecureBoot": true,
+          "enableIntegrityMonitoring": true
+        },
+        "kubeletConfig": {
+          "insecureKubeletReadonlyPortEnabled": false,
+          "maxParallelImagePulls": 2,
+          "reservedResourcesConfig": {
+            "effectiveCpuReservedMillicore": "70",
+            "effectiveMemoryReservedMib": "1819"
+          }
+        },
+        "gcfsConfig": {},
+        "resourceLabels": {
+          "goog-gke-node-pool-provisioning-model": "on-demand"
+        },
+        "loggingConfig": {},
+        "windowsNodeConfig": {},
+        "effectiveCgroupMode": "EFFECTIVE_CGROUP_MODE_V2",
+        "bootDisk": {
+          "diskType": "pd-balanced",
+          "sizeGb": "100"
+        },
+        "nodeImageConfig": {
+          "image": "gke-1371-gke1552001-cos-133-19999-44-85-c-pre",
+          "imageProject": "gke-node-images"
+        }
+      },
+      "autoscaling": {
+        "enabled": true,
+        "locationPolicy": "ANY",
+        "totalMinNodeCount": 4,
+        "totalMaxNodeCount": 24
+      },
+      "management": {
+        "autoUpgrade": true,
+        "autoRepair": true
+      },
+      "maxPodsConstraint": {
+        "maxPodsPerNode": "110"
+      },
+      "podIpv4CidrSize": 24,
+      "locations": ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"],
+      "networkConfig": {
+        "podRange": "example-cluster-pods",
+        "podIpv4CidrBlock": "10.4.0.0/14",
+        "enablePrivateNodes": true,
+        "podIpv4RangeUtilization": 0.1189,
+        "subnetwork": "projects/example-project/regions/us-central1/subnetworks/example-cluster-nodes",
+        "networkTierConfig": {
+          "networkTier": "NETWORK_TIER_DEFAULT"
+        },
+        "datapathProvider": "ADVANCED_DATAPATH"
+      },
+      "selfLink": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster/nodePools/example-pool-b",
+      "version": "1.37.1-gke.1552001",
+      "instanceGroupUrls": [
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-1-00000000-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-1-00000001-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-1-00000002-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-1-00000003-grp"
+      ],
+      "status": "RUNNING",
+      "upgradeSettings": {
+        "maxSurge": 1,
+        "strategy": "SURGE"
+      },
+      "etag": "00000000-0000-4000-8000-000000000011",
+      "kubeletCertInfo": {
+        "tpmBootstrapCertExpireTime": "2031-12-11T19:31:25Z"
+      }
+    },
+    {
+      "name": "example-pool-c",
+      "config": {
+        "machineType": "n2d-highmem-8",
+        "diskSizeGb": 100,
+        "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+        "metadata": {
+          "disable-legacy-endpoints": "true"
+        },
+        "imageType": "COS_CONTAINERD",
+        "labels": {
+          "cloud.google.com/compute-class": "example-class-b"
+        },
+        "serviceAccount": "example-nodes@example-project.iam.gserviceaccount.com",
+        "diskType": "pd-balanced",
+        "workloadMetadataConfig": {
+          "mode": "GKE_METADATA"
+        },
+        "taints": [
+          {
+            "key": "cloud.google.com/compute-class",
+            "value": "example-class-b",
+            "effect": "NO_SCHEDULE"
+          }
+        ],
+        "reservationAffinity": {
+          "consumeReservationType": "NO_RESERVATION"
+        },
+        "shieldedInstanceConfig": {
+          "enableSecureBoot": true,
+          "enableIntegrityMonitoring": true
+        },
+        "linuxNodeConfig": {
+          "cgroupMode": "CGROUP_MODE_V2"
+        },
+        "kubeletConfig": {
+          "insecureKubeletReadonlyPortEnabled": false,
+          "maxParallelImagePulls": 3,
+          "reservedResourcesConfig": {
+            "effectiveCpuReservedMillicore": "90",
+            "effectiveMemoryReservedMib": "2372"
+          }
+        },
+        "gcfsConfig": {
+          "enabled": true
+        },
+        "gvnic": {
+          "enabled": true
+        },
+        "resourceLabels": {
+          "goog-gke-node-pool-provisioning-model": "on-demand"
+        },
+        "loggingConfig": {},
+        "windowsNodeConfig": {},
+        "localNvmeSsdBlockConfig": {
+          "localSsdCount": 8
+        },
+        "effectiveCgroupMode": "EFFECTIVE_CGROUP_MODE_V2",
+        "bootDisk": {
+          "diskType": "pd-balanced",
+          "sizeGb": "100"
+        },
+        "nodeImageConfig": {
+          "image": "gke-1374-gke1117000-cos-133-19999-372-19-c-pre",
+          "imageProject": "gke-node-images"
+        }
+      },
+      "initialNodeCount": 4,
+      "autoscaling": {
+        "enabled": true,
+        "minNodeCount": 4,
+        "maxNodeCount": 4,
+        "locationPolicy": "BALANCED"
+      },
+      "management": {
+        "autoUpgrade": true,
+        "autoRepair": true
+      },
+      "maxPodsConstraint": {
+        "maxPodsPerNode": "110"
+      },
+      "podIpv4CidrSize": 24,
+      "locations": ["us-central1-c"],
+      "networkConfig": {
+        "podRange": "example-cluster-pods-2",
+        "podIpv4CidrBlock": "10.32.0.0/12",
+        "enablePrivateNodes": true,
+        "podIpv4RangeUtilization": 0.20330000000000012,
+        "subnetwork": "projects/example-project/regions/us-central1/subnetworks/example-cluster-nodes",
+        "networkTierConfig": {
+          "networkTier": "NETWORK_TIER_DEFAULT"
+        },
+        "datapathProvider": "ADVANCED_DATAPATH"
+      },
+      "selfLink": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster/nodePools/example-pool-c",
+      "version": "1.37.4-gke.1117000",
+      "instanceGroupUrls": [
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-2-00000000-grp"
+      ],
+      "status": "RUNNING",
+      "upgradeSettings": {
+        "maxUnavailable": 1,
+        "strategy": "SURGE"
+      },
+      "etag": "00000000-0000-4000-8000-000000000012",
+      "maintenancePolicy": {
+        "exclusionUntilEndOfSupport": {
+          "enabled": true,
+          "startTime": "2026-12-21T23:27:15.565680902Z"
+        }
+      },
+      "kubeletCertInfo": {
+        "tpmBootstrapCertExpireTime": "2031-12-20T23:26:12Z"
+      }
+    },
+    {
+      "name": "example-pool-d",
+      "config": {
+        "machineType": "c3-highmem-44",
+        "diskSizeGb": 100,
+        "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+        "metadata": {
+          "disable-legacy-endpoints": "true"
+        },
+        "imageType": "COS_CONTAINERD",
+        "labels": {
+          "cloud.google.com/compute-class": "example-class-c",
+          "example.com/label-b": "example-value",
+          "sandbox.gke.io/runtime": "microvm"
+        },
+        "serviceAccount": "example-nodes@example-project.iam.gserviceaccount.com",
+        "diskType": "pd-balanced",
+        "workloadMetadataConfig": {
+          "mode": "GKE_METADATA"
+        },
+        "taints": [
+          {
+            "key": "cloud.google.com/compute-class",
+            "value": "example-class-c",
+            "effect": "NO_SCHEDULE"
+          },
+          {
+            "key": "sandbox.gke.io/runtime",
+            "value": "microvm",
+            "effect": "NO_SCHEDULE"
+          }
+        ],
+        "sandboxConfig": {
+          "type": "MICROVM"
+        },
+        "shieldedInstanceConfig": {
+          "enableIntegrityMonitoring": true
+        },
+        "linuxNodeConfig": {
+          "cgroupMode": "CGROUP_MODE_V2"
+        },
+        "kubeletConfig": {
+          "cpuCfsQuota": true,
+          "insecureKubeletReadonlyPortEnabled": false,
+          "maxParallelImagePulls": 3,
+          "singleProcessOomKill": true,
+          "reservedResourcesConfig": {
+            "effectiveCpuReservedMillicore": "180",
+            "effectiveMemoryReservedMib": "2708"
+          }
+        },
+        "gcfsConfig": {
+          "enabled": true
+        },
+        "advancedMachineFeatures": {
+          "threadsPerCore": "2",
+          "enableNestedVirtualization": true
+        },
+        "resourceLabels": {
+          "goog-gke-node-pool-provisioning-model": "on-demand"
+        },
+        "loggingConfig": {},
+        "windowsNodeConfig": {},
+        "effectiveCgroupMode": "EFFECTIVE_CGROUP_MODE_V2",
+        "bootDisk": {
+          "diskType": "pd-balanced",
+          "sizeGb": "100"
+        },
+        "nodeImageConfig": {
+          "image": "gke-1374-gke1117000-cos-133-19999-372-19-c-pre",
+          "imageProject": "gke-node-images"
+        }
+      },
+      "autoscaling": {
+        "enabled": true,
+        "locationPolicy": "ANY",
+        "totalMaxNodeCount": 13
+      },
+      "management": {
+        "autoUpgrade": true,
+        "autoRepair": true
+      },
+      "maxPodsConstraint": {
+        "maxPodsPerNode": "110"
+      },
+      "podIpv4CidrSize": 24,
+      "locations": ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"],
+      "networkConfig": {
+        "podRange": "example-cluster-pods-2",
+        "podIpv4CidrBlock": "10.32.0.0/12",
+        "enablePrivateNodes": true,
+        "podIpv4RangeUtilization": 0.20330000000000012,
+        "subnetwork": "projects/example-project/regions/us-central1/subnetworks/example-cluster-nodes",
+        "networkTierConfig": {
+          "networkTier": "NETWORK_TIER_DEFAULT"
+        },
+        "datapathProvider": "ADVANCED_DATAPATH"
+      },
+      "selfLink": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster/nodePools/example-pool-d",
+      "version": "1.37.4-gke.1117000",
+      "instanceGroupUrls": [
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-3-00000000-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-3-00000001-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-3-00000002-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-3-00000003-grp"
+      ],
+      "status": "RUNNING",
+      "upgradeSettings": {
+        "maxSurge": 1,
+        "strategy": "SURGE"
+      },
+      "etag": "00000000-0000-4000-8000-000000000013",
+      "maintenancePolicy": {
+        "exclusionUntilEndOfSupport": {
+          "enabled": true,
+          "startTime": "2026-12-24T09:18:45.614972674Z"
+        }
+      },
+      "kubeletCertInfo": {
+        "tpmBootstrapCertExpireTime": "2031-12-23T09:18:48Z"
+      }
+    },
+    {
+      "name": "nap-c2d-standar-16-spot-00000000",
+      "config": {
+        "machineType": "c2d-standard-16",
+        "diskSizeGb": 500,
+        "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+        "metadata": {
+          "disable-legacy-endpoints": "true"
+        },
+        "imageType": "COS_CONTAINERD",
+        "labels": {
+          "cloud.google.com/gke-boot-disk-size": "500",
+          "cloud.google.com/pods-per-node": "any",
+          "cloud.google.com/autopilot-managed-node": "true",
+          "cloud.google.com/compute-class": "example-class-e"
+        },
+        "serviceAccount": "example-nodes@example-project.iam.gserviceaccount.com",
+        "diskType": "pd-balanced",
+        "workloadMetadataConfig": {
+          "mode": "GKE_METADATA"
+        },
+        "taints": [
+          {
+            "key": "cloud.google.com/autopilot-managed-node",
+            "value": "true",
+            "effect": "NO_SCHEDULE"
+          },
+          {
+            "key": "cloud.google.com/compute-class",
+            "value": "example-class-e",
+            "effect": "NO_SCHEDULE"
+          }
+        ],
+        "reservationAffinity": {
+          "consumeReservationType": "NO_RESERVATION"
+        },
+        "shieldedInstanceConfig": {
+          "enableSecureBoot": true,
+          "enableIntegrityMonitoring": true
+        },
+        "kubeletConfig": {
+          "insecureKubeletReadonlyPortEnabled": false,
+          "maxParallelImagePulls": 3,
+          "reservedResourcesConfig": {
+            "effectiveCpuReservedMillicore": "110",
+            "effectiveMemoryReservedMib": "1202"
+          }
+        },
+        "gcfsConfig": {
+          "enabled": true
+        },
+        "gvnic": {
+          "enabled": true
+        },
+        "spot": true,
+        "resourceLabels": {
+          "goog-gke-node-pool-provisioning-model": "spot"
+        },
+        "windowsNodeConfig": {},
+        "effectiveCgroupMode": "EFFECTIVE_CGROUP_MODE_V2",
+        "bootDisk": {
+          "diskType": "pd-balanced",
+          "sizeGb": "500"
+        },
+        "nodeImageConfig": {
+          "image": "gke-1374-gke1117000-cos-133-19999-372-19-c-pre",
+          "imageProject": "gke-node-images"
+        }
+      },
+      "autoscaling": {
+        "enabled": true,
+        "maxNodeCount": 1000,
+        "autoprovisioned": true,
+        "locationPolicy": "ANY"
+      },
+      "management": {
+        "autoUpgrade": true,
+        "autoRepair": true
+      },
+      "maxPodsConstraint": {
+        "maxPodsPerNode": "32"
+      },
+      "podIpv4CidrSize": 26,
+      "locations": ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"],
+      "networkConfig": {
+        "podRange": "example-cluster-pods-2",
+        "podIpv4CidrBlock": "10.32.0.0/12",
+        "enablePrivateNodes": true,
+        "podIpv4RangeUtilization": 0.20330000000000012,
+        "subnetwork": "projects/example-project/regions/us-central1/subnetworks/example-cluster-nodes",
+        "networkTierConfig": {
+          "networkTier": "NETWORK_TIER_DEFAULT"
+        },
+        "datapathProvider": "ADVANCED_DATAPATH"
+      },
+      "selfLink": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster/nodePools/nap-c2d-standar-16-spot-00000000",
+      "version": "1.37.4-gke.1117000",
+      "instanceGroupUrls": [
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000000-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000001-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000002-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000003-grp"
+      ],
+      "status": "RUNNING",
+      "upgradeSettings": {
+        "maxSurge": 1,
+        "strategy": "SURGE"
+      },
+      "placementPolicy": {},
+      "etag": "00000000-0000-4000-8000-000000000014",
+      "autopilotConfig": {
+        "enabled": true
+      },
+      "kubeletCertInfo": {
+        "tpmBootstrapCertExpireTime": "2031-12-23T11:33:40Z"
+      }
+    },
+    {
+      "name": "nap-ighmem-48-lssd-spot-00000001",
+      "config": {
+        "machineType": "c4d-highmem-48-lssd",
+        "diskSizeGb": 100,
+        "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+        "metadata": {
+          "disable-legacy-endpoints": "true"
+        },
+        "imageType": "COS_CONTAINERD",
+        "labels": {
+          "example.com/label-c": "example-value",
+          "cloud.google.com/compute-class": "example-class-d",
+          "cloud.google.com/gke-boot-disk": "hyperdisk-balanced"
+        },
+        "serviceAccount": "example-nodes-c@example-project.iam.gserviceaccount.com",
+        "diskType": "hyperdisk-balanced",
+        "workloadMetadataConfig": {
+          "mode": "GKE_METADATA"
+        },
+        "taints": [
+          {
+            "key": "cloud.google.com/compute-class",
+            "value": "example-class-d",
+            "effect": "NO_SCHEDULE"
+          }
+        ],
+        "shieldedInstanceConfig": {
+          "enableIntegrityMonitoring": true
+        },
+        "linuxNodeConfig": {
+          "sysctls": {
+            "vm.max_map_count": "262144"
+          }
+        },
+        "kubeletConfig": {
+          "cpuManagerPolicy": "static",
+          "insecureKubeletReadonlyPortEnabled": false,
+          "maxParallelImagePulls": 2,
+          "singleProcessOomKill": true,
+          "reservedResourcesConfig": {
+            "effectiveCpuReservedMillicore": "190",
+            "effectiveMemoryReservedMib": "2730"
+          }
+        },
+        "gcfsConfig": {
+          "enabled": true
+        },
+        "spot": true,
+        "resourceLabels": {
+          "goog-gke-node-pool-provisioning-model": "spot"
+        },
+        "windowsNodeConfig": {},
+        "storagePools": [
+          "projects/example-project/zones/us-central1-a/storagePools/example-cluster-boot-a",
+          "projects/example-project/zones/us-central1-b/storagePools/example-cluster-boot-b",
+          "projects/example-project/zones/us-central1-c/storagePools/example-cluster-boot-c",
+          "projects/example-project/zones/us-central1-f/storagePools/example-cluster-boot-f"
+        ],
+        "effectiveCgroupMode": "EFFECTIVE_CGROUP_MODE_V2",
+        "bootDisk": {
+          "diskType": "hyperdisk-balanced",
+          "sizeGb": "100",
+          "provisionedIops": "3000",
+          "provisionedThroughput": "140"
+        },
+        "nodeImageConfig": {
+          "image": "gke-1374-gke1117000-cos-133-19999-372-19-c-pre",
+          "imageProject": "gke-node-images"
+        }
+      },
+      "autoscaling": {
+        "enabled": true,
+        "maxNodeCount": 1000,
+        "autoprovisioned": true,
+        "locationPolicy": "ANY"
+      },
+      "management": {
+        "autoUpgrade": true,
+        "autoRepair": true
+      },
+      "maxPodsConstraint": {
+        "maxPodsPerNode": "110"
+      },
+      "podIpv4CidrSize": 24,
+      "locations": ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"],
+      "networkConfig": {
+        "podRange": "example-cluster-pods-2",
+        "podIpv4CidrBlock": "10.32.0.0/12",
+        "enablePrivateNodes": false,
+        "podIpv4RangeUtilization": 0.20330000000000012,
+        "subnetwork": "projects/example-project/regions/us-central1/subnetworks/example-cluster-nodes",
+        "networkTierConfig": {
+          "networkTier": "NETWORK_TIER_DEFAULT"
+        },
+        "datapathProvider": "ADVANCED_DATAPATH"
+      },
+      "selfLink": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster/nodePools/nap-ighmem-48-lssd-spot-00000001",
+      "version": "1.37.4-gke.1117000",
+      "instanceGroupUrls": [
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-5-00000000-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-5-00000001-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-5-00000002-grp",
+        "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-5-00000003-grp"
+      ],
+      "status": "RUNNING",
+      "upgradeSettings": {
+        "maxSurge": 1,
+        "strategy": "SURGE"
+      },
+      "placementPolicy": {},
+      "etag": "00000000-0000-4000-8000-000000000015",
+      "maintenancePolicy": {
+        "exclusionUntilEndOfSupport": {
+          "enabled": true,
+          "startTime": "2026-12-24T12:46:28.997775813Z"
+        }
+      },
+      "kubeletCertInfo": {
+        "tpmBootstrapCertExpireTime": "2031-12-23T12:46:31Z"
+      }
+    }
+  ],
+  "locations": ["us-central1-a", "us-central1-b", "us-central1-c", "us-central1-f"],
+  "resourceLabels": {
+    "example-label": "20260101t000000z",
+    "goog-pulumi-provisioned": "true"
+  },
+  "labelFingerprint": "00000000",
+  "legacyAbac": {},
+  "ipAllocationPolicy": {
+    "useIpAliases": true,
+    "clusterIpv4Cidr": "10.4.0.0/14",
+    "servicesIpv4Cidr": "10.8.0.0/20",
+    "clusterSecondaryRangeName": "example-cluster-pods",
+    "servicesSecondaryRangeName": "example-cluster-services",
+    "clusterIpv4CidrBlock": "10.4.0.0/14",
+    "servicesIpv4CidrBlock": "10.8.0.0/20",
+    "stackType": "IPV4",
+    "podCidrOverprovisionConfig": {},
+    "additionalPodRangesConfig": {
+      "podRangeNames": ["example-cluster-pods-2"],
+      "podRangeInfo": [
+        {
+          "rangeName": "example-cluster-pods-2",
+          "utilization": 0.20330000000000012
+        }
+      ]
+    },
+    "defaultPodIpv4RangeUtilization": 0.1189,
+    "networkTierConfig": {
+      "networkTier": "NETWORK_TIER_DEFAULT"
+    }
+  },
+  "masterAuthorizedNetworksConfig": {
+    "privateEndpointEnforcementEnabled": true
+  },
+  "maintenancePolicy": {
+    "window": {
+      "maintenanceExclusions": {
+        "example-exclusion": {
+          "startTime": "2026-12-19T13:42:50Z",
+          "endTime": "2027-01-18T13:42:50Z",
+          "maintenanceExclusionOptions": {}
+        }
+      },
+      "recurringWindow": {
+        "window": {
+          "startTime": "2026-11-14T15:00:00Z",
+          "endTime": "2026-11-14T23:00:00Z"
+        },
+        "recurrence": "FREQ=WEEKLY;BYDAY=SA"
+      }
+    },
+    "resourceVersion": "00000000"
+  },
+  "binaryAuthorization": {},
+  "autoscaling": {
+    "autoscalingProfile": "OPTIMIZE_UTILIZATION",
+    "autoprovisioningNodePoolDefaults": {
+      "oauthScopes": ["https://www.googleapis.com/auth/cloud-platform"],
+      "serviceAccount": "example-nodes@example-project.iam.gserviceaccount.com",
+      "upgradeSettings": {
+        "strategy": "SURGE"
+      },
+      "management": {
+        "autoUpgrade": true,
+        "autoRepair": true
+      },
+      "diskSizeGb": 100,
+      "diskType": "pd-balanced",
+      "imageType": "COS_CONTAINERD"
+    },
+    "defaultComputeClassConfig": {}
+  },
+  "networkConfig": {
+    "network": "projects/example-project/global/networks/example-network-0000000",
+    "subnetwork": "projects/example-project/regions/us-central1/subnetworks/example-cluster-nodes",
+    "defaultSnatStatus": {},
+    "datapathProvider": "ADVANCED_DATAPATH",
+    "dnsConfig": {
+      "clusterDns": "CLOUD_DNS",
+      "clusterDnsScope": "CLUSTER_SCOPE"
+    },
+    "serviceExternalIpsConfig": {},
+    "defaultEnablePrivateNodes": true
+  },
+  "defaultMaxPodsConstraint": {
+    "maxPodsPerNode": "110"
+  },
+  "authenticatorGroupsConfig": {
+    "enabled": true,
+    "securityGroup": "gke-security-groups@example.com"
+  },
+  "privateClusterConfig": {
+    "enablePrivateNodes": true,
+    "privateEndpoint": "10.0.0.2",
+    "publicEndpoint": "203.0.113.10"
+  },
+  "databaseEncryption": {
+    "state": "DECRYPTED",
+    "currentState": "CURRENT_STATE_DECRYPTED"
+  },
+  "shieldedNodes": {
+    "enabled": true
+  },
+  "releaseChannel": {
+    "channel": "REGULAR"
+  },
+  "workloadIdentityConfig": {
+    "workloadPool": "example-project.svc.id.goog"
+  },
+  "notificationConfig": {
+    "pubsub": {}
+  },
+  "selfLink": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
+  "zone": "us-central1",
+  "endpoint": "203.0.113.10",
+  "initialClusterVersion": "1.37.1-gke.1552000",
+  "currentMasterVersion": "1.37.4-gke.1117000",
+  "currentNodeVersion": "1.36.4-gke.2377000",
+  "createTime": "2026-11-24T01:19:57+00:00",
+  "status": "RUNNING",
+  "servicesIpv4Cidr": "10.8.0.0/20",
+  "instanceGroupUrls": [
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-0-00000000-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-0-00000001-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-0-00000002-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-0-00000003-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-1-00000000-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-1-00000001-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-1-00000002-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-1-00000003-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-2-00000000-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-3-00000000-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-3-00000001-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-3-00000002-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-3-00000003-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000000-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000001-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000002-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gk3-example-cluster-example-pool-4-00000003-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-a/instanceGroupManagers/gke-example-cluster-example-pool-5-00000000-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-b/instanceGroupManagers/gke-example-cluster-example-pool-5-00000001-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-c/instanceGroupManagers/gke-example-cluster-example-pool-5-00000002-grp",
+    "https://www.googleapis.com/compute/v1/projects/example-project/zones/us-central1-f/instanceGroupManagers/gke-example-cluster-example-pool-5-00000003-grp"
+  ],
+  "currentNodeCount": 1007,
+  "location": "us-central1",
+  "autopilot": {},
+  "id": "0000000000000000000000000000000000000000000000000000000000000000",
+  "nodePoolDefaults": {
+    "nodeConfigDefaults": {
+      "gcfsConfig": {},
+      "loggingConfig": {
+        "variantConfig": {
+          "variant": "DEFAULT"
+        }
+      },
+      "containerdConfig": {},
+      "nodeKubeletConfig": {
+        "insecureKubeletReadonlyPortEnabled": false
+      }
+    }
+  },
+  "loggingConfig": {
+    "componentConfig": {
+      "enableComponents": ["SYSTEM_COMPONENTS", "WORKLOADS"]
+    }
+  },
+  "monitoringConfig": {
+    "componentConfig": {
+      "enableComponents": [
+        "SYSTEM_COMPONENTS",
+        "STORAGE",
+        "POD",
+        "DEPLOYMENT",
+        "STATEFULSET",
+        "KUBELET"
+      ]
+    },
+    "managedPrometheusConfig": {
+      "enabled": true
+    },
+    "advancedDatapathObservabilityConfig": {
+      "enableRelay": false
+    }
+  },
+  "nodePoolAutoConfig": {
+    "nodeKubeletConfig": {
+      "insecureKubeletReadonlyPortEnabled": false
+    }
+  },
+  "podAutoscaling": {
+    "hpaProfile": "PERFORMANCE"
+  },
+  "etag": "00000000-0000-4000-8000-000000000000",
+  "securityPostureConfig": {
+    "mode": "BASIC",
+    "vulnerabilityMode": "VULNERABILITY_MODE_UNSPECIFIED"
+  },
+  "controlPlaneEndpointsConfig": {
+    "dnsEndpointConfig": {
+      "endpoint": "gke-0000000000000000000000000000000000000000-000000000000.us-central1.gke.goog",
+      "allowExternalTraffic": true,
+      "enableK8sTokensViaDns": false,
+      "enableK8sCertsViaDns": false
+    },
+    "ipEndpointsConfig": {
+      "enabled": true,
+      "enablePublicEndpoint": true,
+      "authorizedNetworksConfig": {
+        "privateEndpointEnforcementEnabled": true
+      },
+      "publicEndpoint": "203.0.113.10",
+      "privateEndpoint": "10.0.0.2"
+    }
+  },
+  "enterpriseConfig": {
+    "clusterTier": "STANDARD"
+  },
+  "secretManagerConfig": {
+    "enabled": true
+  },
+  "satisfiesPzs": false,
+  "satisfiesPzi": false,
+  "userManagedKeysConfig": {},
+  "rbacBindingConfig": {
+    "enableInsecureBindingSystemUnauthenticated": true,
+    "enableInsecureBindingSystemAuthenticated": true
+  },
+  "anonymousAuthenticationConfig": {
+    "mode": "LIMITED"
+  },
+  "secretSyncConfig": {
+    "enabled": true,
+    "rotationConfig": {
+      "enabled": true,
+      "rotationInterval": "120s"
+    }
+  },
+  "controlPlaneEgress": {
+    "mode": "VIA_CONTROL_PLANE"
+  },
+  "nodeCreationConfig": {
+    "nodeCreationMode": "VIA_KUBELET"
+  }
+}
