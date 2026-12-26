@@ -1,0 +1,16 @@
+# TestSimulation/saved/cancel-running: what driver d1 fed Step after its acquire.
+opened ""
+input 1 wake
+recovered live exited missing
+checkpoint 2 0
+turn_started 3 1
+reply 4 1 1 final none "t1s1_call_1" executor "t1s1_call_2" executor
+tool_planned 5 "t1s1_call_1"
+tool_planned 6 "t1s1_call_2"
+tool_started 7 "t1s1_call_1"
+cancel_requested 8
+tool_started 9 "t1s1_call_2"
+cancel_applied 10 1 cancelled
+tool_result 11 "t1s1_call_2" cancelled
+tool_result 12 "t1s1_call_1" cancelled
+turn_ended 13 1 cancelled
