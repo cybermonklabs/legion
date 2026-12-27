@@ -15,7 +15,11 @@ out=$(realpath "$out") || exit $?
 lscpu > "$out/lscpu.txt"
 grep -hE 'nats-io/nats-server|^replace .*nats' packages/envoy/go.mod packages/envoy/infra/go.mod packages/daemon/go.mod > "$out/server-pins.txt"
 package=//packages/envoy/internal/catchup
-common=(--config=ci --jobs=64 --keep_going "--sandbox_writable_path=/sys/fs/cgroup$LEGION_TEST_NET_CGROUP" --nobuild_event_json_file_path_conversion)
+base=$(cat "$packet/base")
+snapshots=$(mktemp -d "${RUNNER_TEMP:?}/change-base.XXXXXX")/snapshots
+python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots" > "$out/stage-base.log" 2>&1 || exit $?
+common=(--config=ci --jobs=64 --keep_going "--sandbox_writable_path=/sys/fs/cgroup$LEGION_TEST_NET_CGROUP" --nobuild_event_json_file_path_conversion
+  "--repo_env=LEGION_BASE_SHA=$base" --repo_env=LEGION_BASE_KIND=merged-range "--repo_env=LEGION_BASE_SNAPSHOTS=$snapshots")
 proof=(--remote_download_minimal "--test_timeout=60,300,900,4200" --nocache_test_results --runs_per_test=1 --flaky_test_attempts=1 --nozip_undeclared_test_outputs)
 status=0
 note() { printf '%s=%s\n' "$1" "$2" | tee -a "$out/steps.txt"; [[ $2 == 0 ]] || status=1; }
@@ -54,7 +58,7 @@ elif [[ $part == suite ]]; then
   bazel test "${common[@]}" "${proof[@]}" --test_output=all "--build_event_json_file=$arm/bep.json" "$package:catchup_natslive_test" > "$arm/bazel.log" 2>&1
   note whole_suite $?
 else
-  LEGION_BASE_SHA=$(cat "$packet/base") bash bazel/check-inventory.sh > "$out/inventory.log" 2>&1
+  LEGION_BASE_SHA=$base bash bazel/check-inventory.sh > "$out/inventory.log" 2>&1
   note inventory $?
   images //bazel/images:ci_nats_2_15_4_alpine
   cp "$packet/source-labels.txt" "$arm/labels.txt"
