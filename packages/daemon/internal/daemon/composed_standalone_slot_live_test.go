@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,7 +80,7 @@ func requireStandaloneParentSlot(t *testing.T, r *personHandoverRig, parent stri
 	t.Helper()
 	current := readStandaloneSlot(t, r, parent)
 	if current.issue != original.issue || current.index != original.index || !current.admittedAt.Equal(original.admittedAt) {
-		t.Fatalf("%s: parent %s changed its slot: before=%+v after=%+v", checkpoint, parent, original, current)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL parent-slot %s: parent %s changed its slot: before=%+v after=%+v", checkpoint, parent, original, current)
 	}
 	// The no-transition read below is meaningful only if the same capture saw the parent's own grant.
 	captured := standaloneSlotDeltas(t, r, parent, 0)
@@ -92,10 +93,10 @@ func requireStandaloneParentSlot(t *testing.T, r *personHandoverRig, parent stri
 			checkpoint, parent, len(captured), original.index)
 	}
 	if deltas := standaloneSlotDeltas(t, r, parent, watermark); len(deltas) != 0 {
-		t.Fatalf("%s: parent %s had %d slot transitions after marker %d", checkpoint, parent, len(deltas), watermark)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL parent-slot %s: parent %s had %d slot transitions after marker %d", checkpoint, parent, len(deltas), watermark)
 	}
 	if stop := r.issue(parent); stop.Status == "done" || stop.Status == "backlog" {
-		t.Fatalf("%s: the managing parent stopped: %+v", checkpoint, stop)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL parent-slot %s: the managing parent stopped: %+v", checkpoint, stop)
 	}
 	t.Logf("STANDALONE_CANCEL_PARENT_SLOT checkpoint=%s parent=%s index=%d admitted_at=%s watermark=%d changes=0",
 		checkpoint, parent, original.index, original.admittedAt.UTC().Format(time.RFC3339Nano), watermark)
@@ -105,11 +106,11 @@ func requireStandaloneChildRelease(t *testing.T, r *personHandoverRig, child str
 	t.Helper()
 	var stillHeld bool
 	if err := r.pool.QueryRow(t.Context(), `select exists(select 1 from slots where issue = $1)`, child).Scan(&stillHeld); err != nil || stillHeld {
-		t.Fatalf("read the released child slot %s: still held=%t (%v)", child, stillHeld, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL child-slot-release read the released child slot %s: still held=%t (%v)", child, stillHeld, err)
 	}
 	deltas := standaloneSlotDeltas(t, r, child, watermark)
 	if len(deltas) != 1 || deltas[0].old == nil || *deltas[0].old != strconv.Itoa(original.index) || deltas[0].new != nil {
-		t.Fatalf("the slot trace did not see exactly one release of original child %s's slot %d: %+v", child, original.index, deltas)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL child-slot-release the slot trace did not see exactly one release of original child %s's slot %d: %+v", child, original.index, deltas)
 	}
 	t.Logf("STANDALONE_CANCEL_SLOT_CONTROL child=%s released_index=%d watermark=%d releases=1", child, original.index, watermark)
 }
@@ -197,9 +198,15 @@ func TestComposedStandaloneCancellationOfAChildWaitingForCapacity(t *testing.T) 
 	client, principal := f.architectClient(team)
 	requestID := uuid.NewString()
 	const reason = "This waiting child will not deliver its work."
-	f.callWith(client, "cancel-the-capacity-queued-child", http.MethodPost, "/api/v2/issues/"+child.Key+"/close", map[string]any{
+	t.Log("CAPACITY_NOTICE_ASSERT waiting-child-close")
+	closed := f.callWith(client, "cancel-the-capacity-queued-child", http.MethodPost, "/api/v2/issues/"+child.Key+"/close", map[string]any{
 		"request_id": requestID, "expected_revision": queued.LastSeq, "reason": reason,
-	}, http.StatusOK)
+	}, http.StatusOK, http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity,
+		http.StatusInternalServerError, http.StatusServiceUnavailable)
+	var closedReply composedCloseRecord
+	if err := json.Unmarshal(closed, &closedReply); err != nil || closedReply.Outcome != "closed" || closedReply.RequestID != requestID {
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL waiting-child-close the parent's reason-bearing close of %s was not accepted: %s (%v)", child.Key, closed, err)
+	}
 	event := f.home.newestEvent(child.Key, "issue.closed", func(event scratchEvent) bool { return event.Seq > queued.LastSeq })
 	var closeBody struct {
 		Close struct {
@@ -211,7 +218,7 @@ func TestComposedStandaloneCancellationOfAChildWaitingForCapacity(t *testing.T) 
 	}
 	if err := json.Unmarshal(event.Payload, &closeBody); err != nil || closeBody.Close.RequestID != requestID ||
 		closeBody.Close.Reason != reason || closeBody.Close.Actor.ID != principal || closeBody.Close.Actor.Kind != "session" || closeBody.Close.Kind != "cancelled" {
-		t.Fatalf("waiting-child event does not match the committed request %s: %s (%v)", requestID, event.Payload, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL waiting-child-close-event waiting-child event does not match the committed request %s: %s (%v)", requestID, event.Payload, err)
 	}
 	f.home.applied(event)
 	settled(t, f.home.d, "the cancelled child removed from the actual admission queue", func(s api.State) bool {
@@ -231,7 +238,7 @@ func TestComposedStandaloneCancellationOfAChildWaitingForCapacity(t *testing.T) 
 		from issues i join issue_close_requests c on c.issue_key = i.key where i.key = $1 and c.request_id = $2`, child.Key, requestID).
 		Scan(&status, &outcome, &storedReason, &actor, &passes); err != nil || status != "done" || outcome != "closed" ||
 		storedReason != reason || actor != principal || passes != 0 {
-		t.Fatalf("waiting-child stored status=%s outcome=%s reason=%q actor=%s passes=%d: %v", status, outcome, storedReason, actor, passes, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL waiting-child-stored-close waiting-child stored status=%s outcome=%s reason=%q actor=%s passes=%d: %v", status, outcome, storedReason, actor, passes, err)
 	}
 	t.Logf("CAPACITY_NOTICE_SUBJECT claim=waiting-child-pass-count size=1 issue=%s request=%s", child.Key, requestID)
 	view := r36FoldSnapshot(f, "waiting-child-no-delivery", child.Key)
@@ -244,7 +251,7 @@ func TestComposedStandaloneCancellationOfAChildWaitingForCapacity(t *testing.T) 
 	}
 	if view.Revision < event.Seq ||
 		slices.ContainsFunc(view.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.Delivered || attempt.PassStands }) {
-		t.Fatalf("waiting child has missing close revision or recorded delivery: %+v", view)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL waiting-child-delivery waiting child has missing close revision or recorded delivery: %+v", view)
 	}
 	requireStandaloneLegacyHeld(f, legacy.Key, child.Key, "after-waiting-child-close")
 	requireStandaloneDependentHeld(f, typed.Key, child.Key, "after-waiting-child-close")
@@ -283,7 +290,7 @@ func requireStandaloneCreditVisible(f *composedOutside, label, issue string, att
 		label, issue, len(view.Attempts), delivered, standing, attempts)
 	for _, want := range attempts {
 		if !slices.Contains(delivered, want) || !slices.Contains(standing, want) {
-			t.Fatalf("%s: the no-delivery surface shows no credit for delivered attempt %s of %s: delivered=%v pass_stands=%v, want it on both",
+			t.Fatalf("CAPACITY_NOTICE_INCOMPLETE credit-not-observable %s: the no-delivery surface shows no credit for delivered attempt %s of %s: delivered=%v pass_stands=%v, want it on both",
 				label, want, issue, delivered, standing)
 		}
 	}
@@ -307,10 +314,19 @@ func requireStandaloneLegacyHeld(f *composedOutside, dependent, source, label st
 	raw := f.callWith(f.clients[f.other], label+"-legacy", http.MethodGet, "/api/v2/issues/"+dependent+"/workflow", nil, http.StatusOK)
 	if err := json.Unmarshal(raw, &view); err != nil || view.Issue != dependent || view.Admission == nil ||
 		view.Admission.Eligible || !slices.Equal(view.Admission.BlockedBy, []string{source}) {
-		t.Fatalf("%s: stored legacy dependency on %s is missing or released: %s (%v)", label, source, raw, err)
+		t.Fatalf("%s %s: stored legacy dependency on %s is missing or released: %s (%v)", capacityNoticeHeldMarker(label, "legacy-dependent-held"), label, source, raw, err)
 	}
 	if len(f.other.d.state().Admission.Active) >= f.other.cfg.AdmissionCap {
-		t.Fatalf("%s: the legacy dependent's daemon has no spare capacity", label)
+		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE %s: the legacy dependent's daemon has no spare capacity", label)
 	}
 	requireStandaloneUnslotted(t, f.other, dependent)
+}
+
+// capacityNoticeHeldMarker names a held-dependency failure for the capacity-notice driver: before
+// the close it is an unmet precondition; at or after the close it is the product claim.
+func capacityNoticeHeldMarker(label, claim string) string {
+	if strings.HasPrefix(label, "before") {
+		return "CAPACITY_NOTICE_INCOMPLETE precondition-" + claim
+	}
+	return "CAPACITY_NOTICE_PRODUCT_FAIL " + claim
 }

@@ -336,6 +336,7 @@ func r36FoldRetained(f *composedOutside, w composedWorker, originalSlot dispatch
 	originalLaunch store.SavedTaskLaunch, launchCount, mark int,
 ) {
 	f.t.Helper()
+	f.t.Log("CAPACITY_NOTICE_ASSERT r36FoldRetained")
 	state := r36FoldSnapshot(f, fmt.Sprintf("retained-%s", w.start.Attempt), w.start.Issue)
 	slot, attempt := r36FoldCustody(f.t, state, w)
 	local := r36FoldLaunch(f, f.other, w, attempt.TeamRun)

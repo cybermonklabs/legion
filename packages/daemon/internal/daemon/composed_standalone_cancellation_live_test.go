@@ -126,7 +126,14 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 	request := map[string]any{"request_id": requestID, "expected_revision": beforeClose.LastSeq, "reason": reason}
 	traceMark := f.proxy.count()
 	launchCount := len(f.workerRuntimes[f.other].launchesFor(child.Key))
-	answer := f.callWith(parentClient, "real-standalone-cancellation", http.MethodPost, path+"/close", request, http.StatusOK)
+	t.Log("CAPACITY_NOTICE_ASSERT standalone-close")
+	answer := f.callWith(parentClient, "real-standalone-cancellation", http.MethodPost, path+"/close", request, http.StatusOK,
+		http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusUnprocessableEntity,
+		http.StatusInternalServerError, http.StatusServiceUnavailable)
+	var accepted composedCloseRecord
+	if err := json.Unmarshal(answer, &accepted); err != nil || accepted.Outcome != "closed" || accepted.RequestID != requestID {
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-close the parent's reason-bearing close of %s was not accepted: %s (%v)", child.Key, answer, err)
+	}
 	event := f.home.newestEvent(child.Key, "issue.closed", func(event scratchEvent) bool { return event.Seq > beforeClose.LastSeq })
 	var mark struct {
 		Status string `json:"status"`
@@ -141,7 +148,7 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 	if err := json.Unmarshal(event.Payload, &mark); err != nil || mark.Status != "done" ||
 		mark.Close.Disposition != "cancelled" || mark.Close.RequestID != requestID || mark.Close.Reason != reason ||
 		mark.Close.Actor.Kind != "session" || mark.Close.Actor.ID != parentSession || len(mark.Close.FoldedInto) != 0 {
-		t.Fatalf("stored event for %s at %d does not prove the direct standalone close %s: %s (%v)", child.Key, event.Seq, requestID, event.Payload, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-close-event stored event for %s at %d does not prove the direct standalone close %s: %s (%v)", child.Key, event.Seq, requestID, event.Payload, err)
 	}
 	board, err := pgx.Connect(testwait.Context(t), f.board.database)
 	if err != nil {
@@ -153,14 +160,14 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 		from issues i join issue_close_requests c on c.issue_key = i.key where i.key = $1 and c.request_id = $2`, child.Key, requestID).
 		Scan(&status, &outcome, &storedReason, &actorKind, &actor); err != nil || status != "done" || outcome != "closed" ||
 		storedReason != reason || actorKind != "session" || actor != parentSession {
-		t.Fatalf("stored issue/receipt after POST: status=%s outcome=%s reason=%q actor=%s/%q err=%v", status, outcome, storedReason, actorKind, actor, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-stored-close stored issue/receipt after POST: status=%s outcome=%s reason=%q actor=%s/%q err=%v", status, outcome, storedReason, actorKind, actor, err)
 	}
 	if replay := f.callWith(parentClient, "standalone-exact-replay", http.MethodPost, path+"/close", request, http.StatusOK); !bytes.Equal(replay, answer) {
-		t.Fatalf("the exact POST retry changed the response: first=%s retry=%s", answer, replay)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-replay the exact POST retry changed the response: first=%s retry=%s", answer, replay)
 	}
 	var eventCount int
 	if err := board.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = 'issue.closed'`, child.Key).Scan(&eventCount); err != nil || eventCount != 1 {
-		t.Fatalf("standalone request and replay left %d close events, want one: %v", eventCount, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-replay standalone request and replay left %d close events, want one: %v", eventCount, err)
 	}
 
 	var localRevision, closedAtSeq int64
@@ -203,7 +210,7 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 	if err := json.Unmarshal(rawClose, &snapshot); err != nil || snapshot.State != "closed" || snapshot.Disposition != "cancelled" ||
 		snapshot.CloseSequence != event.Seq || snapshot.Revision != updated.LastSeq || len(snapshot.FoldedInto) != 0 ||
 		snapshot.Request.RequestID != requestID || snapshot.Request.Reason != reason || snapshot.Request.Actor.ID != parentSession {
-		t.Fatalf("close snapshot does not match the committed event and later revision: %s (%v)", rawClose, err)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-close-snapshot close snapshot does not match the committed event and later revision: %s (%v)", rawClose, err)
 	}
 	rebindHeldPorts(t, &f.home.cfg)
 	bootMark := f.proxy.count()
@@ -240,7 +247,7 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 	}
 	t.Logf("STANDALONE_CANCEL_LOCAL_RELEASE child=%s sequence=%d attempt=%s binding=%s pid=%d", child.Key, event.Seq, localAttempt.ID, localLaunch.BindingID, local.start.PID)
 	if f.home.issue(parent.issue).Status == "done" {
-		t.Fatal("the child's cancellation closed its managing parent")
+		t.Fatal("CAPACITY_NOTICE_PRODUCT_FAIL parent-slot the child's cancellation closed its managing parent")
 	}
 	requireStandaloneChildRelease(t, f.home, child.Key, childSlot, originalSlotWatermark)
 	requireStandaloneParentSlot(t, f.home, parent.issue, parentSlot, originalSlotWatermark, "after-local-release")
@@ -257,7 +264,7 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 	}
 	if attempt := attempts[index]; attempt.Delivered || attempt.PassStands || attempt.Current ||
 		attempt.Report != nil && attempt.Report.Status != report.Historical {
-		t.Fatalf("the late local report earned live credit or restored custody: %+v", attempt)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-late-report-credit the late local report earned live credit or restored custody: %+v", attempt)
 	}
 	var passes, passIssues int
 	if err := board.QueryRow(t.Context(), `select count(distinct i.key), count(r.id) filter (where r.verdict = 'pass')
@@ -270,7 +277,7 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=late-report-pass-count issue=%s", child.Key)
 	}
 	if passes != 0 {
-		t.Fatalf("the cancelled child has %d recorded passes after the late report", passes)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-passes the cancelled child has %d recorded passes after the late report", passes)
 	}
 	t.Logf("STANDALONE_CANCEL_LOCAL_REPORT child=%s attempt=%s binding=%s receipt=%s disposition=%s passes=%d", child.Key, localAttempt.ID, localLaunch.BindingID, late.ID, late.Status, passes)
 
@@ -311,7 +318,7 @@ func TestComposedStandaloneCancellationStopsLocalWorkAndKeepsOutsideAttempt(t *t
 	}
 	f.completed("standalone-original-outside-report", child.Key, outside, receipt)
 	if after := f.home.issue(child.Key); after.Status != "done" {
-		t.Fatalf("outside receipt reopened the cancelled child: %+v", after)
+		t.Fatalf("CAPACITY_NOTICE_PRODUCT_FAIL standalone-status outside receipt reopened the cancelled child: %+v", after)
 	}
 	t.Logf("STANDALONE_CANCEL_OUTSIDE_REPORT child=%s attempt=%s binding=%s session=%s receipt=%s", child.Key, outside.start.Attempt, outsideLaunch.BindingID, outside.start.Session, receipt.ID)
 	requireStandaloneParentSlot(t, f.home, parent.issue, parentSlot, originalSlotWatermark, "after-replay-and-both-reports")
@@ -372,7 +379,7 @@ func requireStandaloneDependentHeld(f *composedOutside, issue, source, label str
 	}
 	held := view.Tasks[slot]
 	if held.Ready || held.Attempt != "" || len(held.DependencyInputs) != 0 {
-		t.Fatalf("%s: typed dependency released %s before exact delivery from %s: %+v", label, issue, source, held)
+		t.Fatalf("%s %s: typed dependency released %s before exact delivery from %s: %+v", capacityNoticeHeldMarker(label, "typed-dependent-held"), label, issue, source, held)
 	}
 	launches := f.workerRuntimes[f.other].launchesFor(issue)
 	t.Logf("CAPACITY_NOTICE_SUBJECT claim=dependent-launches phase=%s issue=%s size=%d", label, issue, len(launches))
@@ -381,7 +388,7 @@ func requireStandaloneDependentHeld(f *composedOutside, issue, source, label str
 	}
 	for _, launch := range launches {
 		if launch.spec.Role == claim.RoleImplementer {
-			t.Fatalf("%s: delivery-dependent issue %s launched as %s", label, issue, launch.spec.Claim)
+			t.Fatalf("%s %s: delivery-dependent issue %s launched as %s", capacityNoticeHeldMarker(label, "typed-dependent-held"), label, issue, launch.spec.Claim)
 		}
 	}
 	t.Logf("STANDALONE_CANCEL_TYPED_DEPENDENCY phase=%s issue=%s ready=%t attempt=%q", label, issue, held.Ready, held.Attempt)

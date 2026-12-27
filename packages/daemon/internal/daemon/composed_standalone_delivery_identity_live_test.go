@@ -101,6 +101,7 @@ func (f *composedOutside) deliveryReportRequest(label string, w composedWorker, 
 func (f *composedOutside) requireIdentityReportPending(label string, w composedWorker, facts report.Facts) {
 	t := f.t
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT requireIdentityReportPending")
 	body := f.deliveryReportRequest(label, w, facts, http.StatusServiceUnavailable)
 	var failure struct {
 		Code string `json:"code"`
@@ -142,6 +143,7 @@ func (f *composedOutside) ensureDeliveryUnattributed(pull composedPull) {
 func (f *composedOutside) requirePendingDeliveryReceipt(label string, receipt report.Receipt, pull composedPull) {
 	t := f.t
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT requirePendingDeliveryReceipt")
 	if label == "before-finalization" {
 		f.ensureDeliveryUnattributed(pull)
 		if receipt.Status != report.Accepted {
@@ -184,6 +186,7 @@ func (f *composedOutside) requireAttributedDeliveryPull(pull composedPull) {
 func (f *composedOutside) requireOriginalDeliveryTake(label string, dependent composedWorker) {
 	t := f.t
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT requireOriginalDeliveryTake")
 	var count, matching int
 	err := f.deliveryBoard().QueryRow(t.Context(), `select count(*), count(*) filter (where attempt = $2)
 			from workflow_task_take_requests where issue_key = $1 and task_key = (select task_key
@@ -212,6 +215,7 @@ func (f *composedOutside) requireDeliverySurvivesReplay(source string, pull comp
 ) {
 	t := f.t
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT requireDeliverySurvivesReplay")
 	t.Logf("CAPACITY_NOTICE_SUBJECT claim=replay-dependent-takes size=%d source=%s", len(dependents), source)
 	if len(dependents) == 0 {
 		t.Fatalf("CAPACITY_NOTICE_INCOMPLETE empty-subject claim=replay-dependent-takes source=%s", source)
@@ -254,6 +258,7 @@ func (f *composedOutside) requireDeliverySurvivesReplay(source string, pull comp
 func (f *composedOutside) replayDeliveryReport(label string, worker composedWorker, facts report.Facts, receipt report.Receipt) report.Receipt {
 	t := f.t
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT replayDeliveryReport")
 	body := f.deliveryReportRequest(label, worker, facts, http.StatusOK)
 	var replay report.Receipt
 	if err := json.Unmarshal(body, &replay); err != nil || replay.ID != receipt.ID ||

@@ -208,6 +208,7 @@ func TestComposedStandaloneRenamedPullWithDuplicateObservationsDelivers(t *testi
 func (f *composedOutside) requireRenamedObservations(old, renamed composedPull, original composedFinalization) {
 	t := f.t
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT requireRenamedObservations")
 	var names []string
 	var matching int
 	err := f.deliveryBoard().QueryRow(t.Context(), `select array_agg(repo order by repo),
@@ -241,6 +242,7 @@ func (f *composedOutside) requireRenamedObservations(old, renamed composedPull, 
 func (f *composedOutside) requireDeliveryOfOriginalReceipt(label string, receipt report.Receipt) {
 	t := f.t
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT requireDeliveryOfOriginalReceipt")
 	view := r36FoldSnapshot(f, label+"-receipt-delivery", receipt.Issue)
 	for _, attempt := range view.Attempts {
 		if attempt.ID == receipt.Run && attempt.Report != nil && attempt.Report.ID == receipt.ID && attempt.Delivered {

@@ -137,6 +137,9 @@ type composedOutside struct {
 
 func newComposedOutside(t *testing.T, name string) *composedOutside {
 	t.Helper()
+	// The capacity-notice driver reads a failure before this case's assertion markers as a
+	// fixture or setup stop; this line says the case marks its phases.
+	t.Logf("CAPACITY_NOTICE_FIXTURE %s", name)
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {

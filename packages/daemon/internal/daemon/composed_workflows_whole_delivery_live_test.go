@@ -342,6 +342,7 @@ func (f *composedOutside) documentOnlyDependency() composedWorker {
 
 func assertWholeIssueFinalizations(t *testing.T, view composedOutsideWorkflow, attempt, producer string, finalizations ...composedFinalization) {
 	t.Helper()
+	t.Log("CAPACITY_NOTICE_ASSERT assertWholeIssueFinalizations")
 	want := make(map[string]string, len(finalizations))
 	for _, finalization := range finalizations {
 		want[finalization.Evidence] = finalization.Merge

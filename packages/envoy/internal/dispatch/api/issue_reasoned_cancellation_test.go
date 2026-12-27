@@ -22,6 +22,8 @@ const cancelledChildPull = 4401
 
 func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 	t.Parallel()
+	// The capacity-notice driver reads a failure before a subtest's product phase as a fixture stop.
+	t.Log("CAPACITY_NOTICE_FIXTURE managing-parent-cancellation")
 	rig := childStatusRig(t)
 	parent := rig.issue(t, []string{"legion"}, "", "in_progress")
 	rig.publishRoles(t, parent, architectOf(childStatusArchitect))
@@ -72,6 +74,7 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 
 	child := newChild(t)
 	if !t.Run("no_reason", func(t *testing.T) {
+		t.Log("CAPACITY_NOTICE_PRODUCT_PHASE reasonless-close-refused")
 		before := childStatusSnapshotOf(t, rig, parent, child)
 		// The established R35 guard refuses an ordinary close by the actual managing parent.
 		legacy := childStatusRoutes[1].write(t, rig, managing, child, "done", false)
@@ -99,6 +102,7 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		const wrongSession = "ses-cancellation-other-parent"
 		other := rig.issue(t, []string{"legion"}, "", "in_progress")
 		rig.publishRoles(t, other, architectOf(wrongSession))
+		t.Log("CAPACITY_NOTICE_PRODUCT_PHASE unrelated-architect-refused")
 		before := childStatusSnapshotOf(t, rig, parent, child)
 		body := request(t, child)
 		body["reason"] = cancellationReason
@@ -116,6 +120,7 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		wantStatus(t, "reparent the child as a person", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+moved,
 			map[string]any{"parent": replacement}), http.StatusOK)
 		(ruleRig{database: rig.database}).requireIssue(t, moved, "todo", replacement)
+		t.Log("CAPACITY_NOTICE_PRODUCT_PHASE past-parent-refused")
 		before := childStatusSnapshotOf(t, rig, parent, moved, replacement)
 		body := request(t, moved)
 		body["reason"] = cancellationReason
@@ -135,6 +140,7 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		attempt := worker.take(t, "work", team)
 		session := worker.worker(t, actor)
 		worker.confirm(t, attempt, team, session)
+		t.Log("CAPACITY_NOTICE_PRODUCT_PHASE worker-with-custody-refused")
 		before := childStatusSnapshotOf(t, rig, parent, target)
 		body := request(t, target)
 		body["reason"] = cancellationReason
@@ -155,8 +161,9 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		subjectAttempt := subject.take(t, "work", uuid.NewString())
 		writeHeadOnBase(t, rig.database, closeRepo, cancelledChildPull, headCommit, "open", child, "main")
 		if openBefore := openChildKeys(t, "open-children-before"); !slices.Contains(openBefore, child) || !slices.Contains(openBefore, sibling) {
-			t.Fatalf("open-child check cannot see fixture children %s and %s before the request: %v", child, sibling, openBefore)
+			t.Fatalf("CAPACITY_NOTICE_INCOMPLETE open-child check cannot see fixture children %s and %s before the request: %v", child, sibling, openBefore)
 		}
+		t.Log("CAPACITY_NOTICE_PRODUCT_PHASE reasoned-cancellation")
 		body := request(t, child)
 		body["reason"] = cancellationReason
 		response := closeAs(t, managing, child, body)
@@ -219,12 +226,12 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		}
 		credit := assertNoCancellationCredit(t, rig.database, child)
 		if !slices.ContainsFunc(credit.attempts, func(attempt workflowstore.TaskAttempt) bool { return attempt.ID == subjectAttempt }) {
-			t.Errorf("the no-credit check did not read the cancelled child's attempt %s: %+v", subjectAttempt, credit.attempts)
+			t.Errorf("CAPACITY_NOTICE_INCOMPLETE subject-not-read the no-credit check did not read the cancelled child's attempt %s: %+v", subjectAttempt, credit.attempts)
 		}
 		if !slices.ContainsFunc(credit.pulls, func(pull workflowstore.TaskPull) bool {
 			return pull.Repository == closeRepo && pull.Number == cancelledChildPull && pull.State == "open"
 		}) {
-			t.Errorf("the no-credit check did not read the cancelled child's open pull request %s#%d: %+v", closeRepo, cancelledChildPull, credit.pulls)
+			t.Errorf("CAPACITY_NOTICE_INCOMPLETE subject-not-read the no-credit check did not read the cancelled child's open pull request %s#%d: %+v", closeRepo, cancelledChildPull, credit.pulls)
 		}
 	})
 
@@ -239,6 +246,7 @@ func TestManagingParentCancelsAnUnfinishedChild(t *testing.T) {
 		complete.protectedMerge(t, 70)
 		complete.record(t, "k1", "pass", headCommit)
 		complete.passStands(t, "k1", model.PassStandsYes)
+		t.Log("CAPACITY_NOTICE_PRODUCT_PHASE verified-close-of-complete-work")
 		wantClosed(t, complete.close(t, complete.daemon, uuid.NewString(), complete.revision(t)), closeOutcomeClosed)
 		if status, mark := complete.status(t), complete.closedMark(t); status != "done" || mark == nil || mark.Disposition != "verified" {
 			t.Errorf("complete issue status=%s close=%+v, want done with a verified close", status, mark)
@@ -323,7 +331,7 @@ func requireCancellationCreditVisible(t *testing.T, database *store.Store, issue
 	t.Logf("CAPACITY_NOTICE_CREDIT_VISIBLE claim=verified-close-credit issue=%s issues=%d passes=%d pulls=%d delivery_merges=%v attempts=%d delivered_attempts=%v",
 		issue, credit.issues, credit.passes, len(credit.pulls), merges, len(credit.attempts), delivered)
 	if credit.issues != 1 || credit.passes == 0 || len(merges) == 0 || !slices.Contains(delivered, attempt) {
-		t.Errorf("the no-credit surfaces show no credit for verified, delivered work on %s: issues=%d passes=%d delivery_merges=%v delivered_attempts=%v, want attempt %s delivered",
+		t.Errorf("CAPACITY_NOTICE_INCOMPLETE credit-not-observable the no-credit surfaces show no credit for verified, delivered work on %s: issues=%d passes=%d delivery_merges=%v delivered_attempts=%v, want attempt %s delivered",
 			issue, credit.issues, credit.passes, merges, delivered, attempt)
 	}
 }
