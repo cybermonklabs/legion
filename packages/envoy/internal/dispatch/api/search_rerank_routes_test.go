@@ -173,12 +173,14 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 	})}
 	for _, route := range []string{"/api/v1/search", path, "/api/v2/search-results"} {
 		for _, offset := range []int{0, 20, 50} {
-			before := calls
+			expectedCalls := calls
+			if offset < 50 {
+				expectedCalls++
+			}
 			got, record := read(fmt.Sprintf("%s%s&limit=20&offset=%d", route, query, offset))
 			expected := want[offset:min(offset+20, len(want))]
-			if !slices.Equal(got, expected) || !slices.Equal(got, record.ResultIDs) ||
-				(calls == before+1) != (offset < 50) || offset == 50 && calls != before {
-				t.Fatalf("%s at %d: %v, want %v; provider calls %d", route, offset, got, expected, calls-before)
+			if !slices.Equal(got, expected) || !slices.Equal(got, record.ResultIDs) || calls != expectedCalls {
+				t.Fatalf("%s at %d: %v, want %v; provider calls %d, want %d", route, offset, got, expected, calls, expectedCalls)
 			}
 		}
 	}
@@ -247,6 +249,7 @@ func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
 		}
 		return page, calls
 	}
+	read() // Warm the same index and viewer caches before counting either path.
 	plain, without := read()
 	space := regexp.MustCompile(`\s+`)
 	expected := make([]rerank.Input, len(plain.Results))
@@ -281,7 +284,7 @@ func TestSearchRerankerReadsOnlyTheFusedPayload(t *testing.T) {
 			if (served.deps.Store == denied) != blockReads {
 				t.Fatal("the reranker did not run with the selected pool")
 			}
-			served.deps.Store = database
+			defer func() { served.deps.Store = database }()
 			if len(inputs) != len(expected) {
 				t.Fatalf("provider got %d inputs, want %d", len(inputs), len(expected))
 			}

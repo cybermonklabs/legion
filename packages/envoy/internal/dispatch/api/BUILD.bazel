@@ -485,9 +485,9 @@ go_test_part(
         "-test.v",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
     services = ["postgres"],
     shared = True,
-    deadline = 60,
     tags = _API_PART_TAGS,
 )
 
