@@ -162,7 +162,10 @@ func (scope loaderScopeAccess) commentWalk(start string) string {
 		ending as (select * from walk order by depth desc limit 1),
 		resolved as (
 			select case
-			         when e.blocked then null::uuid
+			         when e.blocked then (select reserved_doc.id from artifacts reserved_doc
+			           join graph_nodes reserved_node on reserved_node.kind = '` + StoredKindOf("artifact") + `' and reserved_node.id = reserved_doc.ref_key
+			             and reserved_node.visibility = '` + graphstore.VisibilityAuthor + `'
+			           where reserved_doc.issue_key = e.ask_issue_key order by reserved_doc.id limit 1)
 			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
 			         when e.reply_to is not null then null::uuid
 			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
