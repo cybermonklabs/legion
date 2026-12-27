@@ -65,6 +65,8 @@ In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
 API over HTTP and the command's subprocess cases outside config.
 `:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
 config subprocess file, so their combined process starts share no target deadline.
+The config-shapes target runs the declared `dispatch_cli_bundle` with the same Bun
+executable in each child; config CLI and binary tests still run the source entry.
 `:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
 and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.

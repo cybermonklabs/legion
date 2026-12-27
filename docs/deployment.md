@@ -1127,6 +1127,11 @@ A configured provider query selects that producer's internal `GoArchive.direct` 
 Choosing `go-cases` does not establish provenance by itself.
 Required named-case inventories remain the tested targets' responsibility; this command does not invent an expected inventory for an arbitrary target.
 
+The collector fixture target, `//:test_target_test`, calls the helper's unchanged
+`main()` in-process for ordinary input tables, with separate argv and captured streams.
+It keeps child processes for the actual CLI lifecycle, leading-dash input,
+decoder-depth, audit-hook, memory-limit and timeout checks.
+
 ## What a pane's Dispatch credential is
 
 No pane holds the daemon's own Dispatch credential: the daemon's own Dispatch calls present the

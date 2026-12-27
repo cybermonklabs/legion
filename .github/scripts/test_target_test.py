@@ -1,8 +1,11 @@
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import resource
+import runpy
 import shutil
 import subprocess
 import sys
@@ -12,6 +15,7 @@ from unittest.mock import patch
 
 
 HELPER = Path(__file__).with_name("test-target.py")
+HELPER_MAIN = runpy.run_path(str(HELPER))["main"]
 LABEL = "//example:proof_test"
 XML = '<testsuite tests="2" failures="0" errors="0"><testcase name="first"/><testcase name="second"/></testsuite>'
 SKIPPED_UNITTEST_LOG = (
@@ -86,7 +90,21 @@ class TestTargetProof(unittest.TestCase):
         env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
         return subprocess.check_output(["git", "-C", str(path), *args], text=True, env=env)
 
-    def command(self, *args, succeeds=True, memory_limit=None, timeout=None, forbidden_reads=()):
+    @staticmethod
+    def in_process(args):
+        argv = [str(HELPER), *map(str, args)]
+        with (
+            patch.object(sys, "argv", argv),
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            try:
+                sys.exit(HELPER_MAIN())
+            except SystemExit as error:
+                returncode = error.code or 0
+        return subprocess.CompletedProcess(argv, returncode, stdout.getvalue(), stderr.getvalue())
+
+    def command(self, *args, succeeds=True, process=False, memory_limit=None, timeout=None, forbidden_reads=()):
         command = [sys.executable, "-S", "-B", str(HELPER), *map(str, args)]
         if forbidden_reads:
             guard = (
@@ -114,12 +132,15 @@ class TestTargetProof(unittest.TestCase):
                 sys.executable, "-S", "-B", "-c", guard,
                 json.dumps([str(path.resolve()) for path in forbidden_reads]), str(HELPER), *map(str, args),
             ]
-        result = subprocess.run(
-            command, text=True, capture_output=True,
-            preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit)))
-            if memory_limit is not None else None,
-            timeout=timeout,
-        )
+        if process or forbidden_reads or memory_limit is not None or timeout is not None:
+            result = subprocess.run(
+                command, text=True, capture_output=True,
+                preexec_fn=(lambda: resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit)))
+                if memory_limit is not None else None,
+                timeout=timeout,
+            )
+        else:
+            result = self.in_process(args)
         if succeeds:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
@@ -127,17 +148,17 @@ class TestTargetProof(unittest.TestCase):
         self.assertNotIn("forbidden diagnostic source opened", result.stderr)
         return result
 
-    def prepare(self, labels=LABEL, tested_sha=None, request_id="fixture-request", succeeds=True):
+    def prepare(self, labels=LABEL, tested_sha=None, request_id="fixture-request", succeeds=True, process=False):
         return self.command(
             "prepare", "--workflow-checkout", self.workflow,
             "--workflow-sha", self.workflow_sha,
             f"--tested-sha={tested_sha or self.tested_sha}",
             f"--labels={labels}", f"--request-id={request_id}",
-            "--output", self.output, succeeds=succeeds,
+            "--output", self.output, succeeds=succeeds, process=process,
         )
 
-    def fixture(self, xml=XML, label=LABEL):
-        self.prepare(labels=label)
+    def fixture(self, xml=XML, label=LABEL, process=False):
+        self.prepare(labels=label, process=process)
         logs = self.root / "testlogs"
         package, target = label[2:].split(":")
         report = logs / package / target
@@ -162,14 +183,14 @@ class TestTargetProof(unittest.TestCase):
     def save_events(self, events):
         (self.output / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
 
-    def collect(self, succeeds=True, memory_limit=None, timeout=None, forbidden_reads=(), preserve_retained=False):
+    def collect(self, succeeds=True, process=False, memory_limit=None, timeout=None, forbidden_reads=(), preserve_retained=False):
         (self.output / "proof.json").unlink(missing_ok=True)
         if not preserve_retained:
             for name in ("diagnostics", "unverified-reports"):
                 shutil.rmtree(self.output / name, ignore_errors=True)
         return self.command(
             "collect", "--tested-checkout", self.tested, "--output", self.output,
-            succeeds=succeeds, memory_limit=memory_limit, timeout=timeout, forbidden_reads=forbidden_reads,
+            succeeds=succeeds, process=process, memory_limit=memory_limit, timeout=timeout, forbidden_reads=forbidden_reads,
         )
 
     def go_fixture(self):
@@ -323,7 +344,7 @@ class TestTargetProof(unittest.TestCase):
             result = self.command(
                 "prepare", "--workflow-checkout", self.workflow, "--workflow-sha", self.workflow_sha,
                 f"--tested-sha={self.tested_sha}", f"--labels={LABEL}", f"--evidence={mode}",
-                "--output", self.output, succeeds=succeeds,
+                "--output", self.output, succeeds=succeeds, process=mode.startswith("-"),
             )
             inputs = json.loads((self.output / "inputs.json").read_text())
             self.assertEqual(inputs["evidence"], mode, result.stderr)
@@ -458,7 +479,7 @@ class TestTargetProof(unittest.TestCase):
                     if suffix:
                         with (self.output / "bep.json").open("ab") as stream:
                             stream.write(suffix)
-                    self.collect(succeeds=False)
+                    self.collect(succeeds=False, process=suffix is decoder_depth)
                     self.assert_refusal(files)
 
     def test_orderly_failed_client_retains_attempt_status_without_case_certification(self):
@@ -1053,9 +1074,9 @@ class TestTargetProof(unittest.TestCase):
                                      "verified" if mode == "go-cases" else "reported")
 
     def test_independent_commits_and_complete_reports_are_retained(self):
-        self.fixture()
-        self.command("check", "--tested-checkout", self.tested, "--output", self.output)
-        self.collect()
+        self.fixture(process=True)
+        self.command("check", "--tested-checkout", self.tested, "--output", self.output, process=True)
+        self.collect(process=True)
         proof = json.loads((self.output / "proof.json").read_text())
         self.assertEqual(proof["errors"], [])
         self.assertEqual(proof["cases"], {LABEL: 2})
@@ -1128,7 +1149,7 @@ class TestTargetProof(unittest.TestCase):
                 self.prepare(tested_sha=sha, succeeds=False)
 
     def test_dashed_commit_input_reaches_validation_and_retains_raw_inputs(self):
-        result = self.prepare(tested_sha="-not-a-sha", request_id="-raw-request", succeeds=False)
+        result = self.prepare(tested_sha="-not-a-sha", request_id="-raw-request", succeeds=False, process=True)
         self.assertIn("tested_sha must be a full 40-character lowercase commit SHA", result.stderr)
         inputs = json.loads((self.output / "inputs.json").read_text())
         self.assertEqual(inputs["tested_sha"], "-not-a-sha")
@@ -1143,7 +1164,7 @@ class TestTargetProof(unittest.TestCase):
     def test_patterns_suites_flags_and_queries_are_not_labels(self):
         for labels in ("", "//...", "//example/...", "//example", "//example:all", "//example:*", "//example:all-targets", "--config=remote", "tests(//example:proof_test)", "//example:../test", LABEL + " " + LABEL):
             with self.subTest(labels=labels):
-                self.prepare(labels=labels, succeeds=False)
+                self.prepare(labels=labels, succeeds=False, process=labels.startswith("-"))
                 request = json.loads((self.output / "inputs.json").read_text())
                 self.assertEqual(request["labels"], labels)
 
