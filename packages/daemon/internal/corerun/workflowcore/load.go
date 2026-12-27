@@ -349,7 +349,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.JoinAttempt = int64(l.task.JoinAttempt)
 	if pr != nil {
 		t.PullState, t.PullHead = string(pr.State), pr.HeadSHA
-		if workflow.Merges(t) {
+		if pr.Task != "" || workflow.Merges(t) {
 			t.PullState = c.taskPullState(issue, t.ID, *pr)
 		}
 		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)

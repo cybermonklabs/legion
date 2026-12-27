@@ -60,7 +60,9 @@ func TestSiblingPullRequestCloseAfterTheMergeTellsNobody(t *testing.T) {
 	t.Run("the merger closes obsolete work after the merge", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := mergesAfterTwo(t)
-		mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
+		fact := ownMergedFact()
+		fact.Base = "main"
+		mustTake(t, "the merge of #42", apply("merged-42", fact))
 		if closes := pullRequestCloses(t, pool); len(closes) != 0 {
 			t.Fatalf("the daemon queued sibling closes %+v; want none", closes)
 		}
@@ -87,4 +89,26 @@ func TestSiblingPullRequestCloseAfterTheMergeTellsNobody(t *testing.T) {
 			}
 		}
 	})
+
+	for _, tc := range []struct{ name, base, commit string }{
+		{"an intermediate merge", "release", "8037bc518ba01c556f25cf93d75b203105bcd6b2"},
+		{"a merge without a recorded commit", "main", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply := mergesAfterTwo(t)
+			pr := storedPullRequest(t, pool, "sjawhar/legion", 42)
+			if pr == nil || pr.Task != "a" {
+				t.Fatalf("the merging task's pull request = %+v", pr)
+			}
+			pr.State, pr.Base, pr.MergeSHA = record.PullRequestMerged, tc.base, tc.commit
+			pr.MergedAt, pr.MergedAsOwn = linkedAt, true
+			seedPR(t, pool, *pr)
+			mustTake(t, "a person's close of #45", apply("closed-45", closeOf(45, 2)))
+			told := noticesOf(t, pool, "LEGION-208", "pr-closed-others-open")
+			if len(told) != 1 || !strings.Contains(told[0].Reason, "sjawhar/legion#46") {
+				t.Fatalf("the notice after closing #45 = %+v; want one naming the still-open #46", told)
+			}
+		})
+	}
 }

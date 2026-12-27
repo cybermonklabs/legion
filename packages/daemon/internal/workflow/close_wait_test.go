@@ -95,7 +95,7 @@ func (r *waitRig) mergeRoot() {
 
 func (r *waitRig) mergeChild() {
 	r.t.Helper()
-	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})
+	r.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, Base: "main", MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: waitMergedAt})
 }
 
 func (r *waitRig) read(issue string, answer record.CheckReadAnswer) {

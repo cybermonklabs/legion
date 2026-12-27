@@ -381,7 +381,9 @@ func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsOpen(t *tes
 func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsAsMerged(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, true)
-	seedPR(t, rig.pool, ownPullRequestOfB(record.PullRequestMerged))
+	b := ownPullRequestOfB(record.PullRequestMerged)
+	b.MergeSHA = waitRootMerge
+	seedPR(t, rig.pool, b)
 	rig.mergeChild()
 	architectsDone(rig)
 	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)

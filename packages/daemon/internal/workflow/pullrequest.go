@@ -989,7 +989,7 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil {
 		return intake.Result{}, err
 	}
-	merging, err := e.closingMerge(ctx, tx, *pr)
+	merging, err := e.closingMerge(ctx, tx, issue, *pr)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1052,12 +1052,12 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 	return nil
 }
 
-func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
+func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, closed record.PullRequest) (*record.PullRequest, error) {
 	if closed.Task == "" {
 		return nil, nil
 	}
 	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
-	if err != nil || own == nil || own.State != record.PullRequestMerged || own.Task == closed.Task ||
+	if err != nil || !e.taskDeliveryRecorded(issue, own) || own.Task == closed.Task ||
 		e.samePullRequest(*own, closed) {
 		return nil, err
 	}
