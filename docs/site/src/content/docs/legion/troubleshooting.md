@@ -2231,10 +2231,10 @@ These arrive as comments on the Dispatch issue:
   recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
   row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
   entry when it was submitted, is the entry on that row. A review recorded at another entry whose
-  submission reached the daemon after the reviewer's run started, such as one a carried reviewer
+  submission reached the daemon after the standing entry was first raised, such as one a carried reviewer
   submits before its claim serves the new entry, decides its round as any other and leaves the commit
-  where it stands; so does a person's review. One whose submission reached the daemon before that run
-  started decides nothing, whatever entry it names, even if the daemon posted it after, such as a
+  where it stands; so does a person's review. One whose submission reached the daemon before the standing
+  entry was first raised decides nothing, whatever entry it names, even if the daemon posted it after, such as a
   submission still in flight when its task entered
   reviewing again. The next round then reads from an older commit, or the whole change where none
   stands, and a new generation clears the commit, so its first round reads the whole change. The

@@ -1398,6 +1398,69 @@ func TestAReviewAskedForAfterItsRoundBeganDecidesItWhereGitHubsClockRunsBehind(t
 	assertIssuePhase(t, h, phase.Accepting)
 }
 
+func TestARelaunchOnAnotherProfileKeepsTheReviewItsRoundAskedFor(t *testing.T) {
+	t.Parallel()
+	h, engine, github := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	applyEntryFact(t, h, engine, "clean-head", intake.PullRequestMergeability{Repo: "acme/widgets", Number: 42, Base: "main",
+		HeadSHA: headSHA, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: time.Now()})
+	reviewerRuns := func() (runs int) {
+		if err := h.store.Pool().QueryRow(context.Background(),
+			`select count(*) from step_starts where issue = 'LEGION-208' and role = 'reviewer' and entry > 0`).Scan(&runs); err != nil {
+			t.Errorf("count the reviewer's runs: %v", err)
+		}
+		return runs
+	}
+	github.posted = func() {
+		if _, err := h.store.Pool().Exec(context.Background(), `update claims set generation = 2 where token = $1`, string(reviewer.token)); err != nil {
+			t.Errorf("raise the reviewer's claim to its next launch: %v", err)
+		}
+		result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", "relaunch",
+			intake.ClaimLaunched{Issue: "LEGION-208", Claim: reviewer.token, Generation: 2, Profile: "relaunched"}, engine)
+		if err != nil || result.Refusal != nil {
+			t.Errorf("apply the relaunch on another role profile = %+v, %v", result.Refusal, err)
+		}
+	}
+	before := reviewerRuns()
+
+	submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it.", "head": headSHA}))
+
+	if after := reviewerRuns(); after != before+1 {
+		t.Fatalf("premise: the relaunch left %d reviewer runs after %d, want its step started again", after, before)
+	}
+	assertIssuePhase(t, h, phase.Accepting)
+}
+
+func TestAKeptSubmittedReviewComesBackWithItsHeadWhereGitHubsClockRunsBehind(t *testing.T) {
+	t.Parallel()
+	h, engine, github := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	github.at = time.Now().UTC().Add(-time.Minute)
+	first := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it.",
+		"head": headSHA}))
+	push := func(id, before, head string) {
+		applyEntryFact(t, h, engine, id, intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208",
+			Base: "main", HeadSHA: head, Before: before, Sender: "legion-implementer[bot]"})
+	}
+	push("pushed", headSHA, pushedSHA)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 77}})
+	})
+	applyEntryFact(t, h, engine, "linked", intake.PullRequestLinkReadDone{Issue: "LEGION-208", Repo: "acme/widgets", Number: 77,
+		State: record.PullRequestOpen, HeadSHA: pushedSHA, Branch: "fix/side", Base: "main", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets"})
+	linked := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "The side change.",
+		"head": pushedSHA, "pullRequest": map[string]any{"repo": "acme/widgets", "number": 77}}))
+	if decision := reviewerDecision(t, h); decision == nil || decision.ReviewID != linked.ReviewID {
+		t.Fatalf("premise: the round holds %+v, want the linked approval %d copied onto the task's pull request", decision, linked.ReviewID)
+	}
+
+	push("pushed-back", pushedSHA, headSHA)
+
+	if decision := reviewerDecision(t, h); decision == nil || decision.ReviewID != first.ReviewID {
+		t.Fatalf("the round holds %+v, want its own approval %d of %s back with that head", decision, first.ReviewID, headSHA)
+	}
+}
+
 func TestACompletionRepeatedAfterItsRejectionWasDismissedIsNotTakenAgain(t *testing.T) {
 	t.Parallel()
 	h, engine, _ := newReviewHarness(t)

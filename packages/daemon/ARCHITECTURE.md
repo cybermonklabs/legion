@@ -161,8 +161,9 @@ A fact passes through one pipeline:
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   The daemon writes the rules of that submission into each task and held message of the reviewer, under the project's `review_on_github` (`reviewround.Contract`), so a repository role file in `mode: replace` cannot drop them.
 
-- A review whose submission reached the daemon (`recorded_at`) before the reviewer's run started decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
-  One that reached it after the start decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
+- A review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
+  One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
+  A step started again within its entry, as a relaunch on another role profile starts it, raises nothing.
   `recorded_at` moves to a retry's time only where no earlier post can have landed (`attempted_at` is null).
 
 - A CI settlement relays conclusions to the workers and moves no issue's phase.

@@ -13,8 +13,8 @@ package api
 // HANDOFF_ALREADY_RECORDED` or `409 HANDOFF_RETRY_CHANGED`: a completion of a task whose own pull
 // request merged and whose reviewer's row holds a request for changes is keyed by that review too,
 // and a repeat of it after that review is dismissed is answered as already recorded. A review whose
-// submission reached the daemon before the reviewer's run started decides nothing, whatever entry it
-// names and whatever time GitHub gives it, where one still in flight across a return to reviewing
+// submission reached the daemon before the reviewer's entry was first raised decides nothing, whatever
+// entry it names and whatever time GitHub gives it, where one still in flight across a return to reviewing
 // decided the new round; one the daemon never posted counts from the retry that posts it. Why: a
 // round whose pull request had merged could end by nothing its reviewer was able to do. No request
 // or answer shape changes, and no value table widens.

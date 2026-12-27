@@ -757,7 +757,7 @@ Legion uses GitHub's own review mechanisms rather than labels:
   only where the daemon's record names it, and it decides the round only when the head that record
   holds is the pull request's current head: GitHub rewrites a review's `commit_id` to the current
   head, so the record is the word for the code the review read. A submission that reached the
-  daemon before the reviewer's run of the round started decides nothing in that round, even if the
+  daemon before the reviewer's entry of the round was first raised decides nothing in that round, even if the
   daemon posts it after; one GitHub never took counts from the retry that posts it. A review-App review that no record
   names is nobody's and decides nothing, and a person's review decides by its webhook alone. A
   person's approval ends the round only once the reviewer has completed its round:
