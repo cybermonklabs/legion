@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/testnats/catchup_callout.go
 +++ b/packages/envoy/internal/testnats/catchup_callout.go
-@@ -281,9 +281,9 @@
+@@ -291,9 +291,9 @@
  	case request.User == natscred.CatchupAnswerUser && sending && c.sendingLife.Load() > 0:
  		expires = c.expiry(mode, request.IssuedAt, tokenExpiry, time.Duration(c.sendingLife.Load()))
  	case request.User == natscred.CatchupAnswerUser:
@@ -9,6 +9,6 @@
  		expires = c.answerExpiry(mode, request.IssuedAt, tokenExpiry)
 -	default:
 -		expires = tokenExpiry
- 		c.mu.Lock()
- 		if c.storeGrant != nil {
- 			grant = *c.storeGrant
+ 		if mode == AnswerStoreOnlyCapped {
+ 			life := time.Duration(c.sendingLife.Load())
+ 			if life == 0 {
