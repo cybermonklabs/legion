@@ -4,8 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -14,12 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 )
 
-// The production Pin, Check, Empty, Kill and Observe run against a fresh private cgroup v2 leaf,
-// with a process outside the leaf that must survive the kill.
-func TestObserveARealCgroupLeaf(t *testing.T) {
-	if os.Getenv("LEGION_PROBE_PARENT_cgroup") == "" {
-		t.Skip("guest of credentialtest:cgroup_probe_test only")
-	}
+func observeRealCgroupLeaf(t *testing.T) {
+	t.Helper()
 	const root = "/sys/fs/cgroup"
 	var fs unix.Statfs_t
 	if err := unix.Statfs(root, &fs); err != nil || fs.Type != unix.CGROUP2_SUPER_MAGIC {
@@ -31,7 +26,7 @@ func TestObserveARealCgroupLeaf(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Remove(leaf) })
 
-	outside := exec.Command("/bin/sh", "-c", "sleep 300")
+	outside := exec.Command("/bin/sleep", "300")
 	if err := outside.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -52,16 +47,19 @@ func TestObserveARealCgroupLeaf(t *testing.T) {
 		t.Fatalf("a fresh leaf read empty=%v, %v; want empty", empty, err)
 	}
 
-	inside := exec.Command("/bin/sh", "-c", "sleep 300")
+	leafFD, err := unix.Open(leaf, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open the leaf for CLONE_INTO_CGROUP: %v", err)
+	}
+	defer unix.Close(leafFD)
+	inside := exec.Command("/bin/sleep", "300")
+	inside.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: leafFD}
 	if err := inside.Start(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("clone into the pinned leaf: %v", err)
 	}
 	t.Cleanup(func() { _ = inside.Process.Kill(); _ = inside.Wait() })
-	if err := os.WriteFile(filepath.Join(leaf, "cgroup.procs"), []byte(strconv.Itoa(inside.Process.Pid)), 0o644); err != nil {
-		t.Fatalf("move a process into the leaf: %v", err)
-	}
 	if empty, err := pinned.Empty(); err != nil || empty {
-		t.Fatalf("a leaf holding a live process read empty=%v, %v; want populated", empty, err)
+		t.Fatalf("a leaf holding a cloned process read empty=%v, %v; want populated", empty, err)
 	}
 
 	challenge := reaper.Challenge{DrainID: "guest-drain", Cutoff: 11, Generation: 7, RequestSeq: 3, InstanceID: pinned.KernelID}
@@ -101,5 +99,5 @@ func TestObserveARealCgroupLeaf(t *testing.T) {
 	if err := outside.Process.Signal(unix.Signal(0)); err != nil {
 		t.Fatalf("the control outside the leaf did not survive cgroup.kill: %v", err)
 	}
-	t.Log("Pin/Check/Empty/Kill/Observe on a real leaf; populated before kill, empty after; outside control alive")
+	t.Log("Pin/Check/Empty/Kill/Observe on a real leaf; populated after CLONE_INTO_CGROUP, empty after kill; outside control alive")
 }
