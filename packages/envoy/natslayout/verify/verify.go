@@ -60,6 +60,7 @@ const (
 	RuleJSAPIAlias             Rule = "jsapi-alias"
 	RuleFlowControlExport      Rule = "flow-control-export"
 	RuleCatchupSessionImport   Rule = "catchup-session-import"
+	RuleCatchupSessionPublish  Rule = "catchup-session-publish"
 	RuleCatchupLiveExport      Rule = "catchup-live-export"
 	RuleFanoutCrossing         Rule = "fanout-crossing"
 	RuleReaderReset            Rule = "reader-reset"

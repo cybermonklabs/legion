@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Each read's pass returns a result of PrerequisitesOnly authority, nothing that claims effective
@@ -770,14 +771,14 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 	}
 	t.Run("all-four-denies", func(t *testing.T) {
 		s := releaseStack(t)
-		expected(t, s, stepRender(t, operator(requiredSubjects()...)))
+		expected(t, s, stepRender(t, operator(append(requiredSubjects(), bus.CatchupSessionSubjects)...)))
 		result, err := s.stepRead()
 		requirePassed(t, result, err)
 	})
 	for _, name := range sortedRows(missingRows) {
 		t.Run(name, func(t *testing.T) {
 			s := releaseStack(t)
-			expected(t, s, stepRender(t, operator(without(missingRows[name])...)))
+			expected(t, s, stepRender(t, operator(append(without(missingRows[name]), bus.CatchupSessionSubjects)...)))
 			result, err := s.stepRead()
 			requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: s.in.ExpectedRender,
 				Users: []AdmittingUser{{Name: "example-operator", Account: "CLIENTS", Subjects: []string{missingRows[name]}}}})

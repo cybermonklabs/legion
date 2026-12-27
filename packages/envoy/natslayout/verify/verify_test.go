@@ -244,6 +244,14 @@ func mustAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Ac
 	return &l.Accounts[i]
 }
 
+var wideStatic = natslayout.Occupant{Kind: natslayout.KindStatic, User: "fixture-wide"}
+
+func wideGrant(denied ...string) natsgrant.Permissions {
+	return natsgrant.Permissions{Publish: []string{">"}, PublishDeny: append([]string{
+		bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier, "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>",
+	}, denied...)}
+}
+
 func importService(t *testing.T, l *natslayout.Layout, to, from, subject, alias string) {
 	t.Helper()
 	exporter := mustAccount(t, l, from)
@@ -414,6 +422,37 @@ func verifierRows() []verifierRow {
 			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, bus.CatchupSessionSubjects)
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, bus.CatchupSessionSubjects, "")
 		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+		{"catchup-session-import-elsewhere-at-containment", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, bus.CatchupSessionSubjects, "")
+		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+		{"catchup-session-from-another-exporter-at-containment", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, bus.CatchupSessionSubjects, "")
+		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+		{"catchup-session-import-under-an-alias", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, bus.CatchupSessionSubjects, "elsewhere.*.session.>")
+		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+		{"catchup-session-stream-under-a-prefix", firstHold, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, bus.CatchupSessionSubjects, natslayout.WithPrefix("elsewhere"))
+		}, RuleCatchupSessionImport, "elsewhere." + bus.CatchupSessionSubjects, false},
+		{"catchup-session-import-under-an-alias-at-containment", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, bus.CatchupSessionSubjects, "elsewhere.*.session.>")
+		}, RuleCatchupSessionImport, bus.CatchupSessionSubjects, false},
+		{"catchup-session-stream-under-a-prefix-at-containment", containment, func(t *testing.T, in *Input) {
+			importStream(t, &in.Layout, natslayout.FanoutAccount, natslayout.ServingAccount, bus.CatchupSessionSubjects, natslayout.WithPrefix("elsewhere"))
+		}, RuleCatchupSessionImport, "elsewhere." + bus.CatchupSessionSubjects, false},
+		{"catchup-session-static-user", firstHold, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = wideGrant()
+		}, RuleCatchupSessionPublish, "static/fixture-wide", false},
+		{"catchup-session-static-user-denied", firstHold, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = wideGrant(bus.CatchupSessionSubjects)
+		}, RuleCatchupSessionPublish, "", true},
+		{"catchup-session-static-user-at-containment", containment, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = wideGrant()
+		}, RuleCatchupSessionPublish, "static/fixture-wide", false},
+		{"catchup-session-static-user-denied-at-containment", containment, func(_ *testing.T, in *Input) {
+			in.Grants[wideStatic] = wideGrant(bus.CatchupSessionSubjects)
+		}, RuleCatchupSessionPublish, "", true},
 		{"clients-imports-envoy-root", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "notifications.envoy.>", "")
 		}, RuleClosedCrossing, "notifications.envoy.>", false},

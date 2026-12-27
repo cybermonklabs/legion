@@ -52,6 +52,7 @@ var rules = []func(*judge){
 	jsapiAlias,
 	flowControlExport,
 	catchupSessionImport,
+	catchupSessionPublish,
 	catchupLiveExport,
 	fanoutCrossing,
 	readerReset,
@@ -947,28 +948,42 @@ func flowControlExport(j *judge) {
 	})
 }
 
+func beforeSession(step natslayout.Step) bool {
+	return step == natslayout.StepFirstHold || step == natslayout.StepContainment
+}
+
 func catchupSessionImport(j *judge) {
-	if j.l.Step != natslayout.StepFirstHold {
+	if !beforeSession(j.l.Step) {
 		return
 	}
+	reached := func(subjects ...string) bool {
+		return slices.ContainsFunc(subjects, func(subject string) bool { return natsgrant.SubjectsOverlap(subject, bus.CatchupSessionSubjects) })
+	}
 	for _, a := range j.l.Accounts {
-		if a.Name == natslayout.ClientsAccount {
-			for _, i := range a.ServiceImports {
-				if i.From != natslayout.ServingAccount && natsgrant.SubjectsOverlap(i.LocalSubject(), bus.CatchupSessionSubjects) {
-					j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "%s takes %s from %s, not %s", a.Name, bus.CatchupSessionSubjects, i.From, natslayout.ServingAccount)
-				}
-			}
-			continue
-		}
 		for _, i := range a.ServiceImports {
-			if natsgrant.SubjectsOverlap(i.LocalSubject(), bus.CatchupSessionSubjects) {
+			switch {
+			case !reached(i.Subject, i.LocalSubject()):
+			case a.Name != natslayout.ClientsAccount:
 				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+			case i.From != natslayout.ServingAccount:
+				j.refuse(RuleCatchupSessionImport, a.Name, i.Subject, "%s takes %s from %s, not %s", a.Name, bus.CatchupSessionSubjects, i.From, natslayout.ServingAccount)
 			}
 		}
-		for _, x := range j.arrivals {
-			if x.Stream != nil && x.Account == a.Name && natsgrant.SubjectsOverlap(x.Subject, bus.CatchupSessionSubjects) {
-				j.refuse(RuleCatchupSessionImport, a.Name, x.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
-			}
+	}
+	for _, x := range j.arrivals {
+		if x.Stream != nil && x.Account != natslayout.ClientsAccount && reached(x.Stream.Subject, x.Subject) {
+			j.refuse(RuleCatchupSessionImport, x.Account, x.Subject, "only %s imports %s", natslayout.ClientsAccount, bus.CatchupSessionSubjects)
+		}
+	}
+}
+
+func catchupSessionPublish(j *judge) {
+	if !beforeSession(j.l.Step) {
+		return
+	}
+	for _, o := range j.placed(natslayout.ClientsAccount) {
+		if o.Kind == natslayout.KindStatic && publishes(o.grant, bus.CatchupSessionSubjects) {
+			j.refuse(RuleCatchupSessionPublish, o.account, occupantName(o.Occupant), "a static user of %s publishes %s", o.account, bus.CatchupSessionSubjects)
 		}
 	}
 }
