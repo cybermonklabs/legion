@@ -17,9 +17,9 @@ import {
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   type DispatchClientOptions,
-  type DocumentArtifact,
   type DispatchRunWait,
   type DispatchWriteRetry,
+  type DocumentArtifact,
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
