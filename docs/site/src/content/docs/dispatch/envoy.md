@@ -355,7 +355,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   inbox topic.
 - A person's reply to a comment reaches every session that wrote a comment in its thread, and
   every session that wrote the document the thread is on. A person's new comment on a document
-  reaches every session that wrote the document. Each arrives on the session's own inbox topic.
+  reaches every session that wrote the document. Each arrives on the session's own inbox topic. A
+  copy sent to a session because it follows the thread carries `follows_thread: true` beside the
+  event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
   /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,

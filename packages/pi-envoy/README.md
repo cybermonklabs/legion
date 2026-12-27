@@ -749,7 +749,10 @@ opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes
 follower of that ask (its answer and replies reach the session directly, server-side), and the
 command prints `Following ask <id> on <owner>: …` after its result the first time the session
 follows that ask. Writing a comment in a thread makes the session a follower of that thread in
-the same way: its later replies, and their edits and deletes, reach the session. The thread's
+the same way: its later replies, and their edits and deletes, reach the session. The command says
+`You now follow this thread`, with the `dispatch unfollow --comment <id>` that leaves it, on the
+write that first makes the session follow, and a copy sent to it for following the thread carries
+`why` with that command. The thread's
 resolution and reopening reach the author of its first comment, and a person's also reach the
 issue's claim holder and the session the issue is routed to. `dispatch unfollow --comment <id>`
 stops what reached the session as the thread's follower, including what reached it as a writer of

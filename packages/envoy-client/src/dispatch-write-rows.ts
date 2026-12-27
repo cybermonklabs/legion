@@ -110,13 +110,18 @@ const askWrite = writeObject({
   advice: caughtAdvice,
 });
 
-const documentComment = {
+const threadComment = {
   id: commentFields.id,
+  joined_thread: z.string().optional(),
+};
+
+const documentComment = {
+  ...threadComment,
   ask_waiting_on: z.string().optional(),
   advice,
 };
 
-const suggestion = writeObject({ id: commentFields.id });
+const suggestion = writeObject(threadComment);
 
 const commentOwner = writeObject({
   id: commentFields.id,

@@ -325,7 +325,9 @@ command runs as the Claude Code session that called it: the `open-asks` hook nam
 (`DISPATCH_HOST=claude`), and the command reads the session id from `CLAUDE_CODE_SESSION_ID`,
 which Claude Code sets fresh in every Bash command and moves to the new id on `/clear`, so a
 `DISPATCH_SESSION_ID` inherited from a parent session is ignored. A write that makes the session
-follow an ask prints `Following ask <id> on <issue>: …` once per ask, after its result; a result
+follow an ask prints `Following ask <id> on <issue>: …` once per ask, after its result, and a
+comment that first makes it follow a comment thread says `You now follow this thread`, with the
+`dispatch unfollow --comment <id>` that leaves it; a result
 longer than 25,000 characters is written to a file the output names. It reads the envoy.json
 below on every call. `dispatch login` acts as no session and reads no envoy.json, and
 `dispatch proxy` reads it only under `DISPATCH_TOKEN_BROKER=1`.
